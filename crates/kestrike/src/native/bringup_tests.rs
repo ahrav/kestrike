@@ -15,8 +15,8 @@ use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::bringup::{
@@ -130,6 +130,8 @@ pub(super) enum Plant {
     /// The teardown watchdog's deadline passes inside the environment's
     /// finish, behind its first finalizer.
     ExpireInFinish,
+    /// A watchdog of the start's own expires ahead of the undo and asks the supervisor, and the release is handed another, armed and not expired, in its place: a release that goes on behind the watchdog's expiry.
+    ExpiryUnheeded,
     /// The scripted clock reaches the teardown watchdog's deadline ahead of
     /// the release stage with the worker left in its wait, so no expiry is
     /// published: only a check that reads the clock finds the deadline.
@@ -239,12 +241,16 @@ const CLOSE_STATUS: i32 = -libc::EIO;
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
+    /// The registrations the release undid: the calls of the registration's undo that returned unregistered.
+    undone: AtomicUsize,
     /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
     /// One more than the release steps recorded where a start first asked that; zero until then.
     asked: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
+    /// The platform log of a hosted start's arena.
+    memory: OnceLock<Log>,
 }
 
 /// Marks a command register [`Steps`] holds, whose own value may be zero.
@@ -265,6 +271,16 @@ impl Steps {
     /// The release steps recorded where a start first asked the stages to show the scripted function's bus mastering off: zero for an ask ahead of everything the release gives back. `None` where no start asked.
     pub(super) fn asked_at(&self) -> Option<usize> {
         self.asked.load(Ordering::SeqCst).checked_sub(1)
+    }
+
+    /// The registrations the release undid.
+    pub(super) fn undone(&self) -> usize {
+        self.undone.load(Ordering::SeqCst)
+    }
+
+    /// The platform log of the hosted start's arena: its maps and unmaps, and the mappings that stand.
+    pub(super) fn memory(&self) -> &Log {
+        (self.memory.get()).expect("a hosted start built its platform")
     }
 
     /// The scripted function's command register as the stages left it where they dropped; `None` while they stand.
@@ -308,6 +324,8 @@ pub(super) struct Script {
     pub(super) physical: Cell<bool>,
     /// Whether both roads on which the kernel moves a huge page stand open on the scripted host, where a case sets it: the scripted DMA port then judges that host's own kernel files.
     pub(super) movable: Cell<bool>,
+    /// The supervisor a hosted start's rig gives the start, where a case sets one; else the start's recording supervisor.
+    pub(super) supervisor: RefCell<Option<Arc<dyn Supervisor>>>,
     /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
     pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
@@ -333,6 +351,8 @@ pub(super) struct Script {
     volume: Cell<bool>,
     /// What the release handed the stop of the allowed functions as the caller's stage's hold of the recorded controller, where the release called that stop.
     handed: Cell<Option<bool>>,
+    /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
+    pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
 }
 
 impl Script {
@@ -410,6 +430,8 @@ struct Scripted {
     readings: u32,
     /// How often this process's starts read the host's posture ahead of an arena.
     observations: u32,
+    /// The expired watchdog under [`Plant::ExpiryUnheeded`].
+    unheeded: Option<Watchdog>,
 }
 
 impl Scripted {
@@ -714,9 +736,18 @@ impl Stages<TestPlatform> for Scripted {
             true => CLOSE_STATUS,
             false => 0,
         };
+        let mut at_refused = self.script.at_refused_stop.take();
         let port = port
             .leased(registration.device_attached())
-            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
+            .driver_stop(move |_| {
+                if !unproven {
+                    return 0;
+                }
+                if let Some(act) = at_refused.as_mut() {
+                    act();
+                }
+                -libc::EIO
+            })
             .driver_close(move || closed);
         Ok(match self.script.reset.get() {
             // The placement is the detached port's own, so the port's report stays as it was.
@@ -1008,6 +1039,12 @@ impl Stages<TestPlatform> for Scripted {
         self.armed += 1;
         match self.script.plant.get() {
             Some(Plant::NoWatchdog) => Err(std::io::ErrorKind::WouldBlock.into()),
+            Some(Plant::ExpiryUnheeded) => {
+                let (expired, clock) = scripted(Arc::clone(&supervisor));
+                assert!(clock.pass(), "the deadline passed ahead of the undo");
+                self.unheeded = Some(expired);
+                Watchdog::arm(deadline, supervisor)
+            }
             Some(
                 expiry @ (Plant::Expire(_)
                 | Plant::ExpireInFinish
@@ -1037,6 +1074,8 @@ impl Stages<TestPlatform> for Scripted {
             self.fake.fail(Call::SpdkUnregister, libc::EIO);
         }
         let undone = registration.unregister(watchdog);
+        let unregistered = usize::from(undone.is_ok());
+        (self.script.counted.undone).fetch_add(unregistered, Ordering::SeqCst);
         self.script.late_in(ReleaseStage::Undo);
         self.expire_ahead_of(ReleaseStage::PortClose);
         self.cross_ahead_of(ReleaseStage::PortClose);
@@ -1373,6 +1412,7 @@ impl Process {
                 custody: Custody::default(),
                 readings: 0,
                 observations: 0,
+                unheeded: None,
             },
             caller: Caller {
                 script: Rc::clone(&script),
@@ -1548,7 +1588,7 @@ pub(super) fn hosted_started(
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
-) -> Ran {
+) -> Option<Ran> {
     hosted_started_in(process_latch(), given, lock, prepare, counts, at_ready)
 }
 
@@ -1560,7 +1600,7 @@ pub(super) fn hosted_started_in(
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
-) -> Ran {
+) -> Option<Ran> {
     let reserve = move || Reservation::of(latch);
     let bench = bench(latch, prepare);
     hosted::started(given, lock, reserve, bench, counts, at_ready)
@@ -1708,13 +1748,40 @@ pub(super) fn hosted_start_observed(
     observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
-    hosted::runtime::start_over(config, reserve, move |_| {
+    hosted::runtime::start_over(config, reserve, scripted_rig(latch, prepare, observer))
+}
+
+/// `hosted_unwatched` waits for the polling thread to finish, then returns the shell's final `Option<Told>`.
+pub(super) fn hosted_unwatched(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Option<hosted::runtime::Told> {
+    let reserve = move || Reservation::of(latch);
+    let rig = scripted_rig(latch, prepare, || Box::new(()));
+    hosted::runtime::unwatched(config, reserve, rig)
+}
+
+/// The polling thread of [`hosted_start_observed`] invokes the returned closure to build the rig.
+fn scripted_rig(
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+    observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
+) -> impl FnOnce(
+    &hosted::Config,
+) -> Result<hosted::runtime::Rig<Scripted, TestPlatform>, hosted::StartError>
++ Send
++ 'static {
+    move |_| {
         let process = Process::under(latch);
         let between = prepare(&process.script);
+        let platform = TestPlatform::heap(4096);
+        let _ = process.script.counted.memory.set(platform.log());
+        let recording: Arc<dyn Supervisor> = process.supervisor;
         Ok(hosted::runtime::Rig {
             stages: process.stages,
-            platform: TestPlatform::heap(4096),
-            supervisor: process.supervisor,
+            platform,
+            supervisor: (process.script.supervisor.take()).unwrap_or(recording),
             mappings: process.inventory,
             guard: None,
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
@@ -1724,7 +1791,7 @@ pub(super) fn hosted_start_observed(
             between,
             crossed: Box::new(|_, _| {}),
         })
-    })
+    }
 }
 
 /// The hosted runtime's start from `config` on the public start's own path,
