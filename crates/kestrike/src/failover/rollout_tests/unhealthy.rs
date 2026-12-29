@@ -91,6 +91,21 @@ fn a_rollback_restarts_no_owner_whose_report_shows_a_roll_as_a_start_restarts_no
     }
 }
 
+#[test]
+fn a_rollback_restarts_no_owner_beside_another_host_s_roll_as_a_start_restarts_none() {
+    let installs: [fn(Color, Release) -> Command; 2] = [start, rollback];
+    let capped = (State::Verifying, Some(Reason::HostCap));
+    for install in installs {
+        let mut world = solo();
+        world.entry(2).roll_active = Some(true);
+        let mut gate = gate();
+        let waits = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
+        assert_eq!(waits.decisions, [Decision::Accepted]);
+        assert_eq!((waits.state, waits.reason), capped);
+        assert_eq!(waits.admitted, []);
+    }
+}
+
 /// The gate admits the restart of shard 1 on host 1, and host 1 states itself unhealthy ahead of the delivery:
 /// the restart is undeliverable `HostUnhealthy` on that view and deliverable again on the first view whose report
 /// of host 1 states no unhealthy bit.
