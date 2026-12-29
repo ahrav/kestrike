@@ -260,6 +260,12 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "passes_planned": 8,
             "passes_used": 5,
             "helpers_wait": false,
+            "admission": {
+                "small_puts": null,
+                "peer_small_puts": null,
+                "rest_ns": null,
+                "refused_class": null,
+            },
             "test_build": {
                 "commit": "0123456789abcdef0123456789abcdef01234567",
                 "install_run": 1_048_576,

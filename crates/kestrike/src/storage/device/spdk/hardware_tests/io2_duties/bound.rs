@@ -84,7 +84,7 @@ impl<'a, 'l> Adapter<'a, Spdk<'a, 'l>> for Bound {
     }
 
     fn unproven(&self, rig: &Spdk<'a, 'l>) -> bool {
-        !rig.idle()
+        Inside::unproven(&self.direct, rig)
     }
 
     fn binds(&self, rig: &Spdk<'a, 'l>, local: &FreshRecords<'_>) -> Result<(), String> {

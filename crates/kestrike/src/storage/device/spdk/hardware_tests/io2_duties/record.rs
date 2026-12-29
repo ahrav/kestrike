@@ -52,6 +52,14 @@ pub(super) fn record(
             "passes_planned": plan.layout.slots,
             "passes_used": used,
             "helpers_wait": waits,
+            // The limits of a later tree's owner that keep the start commit's admission and pacing where they are set, and
+            // its count of fills refused by the first two. No owner of this tree has them.
+            "admission": {
+                "small_puts": null,
+                "peer_small_puts": null,
+                "rest_ns": null,
+                "refused_class": null,
+            },
             "test_build": {
                 "commit": built.commit,
                 "install_run": built.install_run,
