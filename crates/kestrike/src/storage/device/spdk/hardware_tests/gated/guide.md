@@ -554,7 +554,9 @@ that on an unequal extent: an overwrite record with one fails a verdict that hol
 record with one as `check:readback`. A failed command leaves an extent unequal there too, so a control cycle whose
 overwrite or readback command failed fails by this rule. The other rules stay with `event`: in `control` the check asks
 no fence record, no pending record and no asked wait, and a record that is no evidence counts for nothing in the
-verdict. In both arms the check's one report,
+verdict. The check takes its arm from `KESTRIKE_CELL_ARM` and holds that word to no start of the cycle: a cycle with a
+restart that is checked under `control` is judged by the standing rules and this one rule, and the report states the
+arm that judged it. In both arms the check's one report,
 `cell-check.<start>`, holds `takeover`: the `form`; the judged start's `fence`, or `null`; and the lists
 `pending`, `overwrite` and `readback` of every start's record up to the judged one, each `null` where a record of
 the kind was refused.

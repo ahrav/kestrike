@@ -11,7 +11,8 @@
 //!
 //! The arm `control` is one tenure with no successor, and takes one of these rules: a record with an unequal extent fails a
 //! verdict that holds, by the same two names and with no prerequisite ahead of it. The check asks no fence record, no
-//! pending record and no asked wait there, and a record that is refused withholds nothing.
+//! pending record and no asked wait there, and a record that is refused withholds nothing. The arm is the word that the
+//! check was given, and no rule holds it to the starts of the cycle.
 //!
 //! A record is evidence for the start at whose name it stands only where it is of the session that this start's accepted
 //! open states, states the digest of this start's own record and states the four named extents. A record that is none, or
