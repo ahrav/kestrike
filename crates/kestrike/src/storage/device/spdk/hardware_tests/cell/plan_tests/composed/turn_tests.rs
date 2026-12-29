@@ -60,6 +60,8 @@ struct Played {
     kept: Vec<(u64, u64)>,
     unbegun: Option<Unbegun>,
     log: Vec<String>,
+    /// What `worked` answers: work of a get, and work of a fill.
+    worked: [bool; 2],
 }
 
 impl Played {
@@ -106,6 +108,10 @@ impl Ops for Played {
         let due = |&(id, left, outcome): &(u64, u32, Outcome)| (left == 0).then_some((id, outcome));
         ended.extend(self.flights.iter().filter_map(due));
         self.flights.retain(|&(_, left, _)| left > 0);
+    }
+
+    fn worked(&mut self) -> [bool; 2] {
+        self.worked
     }
 }
 
@@ -329,6 +335,26 @@ fn a_wait_s_end_is_judged_by_the_reading_that_started_its_turn_and_not_by_the_on
         driven.turn(5_300, &[]);
         assert_eq!(driven.ended, [(1, Outcome::Refused)]);
         assert_eq!(driven.ops.tally.refused.get("run wait"), Some(&1));
+    });
+}
+
+#[test]
+fn a_maintenance_call_s_work_counts_in_one_turn_also_where_a_fill_was_at_work_in_that_turn() {
+    driven(Some(TURN), &[], |driven| {
+        driven.ops.maintained = true;
+        driven.ops.ops.worked = [false, true];
+        assert_eq!(driven.ops.worked(), [false, true], "the turn of the call");
+        driven.ops.ops.worked = [false, false];
+        assert_eq!(driven.ops.worked(), [false, false], "the turn behind it");
+        driven.ops.maintained = true;
+        assert_eq!(driven.ops.worked(), [false, true], "a call's work alone");
+        assert_eq!(driven.ops.worked(), [false, false]);
+        driven.ops.ops.worked = [true, false];
+        assert_eq!(
+            driven.ops.worked(),
+            [true, false],
+            "a get's work stays a get's"
+        );
     });
 }
 

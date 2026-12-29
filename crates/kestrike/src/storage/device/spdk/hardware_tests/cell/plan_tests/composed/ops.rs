@@ -260,7 +260,7 @@ pub(super) struct Counted<'c, 's, O> {
     free_units: u64,
     reads: u64,
     /// Since the timed loop last asked, a maintenance call evicted, expired or made a device operation.
-    maintained: bool,
+    pub(super) maintained: bool,
     pub(super) fill_bytes: u64,
     pub(super) tally: Tally,
 }
@@ -866,7 +866,8 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
 
     fn worked(&mut self) -> [bool; 2] {
         let [get, fill] = self.ops.worked();
-        [get, fill || std::mem::take(&mut self.maintained)]
+        let maintained = std::mem::take(&mut self.maintained);
+        [get, fill || maintained]
     }
 
     fn failed(&self) -> Option<String> {
