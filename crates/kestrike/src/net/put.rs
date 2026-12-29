@@ -633,6 +633,15 @@ thread_local! {
     pub(super) static RESEND_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static RESEND_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static OFFERED_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static OFFERS: std::cell::RefCell<Option<Offers>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Each `offered` entry pairs an upload's peer with the number of places [`PutCore::claim_place`] had claimed since recording began when the upload's fragments were offered to its fill.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct Offers {
+    claimed: u64,
+    pub(crate) offered: Vec<(u16, u64)>,
 }
 
 fn ended<'s, 'a, P: Platform, D: Disk>(
@@ -2585,6 +2594,8 @@ impl<'m> PutCore<'m> {
         lane.ring[at] = Some(lease);
         lane.owed[at / 64] |= 1 << (at % 64);
         put.held += 1;
+        #[cfg(test)]
+        OFFERS.with_borrow_mut(|offers| offers.iter_mut().for_each(|offers| offers.claimed += 1));
         Claim::Claimed(Place {
             table,
             index: header.index,
@@ -3901,6 +3912,12 @@ impl<'m> PutCore<'m> {
         if !put.lends() || !matches!(put.stage, Some(Stage::Ready(_))) {
             return;
         }
+        #[cfg(test)]
+        OFFERS.with_borrow_mut(|offers| {
+            if let Some(offers) = offers {
+                offers.offered.push((put.peer.0, offers.claimed));
+            }
+        });
         self.observe(put, volume);
         self.consume(requests, serve, volume, receive, table, now_us);
         self.idle(requests, table);

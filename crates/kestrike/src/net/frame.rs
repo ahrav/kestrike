@@ -654,6 +654,14 @@ pub(super) fn raw_index(bytes: &[u8]) -> u32 {
     be32(bytes, INDEX_AT)
 }
 
+/// Callers can read the fragment count and flags before header validation. `raw_count_and_flags` returns `None` when `bytes.len() < COUNT_AT + 4`.
+#[inline]
+pub(super) fn raw_count_and_flags(bytes: &[u8]) -> Option<(u32, u8)> {
+    bytes
+        .get(..COUNT_AT + 4)
+        .map(|head| (be32(head, COUNT_AT), head[FLAGS_AT]))
+}
+
 /// The kind of a whole 192-byte header that passes every check [`checked`] makes from the magic through the field constraints, else `None`; [`parse`] applies the truncation flag and the 192-byte minimum before it.
 ///
 /// It tests the constraints of the fixed-field checks and of [`check_kind`] in one combined pass, combining each kind's zero fields into one value, so a canonical header costs few branches. It accepts only what those checks accept; `None` sends the datagram to [`checked`], which names the failure.
