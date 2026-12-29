@@ -430,9 +430,9 @@ pub struct DomainReport {
     /// placement takes its units from the free units and the escrow
     /// together, so headroom counts them as consumed.
     pub escrow_units: u64,
-    /// Units of the extents evictions hold in flight.
+    /// Units of the extents committed removals hold in flight.
     pub in_flight_units: u64,
-    /// Slots evictions hold in flight.
+    /// Slots committed removals hold in flight.
     pub in_flight: usize,
     pub detached: usize,
     pub members: usize,

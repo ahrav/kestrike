@@ -8971,6 +8971,78 @@ fn an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_
     assert_eq!(fetched, served);
 }
 
+#[test]
+fn keys_replaced_under_a_store_of_twenty_milliseconds_on_a_cache_one_key_under_its_count_evict_no_resident()
+ {
+    const KEYS: u64 = 5;
+    const TURNS: u64 = 12;
+    const SECOND: u64 = 1_000_000 / ROUND_US;
+    let config = six_keys();
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = |n: u64, version: u64| vec![(16 * n + version) as u8; 1024];
+    let (mut rounds, mut upload, mut sent) = (0_u64, None, 0_u64);
+    let (mut waited, mut fewest, mut evicted) = (0_usize, usize::MAX, 0_u64);
+    let (mut fetch, mut fetched) = (None, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if round.storage.with_suffix(|log| log.is_open()) != Ok(true) {
+            assert!(rounds < 20 * SECOND, "the suffix never opened");
+            return;
+        }
+        let client = &mut round.clients[0];
+        if sent < KEYS * (1 + TURNS) {
+            let (n, version) = (sent % KEYS + 1, sent / KEYS);
+            let named = (object_key(n as u8), version);
+            match put(client, &mut upload, named, &object(n, version), round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => sent += 1,
+                Some(other) => panic!("the PUT of key {n} at version {version} ended {other:?}"),
+            }
+            if sent >= KEYS {
+                let domain = round.storage.domain_report().expect("the domain reads");
+                waited = waited.max(domain.detached);
+                fewest = fewest.min(domain.members);
+            }
+            return;
+        }
+        if fetched.len() as u64 == KEYS {
+            evicted = round.storage.maintain_totals().evicted;
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let key = object_key(fetched.len() as u8 + 1);
+        fetched.extend(get(client, &mut fetch, key, round.now));
+    };
+    let stepping = Stepping {
+        store_us: 20_000,
+        ..LAB
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(
+        &plan,
+        config.volume_bytes,
+        fresh,
+        (1, Some(stepping)),
+        script,
+    );
+    assert_eq!(exit, Exit::Stopped);
+    assert!(
+        waited >= 2,
+        "premise: the slots of two replaced objects or more waited for the journal's certified end at once: {waited}"
+    );
+    let served = (fetched.iter().zip(1..))
+        .filter(|((end, bytes), n)| *end == Fetched::Complete && *bytes == object(*n, TURNS))
+        .count();
+    assert_eq!(
+        (evicted, fewest, served, fetched.len()),
+        (0, KEYS as usize, KEYS as usize, KEYS as usize),
+        "the evictions of the tenure, the fewest residents read behind the fill and the keys served at their \
+         last version of the five read: a replaced object's slot returns behind the certified end, so the \
+         cache stays one key under its count and no PUT needs a victim; {waited} replaced slots waited at once"
+    );
+}
+
 /// For ready `Stage::Post` commands, `answer_late` measures `late_us` from the previous round's timestamp.
 fn answer_late(round: &Round<'_, '_>, late_us: u64) {
     round.control.advance_to(round.now);
