@@ -388,11 +388,14 @@ Optional:
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. There the owner starts its environment only where
                              every hugepage of the host stands in a reserved pool: it refuses, with a reason
                              that starts with hugepages, an overcommit setting or a size's overcommit or
-                             surplus count that reads above 0 or as no count. Behind a stop that exits 1
-                             there, the next start of the boot is admitted over the standing binding, and
-                             its owner starts only behind its proof that the volume's controller is quiet
-                             while it cannot write memory; where the proof is refused, reboot the host
-                             before the next bind.
+                             surplus count that reads above 0 or as no count. There it also refuses, with
+                             a reason that starts with registration: Frames:, a host whose kernel can move
+                             a huge page by itself: a host with no IOMMU needs cma=0 with no numa_cma= on
+                             its kernel's command line and vm.enable_soft_offline=0. Behind a stop that
+                             exits 1 there, the next start of the boot is admitted over the standing
+                             binding, and its owner starts only behind its proof that the volume's
+                             controller is quiet while it cannot write memory; where the proof is refused,
+                             reboot the host before the next bind.
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
   KESTRIKE_CELL_WORKLOAD_SHA256

@@ -9,6 +9,8 @@ fn unreadable(unit: u64) -> Option<Defect> {
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     })
 }
 
@@ -413,6 +415,8 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     });
     let mut world = base.world.fork();
     let incs = started(&mut world, every, (2, 1));

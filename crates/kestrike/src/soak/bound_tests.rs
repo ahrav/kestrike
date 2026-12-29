@@ -4620,6 +4620,35 @@ fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_st
     );
 }
 
+#[test]
+fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given() {
+    let rows = [
+        (
+            include_str!("bound.rs"),
+            "\nfn bound_run<",
+            "frames_held(DmaObserved::read(&NativeDma),bound.allow_no_iommu)?;",
+            "Environment::initialize_reserved(",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "frames_held(DmaObserved::read(&NativeDma),allow_no_iommu)?;",
+            "inspection_arena(",
+        ),
+    ];
+    for (source, head, asked, taken) in rows {
+        let text = &source[source.find(head).unwrap()..];
+        let body =
+            crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+        let parts: Vec<&str> = body.split(asked).collect();
+        let [ahead, behind] = parts[..] else {
+            panic!("{head}: the body asks once: {body}");
+        };
+        assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
+        assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
+    }
+}
+
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
     sim_run_for(storage, receipt, Duration::from_millis(200))
 }

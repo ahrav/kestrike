@@ -494,6 +494,13 @@ const fn below_unit(kind: DeviceKind) -> Option<Mechanism> {
     }
 }
 
+pub(crate) const fn kind_block_write(kind: DeviceKind) -> Option<BlockWrite> {
+    match below_unit(kind) {
+        None => Some(BlockWrite::Atomic),
+        Some(_) => None,
+    }
+}
+
 pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
