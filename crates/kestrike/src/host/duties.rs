@@ -2245,7 +2245,7 @@ mod capture;
 pub use capture::{CaptureRefusal, Uncaptured};
 #[path = "duties_status.rs"]
 mod status;
-pub use status::{Linked, STATUS_US};
+pub use status::{Linked, STATUS_US, StorePace};
 #[cfg(test)]
 #[path = "duties_capture_tests.rs"]
 pub(crate) mod capture_tests;
