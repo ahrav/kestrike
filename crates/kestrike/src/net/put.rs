@@ -1644,6 +1644,56 @@ impl<'m> PutCore<'m> {
         Ok(())
     }
 
+    /// Returns an error unless a later turn finds each ready PUT that has something left to do. The waiting and the
+    /// stalled set are read each turn. A PUT outside them needs an event that puts it back: a write of its own that is
+    /// out, room in the journal, or the verdict on one of its fragments. A PUT with nothing in hand waits for its peer.
+    #[cfg(test)]
+    pub(super) fn check_waits<P: Platform, D: Disk, C>(
+        &self,
+        requests: &Requests<C, Put<'_, '_, P>>,
+        volume: &Volume<'_, '_, P, D>,
+    ) -> Result<(), String> {
+        let table = requests.table();
+        let mut from = 0;
+        while let Some(slot) = next_set(&self.occupied, from) {
+            from = slot + 1;
+            let Some(Request::Put(put)) = table.live_id(slot).and_then(|id| table.get(id)) else {
+                continue;
+            };
+            let Some(Stage::Ready(fill)) = &put.stage else {
+                continue;
+            };
+            let at = slot as u16;
+            if self.waiting(at) || self.is_stalled(at) {
+                continue;
+            }
+            let lane = &self.lanes[usize::from(put.lane)];
+            let checks = lane.owed.iter().any(|word| *word != 0);
+            let writes = fill.outstanding_commands(volume) > 0 || volume.tells_end(at);
+            let found = match self.is_parked(at) {
+                true => put.recording || writes,
+                false => {
+                    let empty = put.held == 0 && !put.staged && !writes;
+                    checks || (empty && put.consumed < put.count())
+                }
+            };
+            if !found {
+                return Err(format!(
+                    "slot {slot}: parked {}, {} of {} fragments consumed, {} held, base {}, {} commands counted, staged {}, recording {}",
+                    self.is_parked(at),
+                    put.consumed,
+                    put.count(),
+                    put.held,
+                    put.base,
+                    put.commands,
+                    put.staged,
+                    put.recording,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn check_marked_waiters<C, P: Platform>(
         &self,
