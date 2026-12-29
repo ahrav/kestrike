@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 111 |
+| Revision | 112 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1583,11 +1583,12 @@ one page together: step F1 reads every shard of the zone.
     event where that is a gone entry that binds an instance or a detach that binds none, or a gone entry that the
     record can shed ([RB-attach-slots step 2](RB-attach-slots.md#step-2-choose-the-stall), the case `EntryCap`),
     and the flip's mark counts a gone entry whatever a listing shows of its instance. Where a mark finds no free
-    row and no such entry, the flip refuses `Conflict` ahead of every write, on each tick that reaches it, and from
-    the fence's bound on its step alarms `Fence` on each of them, beside clean listings. Read it in the active
+    row and no such entry, the record lacks room for the mark: an attempt of the flip that reaches this check
+    refuses `Conflict` and writes nothing, and from
+    the fence's bound on its step alarms `Fence` on each such tick, beside clean listings. Read it in the active
     volume's record: count its `event:` lines, the hosts that owe a mark and the entries that a mark removes.
-    `part.events.errors.conflict` then rises between two `status.json` documents of one run; that count is the
-    zone's and names no shard.
+    `part.events.errors.conflict` counts each step of the zone that ended `Conflict`: a rise shows neither that this
+    shard's flip tried nor that an earlier attempt wrote nothing.
   - A write of the fence that keeps failing: the end, the write-back ahead of the detach, the mark or the gone entry
     loses its version condition or ends with an unknown reply on each tick. No field names the write. Read this
     source where none of the others explains the wait.
@@ -1714,9 +1715,9 @@ one page together: step F1 reads every shard of the zone.
     record. [RB-attach-slots step 2](RB-attach-slots.md#step-2-choose-the-stall), the case `EntryCap`, states what
     fills a record and which entry turns gone and is shed; for a record that holds no such entry it names no
     operator act on this tree. Escalate to `{escalation_owner}` with the shard record, the receipt, both readings
-    of the active volume's record and the volume's row. State in the escalation the number of the record's entries, each host that owes a mark, that the
-    flip refused ahead of every write and so changed no record, and that the shard goes to its replacement volume
-    by that flip alone. The way out is a repair of that record that frees a row, which no production command makes
+    of the active volume's record and the volume's row. State in the escalation the number of the record's entries, each host that owes a mark, that an
+    attempt which reaches this check writes nothing, and that the shard goes to its replacement volume
+    by that flip alone. A free row takes away this blocker alone, and no production command makes one
     (`TBD - BLOCKS EXECUTION`). Change no record, and detach nothing.
   - The listing unread: where `complete.volumes` reads false, go to
     [RB-route-control-plane](RB-route-control-plane.md) for `volumes-unread`. Where it reads true, the row of this
