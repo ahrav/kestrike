@@ -471,9 +471,13 @@ fn unread_input(pid: u32) -> usize {
 /// tool's input pipe (`FIONREAD`) and then makes the gate file; a runner
 /// that fed the run ahead of that reading would leave the command's bytes
 /// waiting there. Each later reading finds none of this thread's children
-/// left: the run ahead of it has ended and was reaped, and the next has
-/// not started. A runner that took a run's closing reading ahead of the
-/// run's end would find the tool among the children. A
+/// left and as many runs noted as its place among those readings, one and
+/// then two. The tool notes a run ahead of its read of the input, so the
+/// run a reading follows has started, and with no child left that run has
+/// ended and was reaped and the next has not started. A runner that took
+/// a run's closing reading ahead of the run's end would find the tool
+/// among the children, and one that took it ahead of the run's start
+/// would find one run too few noted. A
 /// reading that fails, as the first, the second or the third, ends the
 /// read with the closure's own error and is the last one taken. Behind
 /// the first the fed run is left to its drop, which may come ahead of
@@ -576,8 +580,8 @@ fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
          for an input of zero bytes, an input of one newline, a still census, and a reading that \
          fails behind the first and behind the second run"
     );
-    // The bytes that waited in the held tool's input at the first reading, and this thread's
-    // children at each later reading.
+    // The bytes that waited in the held tool's input at the first reading, and at each later
+    // reading this thread's children and the runs the tool has noted.
     let (waiting, left) = (Cell::new(None), RefCell::new(Vec::new()));
     let ordered = |at: usize| {
         if at == 0 {
@@ -590,7 +594,8 @@ fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
             waiting.set(Some(unread_input(tool)));
             fs::write(&gate, "").expect("premise: the gate file is made");
         } else {
-            left.borrow_mut().push(children());
+            let noted = noted_runs(&scratch.join("order"));
+            left.borrow_mut().push((children(), noted));
         }
         Ok(STILL)
     };
@@ -600,9 +605,14 @@ fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
             waiting.get(),
             left.take()
         ),
-        ((1, quiet(), 3, Some(2)), Some(0), vec![before.clone(); 2]),
+        (
+            (1, quiet(), 3, Some(2)),
+            Some(0),
+            vec![(before.clone(), Some(1)), (before.clone(), Some(2))]
+        ),
         "(what the read showed, the bytes that waited in the held tool's input at the first \
-         reading, this thread's children at the reading behind each run)"
+         reading, this thread's children and the tool's noted runs at the reading behind each \
+         run)"
     );
     for place in 0..STILL.len() {
         let moved = |at: usize| {
