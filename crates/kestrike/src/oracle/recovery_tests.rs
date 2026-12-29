@@ -2434,6 +2434,11 @@ fn a_marked_first_restore_times_an_eviction_and_restores_nothing() {
 /// refuses an entry by such an end, so it shows the member ahead of T1's
 /// first restore and in a tenure that restores nothing as well.
 ///
+/// A row whose outcome carries no information records nothing. An end by
+/// eviction of that kind ahead of the restore is no refusal and bounds no
+/// cover, so an end behind it and behind a cover reports the cover and
+/// passes, as it does where that row is absent.
+///
 /// It may report only what one legal order holds ahead of it, beside the
 /// witnessed publication. An end by eviction that overlaps it is the refusal
 /// where it takes A out. Under a fill of B that stays current no eviction
@@ -2463,7 +2468,7 @@ fn an_end_that_nothing_else_explains_selects_a_resident_member() {
         VisibilityCause::GraceEnd,
     ] {
         let ends = |s: &mut Script| s.ended(K, A, cause);
-        let t1: [(&str, Step<'_>, Due); 6] = [
+        let t1: [(&str, Step<'_>, Due); 7] = [
             (
                 "behind the first restore",
                 &|s| {
@@ -2492,6 +2497,17 @@ fn an_end_that_nothing_else_explains_selects_a_resident_member() {
             (
                 "behind a cover",
                 &|s| {
+                    restore_c(s);
+                    invalidate_version(s, 1, ACK);
+                    ends(s);
+                },
+                Due::Passes,
+            ),
+            (
+                "behind a cover and an end by eviction that records nothing",
+                &|s| {
+                    s.without_information_next();
+                    s.ended(K, A, VisibilityCause::Eviction);
                     restore_c(s);
                     invalidate_version(s, 1, ACK);
                     ends(s);

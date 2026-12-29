@@ -2952,13 +2952,14 @@ fn judge_cold_start(
     ))
 }
 
-/// Whether `row`, a row of the activated tenure among `live`, may be the
-/// recovery's refusal of the entry it names: a logical eviction in a tenure
-/// that restored nothing from the cut, or one that some legal order places
-/// ahead of the response at `first_restore` of the tenure's first restore
-/// from it. An eviction that overlaps the restore has such an order unless
-/// other rows of its key hold it behind, as a fill does that stays current
-/// past the restore: the key model evicts no label while a fill is current.
+/// Whether `row`, a row of the activated tenure among `live` that records
+/// its event, may be the recovery's refusal of the entry it names: a logical
+/// eviction in a tenure that restored nothing from the cut, or one that some
+/// legal order places ahead of the response at `first_restore` of the
+/// tenure's first restore from it. An eviction that overlaps the restore has
+/// such an order unless other rows of its key hold it behind, as a fill does
+/// that stays current past the restore: the key model evicts no label while
+/// a fill is current.
 /// The order lands each row of `beside` as its copy. A live-only entry is
 /// read beside the witnessed publication that its cut captured, since an end
 /// by eviction can otherwise stand there to report a cover of another
@@ -3135,7 +3136,7 @@ fn judge_live_only(
             .collect()
     };
     let mut refusals: Vec<&Row> = Vec::new();
-    for &row in live {
+    for &row in live.iter().filter(|row| row.records_event()) {
         let Some(&entry) = live_only.iter().find(|entry| names(row, entry)) else {
             continue;
         };
@@ -3175,7 +3176,7 @@ fn judge_live_only(
                         Some(cover)
                     };
                     segments.into_iter().filter_map(taken).collect()
-                } else if names(row, entry) && row.records_event() && refusal(row) {
+                } else if names(row, entry) && refusal(row) {
                     // An end by eviction that can only report takes nothing
                     // out, so the refusal is read as the eviction itself. It
                     // selects a resident label, so every end follows it.
