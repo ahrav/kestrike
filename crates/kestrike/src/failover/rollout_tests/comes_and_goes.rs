@@ -31,6 +31,8 @@ enum Strike {
     Sick { every: u64 },
     WaveReruns { life: u64, dark: u64 },
     Stall { at: u64, every: u64, fault: bool },
+    Earlier { life: u64, dark: u64 },
+    Sickly { life: u64, dark: u64 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -85,6 +87,7 @@ struct Run {
     origin_us: u64,
     owners: BTreeMap<Shard, Owner>,
     since: BTreeMap<Host, u64>,
+    back_since: BTreeMap<Host, u64>,
     ends: BTreeMap<Shard, usize>,
     read: Read,
     lone: u64,
@@ -177,6 +180,7 @@ impl Run {
             gate,
             owners,
             since: BTreeMap::new(),
+            back_since: BTreeMap::new(),
             ends: BTreeMap::new(),
             read: Read::default(),
             lone: 0,
@@ -198,6 +202,20 @@ impl Run {
                 None
             }
             Strike::Reruns => Some(opened_us + (300 + u64::from(at.get()) * 7 % 11 * 10) * S),
+            Strike::Sickly { life, .. } => {
+                if on_build(&self.world, record.owner) {
+                    return None;
+                }
+                let first = u64::from(at.get()).wrapping_mul(2_654_435_761) % life;
+                Some(match opened_us {
+                    0 => self.origin_us + first,
+                    opened_us => opened_us + life,
+                })
+            }
+            Strike::Earlier { life, .. } => {
+                let since = *self.back_since.get(&record.owner)?;
+                Some(opened_us.max(since) + life)
+            }
             Strike::Wave { life, .. } | Strike::WaveReruns { life, .. } => {
                 let since = *self.since.get(&record.owner)?;
                 Some(opened_us.max(since) + life)
@@ -271,6 +289,7 @@ impl Run {
                     | Strike::Wave { dark, .. }
                     | Strike::WaveReruns { dark, .. } => end_us + dark,
                     Strike::Stall { .. } => end_us + 60 * S,
+                    Strike::Earlier { dark, .. } | Strike::Sickly { dark, .. } => end_us + dark,
                     Strike::Rolls { every, .. } => end_us + every,
                     Strike::Reruns => end_us + TICK,
                     _ => u64::MAX,
@@ -298,6 +317,8 @@ impl Run {
                         | Strike::Sick { .. }
                         | Strike::WaveReruns { .. }
                         | Strike::Stall { .. }
+                        | Strike::Earlier { .. }
+                        | Strike::Sickly { .. }
                 );
                 if own {
                     let generation = record.generation.get() as u32;
@@ -410,6 +431,7 @@ impl Run {
             self.since.insert(action.host, now_us);
         } else {
             self.since.remove(&action.host);
+            self.back_since.insert(action.host, now_us);
         }
         let at = action.shard.0;
         if matches!(self.owners[&at], Owner::Up { .. }) {
@@ -610,6 +632,8 @@ fn told(strike: Strike) -> String {
         Strike::WaveReruns { life, dark } => {
             format!("wave-reruns/life={}/dark={}", life / S, dark / S)
         }
+        Strike::Earlier { life, dark } => format!("earlier/life={}/dark={}", life / S, dark / S),
+        Strike::Sickly { life, dark } => format!("sickly/life={}/dark={}", life / S, dark / S),
         Strike::Stall { at, every, fault } => {
             let label = if fault { "fault" } else { "rerun" };
             format!("stall/at={at}/every={every}/{label}")
@@ -847,6 +871,48 @@ fn rows_of_the_way_back() {
                     row("CGB", plan, &journey(plan, true));
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn rows_of_an_earlier_build_whose_own_owners_end() {
+    for hosts in [8, 24, 96] {
+        for cap in [1, 3] {
+            for dark in [5, 60] {
+                let strike = Strike::Earlier {
+                    life: 30 * S,
+                    dark: dark * S,
+                };
+                let plan = Plan {
+                    hosts,
+                    cap,
+                    old: false,
+                    per: 1,
+                    strike,
+                };
+                row("CGE", plan, &journey(plan, true));
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_of_a_fix_started_from_a_build_whose_own_owners_end() {
+    for hosts in [24, 96] {
+        for dark in [5, 60] {
+            let strike = Strike::Sickly {
+                life: 30 * S,
+                dark: dark * S,
+            };
+            let plan = Plan {
+                hosts,
+                cap: 1,
+                old: false,
+                per: 1,
+                strike,
+            };
+            row("CGF", plan, &journey(plan, false));
         }
     }
 }
