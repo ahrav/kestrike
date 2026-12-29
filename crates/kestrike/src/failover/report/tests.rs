@@ -3640,6 +3640,23 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         [run, status, viewers],
         "control: a second caller of zone_part"
     );
+    // Each name stands once in each source that holds it: the status file calls each accessor at one place and
+    // declares `zone_part` once, and the source of the word `sealed` calls `zone_part` at one place. A second
+    // call inside either file, as a tick's or the word `report`'s would be, names the function a second time.
+    let named = |path: &str, function: &str| {
+        let text = sources.iter().find(|(held, _)| held == path);
+        let text = text.map(|(_, text)| text.as_str()).unwrap_or_default();
+        let tokens = crate::oracle::guard_tests::tokens(text).into_iter();
+        tokens.filter(|token| *token == function).count()
+    };
+    for (path, function) in [
+        (status, "sealed_at"),
+        (status, "sealed_part"),
+        (status, "zone_part"),
+        (viewers, "zone_part"),
+    ] {
+        assert_eq!(named(path, function), 1, "{function} in {path}");
+    }
     // The status readers among the workspace's sources and `outside`, the files that a binary takes from outside
     // the `src` trees.
     let scan =

@@ -5,11 +5,12 @@
 //! configuration's writer and status key, and [`report`] prints one host report file, authenticated under the
 //! report key the directory file holds for the report's writer.
 //!
-//! VIEWER-WRITES-NOTHING: a word loads its configuration as `verdict` does (`config::load_unguarded`), which
-//! builds the zone's listings to check the zone's name and sends no request, and reads through `file::read`
-//! alone. It takes no lock, makes no entry and no directory and opens no store table, so it runs beside a
-//! running service. Its one sink beside standard error is standard output. It prints no key: the status key
-//! and a report key verify a tag and reach no format string.
+//! VIEWER-WRITES-NOTHING: a word loads its configuration as `verdict` does (`config::load_unguarded`) and reads
+//! through `file::read` alone. The loader builds the zone's listings to check the zone's name: it makes their
+//! clients and drops them inside the process and sends nothing. A word takes no file lock and no lock of the
+//! state directory, makes no entry and no directory and opens no store table, so it runs beside a running
+//! service. Its one sink beside standard error is standard output. It prints no key: the status key and a
+//! report key verify a tag and reach no format string.
 
 use std::path::Path;
 
@@ -35,8 +36,9 @@ fn loaded(config: &Path) -> Option<Service> {
 /// `field` that one member's JSON on one line.
 ///
 /// It ends [`cli::EXIT_OK`] for an accepted status it printed. It ends [`cli::EXIT_OPEN`] behind one line on
-/// standard error where the file is absent, cannot be read or is refused (`status::Unstamped`'s words), where
-/// the accepted status holds no part of the zone, and where standard output refused the report. It ends
+/// standard error where the file is absent, cannot be read or is refused (`status::Unstamped`'s words) and
+/// where the accepted status holds no part of the zone, each with nothing written to standard output, and
+/// where standard output refused the report, whose first bytes the stream can then hold. It ends
 /// [`cli::EXIT_CONFIG`] for a refused configuration.
 pub fn sealed(config: &Path, field: Option<&Field>) -> u8 {
     let Some(service) = loaded(config) else {
@@ -92,7 +94,8 @@ fn reread(service: &Service) -> Result<Directory<ReconcilerProjection>, ConfigEr
 ///
 /// It ends [`cli::EXIT_OK`] for an accepted report it printed. It ends [`cli::EXIT_OPEN`] behind one line on
 /// standard error, `report file <path>: <cause>`, for a file that is absent, cannot be read or that the reader
-/// refuses, and where standard output refused the report. It ends [`cli::EXIT_CONFIG`] for a refused
+/// refuses, with nothing written to standard output, and behind the stream's line where standard output
+/// refused the report, whose first bytes the stream can then hold. It ends [`cli::EXIT_CONFIG`] for a refused
 /// configuration and for a directory file that its second read refuses, on the loader's line for that
 /// refusal.
 pub fn report(config: &Path, file: &Path) -> u8 {

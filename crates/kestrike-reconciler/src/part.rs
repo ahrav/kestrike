@@ -195,9 +195,10 @@ pub struct Field(Vec<String>);
 
 impl Field {
     /// The field `name` names, or `None` for a name of no member. The members are those of [`view`] over
-    /// `ZonePart::blank` with each gauge known, so `used` and `limit` below a gauge are names, and the view of
-    /// any part holds every name. A blank part has no row, and a name leads through objects alone, so no name
-    /// stands below `zones.rows`.
+    /// `ZonePart::blank` with each gauge known, so `used` and `limit` below a gauge are names. Each name can be
+    /// selected on the view of any part, and not every part's view holds a member at it: a gauge that reads
+    /// `null` holds no `used`, and [`Field::of`] gives `null` for a member below it. A blank part has no row,
+    /// and a name leads through objects alone, so no name stands below `zones.rows`.
     pub fn named(name: &str) -> Option<Self> {
         let path: Vec<String> = (name.strip_prefix("zones.")?.split('.'))
             .map(str::to_owned)

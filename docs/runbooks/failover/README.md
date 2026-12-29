@@ -738,10 +738,16 @@ is `{config}`, whose `state` names `{state_dir}`, and, behind `--field`,
 one field as the contract names it:
 
 ```sh
-sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config}
-sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.<path>
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} 2> <capture>
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.<path> 2> <capture>
 ```
 
+`<capture>` stands for a fresh file that only the operator can read, made
+ahead of each run in the operator's own shell (`mktemp` gives its owner
+alone access): standard error goes there and never to the terminal. The
+redirection is that shell's and changes no `sudo` rule.
+[RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+states how a capture is read by its label and what of it is passed on.
 The first line prints the part whole, the object that `part` holds in the
 document of the same tick, and the second prints the one field on one
 line, a label inside quotation marks: `zones.gate.state` prints `"held"`
@@ -751,18 +757,33 @@ runs as `{reconciler_user}` on `{reconciler_host}`, since it loads the
 status key file and the directory file, which stay unreadable to the read
 role: each command line that a step runs needs a sudo rule of its own
 there, which allows exactly that line as `{reconciler_user}` and which
-the read role's one rule does not give. The word takes no lock and writes
-nothing, so it runs beside the running unit. Make the read behind this
+the read role's one rule does not give. The word takes no file lock and
+no lock of the state directory and writes nothing, so it runs beside the
+running unit. Make the read behind this
 section's proof of a publish, as for a document: where the journal of the
 invocation that is read holds no status line, the name `status.sealed`
-can hold what stood there before the run. A run ends in one of three
-ways. Exit 0: the reader accepted the status, and the part or the field
-is printed. Exit 1, with one line on standard error and nothing printed:
+can hold what stood there before the run. A run of the word ends 0, 1 or
+2, and a start can fail ahead of the word. Exit 0: the reader accepted
+the status, and the part or the field is printed. Exit 1 is one of two
+ends, which the one line in the capture tells apart. Where the line
+opens `kestrike-reconciler: the state directory`, the word refused its
+input and wrote nothing to standard output:
 the directory holds no `status.sealed`, as behind a tick whose seal
 failed; the file could not be read; the reader refused it, with its
 refusal in parentheses; or the accepted status holds no part of the
-zone. Exit 2: a refused command line, with the usage, or a refused
-`{config}`, on the line that `verdict` prints for it. An exit 0 shows
+zone. That line describes the file that was refused and is no answer of
+the word: a schema number or a writer that a refusal names is read from
+the file ahead of its tag's check and says nothing of what the running
+service sealed. Where the line opens
+`kestrike-reconciler: standard output:`, standard output refused the
+answer and can hold its first bytes. Exit 2: a refused command line, with
+the usage, or a refused
+`{config}`, on the line that `verdict` prints for it. A failure ahead of
+the word is `sudo`'s own end, with a first line that is not the
+program's, the CPU check's exit 126, or a start that could not set the
+core limit or the file size signal's action, which exits 1 with that
+step's line. Discard what standard output holds unless the word ended 0.
+An exit 0 shows
 that the reader of the build that ran takes the seal under the key file
 as it stands at that run, and shows nothing of the alarm evaluator's
 reader
@@ -812,28 +833,42 @@ reconciler's program
 ([the reconciler guide](../../agents/reconciler.md#commands)):
 
 ```sh
-sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler report --config {config} <report file>
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler report --config {config} <report file> 2> <capture>
 ```
 
 Its input is `{config}` and the absolute path of one file that holds a
-host's sealed report. The word reads `{directory_file}`, hands the file's
+host's sealed report, and `<capture>` is the operator's own fresh file for
+standard error, as for the word `sealed`
+([reading the reconciler status](#reading-the-reconciler-status)). The word reads `{directory_file}`, hands the file's
 bytes to the report reader under the report key that the directory file
 holds for the host in the report's header, and prints the report as JSON
 under the contract's field names and labels: the header, the host part
 and each entry under `entries`, so `entries.exit.status` reads
-`jq '.entries[] | .exit.status'`. It prints no key, takes no lock and
+`jq '.entries[] | .exit.status'`. It prints no key, takes no file lock and
 writes nothing. It runs as `{reconciler_user}` on `{reconciler_host}`,
 since the directory file holds the keys: the command line needs a sudo
 rule of its own there, which allows exactly that line as
 `{reconciler_user}` and which the read role's one rule does not give. A
-run ends in one of three ways. Exit 0: the reader accepted the report,
-and it is printed. Exit 1, with one line on standard error,
-`report file <path>: ` and the cause, and nothing printed: the file is
+run of the word ends 0, 1 or 2, and a start can fail ahead of the word.
+Exit 0: the reader accepted the report,
+and it is printed. Exit 1 is one of two ends, which the one line in the
+capture tells apart. Where the line opens
+`kestrike-reconciler: report file`, with the file's path and the cause
+behind it, the word refused the report file and wrote nothing to standard
+output: the file is
 absent or is no input file, or the reader refused its bytes, with its
 refusal in parentheses, `Writer` for a host that the directory file holds
 no report key for and `Tag` for bytes that do not verify under that key.
+That line describes the file that was refused, and says nothing of the
+host that wrote it. Where the line opens
+`kestrike-reconciler: standard output:`, standard output refused the
+answer and can hold its first bytes.
 Exit 2: a refused command line, with the usage, a refused `{config}` or a
-refused directory file. The file that holds a host's report:
+refused directory file, one of another zone than `{config}` names among
+them. A failure ahead of the word is `sudo`'s own end, the CPU check's
+exit 126, or a start that could not set the core limit or the file size
+signal's action. Discard what standard output holds unless the word
+ended 0. The file that holds a host's report:
 `TBD - BLOCKS EXECUTION`. On this tree no production binary runs an owner
 process or a host agent and none seals a host report, so no host writes
 such a file, and the reconciler's report source answers `Unreachable` for

@@ -647,6 +647,12 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "viewers::each_word_ends_0_beside_a_held_lock_of_the_state_directory",
     "viewers::each_word_ends_1_where_standard_output_refuses_its_report",
     "host_report::tests::each_label_field_prints_each_variant_as_the_contract_s_table_lists_it",
+    "viewers::each_word_ends_1_with_the_stream_s_line_where_standard_output_takes_a_part_of_its_report",
+    "viewers::sealed::sealed_under_a_configuration_of_zone_2_prints_that_zone_s_part_of_a_status_of_two_zones",
+    "viewers::sealed::sealed_prints_the_seal_s_part_beside_a_status_json_that_disagrees_with_it",
+    "viewers::sealed::a_refused_seal_prints_no_named_field_also_beside_a_status_json",
+    "viewers::report::report_prints_each_entry_of_a_report_of_two_volumes_in_the_report_s_order",
+    "viewers::tests::the_second_read_refuses_a_valid_directory_of_another_zone_put_there_behind_the_load",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

@@ -305,25 +305,46 @@
     leave the unit running. Read `status.sealed` with the word `sealed` of the binary at the path the shipped unit's
     `ExecStart` names ([reading the reconciler status](README.md#reading-the-reconciler-status)), behind a document
     that counts:
-    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.tick`,
-    with its standard error captured as step 2 captures a `verdict` run's, and record its exit status. The word
+    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.tick 2> <capture>`,
+    where `<capture>` is a fresh file that only the operator can read, made ahead of the run as step 2 makes the
+    capture of a `verdict` run, so that no line of standard error reaches the terminal; record the exit status. The word
     hands the file to its own build's status reader, which keeps nothing, under the `writer` of `{config}` and the
     key of the status key file as both stand at the read. Exit 0 prints the sealed status's `tick`: where that is
     the document's `tick` or above, this build's reader takes the seal under the key file as it stands now. That
-    shows nothing of the evaluator's reader, which keeps the stamps it took and can refuse a repeat. Exit 1 prints
-    no `tick` and one line, which holds no word of a key and is read whole:
+    shows nothing of the evaluator's reader, which keeps the stamps it took and can refuse a repeat. Use what
+    standard output holds behind an exit 0 alone, and discard it behind every other exit. Read the capture of a run
+    that ends otherwise by its label, with step 2's reads and one more:
+    `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -q '^kestrike-reconciler: the state directory'; echo $?`
+    tells by a 0 a line of this word on the file, which holds no word of a key and none of `{config}` but the zone's
+    number, and is read whole. An exit 1 is one of three ends. Behind that line the word refused its input and
+    printed no `tick`:
     `the state directory holds no status.sealed` behind a tick whose seal failed, which the journal names;
     `could not be read` for a file that is not the private file the service writes;
     `does not verify as a status of this run's writer` with the reader's refusal in parentheses; or
     `holds no part of zone` under a `{config}` that names another zone than the run that sealed. A refusal `Tag` is
     bytes that do not verify under the key file as it stands now: the running service read its key file once, at
-    its start, so a key file changed since that start refuses the seal as changed bytes do. `Writer` is a
-    `{config}` that names another `writer` than the run that sealed, and `Schema { found: <n> }` a binary at the
-    path that reads another schema than the running service seals. Exit 2 is a refused command line or a refused
-    `{config}`: read its capture by its label, as step 2 reads a `verdict` run's. The reads of the status's
+    its start, so a key file changed since that start refuses the seal as changed bytes do. `Writer` is a file
+    whose header names another writer than `{config}` does, and `Schema { found: <n> }` a file whose header names
+    another schema than the binary at the path reads. A refusal describes the file that was refused and is no
+    answer of the word: the reader takes that writer and that number from the file ahead of its tag's check, so
+    neither says what the running service seals. Take the service's schema from the `status_schema=` line that this
+    step read in the journal of the running invocation and its writer from the `writer=<n>` of that invocation's
+    first line, and the schema that the installed file seals from its `--version`
+    ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)),
+    never from a refused file. Behind the line that step 2's read of `standard output: ` names, standard output
+    refused the answer: it can hold the first bytes of the `tick`, and the run shows nothing of the seal. Every
+    other exit 1 is a failure ahead of the word, a first line of `sudo`'s own, which step 2's fourth read tells, or
+    a start that could not set the core limit or the file size signal's action; an exit 126 is the CPU check, whose
+    line step 2's read names. Exit 2 is a refused command line or a refused
+    `{config}`: read its capture by its label, as step 2 reads a `verdict` run's. Of a refused `{config}`, a
+    first line under one of the labels `configuration file:`, `configuration field` and
+    `zone configuration refused:`, pass on the exit status and that label alone, the class of the refusal, and
+    not its line, which stays in the capture and goes where step 2 sends a capture; a line under `directory file:`
+    or `status key file:` is read whole, as in step 2. The reads of the status's
     collection and of the evaluator's acceptance are
     `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the journal, the word's exit status with its
-    `tick` or its line and, where read, the `status_schema=`
+    `tick` behind an exit 0, with its line where this step reads that line whole and with its label alone
+    otherwise, and, where read, the `status_schema=`
     line and the start's time in UTC, for the evaluator's reader to take the schema the service seals.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.

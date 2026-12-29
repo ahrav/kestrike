@@ -1496,6 +1496,7 @@
             "failover::report::status::tests::a_status_outside_its_length_bounds_refuses_before_the_key",
             "failover::report::status::tests::each_fixture_reads_its_view_through_the_wire_tables",
             "failover::report::status::codec::tests::sealed_part_gives_one_zone_s_part_of_an_accepted_status_and_keeps_nothing",
+            "failover::report::status::codec::tests::sealed_at_and_sealed_part_each_refuse_another_schema_at_the_schema_field_ahead_of_the_key",
             "failover::report::status::tests::each_non_canonical_byte_refuses_with_its_rule",
             "failover::report::status::tests::label_bytes_past_their_tables_and_unknown_schemas_refuse",
             "failover::report::status::tests::status_fields_and_fixtures",
@@ -10396,7 +10397,8 @@
             "sources::tests",
             "state::tests",
             "status::tests",
-            "verdict::tests"
+            "verdict::tests",
+            "viewers::tests"
           ],
           "tests": [
             "file::tests::a_read_refuses_an_input_that_a_third_user_owns",
@@ -10407,7 +10409,8 @@
             "sources::tests::the_store_class_over_a_noting_exchange_states_the_limit_its_exchange_states_for_the_key",
             "state::tests::a_second_open_is_refused_while_the_first_holds_the_lock",
             "verdict::tests::each_run_observes_on_a_memory_no_earlier_run_fed",
-            "verdict::tests::a_run_creates_no_entry_at_the_configured_state_path"
+            "verdict::tests::a_run_creates_no_entry_at_the_configured_state_path",
+            "viewers::tests::the_second_read_refuses_a_valid_directory_of_another_zone_put_there_behind_the_load"
           ]
         },
         "service": {
@@ -10443,7 +10446,12 @@
             "viewers::report::report_ends_1_for_an_absent_an_unread_and_a_refused_report_file",
             "viewers::report::report_ends_2_for_a_refused_command_line_and_for_a_refused_directory_file",
             "viewers::each_word_ends_0_beside_a_held_lock_of_the_state_directory",
-            "viewers::each_word_ends_1_where_standard_output_refuses_its_report"
+            "viewers::each_word_ends_1_where_standard_output_refuses_its_report",
+            "viewers::each_word_ends_1_with_the_stream_s_line_where_standard_output_takes_a_part_of_its_report",
+            "viewers::sealed::sealed_under_a_configuration_of_zone_2_prints_that_zone_s_part_of_a_status_of_two_zones",
+            "viewers::sealed::sealed_prints_the_seal_s_part_beside_a_status_json_that_disagrees_with_it",
+            "viewers::sealed::a_refused_seal_prints_no_named_field_also_beside_a_status_json",
+            "viewers::report::report_prints_each_entry_of_a_report_of_two_volumes_in_the_report_s_order"
           ]
         }
       }

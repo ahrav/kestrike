@@ -16,7 +16,8 @@
 //!
 //! `sealed` and `report` are functions of the library (`viewers`): each loads its configuration with
 //! `config::load_unguarded`, prints its own lines and returns its exit code, so the dispatch hands each its
-//! words and ends with what it returns. Neither takes a lock, writes a file or sends a request.
+//! words and ends with what it returns. Neither takes a file lock or a lock of the state directory, writes a
+//! file or sends a request.
 
 use std::ffi::OsString;
 use std::path::Path;
