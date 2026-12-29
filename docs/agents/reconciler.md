@@ -3211,19 +3211,26 @@ does not hear the owner sends nothing. One answer withholds the standby's
 naming of that owner for as long as a DEAD vote counts behind the answer's
 receipt, and leaves its probe cycle, its votes and its count of suspects as
 they were; a copy of an old answer adds nothing once a window and the jitter
-have passed since its ask. So no standby that such an answer reaches names
-an owner that a host outside its partition hears, also where the eight hosts
-it sent its requests to are others. The DEAD votes still decide a naming. A
-host from which no answer arrives counts as nothing: the naming goes ahead
-on the votes, and the takeover's fence keeps the shard to one owner. That
-holds for a standby that is cut from every host that hears an owner. A
-quorum that forms in a cycle's first window counts at that window's close,
-which gives the first answers one window and can bring a naming one window
-later. Three more limits hold. A standby asks the hosts that
-its own directory version places, so it asks a host that a newer version
-adds once it holds that version. An answer that is still on its way when the
-quorum counts stops nothing. And an asked host answers by its own detector
-bounds, so the hosts of a zone run with one set of bounds.
+have passed since its ask. So a standby that holds such an answer when its
+quorum counts names no owner that a host outside its partition hears, also
+where the eight hosts it sent its requests to are others. Two hosts that
+hear an owner prevent its naming in the cases the tree holds, with every
+agent started in one turn and with each started at its own time, and not
+under every order of delays: an answer that is still on its way when the
+quorum counts stops nothing and undoes no naming. The DEAD votes still
+decide a naming. A host from which no answer arrives counts as nothing: the
+naming goes ahead on the votes, and the takeover's fence keeps the shard to
+one owner. That holds for a standby that is cut from every host that hears
+an owner. A quorum that forms in a cycle's first window is judged again at
+that window's close, which gives the first answers one window. A naming can
+come one window later for it, and a quorum that no longer stands at that
+close names nothing. Where a second fault leaves the votes one window in
+which they name a lost owner, that wait or an answer's hold can let the
+window pass, and the owner then waits for a person. Two more limits hold.
+A standby asks the hosts that its own directory version places, so it asks
+a host that a newer version adds with its next request once it holds that
+version. And an asked host answers by its own detector bounds, so the hosts
+of a zone run with one set of bounds.
 
 Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
