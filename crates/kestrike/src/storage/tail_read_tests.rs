@@ -5,7 +5,7 @@ use super::attempt_tests::{invalidate, service};
 use super::device::sim::{Captured, Fault, SimControl};
 use super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, PoolKind};
 use super::extent::ExtentLocator;
-use super::failed_read_leaves_tests::{UNRECOVERED, held, reads, run};
+use super::failed_read_leaves_tests::{UNRECOVERED, held, run};
 use super::failed_writes::ReadFault;
 use super::hit_tests::{drain, last_read, published};
 use super::kept::PLACE_WORDS;
@@ -172,7 +172,7 @@ fn spans_of(control: &SimControl, of: Operation) -> Vec<(usize, usize)> {
 }
 
 fn hit<'s>(dev: &mut Device<'s, '_>, member: &Member<'s>) -> (Delivered, Vec<(usize, usize)>) {
-    let from = reads(&dev.control).len();
+    let from = spans_of(&dev.control, Operation::Read).len();
     let delivered = read_back(&mut dev.volume, &dev.control, &member.lease);
     settle(&mut dev.volume, &dev.control);
     (delivered, reads_from(&dev.control, from))
@@ -253,7 +253,7 @@ fn a_member_s_first_hit_sends_its_units_and_its_page_at_once_and_its_second_hit_
         let (extent, shared) = (at(&storage, &member), page.at(&storage));
         let whole = locator(&storage, member.id()).len_units() as usize * UNIT;
         assert_eq!(shared, extent + whole, "premise: the page adjoins");
-        let from = reads(&dev.control).len();
+        let from = spans_of(&dev.control, Operation::Read).len();
         let op = dev.volume.read(member.lease.duplicate(), u64::MAX).unwrap();
         assert_eq!(
             reads_from(&dev.control, from),
@@ -276,7 +276,7 @@ fn a_member_s_first_hit_sends_its_units_and_its_page_at_once_and_its_second_hit_
         assert_eq!(report.reads_ahead, 0, "{kind} {len}");
         let filler = bytes(UNIT - 116, 7);
         let plain = published(&storage, &mut dev, &key(3), 0, &filler);
-        let from = reads(&dev.control).len();
+        let from = spans_of(&dev.control, Operation::Read).len();
         assert!(dev.read(&plain) == filler, "{kind} {len}");
         assert_eq!(
             reads_from(&dev.control, from).len(),
@@ -416,7 +416,7 @@ fn a_failed_page_takes_the_member_s_one_second_read_and_removes_it_where_the_pag
         if wrong == Torn {
             page.write(&storage, &dev, &torn(&good));
         }
-        let from = reads(&dev.control).len();
+        let from = spans_of(&dev.control, Operation::Read).len();
         let lease = member.lease.duplicate();
         dev.volume.read(lease, u64::MAX).unwrap();
         let ends = run(&mut dev, from, |at| match wrong {
@@ -568,7 +568,7 @@ fn a_first_hit_that_finds_one_buffer_of_two_holds_none_and_a_burst_of_first_hits
     let mut taken: Vec<_> = (0..4)
         .map(|_| pools.acquire_unclaimed(PoolKind::ReadResponse).unwrap())
         .collect();
-    let from = reads(&dev.control).len();
+    let from = spans_of(&dev.control, Operation::Read).len();
     let lease = members[0].lease.duplicate();
     let op = dev.volume.read(lease, u64::MAX).unwrap();
     let mut out = Vec::with_capacity(8);
@@ -626,7 +626,7 @@ fn owed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, by: u6
         held.push(last_read(&dev.control));
         dev.control.hold(held[held.len() - 1]);
     }
-    let from = reads(&dev.control).len();
+    let from = spans_of(&dev.control, Operation::Read).len();
     let op = dev.volume.read(member.lease.duplicate(), by).unwrap();
     let own = last_read(&dev.control);
     let spans = [(at(storage, &member), UNIT), (page.at(storage), UNIT)];
@@ -764,7 +764,7 @@ fn a_member_s_chunks_are_summed_apart_behind_its_page_and_over_its_kept_bytes() 
     let member = member(&storage, &mut dev, 1, bytes(8_192, 1));
     let _page = paged(&storage, &mut dev, 2, &[&member]);
     for commands in [2, 1] {
-        let from = reads(&dev.control).len();
+        let from = spans_of(&dev.control, Operation::Read).len();
         let lease = member.lease.duplicate();
         dev.volume.read(lease, u64::MAX).unwrap();
         let mut out = Vec::with_capacity(8);
@@ -806,7 +806,7 @@ fn a_member_of_15_units_is_read_in_one_command_and_its_page_and_one_of_16_is_ref
         let mut dev = Device::granting(&storage, &buffers, (WIDE, u32::from(DEPTH)));
         let member = member(&storage, &mut dev, 1, bytes(len, 1));
         let page = paged(&storage, &mut dev, 2, &[&member]);
-        let from = reads(&dev.control).len();
+        let from = spans_of(&dev.control, Operation::Read).len();
         let begun = dev.volume.read(member.lease.duplicate(), u64::MAX);
         if served {
             let delivered = drive(&mut dev.volume, &dev.control, begun.unwrap());
@@ -864,7 +864,7 @@ fn a_volume_that_reads_ahead_asks_a_member_s_page_once_and_no_command_behind_it(
     let mut dev = Device::new(&storage, &buffers);
     let member = member(&storage, &mut dev, 1, bytes(12_288, 1));
     let page = paged(&storage, &mut dev, 2, &[&member]);
-    let from = reads(&dev.control).len();
+    let from = spans_of(&dev.control, Operation::Read).len();
     let lease = member.lease.duplicate();
     let op = dev.volume.read(lease, u64::MAX).unwrap();
     assert_eq!(dev.volume.grant_read(op), Ok(super::Grant::Exhausted));
@@ -890,7 +890,7 @@ fn a_page_that_waits_leaves_at_the_next_free_slot_while_its_units_are_still_out(
             held.push(last_read(&dev.control));
             dev.control.hold(held[held.len() - 1]);
         }
-        let from = reads(&dev.control).len();
+        let from = spans_of(&dev.control, Operation::Read).len();
         let lease = member.lease.duplicate();
         dev.volume.read(lease, u64::MAX).unwrap();
         let spans = [(at(&storage, &member), UNIT), (page.at(&storage), UNIT)];
@@ -944,4 +944,56 @@ fn a_member_is_written_again_over_its_own_units_alone_once_in_fourteen_reads_a_u
         assert!(dev.control.device(extent, 3 * UNIT) == laid, "{kept}");
         assert!(dev.control.device(shared, UNIT) == rows, "{kept}");
     }
+}
+
+#[test]
+fn a_page_that_waits_leaves_while_another_read_of_its_record_holds_it_for_a_rewrite() {
+    let mut config = sharing(0);
+    config.volume.read_commands = 3;
+    let storage = wide_from(2, &config);
+    let buffers = arena_with(8, 4);
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let turned = dev
+        .volume
+        .rewrite_in_place(true, &mut EngineBudget::unlimited());
+    assert_eq!(turned, Ok(true));
+    let member = member(&storage, &mut dev, 1, bytes(12_288, 1));
+    let page = paged(&storage, &mut dev, 2, &[&member]);
+    let first = (1..=64).any(|_| {
+        hit(&mut dev, &member);
+        dev.volume.read_count().unwrap().rewrites == 1
+    });
+    assert!(first, "premise: the first bar");
+    for _ in 1..3 * 14 {
+        hit(&mut dev, &member);
+    }
+    assert_eq!(dev.volume.read_count().unwrap().rewrites, 1, "premise");
+    let writes = dev.control.accepted(Operation::Write);
+    let from = spans_of(&dev.control, Operation::Read).len();
+    let mut begin = || {
+        let lease = member.lease.duplicate();
+        dev.volume.read(lease, u64::MAX).unwrap()
+    };
+    let ops = [begin(), begin()];
+    let units = last_read(&dev.control);
+    dev.control.hold(units);
+    let pair = [(at(&storage, &member), 3 * UNIT), (page.at(&storage), UNIT)];
+    let asked = [pair[0], pair[1], pair[0]];
+    assert_eq!(reads_from(&dev.control, from), asked, "one page waits");
+    let mut out = Vec::with_capacity(8);
+    step(&mut dev.volume, &dev.control, &mut out);
+    assert!(
+        out.is_empty(),
+        "the first read holds its bytes for the rewrite"
+    );
+    let asked = [pair[0], pair[1], pair[0], pair[1]];
+    assert_eq!(reads_from(&dev.control, from), asked);
+    assert_eq!(dev.control.accepted(Operation::Write), writes);
+    dev.control.release(units);
+    for (_, bytes) in answers(&mut dev, &ops, 16) {
+        assert!(bytes == member.payload);
+    }
+    assert_eq!(dev.volume.read_count().unwrap().rewrites, 2);
+    assert_eq!(dev.control.accepted(Operation::Write), writes + 1);
 }

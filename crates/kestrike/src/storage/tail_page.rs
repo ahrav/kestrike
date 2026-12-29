@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
 use super::allocation::AllocationId;
+use super::device::AttachShape;
 use super::extent::LOCATOR_START_LIMIT;
 use super::kept::KEPT_MAX;
 use super::layout::IO_UNIT;
@@ -13,9 +14,21 @@ use super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
     verify_header,
 };
+use crate::bind::DeviceKind;
 
 pub(crate) const TAIL_ROWS: u16 = 64;
 pub(crate) const MEMBER_UNITS: u32 = 15;
+
+const _: () = {
+    let end = MEMBER_UNITS * IO_UNIT as u32 + KEPT_MAX as u32;
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    let mut at = 0;
+    while at < kinds.len() {
+        let facts = AttachShape::facts(kinds[at]);
+        assert!(end <= facts.transfer / facts.read_parts);
+        at += 1;
+    }
+};
 const SET: u64 = LOCATOR_START_LIMIT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
