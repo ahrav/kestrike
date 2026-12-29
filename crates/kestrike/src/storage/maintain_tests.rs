@@ -4836,3 +4836,81 @@ fn a_call_that_cleared_the_marks_of_read_members_and_took_no_victim_leaves_the_n
          behind them took {taken}"
     );
 }
+
+/// Reads every key of `keys` once through one registration.
+fn read_each(burst: &Burst, keys: std::ops::Range<u32>) {
+    let mut reader = burst.storage.register().unwrap();
+    for n in keys {
+        assert!(
+            lookup(&mut reader, &burst_key(n), RETRIES).is_ok(),
+            "premise: key {n} stands"
+        );
+    }
+}
+
+#[test]
+fn a_call_over_1_300_read_residents_visits_512_members_and_the_third_call_takes_the_oldest() {
+    use super::evict::HAND_PASS;
+    let burst = Burst::at_rest(1_300, 4, true);
+    read_each(&burst, 0..1_300);
+    burst.publish(1);
+    let mut calls = Vec::new();
+    for _ in 0..3 {
+        let (report, removed) = burst.call(&mut generous());
+        calls.push((report.headroom.visited, removed, report.more_work));
+    }
+    assert_eq!(
+        HAND_PASS, 512,
+        "premise: the bound the counts below are worked from"
+    );
+    assert_eq!(
+        calls[..2],
+        [(512, vec![], true), (512, vec![], true)],
+        "each call's visits, the keys it removed and whether it asks for another call, at an allowance that \
+         funds 13,000 visits: the hand passes 512 read residents in each of two calls and each asks for the \
+         next. The wrong form visits all 1,302 members in the first call, as far as its allowance reaches"
+    );
+    assert_eq!(
+        (calls[2].0, &calls[2].1),
+        (278, &vec![0]),
+        "the third call passes the last 276 read residents and the object just published, returns to the \
+         tail and takes the oldest resident"
+    );
+}
+
+#[test]
+fn a_pass_over_600_unpublished_residents_reads_blocked_at_the_call_that_ends_it() {
+    let storage = storage_arena(2 * 604 + 2, Some(watermarks(2, 4)), 200, 1, 0, 604);
+    storage.platform.ticks(&[Some(1)]);
+    let burst = Burst {
+        storage,
+        residents: 0,
+        published: Cell::new(0),
+    };
+    let held: Vec<_> = (0..600_u32)
+        .map(|n| {
+            let mut claim = burst
+                .storage
+                .reserve(Some(4), Some(100), &mut generous())
+                .expect("premise: a free slot for each resident");
+            claim.mark_written();
+            claim
+                .complete(burst_key(1_000 + n), u64::MAX, &mut generous())
+                .ok()
+                .expect("premise: the resident binds")
+        })
+        .collect();
+    burst.publish(1);
+    let blocked: Vec<bool> = (0..2)
+        .map(|_| burst.call(&mut generous()).0.blocked_by_readers_or_io)
+        .collect();
+    assert_eq!(
+        blocked,
+        [false, true],
+        "a pass from the tail over 600 residents that are bound and not published, and the object just \
+         published, ends in the second call of 512 visits, and that call reads the volume as blocked. The \
+         wrong form begins each call's walk anew, takes the second call's walk for a pass that began in the \
+         middle of the queue, and reads no call as blocked"
+    );
+    drop(held);
+}
