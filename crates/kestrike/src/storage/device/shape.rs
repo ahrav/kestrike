@@ -690,7 +690,7 @@ impl AttachShape {
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
-                small_join: Some(65_536),
+                small_join: Some(262_144),
                 whole_unit: false,
                 classes: true,
                 one_copy: false,
