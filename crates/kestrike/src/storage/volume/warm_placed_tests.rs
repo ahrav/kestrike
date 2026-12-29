@@ -524,3 +524,37 @@ fn a_load_that_leaves_a_moved_member_out_keeps_the_unit_it_moved_to_until_the_fi
         assert_eq!(hit(storage, 1), None);
     });
 }
+
+#[test]
+fn a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    let mut dev = attached(&storage, &buffers, &store);
+    let page = open_page(&storage, 1);
+    publish(&storage, &mut dev, (1, MEMBER), Some(page));
+    publish(&storage, &mut dev, (2, PLAIN), None);
+    end_page(&storage, page, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, walked) = walk(&storage, counter);
+    let named = written(&mut dev, &cut);
+    let session = dev.volume.authority.session().get();
+    let member = walked.iter().find(|entry| entry.key == wide_key(1));
+    let member = member.unwrap();
+    let units = [page, TailPlace::new(700).unwrap()];
+    for moves in [0, 1] {
+        let shift = (6, move_body(member, page.unit(), 700));
+        let mut bodies = vec![shift; moves];
+        bodies.push(gone(member));
+        loaded(
+            (&store, named, session),
+            (bodies, &[]),
+            |storage, volume, _| {
+                assert_eq!(volume.recovery_report().warm.installed, 1);
+                let read = units.map(|unit| counted(storage, unit));
+                assert_eq!(read, [(0, false); 2], "{moves} moves ahead of the removal");
+                live(storage, volume);
+                assert_eq!(hit(storage, 1), None);
+            },
+        );
+    }
+}
