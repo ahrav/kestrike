@@ -2280,6 +2280,7 @@ fn a_configuration_over_the_put_caps_refuses_start() {
                 put: PutConfig {
                     publish_work: 0,
                     ahead: 0,
+                    ahead_large: 0,
                     ..PUTLESS.put
                 },
                 ..PUTLESS
@@ -5196,6 +5197,24 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
             (data_cap, writes),
             false,
         ),
+        (
+            "ahead_large beside ahead",
+            with(|put| (put.ahead, put.ahead_large) = (1, 1)),
+            (data_cap, writes),
+            true,
+        ),
+        (
+            "ahead_large above ahead",
+            with(|put| put.ahead_large = 1),
+            (data_cap, writes),
+            false,
+        ),
+        (
+            "ahead_large of two",
+            with(|put| (put.ahead, put.ahead_large) = (1, 2)),
+            (data_cap, writes),
+            false,
+        ),
     ] {
         assert_eq!(fits(put, caps), expected, "{what}");
     }
@@ -6279,6 +6298,7 @@ fn a_publish_allowance_below_one_publication_ends_contended() {
         put: PutConfig {
             publish_work: 1,
             ahead: 0,
+            ahead_large: 0,
             ..OWNER.put
         },
         ..OWNER

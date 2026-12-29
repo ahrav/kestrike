@@ -836,6 +836,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             publish_tries: 4,
             publish_work: 1 << 12,
             ahead: 0,
+            ahead_large: 0,
         },
         follow: FollowConfig {
             followers: 0,
