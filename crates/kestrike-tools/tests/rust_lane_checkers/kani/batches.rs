@@ -163,7 +163,9 @@ fn the_kani_lane_keeps_each_build_s_dependency_record_and_the_receipt_binds_what
         "the premise: the pr profile runs several batches"
     );
     let top = fixture.top.display().to_string();
-    let built = fixture.lane.path("kani-target/kani/stub/debug");
+    let built = fs::canonicalize(fixture.lane.dir())
+        .expect("the lane's directory resolves")
+        .join("kani-target/kani/stub/debug");
     let record = format!(
         "{}/libkestrike.rlib: {top}/crates/kestrike/src/lib.rs \
          {top}/crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs /usr/lib/outside.a\n",

@@ -12,6 +12,7 @@ fn launched() -> Launched {
         workload_sha256: "ab".to_owned(),
         shape_sha256: "bb".to_owned(),
         compare: "edges",
+        executable_sha256: "ee".to_owned(),
     }
 }
 
@@ -51,6 +52,12 @@ fn a_record_of_another_run_kind_seed_workload_or_shape_is_refused() {
         ),
         (r#""sha256":"bb""#, r#""sha256":"bc""#, "shape"),
         (r#","sha256":"bb""#, "", "shape"),
+        (
+            r#""executable_sha256":"ee""#,
+            r#""executable_sha256":"ef""#,
+            "executable",
+        ),
+        (r#""executable_sha256":"ee","#, "", "executable"),
     ]);
     let undated = WRITTEN.replace(r#""samples_sha256":"dd""#, r#""samples_sha256":null"#);
     let record = Record::of(&undated, &launched()).expect("the record reads");
