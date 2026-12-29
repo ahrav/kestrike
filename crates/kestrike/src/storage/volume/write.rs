@@ -516,7 +516,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Read slots the writes hold: the writes above the write and metadata shares.
-    /// A metadata command can submit only when `write_held` plus the outstanding metadata count is below the combined write and metadata shares, so writes hold read slots only while the outstanding metadata count is zero.
+    /// For commands subject to the metadata limits, `submit` requires `outstanding < share` and `write_held + outstanding < write_commands + share`. `share` equals `metadata_commands + read_free` for cold bootstrap survey reads when `write_held == 0` and `metadata_commands` otherwise.
     pub(super) fn borrowed_read_slots(&self) -> u32 {
         let shares = self.write_and_metadata_shares();
         let borrowed = self.write_held.saturating_sub(shares);
@@ -540,7 +540,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         borrowed
     }
 
-    /// The metadata gate admits a command only when `write_held` plus the outstanding metadata count is below this sum.
+    /// The metadata gate requires `write_held + outstanding` to stay below `write_commands + metadata_commands`. For cold bootstrap survey reads with `write_held == 0`, the gate raises that bound by `read_free`.
     pub(super) fn write_and_metadata_shares(&self) -> u32 {
         self.write_commands + self.storage.metadata_commands
     }

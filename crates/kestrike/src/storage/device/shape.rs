@@ -62,7 +62,6 @@ pub struct AttachShape {
     pub read_ahead: u8,
     pub buffer_bytes: u32,
     pub table_depth: u16,
-    /// `VolumeConfig::metadata_commands`: table slots the metadata commands hold together.
     pub metadata_commands: u32,
     /// `VolumeConfig::write_join` limits bytes per joined write command; 0 disables joining.
     pub write_join: u32,
@@ -239,7 +238,6 @@ pub(crate) struct KindFacts {
     pub(crate) maintain: u32,
     /// The most PUTs a result of the kind's row holds, at most [`PUTS_MAX`].
     pub(crate) puts: u32,
-    /// When set, `reads` limits concurrent read commands at the device.
     pub(crate) reads: Option<u32>,
     pub(crate) best_fit: bool,
     pub(crate) hold_full: bool,
