@@ -1863,6 +1863,29 @@ fn a_load_and_a_pacing_of_one_percent_off_are_taken_and_one_request_more_is_not(
     for (edit, own, other) in refusals {
         refused("unlike", &[own, other], &edited("hit", "half", edit));
     }
+    macro_rules! mix_of {
+        ($rate:literal) => {
+            |name, text| match name {
+                "workload" => {
+                    let own = concat!("\"requests_per_second\": ", $rate);
+                    swapped(text, "\"requests_per_second\": 110000", own)
+                }
+                _ => text,
+            }
+        };
+    }
+    let taken: [Edit; 2] = [mix_of!(108900), mix_of!(111100)];
+    for edit in taken {
+        judged(&edited("mixed", "saturation", edit));
+    }
+    let load = "where its load is 1.1 of the ceiling's 6553600000, which is 7208960000";
+    let refusals: [(Edit, &str); 2] = [
+        (mix_of!(108899), "offers 7136804864 payload bytes"),
+        (mix_of!(111101), "offers 7281115136 payload bytes"),
+    ];
+    for (edit, own) in refusals {
+        refused("unlike", &[own, load], &edited("mixed", "saturation", edit));
+    }
 }
 
 #[test]

@@ -269,20 +269,21 @@ impl Series {
     }
 
     fn held_load(&self, ceiling: &Ceiling) -> Result<(), Refusal> {
-        let share = match (self.metric, self.load) {
-            (Metric::Mixed, Load::Saturation) => 1.10,
+        let percent = match (self.metric, self.load) {
+            (Metric::Mixed, Load::Saturation) => 110.0,
             (_, Load::Saturation) => return Ok(()),
-            (_, Load::Half) => 0.50,
-            (_, Load::Ninety) => 0.90,
+            (_, Load::Half) => 50.0,
+            (_, Load::Ninety) => 90.0,
         };
         let offered = self.offered_per_s();
-        let asked = share * ceiling.payload_per_s;
+        let asked = percent * ceiling.payload_per_s / 100.0;
         if settings::as_asked(offered, asked) {
             return Ok(());
         }
         let why = format!(
-            "the workload offers {offered:.0} payload bytes a second, where its load is {share} of \
+            "the workload offers {offered:.0} payload bytes a second, where its load is {} of \
              the ceiling's {:.0}, which is {asked:.0}",
+            percent / 100.0,
             ceiling.payload_per_s
         );
         Err(refusal("unlike", why))
