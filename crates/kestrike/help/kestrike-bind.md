@@ -312,8 +312,11 @@ stood still across it: a run they moved across is made again, inside
 the six, and a reading of the counts that fails around those runs
 refuses with `ip` as well; a host whose counts cannot be read at all is
 refused ahead of them, with `ipv6_route` or `addresses`. Of the file's
-seven counts the capture compares five: the third and the
-sixth move with traffic while no table changes and are left out. A
+seven counts the capture compares four around those runs: the third,
+the fifth and the sixth move with traffic while no route is deleted
+and are left out there. The reads of the kernel's own listings of the
+IPv6 routes and addresses, which those two words refuse, compare all
+seven. A
 bind reads the proxy neighbor entries of the host the same way,
 as runs of `ip` that must print the same listing twice in a row, and
 the other neighbor entries of the ENI in one run behind them: a read

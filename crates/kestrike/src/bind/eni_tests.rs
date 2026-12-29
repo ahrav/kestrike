@@ -3291,9 +3291,9 @@ fn rt6_stats(entries: u32, discarded: u32) -> String {
 
 /// Reads of the IPv6 route table that lack the ENI's default route, as the kernel lists the table when another
 /// route leaves between two `read` calls of it, are not believed once `rt6_stats` counts a deletion across the
-/// listing, even when two consecutive listings agree, nor when only the tables' node count moved, nor alone under a
-/// still census, as the kernel has given one; two agreeing listings under a still census refuse `Management`, also
-/// where the two counts that traffic moves differ at every read. A
+/// listing, even when two consecutive listings agree, nor when only the tables' node count moved, nor when only
+/// the third or the sixth count moved, as traffic moves them with no route deleted, nor alone under a
+/// still census, as the kernel has given one; two agreeing listings under a still census refuse `Management`. A
 /// deletion across every listing refuses as unverifiable, and so does a table without its census.
 #[test]
 fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
@@ -3356,7 +3356,7 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
     let table = table_reads(
         &fixture,
         "proc/thread-self/net/ipv6_route",
-        &[&whole, &whole],
+        &[&other, &other, &whole, &whole],
     );
     assert_eq!(
         fixture.host.resolve_eni(&metadata, ENI),
@@ -3461,7 +3461,7 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
 /// the same answer passes, and the capture takes those two reads. A capture that gave its IPv6
 /// program no census would pass the first two rows. The compare is the fake kernel's here; the case of
 /// `interrupted_listing_tests.rs` that scripts the census holds the tool runner's own to the count of deletions
-/// and to the two counts the census leaves out, and a case of `tests/kernel_tools.rs` holds it to each of the
+/// and to the three counts the census leaves out, and a case of `tests/kernel_tools.rs` holds it to each of the
 /// seven places of a reading.
 #[test]
 fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
@@ -3557,14 +3557,18 @@ const NODES_MOVED: [&str; 8] = [
     "0036 001c 0001 001d 0000 0000 0319\n",
 ];
 
-/// Census reads around two listings across which the third and the sixth count alone move, at every read: the
-/// kernel's allocations of destination entries and the entries that live, which traffic moves with no change of
-/// a table.
-const TRAFFIC_MOVED: [&str; 4] = [
+/// Census reads around four listings, the first two across counts that traffic moves with no route deleted: the
+/// third count alone moves across the first, the kernel's allocations of destination entries, and the sixth
+/// alone across the second, the entries that live. The others move nothing.
+const TRAFFIC_MOVED: [&str; 8] = [
     "0036 001c 0001 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
     "0036 001c 0002 001d 0000 0003 0319\n",
-    "0036 001c 0003 001d 0000 0002 0319\n",
-    "0036 001c 0004 001d 0000 0004 0319\n",
+    "0036 001c 0002 001d 0000 0003 0319\n",
+    "0036 001c 0002 001d 0000 0003 0319\n",
+    "0036 001c 0002 001d 0000 0003 0319\n",
+    "0036 001c 0002 001d 0000 0003 0319\n",
 ];
 
 /// `ena_function` returns a pass over the device only when `proc/net/dev` lists its name after the route tables, so a host whose listing cannot be read refuses the resolution as `Unverifiable("route")`. The sibling is the same tree with its listing in place.

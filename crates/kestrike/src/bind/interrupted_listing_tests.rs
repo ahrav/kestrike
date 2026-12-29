@@ -1964,8 +1964,11 @@ const STILL_BEHIND: usize = 8;
 /// the count of deletions `deletions` gives for it, in order: the read
 /// ahead of the IPv6 program's first run, then the read behind each of its
 /// runs. The count of routes stands in every read. With `traffic`, the
-/// third and the sixth count of each read hold the read's place in the
-/// script, so that no two reads agree in them; without it both hold zero.
+/// third, the fifth and the sixth count of each read behind the address
+/// table's four hold the read's place in the script, so that no two of
+/// those reads agree in them; without it, and in the address table's
+/// four reads, all three hold zero, since the address table settles
+/// under a census of all seven counts.
 /// [`STILL_BEHIND`] reads
 /// of the last count stand ready behind them. Returns what the bind
 /// showed, the count of the stand-in's runs for each IPv6 listing run of a
@@ -1981,8 +1984,8 @@ fn bound_under_a_census(
         .chain(&[last; STILL_BEHIND])
         .enumerate()
         .map(|(read, &deleted)| {
-            let moved = if traffic { read } else { 0 };
-            format!("0003 0002 {moved:04x} 0002 0000 {moved:04x} {deleted:04x}\n")
+            let moved = if traffic && read >= 4 { read } else { 0 };
+            format!("0003 0002 {moved:04x} 0002 {moved:04x} {moved:04x} {deleted:04x}\n")
         })
         .collect();
     let reads: Vec<&str> = reads.iter().map(String::as_str).collect();
@@ -2034,12 +2037,14 @@ fn bound_under_a_census(
 /// one that began its agreement again behind it would take four.
 ///
 /// In the fifth row every run prints the listings whole and the census
-/// counts no deletion, while its third and its sixth count move at every
-/// read: the kernel's allocations of destination entries and the entries
-/// that live, which traffic moves with no change of a table. The census
-/// leaves both out, so the first two runs count and agree and the capture
-/// judges the listing behind two runs. A census that held those two
-/// counts would count no run and refuse the bind with `"ip"` behind six.
+/// counts no deletion, while its third, its fifth and its sixth count
+/// move at every read around the runs: the kernel's allocations of
+/// destination entries, its cached exceptions and the entries that
+/// live, which traffic moves with no change of a table. The census of
+/// the runs leaves the three out, so the first two runs count and agree
+/// and the capture judges the listing behind two runs. A census of the
+/// runs that held one of those counts would count no run and refuse the
+/// bind with `"ip"` behind six.
 ///
 /// In the sixth row the first two runs print the listings without the
 /// route, the first across a deletion and the second under a still
@@ -2059,8 +2064,8 @@ fn a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run
               a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run";
     exact_child::run(id, ALONE, || {
         // A row: the stand-in's torn runs, the count of deletions each census read holds, whether
-        // the two counts the census leaves out move, the refusal, the stand-in's runs and how
-        // the listing run ended.
+        // the three counts the census of the runs leaves out move, the refusal, the stand-in's
+        // runs and how the listing run ended.
         type Row = (
             &'static str,
             &'static [u32],

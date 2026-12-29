@@ -138,14 +138,19 @@
 //! runs, and two listings that agree are no snapshot of a table
 //! (`HostRoutes` states what they can still leave
 //! out). On a host with IPv6 the capture also holds the runs of its IPv6
-//! program to the census of the IPv6 route tables (`route_census`), which
+//! program to the census of the IPv6 route tables (`Host::shown_census`),
+//! four of the seven counts of `route_census`, which
 //! it reads ahead of the first run and behind each run, on the calling
 //! thread and under no bound of the runs': the kernel begins
 //! a listing of those tables again at the root once the tree changed
 //! between two of its replies and passes over as many of the tree's nodes
 //! that hold routes as it had finished,
 //! so two runs can each lose a route that stood throughout and agree, and
-//! each such loss has a deletion ahead of it, which the census counts. A
+//! each such loss has a deletion ahead of it, which the census counts. The
+//! three counts that census leaves out move with traffic and at no
+//! deletion. The kernel's own files, `ipv6_route` and `if_inet6`, are
+//! read under all seven (`settled_table`): the listing of `ipv6_route`
+//! can pass over a record with no route deleted. A
 //! run the census moved across does not count toward the agreement, its
 //! lines still bind the answer, and it costs one further run of the six;
 //! a reading of the census that fails around those runs refuses with
@@ -276,15 +281,15 @@ pub(super) const TABLE_LISTINGS: usize = 6;
 /// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses.
 const NAME_PASSES: u32 = 8;
 
-/// The census of the IPv6 route tables: five of the seven counts of `proc/thread-self/net/rt6_stats`, each in its
-/// place, with the third and the sixth as zero. A route's deletion moves
+/// The seven counts of `proc/thread-self/net/rt6_stats`, as the kernel prints them, the IPv6 tables' nodes and
+/// routes among them. A route's deletion moves
 /// `fib_rt_entries` and `fib_discarded_routes`, which never falls, and a change to the tables' shape moves
-/// `fib_nodes`. The third count, `fib_rt_alloc`, and the sixth, the destination entries that live, move with
-/// traffic while no table changes: the kernel allocates a destination entry for each neighbor-discovery message
-/// it sends, which a peer on the link can ask of it at will, so a census that held them would count no listing on
-/// such a host. The fifth, `fib_rt_cache`, moves with traffic as well, at each cached exception that arrives or
-/// leaves, and stays: the kernel renews the serial of the exception's route's node at the insert, which is a
-/// table's root for a default route, and a listing in flight begins again where the root's serial moved.
+/// `fib_nodes`. The third count, `fib_rt_alloc`, the fifth, `fib_rt_cache`, and the sixth, the destination entries
+/// that live, move with traffic while no route is added or deleted: the kernel allocates a destination entry for
+/// each neighbor-discovery message it sends, which a peer on the link can ask of it at will, and for each cached
+/// exception it inserts, and `fib_rt_cache` counts the cached exceptions. The two readers hold different counts:
+/// [`settled_table`] compares all seven around a listing of the kernel's own files, and [`Host::shown_census`]
+/// hands the capture's IPv6 program the four that traffic leaves still.
 ///
 /// # Errors
 ///
@@ -300,7 +305,6 @@ fn route_census(net: &Path) -> io::Result<[u32; 7]> {
     for (count, field) in counts.iter_mut().zip(fields) {
         *count = u32::from_str_radix(field, 16).map_err(|_| malformed())?;
     }
-    (counts[2], counts[5]) = (0, 0);
     Ok(counts)
 }
 
@@ -309,7 +313,13 @@ fn route_census(net: &Path) -> io::Result<[u32; 7]> {
 /// it has returned, over the whole route table or within one bucket of the address table, so a record deleted
 /// between two calls keeps a later record, present throughout, out of the listing, in the route table at any size
 /// above one call's page and in the address table wherever a call ends, and one added lists a record twice. An
-/// address that leaves or arrives takes its local route with it, which moves the census. The kernel updates its
+/// address that leaves or arrives takes its local route with it, which moves the census. The census is all seven
+/// counts, for both tables. The route table's listing keeps no count of the nodes it has returned, so where the
+/// serial of a table's root is renewed inside one `read` call it begins again at the first node that call
+/// returned: it returns records twice, its count of records runs ahead, and the next call passes over records it
+/// never returned. A cached exception's insert renews that serial with no route added or deleted, and the third
+/// count, `fib_rt_alloc`, is the one count that moves at every such insert, also where the exception replaces
+/// another. The kernel updates its
 /// counts apart from the tables its listings walk, so a listing under a still census can still have lost a record;
 /// two such listings that lost the same record would each have raced a change, and the answer takes at most
 /// `TABLE_LISTINGS` listings, else refuses.
@@ -409,9 +419,9 @@ const READS: [Duration; 4] = [
 /// runs before them: a route that leaves a table while its program runs
 /// is a line the later runs lack, and the read refuses with `"ip"` for
 /// it. A run of the IPv6 program counts toward that agreement only under
-/// a still census of the IPv6 route tables (`route_census`), which the
+/// a still census of the IPv6 route tables ([`Host::shown_census`]), which the
 /// read takes ahead of the first run and behind each run, as it takes
-/// one around each listing of the address table: two runs that each lost
+/// one of all seven counts around each listing of the address table: two runs that each lost
 /// the same IPv6 route to a change of the tree between two replies
 /// agree, and each stands across a deletion the census counts. The lines
 /// of a run that does not count still bind the answer, and a reading of
@@ -1328,9 +1338,22 @@ impl Host {
     }
 
     /// The reading a capture's IPv6 program is held to
-    /// ([`Kernel::start_settled_listing`]): [`route_census`] of the calling
-    /// thread's network namespace, read where no mount
-    /// [covers](Self::kernel) it. Each reading judges the mounts by the
+    /// ([`Kernel::start_settled_listing`]): four of the seven counts of
+    /// [`route_census`] of the calling thread's network namespace, each in
+    /// its place, with the third, the fifth and the sixth as zero, read
+    /// where no mount [covers](Self::kernel) the file. The program reads
+    /// the kernel's dump of the route tables, which begins again with the
+    /// count of the nodes it had finished and takes the node it stood in
+    /// again from that node's first route: a route can print twice, and
+    /// none is lost unless a node ahead of it left the tree, which takes
+    /// a route's deletion, and each deletion raises the seventh count.
+    /// The three counts left out move with traffic while no route
+    /// is deleted, at a destination entry the kernel allocates and at a
+    /// cached exception's insert or removal ([`route_census`]), so a
+    /// reading that held one of them would count no run on a host under
+    /// such traffic and show no lost route. [`settled_table`] holds all
+    /// seven around the kernel's own listings, which can pass over a
+    /// record with no route deleted. Each reading judges the mounts by the
     /// mount table read then, ahead of its open of the census, so a mount
     /// placed between two readings fails the later one; a mount placed
     /// between a judgment and its open is not judged. The
@@ -1345,7 +1368,9 @@ impl Host {
         let net = self.task_net();
         Box::new(move || {
             self.kernel(&net.join("rt6_stats"))?;
-            route_census(&net)
+            let mut counts = route_census(&net)?;
+            (counts[2], counts[4], counts[5]) = (0, 0, 0);
+            Ok(counts)
         })
     }
 

@@ -39,7 +39,7 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// reading that cannot be taken returns its error, which fails the run
 /// that asked for it. A reading runs on the calling thread under no bound
 /// of the run's, so it has to return promptly. A capture gives the census of its network
-/// namespace's IPv6 route tables (`route_census` in `eni.rs`): five of
+/// namespace's IPv6 route tables (`Host::shown_census` in `eni.rs`): four of
 /// the kernel's seven counts, each in its place.
 pub type Census<'c> = dyn Fn() -> io::Result<[u32; 7]> + 'c;
 
