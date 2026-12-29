@@ -299,7 +299,7 @@ where
         let over = match hits.take_if(|span| span.turn(turn, clock)) {
             Some(span) => {
                 let (left, passes) = span.over();
-                fills.behind(passes);
+                fills.behind(passes, left.span.load);
                 hit.insert(left).span.cut.is_some()
             }
             None => hits.is_none() && fills.turn(turn, clock),

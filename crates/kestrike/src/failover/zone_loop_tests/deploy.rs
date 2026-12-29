@@ -4320,16 +4320,14 @@ fn actuate_refuses_a_survey_that_read_a_host_lost_before_an_observe_read_it_othe
 
 struct Unwinds<'a> {
     world: &'a mut super::world::World,
-    at: crate::failover::records::Host,
 }
 
 impl crate::failover::zone_loop::sources::ReportSource for Unwinds<'_> {
     fn latest(
         &mut self,
-        host: crate::failover::records::Host,
-    ) -> Result<Option<Vec<u8>>, crate::failover::zone_loop::sources::Unreachable> {
-        assert_ne!(host, self.at, "the source unwinds at this host");
-        self.world.latest(host)
+        hosts: &[crate::failover::records::Host],
+    ) -> Vec<Result<Option<Vec<u8>>, crate::failover::zone_loop::sources::Unreachable>> {
+        self.world.latest(hosts)
     }
 }
 
@@ -4341,6 +4339,7 @@ impl crate::failover::zone_loop::sources::InstanceSource for Unwinds<'_> {
         Vec<crate::failover::zone_loop::evidence::Instance>,
         crate::failover::attachments::Unlisted,
     > {
+        assert_ne!(zone, self.world.zone, "the source unwinds at this listing");
         self.world.instances(zone)
     }
 }
@@ -4357,8 +4356,8 @@ impl crate::failover::zone_loop::sources::VolumeSource for Unwinds<'_> {
     }
 }
 
-/// TICK-ORDER: `observe` revokes the survey on entry, so a source that unwinds at a
-/// later host leaves the survey revoked.
+/// TICK-ORDER: `observe` revokes the survey on entry, so a source that unwinds at the instance listing, after the
+/// report reads, leaves the survey revoked.
 #[test]
 fn actuate_refuses_a_survey_taken_before_an_observe_that_accepted_a_report_and_unwound() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -4378,7 +4377,6 @@ fn actuate_refuses_a_survey_taken_before_an_observe_that_accepted_a_report_and_u
     let now_us = cell.now_us;
     let mut sources = Unwinds {
         world: &mut cell.fixture.world,
-        at: host(2),
     };
     let zone = &mut cell.zone;
     let unwound = catch_unwind(AssertUnwindSafe(|| {
@@ -7711,11 +7709,26 @@ fn a_device_hold_of_a_restart_s_owner_short_of_full_evidence_halts_the_gate_unde
 fn a_remembered_first_format_hold_of_a_watched_restart_s_owner_halts_the_gate_under_a_census_full_row()
  {
     use crate::failover::records::EventKind;
+    use crate::failover::report::{Ended, Metadata};
     let row = (ShardState::NoCandidate, Some(Blocker::CensusFull));
     let tick = |remembered: bool| {
         let (mut cell, _) = restart_under(UNPLACED);
         let owner = cell.shard(1).owner;
         cell.fixture.owners_serve = false;
+        if remembered {
+            surveyed_keeping(&mut cell, |owned| {
+                if owned.shard.get() == 1 {
+                    owned.metadata = Some(Metadata::Unformatted);
+                    owned.ended = Some(Ended::Held);
+                }
+                true
+            });
+        }
+        super::actuate::plant_volume(&cell, 1, |volume| {
+            let seq = volume.live(owner).expect("the owner's live attach");
+            let ended = volume.events.iter_mut().find(|e| e.seq == seq);
+            ended.expect("the owner's entry").kind = EventKind::Ended;
+        });
         let mut survey = surveyed_keeping(&mut cell, |owned| owned.shard.get() != 1);
         let edit = survey.edit();
         let view = edit.observation.zone.as_mut().unwrap();
@@ -7729,11 +7742,9 @@ fn a_remembered_first_format_hold_of_a_watched_restart_s_owner_halts_the_gate_un
         let records = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
         assert_eq!(records.record.shard.get(), 1);
         assert!(records.entries.is_empty(), "{:?}", records.entries);
-        assert!(!records.unformatted && !records.held && !records.unsent);
-        let seq = records.active.live(owner).expect("the owner's live attach");
-        let ended = records.active.events.iter_mut().find(|e| e.seq == seq);
-        ended.expect("the owner's entry").kind = EventKind::Ended;
-        records.unformatted = remembered;
+        assert!(!records.held && !records.unsent);
+        assert_eq!(records.active.live(owner), None);
+        assert_eq!(records.unformatted, remembered);
         let status = &mut edit.status.shards[0];
         (status.state, status.blocker) = row;
         (owner_acted(&mut cell, &survey), unreleased_of(&cell))
@@ -10277,3 +10288,6 @@ fn a_first_rebuild_that_takes_no_record_holds_the_number_of_the_loop_s_first_ope
     assert_eq!(resume_decided(&mut cell, 199, u32::MAX), overtaken);
     assert_eq!(resume_decided(&mut cell, 300, 1), accepted);
 }
+
+#[path = "deploy_pair.rs"]
+mod pair;

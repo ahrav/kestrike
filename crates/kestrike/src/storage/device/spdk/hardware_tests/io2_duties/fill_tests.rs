@@ -17,7 +17,7 @@ use super::fill::{FillLeft, FillSpan, Filled, Filling, working};
 use super::gaps::Idle;
 use super::log::Sampling;
 use super::log_tests::{SESSION, sample};
-use super::passes::Flight;
+use super::passes::{Flight, Passes};
 use super::rows::FILL;
 use super::sizing::Plan;
 use super::span::Spanned;
@@ -68,6 +68,7 @@ pub(super) fn filled() -> Filled {
             },
             cut: None,
             reported: spanned().reported,
+            load: spanned().load,
         },
         session: SESSION,
         opening: read((110, 118, 120, 184)),
@@ -189,6 +190,7 @@ fn played(
         workload_sha256: "0".repeat(64),
     };
     let mut span = FillSpan::new(filling, (&header, "a-run", 1 << 20)).unwrap();
+    span.behind(Passes::default(), spanned().load);
     let setup = owner_setup();
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &shape);
@@ -196,6 +198,7 @@ fn played(
     let records = owner_records(&setup);
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
         let since = first.get_or_insert_with(Instant::now);
+        turn.passes.set(true);
         let over = step(turn, &mut || span.turn(turn, &mut || Some(now_us())));
         stop.store(over || since.elapsed() > PATIENCE, Ordering::Release);
     });

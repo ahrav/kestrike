@@ -20,6 +20,7 @@ use super::client::Objects;
 use super::client_tests::{SEED, mixed, request};
 use super::hit::{HitSpan, Left, Played};
 use super::host_form;
+use super::passes::Passes;
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::small;
 use super::span::hits;
@@ -35,7 +36,7 @@ use crate::storage::owner_fixture::TestPlatform;
 const KEYS: u64 = 130;
 /// The digest and a seed of the kind's sealed workload, under which the judge of the kind reads a samples file.
 const WORKLOAD: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f500da88e60e37";
-/// The bound of a case's tenure, from its first turn on, where the case names no other.
+/// The bound of a case's tenure on the host's clock, from its first turn on.
 const PATIENCE: Duration = Duration::from_secs(90);
 
 /// The most that one reading of a case's clock moves it on.
@@ -88,6 +89,15 @@ fn gets(every_us: u64, keys: impl Iterator<Item = u64>) -> Vec<Row> {
     (0..).zip(keys).map(row).collect()
 }
 
+/// The header of a case's samples file.
+fn header() -> Header {
+    Header {
+        kind: "io2".to_owned(),
+        seed: SEED,
+        workload_sha256: WORKLOAD.to_owned(),
+    }
+}
+
 /// What a case sets of its run.
 pub(super) struct Run {
     /// The milliseconds between two unit writes of a pass, and none for the plan's own pace.
@@ -98,8 +108,10 @@ pub(super) struct Run {
     pub(super) flights: usize,
     /// The small puts that the owner admits at once, and none where it counts each put as a large one.
     pub(super) small_puts: u32,
-    /// The time from the tenure's first turn at which it is stopped, whatever the span does.
+    /// The time on the case's clock from the tenure's first turn at which it is stopped, whatever the span does.
     pub(super) patience: Duration,
+    /// Whether the case's watch asks for the passes in its first call, ahead of the span.
+    pub(super) early: bool,
 }
 
 pub(super) const RUN: Run = Run {
@@ -108,6 +120,7 @@ pub(super) const RUN: Run = Run {
     flights: 8,
     small_puts: 0,
     patience: PATIENCE,
+    early: false,
 };
 
 /// What a run left, with what the case's own watch read beside the span.
@@ -137,6 +150,7 @@ pub(super) fn played(
         flights,
         small_puts,
         patience,
+        early,
     }: Run,
 ) -> Ran {
     let mut plan = Plan::new(shape, residents, 2 * shape.keys, 128).unwrap();
@@ -163,12 +177,7 @@ pub(super) fn played(
         },
         flights,
     };
-    let header = Header {
-        kind: "io2".to_owned(),
-        seed: SEED,
-        workload_sha256: WORKLOAD.to_owned(),
-    };
-    let mut span = HitSpan::new(played, (&header, "a-run", 1 << 20)).unwrap();
+    let mut span = HitSpan::new(played, (&header(), "a-run", 1 << 20)).unwrap();
     let setup = owner_setup();
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, shape);
@@ -180,7 +189,10 @@ pub(super) fn played(
     let records = owner_records(&setup);
     let _clocked = Unstalled::held();
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
-        let since = first.get_or_insert_with(Instant::now);
+        if early {
+            turn.passes.set(true);
+        }
+        let (since, from_us) = first.get_or_insert_with(|| (Instant::now(), now_us()));
         assert_eq!(turn.behind, std::mem::replace(&mut behind, !turn.behind));
         if turn.behind {
             turns.push(now_us());
@@ -203,7 +215,11 @@ pub(super) fn played(
         if over {
             reported.get_or_insert_with(|| (turn.reported)());
         }
-        stop.store(over || since.elapsed() > patience, Ordering::Release);
+        let late = u128::from(now_us() - *from_us) > patience.as_micros();
+        stop.store(
+            over || late || since.elapsed() > PATIENCE,
+            Ordering::Release,
+        );
     });
     assert_eq!(ended, Ok(Exit::Stopped));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
@@ -265,8 +281,8 @@ fn judged(text: &str) -> String {
 /// span asks the storage for the pass in the second call alone: inside the span it asked no more often than there were
 /// serving turns.
 ///
-/// At both ends of the span the owner's report holds the one figure that the form names. It is none where the tree's owner
-/// has classes, since no fill of the load was small to it, and null where it has not.
+/// At both ends of the span the owner's report holds the figures that the form names and no other. The start commit's are
+/// null, all of them, and this tree's none. No fill was refused for its class, since none was small to this tree's owner.
 #[test]
 fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_counts() {
     let tape = gets(20_000, (0..550).map(|nth| nth * 37 % (KEYS + 20)));
@@ -283,12 +299,7 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         namings,
     } = played(&mixed(KEYS), &rows, run);
     let (span, text) = (&left.span, left.samples.text());
-    let header = Header {
-        kind: "io2".to_owned(),
-        seed: SEED,
-        workload_sha256: WORKLOAD.to_owned(),
-    };
-    let read = parts(text, &header_line(&header, "a-run")).unwrap();
+    let read = parts(text, &header_line(&header(), "a-run")).unwrap();
     assert!(read.windows(2).all(|two| two[0].end_us <= two[1].begin_us));
     assert_eq!(left.used, namings.last().unwrap().1);
     println!("{:?}, {} passes used", span.flight, left.used);
@@ -314,12 +325,14 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         seen_us > flight.in_flight_us().unwrap() && seen_us < flight.length_us,
         "{flight:?}"
     );
-    assert!(!left.waits);
+    assert_eq!(left.waits, Some(false));
     let [small_puts, ..] = host_form::classes(&mut { OWNER.put }, 0);
     for figures in &span.reported {
         let names: Vec<&String> = figures.as_object().unwrap().keys().collect();
         assert_eq!(names, host_form::REPORTED);
         assert_eq!(figures["refused_class"], json!(small_puts.map(|_| 0)));
+        let nulls = names.iter().filter(|name| figures[name.as_str()].is_null());
+        assert_eq!(nulls.count(), small_puts.map_or(names.len(), |_| 0));
     }
     let sampled = phase(text, "steady");
     let count = rows.len() as u64;
@@ -389,7 +402,7 @@ fn a_span_under_the_share_or_with_a_request_that_did_not_hit_prints_no_line() {
         let fills = (counts.fills_refused, counts.fills_failed);
         assert_eq!(fills, (0, 0), "{span:?}");
         let why = span.cut.as_ref().map(|cut| cut.what.as_str());
-        assert_eq!((why, left.waits), (cut, !timed), "{span:?}");
+        assert_eq!((why, left.waits), (cut, Some(!timed)), "{span:?}");
     }
 }
 
@@ -402,11 +415,16 @@ fn edge(text: &str, name: &str, edge: &str) -> u64 {
     edges.filter_map(|line| line[edge].as_u64()).next().unwrap()
 }
 
-/// A span opens behind the load's last fill, though the report named captures that would take a span while the load ran.
-/// The load of 3,000 keys, one at a time, lasts longer than two passes at the plan's own pace. A span that opened at the
-/// second naming would send none of the fills that are left, and its gets of the last keys would miss.
+/// The span asks for the passes at the end of the load, so a load of 3,000 keys ends under duties with no policy: no
+/// capture is named by then, no fill was refused, and each get of the last keys hits. The tenure ends at its stop, so no
+/// publication that the journal owes fell due in the load, which would end it at a bound of the plan. The span opens at
+/// the second of the tenure's first two captures.
+///
+/// A watch that asks in its first call has passes start inside the load, which lasts longer than two of them at the
+/// plan's own pace. The span still opens behind the load, and it is void: its record counts those passes and it prints
+/// no line.
 #[test]
-fn a_span_opens_behind_the_load_s_last_fill_though_passes_were_named_ahead_of_it() {
+fn a_span_opens_behind_two_captures_that_follow_a_load_under_no_pass() {
     const LOADED: u64 = 3_000;
     let shape = Shape {
         bytes: 128 << 20,
@@ -415,26 +433,45 @@ fn a_span_opens_behind_the_load_s_last_fill_though_passes_were_named_ahead_of_it
     let sized = (shape, vec![LOADED]);
     let mut rows = gets(1_000, (0..300).map(|nth| LOADED - 1 - nth));
     rows.iter_mut().for_each(|row| row.request.class = 0);
-    let one = Run { flights: 1, ..RUN };
-    let Ran { left, namings, .. } = played(&sized, &rows, one);
-    let text = left.samples.text();
-    let loaded_us = edge(text, "load", "end_us");
-    let takes = |two: &[(u64, u32, Counts)]| {
-        two[1].0 < loaded_us && two[1].1 == two[0].1 + 1 && two[1].2 == two[0].2
-    };
-    let ahead = namings.windows(2).filter(|two| takes(two)).count();
-    println!("{ahead} namings that take a span ahead of the load's end");
-    assert!(ahead >= 1, "{namings:?} by {loaded_us}");
-    assert!(edge(text, "steady", "begin_us") >= loaded_us);
-    let counts = left.span.counts;
-    assert_eq!(
-        (left.span.cut, counts.completed, counts.hits),
-        (None, 300, 300)
-    );
+    for early in [false, true] {
+        let run = Run {
+            flights: 1,
+            early,
+            ..RUN
+        };
+        let Ran { left, namings, .. } = played(&sized, &rows, run);
+        let (span, text) = (&left.span, left.samples.text());
+        let loaded_us = edge(text, "load", "end_us");
+        let begin_us = edge(text, "steady", "begin_us");
+        let ahead = namings.iter().filter(|naming| naming.0 < loaded_us).count();
+        let load = span.load.unwrap();
+        println!("{load:?}, {ahead} namings ahead of the load's end");
+        assert!(begin_us >= loaded_us);
+        let counts = &span.counts;
+        assert_eq!(
+            (counts.completed, counts.hits, &span.cut),
+            (300, 300, &None)
+        );
+        if early {
+            assert!(
+                ahead >= 2 && load.passes_ahead as usize >= ahead,
+                "{load:?}"
+            );
+            assert_eq!(load.policy_turn, Some(2));
+            assert_eq!(span.withheld(), Some("load"));
+        } else {
+            let captures: Vec<u32> = namings.iter().take(3).map(|naming| naming.1).collect();
+            assert_eq!((ahead, load.passes_ahead, captures), (0, 0, vec![1, 2, 3]));
+            assert!((namings[1].0..namings[2].0).contains(&begin_us));
+            assert!(load.policy_turn > Some(2), "{load:?}");
+            assert_eq!(load.fills_refused, 0);
+        }
+    }
 }
 
 /// A tenure that is stopped while the span plays leaves a cut that names the span's stage, no line, and a samples file
-/// whose open phase holds a row for each request that the span counts.
+/// whose open phase holds a row for each request that the span counts. One that is stopped ahead of the watch's first call
+/// leaves a cut too, and states no reading of the poll's switch.
 #[test]
 fn a_tenure_stopped_while_the_span_plays_leaves_its_cut_and_the_rows_it_took() {
     let run = Run {
@@ -454,6 +491,18 @@ fn a_tenure_stopped_while_the_span_plays_leaves_its_cut_and_the_rows_it_took() {
         left.span
     );
     assert!(!left.samples.whole());
+    let played = Played {
+        load: &[],
+        hits: &[],
+        objects: Objects {
+            seed: SEED,
+            classes: &mixed(KEYS).0.classes,
+        },
+        flights: 1,
+    };
+    let unread = HitSpan::new(played, (&header(), "a-run", 1 << 10));
+    let unread = unread.unwrap().left();
+    assert_eq!((unread.waits, unread.span.withheld()), (None, Some("cut")));
 }
 
 /// A tenure of a plan that times no span starts its helpers' pools under the waiting poll, and they keep it. So a thread
@@ -475,7 +524,7 @@ fn a_span_opens_over_no_pool_that_started_under_the_waiting_poll() {
     assert!(!CLEARS.get(), "no capture was named");
     let cut = left.span.cut.map(|cut| cut.what);
     let waits = "steady: a helpers' pool waits for its running job";
-    assert_eq!((cut.as_deref(), left.waits), (Some(waits), true));
+    assert_eq!((cut.as_deref(), left.waits), (Some(waits), Some(true)));
 }
 
 /// A line of the judge for a span that it did not read.
@@ -491,6 +540,27 @@ impl Drop for Restored {
     fn drop(&mut self) {
         WAIT_RECOVERY.set(self.0);
     }
+}
+
+/// A call of the watch ahead of the duties' turn reads nothing of the passes. So a watch that hands both calls over has each
+/// serving turn counted once and whole, and a late one is not cut in two.
+#[test]
+fn the_passes_are_read_in_the_call_behind_the_duties_turn_alone() {
+    let (shape, residents) = mixed(24);
+    let plan = Plan::new(&shape, &residents, 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let (setup, mut rig) = (owner_setup(), Sim::shaped(&arena, &shape));
+    let (stop, mut passes, mut moved) = (AtomicBool::new(false), Passes::default(), Vec::new());
+    let records = owner_records(&setup);
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+        // With no span open, `close` returns the instant of the last reading.
+        let last_us = passes.close();
+        passes.turn(last_us + 7, turn);
+        moved.push((turn.behind, passes.close() - last_us));
+        stop.store(moved.len() == 6, Ordering::Release);
+    });
+    assert_eq!(ended, Ok(Exit::Stopped));
+    assert_eq!(moved, [(false, 0), (true, 7)].repeat(3));
 }
 
 /// The tenure of a plan that times a span has its helpers' pools polled as a shipped build polls them, and one of another

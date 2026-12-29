@@ -3,10 +3,11 @@
 //! filter runs in a fresh process so its settings cannot affect other
 //! cases.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -14,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::descriptor;
 use super::fixture::answered;
 use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
@@ -3200,43 +3202,120 @@ fn a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most() {
     );
 }
 
+fn asked(memory: &File, call: &libc::seccomp_data) -> Option<(i64, i64)> {
+    let mut words = [0; 16];
+    if call.args[2] == 0 || memory.read_exact_at(&mut words, call.args[2]).is_err() {
+        return None;
+    }
+    let (seconds, nanos) = words.split_at(8);
+    Some((
+        i64::from_ne_bytes(seconds.try_into().ok()?),
+        i64::from_ne_bytes(nanos.try_into().ok()?),
+    ))
+}
+
 #[test]
-fn a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more() {
+fn a_poll_asks_for_the_whole_milliseconds_left_one_at_the_least_and_a_second_at_the_most() {
     exact_child::run(
-        "bind::tool_tests::a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more",
+        "bind::tool_tests::a_poll_asks_for_the_whole_milliseconds_left_one_at_the_least_and_a_second_at_the_most",
         CHILD_DEADLINE,
         || {
-            let silent = Duration::from_millis(5500);
             let rows = [
-                ("open", spawn_sh("read line; exec sleep 5.5")),
+                (Duration::ZERO, (0, 1_000_000)),
+                (Duration::from_nanos(1), (0, 1_000_000)),
+                (Duration::from_micros(999), (0, 1_000_000)),
+                (Duration::from_millis(1), (0, 1_000_000)),
+                (Duration::from_micros(1999), (0, 1_000_000)),
+                (Duration::from_millis(250), (0, 250_000_000)),
+                (Duration::from_micros(999_999), (0, 999_000_000)),
+                (Duration::from_secs(1), (1, 0)),
+                (Duration::new(1, 1), (1, 0)),
+                (Duration::from_millis(1001), (1, 0)),
+                (Duration::from_millis(5500), (1, 0)),
+                (Duration::MAX, (1, 0)),
+            ];
+            let memory = File::open("/proc/self/mem").expect("this process's memory");
+            let mut timeouts = Vec::new();
+            let polled = answered(
+                &reporting(&[POLL]),
+                || {
+                    rows.map(|(left, _)| {
+                        descriptor::poll::<0>([], left).map_err(|error| error.to_string())
+                    })
+                },
+                |call| {
+                    timeouts.push(asked(&memory, call));
+                    Some(Ok(0))
+                },
+            );
+            assert_eq!(
+                (polled, timeouts),
+                (
+                    rows.map(|_| Ok([])),
+                    rows.map(|(_, timeout)| Some(timeout)).to_vec()
+                ),
+                "(each poll's answer, the timeout each `ppoll` asked for) over the times left \
+                 {:?}",
+                rows.map(|(left, _)| left)
+            );
+        },
+    );
+}
+
+#[test]
+fn a_run_whose_tool_is_silent_past_a_second_asks_each_poll_for_a_second_at_the_most() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_tool_is_silent_past_a_second_asks_each_poll_for_a_second_at_the_most",
+        CHILD_DEADLINE,
+        || {
+            let silent = Duration::from_millis(1500);
+            let rows = [
+                ("open", spawn_sh("read line; exec sleep 1.5")),
                 (
                     "closed",
-                    spawn_sh("read line; exec >&- 2>&-; exec sleep 5.5"),
+                    spawn_sh("read line; exec >&- 2>&-; exec sleep 1.5"),
                 ),
             ];
-            let replies = Mutex::new(Replies::default());
-            let seen = scripted(&replies, &[POLL], || {
-                rows.map(|(pipes, tool)| {
-                    Replies::set(&replies, &[]);
-                    let pid = tool.id();
-                    let mut running = Running::new(tool);
-                    let fed = Instant::now();
-                    running.feed("go\n");
-                    await_state(pid, Some("sleep"), 'S');
-                    let ran = running.run().map_err(|error| error.to_string());
-                    (pipes, ran, fed.elapsed(), Replies::seen(&replies, POLL))
-                })
-            });
+            let memory = File::open("/proc/self/mem").expect("this process's memory");
+            let timeouts = Mutex::new(Vec::new());
+            let seen = answered(
+                &reporting(&[POLL]),
+                || {
+                    rows.map(|(pipes, tool)| {
+                        let pid = tool.id();
+                        let mut running = Running::new(tool);
+                        let fed = Instant::now();
+                        running.feed("go\n");
+                        await_state(pid, Some("sleep"), 'S');
+                        let ran = running.run().map_err(|error| error.to_string());
+                        let asked = std::mem::take(
+                            &mut *timeouts.lock().unwrap_or_else(PoisonError::into_inner),
+                        );
+                        (pipes, ran, fed.elapsed(), asked)
+                    })
+                },
+                |call| {
+                    (timeouts.lock().unwrap_or_else(PoisonError::into_inner))
+                        .push(asked(&memory, call));
+                    None
+                },
+            );
+            let sliced = |timeout: &Option<(i64, i64)>| {
+                matches!(timeout, Some((0, 1..=999_999_999) | (1, 0)))
+            };
             let wrong: Vec<_> = (seen.iter())
-                .filter(|(_, ran, took, polls)| {
-                    ran.as_deref() != Ok("") || *took < silent || *polls < 4
+                .filter(|(_, ran, took, asked)| {
+                    ran.as_deref() != Ok("")
+                        || *took < silent
+                        || asked.is_empty()
+                        || !asked.iter().all(sliced)
                 })
                 .collect();
             assert!(
                 wrong.is_empty(),
-                "(the output pipes, the run's answer, its time from the input, its polls): a \
-                 run whose tool stays silent for {silent:?} makes four polls or more, each of \
-                 which waits a second at most: {wrong:?}"
+                "(the output pipes, the run's answer, its time from the input, the timeout each \
+                 `ppoll` asked for): a run whose tool stays silent for {silent:?} polls once or \
+                 more and asks each poll for a positive time of a second at the most: {wrong:?}"
             );
         },
     );

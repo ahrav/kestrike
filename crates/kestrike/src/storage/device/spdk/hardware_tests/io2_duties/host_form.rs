@@ -1,5 +1,6 @@
-//! The twelve calls whose form differs between the two trees that the module is built in, in this tree's form.
-//! `host_form.start.rs` holds the same functions in the start commit's form.
+//! The fourteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases: of the
+//! literal outcome that `mismatched` answers here, and of what `classes` and `reported` give of this tree's owner.
 
 use std::io::Write;
 use std::path::Path;
@@ -15,11 +16,11 @@ use super::super::gated::owner::BOUNDS;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
-use crate::host::serve::{Attachment, Handover};
+use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, Owner, PutConfig};
+use crate::net::{Datagrams, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -145,6 +146,29 @@ pub(super) fn tenures<'t>(
     }
 }
 
+/// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`. The tenure names no
+/// CPU in it, so the owner checks each body on its own thread, as the start commit's does.
+pub(super) fn endpoint<'k, 'm, 'a, T>(
+    (config, keys): (OwnerConfig, Keys<'k>),
+    transport: T,
+    receive: &'m PacketPool<'a>,
+) -> Endpoint<'k, 'm, 'a, T> {
+    Endpoint {
+        config,
+        keys,
+        transport,
+        receive,
+        body_check_cpus: Vec::new(),
+    }
+}
+
+/// The kind of the frame that ends a get which hits, where it is the last of its request's frames of that kind. The
+/// start commit's owner sends a frame of its own behind the object's last DATA frame, and this tree's ends the get with
+/// that DATA frame.
+pub(super) fn hit_end() -> Kind {
+    Kind::Data
+}
+
 /// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a
 /// byte. The start commit's cell has no outcome of its own for it. Over either tree the io2 module's count takes it for a
 /// failed get.
@@ -167,18 +191,40 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
     (put.small_puts, put.peer_small_puts) = (small, small);
     let small = Some(u64::from(small));
-    [small, small, Some(BOUNDS.limits.rest_ns)]
+    [small, small, Some(u64::from(BOUNDS.limits.rest_ns))]
 }
 
-/// The figures of the owner's report that `RECORD` states, by name: `refused_class`, the fills that the owner refused for
-/// their class since it started. Both forms name the same ones.
-pub(super) const REPORTED: &[&str] = &["refused_class"];
+/// The figures of the owner's report that `RECORD` states, by name and each as [`PutReport`](crate::net::PutReport) holds
+/// it. All are counted from the owner's start but for `room_waiters` and `record_waiters`, the fills that wait now, and
+/// `lends`, whether a fill of one extent takes the device's buffers by reference. Both forms name the same ones.
+pub(super) const REPORTED: &[&str] = &[
+    "failed_publish",
+    "failed_receive",
+    "lends",
+    "record_waiters",
+    "record_waits",
+    "refused_class",
+    "reserve_refused_bootstrapping",
+    "room_waiters",
+    "room_waits",
+];
 
 /// The figures of [`REPORTED`] as the owner's report holds them. One that the start commit's report lacks is null there.
 pub(super) fn reported<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Value {
-    json!({"refused_class": owner.put_report().refused_class})
+    let puts = owner.put_report();
+    json!({
+        "failed_publish": puts.failed_publish,
+        "failed_receive": puts.failed_receive,
+        "lends": puts.lends,
+        "record_waiters": puts.record_waiters,
+        "record_waits": puts.record_waits,
+        "refused_class": puts.refused_class,
+        "reserve_refused_bootstrapping": puts.reserve_refused_bootstrapping,
+        "room_waiters": puts.room_waiters,
+        "room_waits": puts.room_waits,
+    })
 }
 
 mod classed_tests {
@@ -264,7 +310,7 @@ mod classed_tests {
             commit: "",
             install_run: 16,
         };
-        let stated = record(Vec::new(), (&plan, 0, false), built);
+        let stated = record(Vec::new(), (&plan, 0, None), built);
         let limits = json!({"small_puts": 0, "peer_small_puts": 0, "rest_ns": 50_000_000});
         assert_eq!(stated["working"]["admission"], limits);
     }

@@ -456,8 +456,7 @@ fn left() -> ((Left, FillLeft), Plan) {
         span: spanned(),
         samples: samples(),
         used: 5,
-        waits: false,
-        load_refused: 3,
+        waits: Some(false),
     };
     ((left, fill), Plan::new(&shape(), &[24], 24, 8).unwrap())
 }
@@ -728,5 +727,4 @@ fn an_end_that_holds_the_fill_row_back_leaves_the_hit_row_printed() {
         ended.measures
     );
     assert_eq!(ended.record["duties"]["spans"][0]["withheld"], "requests");
-    assert_eq!(ended.record["duties"]["spans"][1]["load_refused"], 3);
 }

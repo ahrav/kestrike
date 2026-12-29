@@ -41,7 +41,7 @@ fn read(line: &[Ran], length_us: u64) -> (Result<Flight, String>, (u64, u64)) {
         let named = line.iter().rposition(|ran| ran.named_us <= at_us);
         passes.read(at_us, named.map(|nth| nth as u32 + 1), Some((0, 0)));
         if span.is_none() && passes.opens().unwrap() {
-            span = Some(passes.open(Requests::Fills));
+            span = Some(passes.open(Requests::Fills).unwrap());
         }
         if end_us == u64::MAX && span.is_some_and(|begin_us| at_us >= begin_us + length_us) {
             end_us = passes.close();
@@ -176,7 +176,7 @@ fn over(readings: &[Reading], close_ms: u64) -> (Passes, Vec<bool>) {
         let owes = passes.read(at_ms * MS, named, counts);
         if !open && passes.opens() == Ok(true) {
             open = true;
-            passes.open(Requests::Hits);
+            passes.open(Requests::Hits).unwrap();
         } else if open && !closed && at_ms >= close_ms {
             closed = true;
             passes.close();
@@ -192,7 +192,7 @@ fn over(readings: &[Reading], close_ms: u64) -> (Passes, Vec<bool>) {
 /// - Passes that stop leave a span with no naming behind its close, however long the watch reads on, since no read tells
 ///   an idle stretch from a long pass.
 /// - A refused and an abandoned capture inside the span, and one behind its close that the next naming follows.
-/// - A capture that the report skips, whose own gap no naming shows.
+/// - A capture that the report skips, whose own gap no naming shows, and all three in one span, each with its count.
 /// - A tenure with no capture policy, and one whose report names a single capture.
 ///
 /// The watch owes a pass at each naming and at each move of a count, and at no other reading.
@@ -232,7 +232,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(3), Some((4, 1))),
                 (20, Some(4), Some((4, 1))),
             ],
-            "counts moved to Some((4, 1))",
+            "1 refused, 0 abandoned, 0 skipped by the report",
             [true, true, true],
         ),
         (
@@ -241,7 +241,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(3), none),
                 (20, Some(4), Some((3, 2))),
             ],
-            "counts moved to Some((3, 2))",
+            "0 refused, 1 abandoned, 0 skipped by the report",
             [true, false, true],
         ),
         (
@@ -250,8 +250,17 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(4), none),
                 (20, Some(5), none),
             ],
-            "named capture Some(4) behind Some(2)",
+            "0 refused, 0 abandoned, 1 skipped by the report",
             [true, false, true],
+        ),
+        (
+            [
+                (12, Some(2), Some((4, 1))),
+                (16, Some(5), Some((5, 3))),
+                (20, Some(6), Some((5, 3))),
+            ],
+            "2 refused, 2 abandoned, 2 skipped by the report",
+            [true, true, true],
         ),
     ] {
         let (flight, read) = after(&rest);
@@ -280,7 +289,8 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
 /// A span opens at a naming that follows another by one capture with the counts unmoved, and at no other reading: at the
 /// first naming of a tenure, behind a move of a count and behind a skipped capture, the next naming is the first that
 /// takes a span. The last captures follow one another from such a naming on, until a count moves or a capture is skipped.
-/// A span of fills opens at each reading of that stretch, where one of hits is marked as opened at a reading that takes none.
+/// A span of fills opens at each reading of that stretch, and one of hits at the naming alone. At any other reading none
+/// opens.
 #[test]
 fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
     let mut readings = Vec::new();
@@ -304,10 +314,18 @@ fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
         }
         assert_eq!(passes.opens(), Ok(opens), "at {at_ms} ms");
         assert_eq!(passes.follows(), follows, "at {at_ms} ms");
-        passes.open(Requests::Hits);
-        assert_eq!(passes.whole(), !opens, "opened at {at_ms} ms");
-        passes.open(Requests::Fills);
-        assert_eq!(passes.whole(), !follows, "fills opened at {at_ms} ms");
+        let opened = passes.open(Requests::Hits).ok();
+        assert_eq!(opened, opens.then_some(at_ms * MS));
+        passes.close();
+        let why = passes.flight().unwrap_err();
+        let ends = if opens {
+            "behind the span's close"
+        } else {
+            "no span opened"
+        };
+        assert!(why.contains(ends), "at {at_ms} ms: {why}");
+        let opened = passes.open(Requests::Fills).ok();
+        assert_eq!(opened, follows.then_some(at_ms * MS), "fills");
     }
 }
 
@@ -331,8 +349,15 @@ fn a_late_turn_s_excess_is_taken_off_the_share() {
     let flight = passes.flight().unwrap();
     assert_eq!(flight.late_us, TURN_US);
     assert!(flight.shown.is_some());
+    let refused = "no span of Hits opens at this reading: a naming false, 4 in a row";
+    assert_eq!(passes.open(Requests::Hits), Err(refused.to_owned()));
+    assert_eq!(
+        passes.flight(),
+        Ok(flight),
+        "the span before a refused opening"
+    );
     passes.read(1_000_005 * MS, Some(5), none);
-    passes.open(Requests::Fills);
+    passes.open(Requests::Fills).unwrap();
     passes.close();
     passes.read(1_000_010 * MS, Some(6), none);
     let shown = passes.flight().map(|flight| flight.shown);

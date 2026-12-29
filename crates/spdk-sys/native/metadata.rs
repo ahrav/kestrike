@@ -8,7 +8,7 @@
 //! install if the NVMe archive contains an undefined reference to
 //! `nvme_ctrlr_cmd_doorbell_buffer_config`, and requires that archive to
 //! define `spdk_nvme_kept_ctrlr_count`. It reads the ENA driver
-//! archive's symbols for the two marks that patches of the driver define, and
+//! archive's symbols for the three marks that patches of the driver define, and
 //! refuses no install for them.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
@@ -409,8 +409,11 @@ pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
 /// change of the probe's error paths renames it, in the patch and here.
 pub const ENA_PROBE_MARK: &str = "ena_probe_reset_before_free";
 
+/// A patch in `native/patches` defines this symbol in the ENA driver object.
+pub const ENA_START_MARK: &str = "ena_start_keeps_held_queues";
+
 /// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds
-/// a record that defines `mark`, one of the two marks above: the name alone in the first field,
+/// a record that defines `mark`, one of the three marks above: the name alone in the first field,
 /// with the type of a symbol a member defines. `U` is a member's reference to a symbol it does
 /// not define, and `w` and `v` are its weak references to one, which no member need define.
 pub fn ena_marked(symbols: &str, mark: &str) -> bool {

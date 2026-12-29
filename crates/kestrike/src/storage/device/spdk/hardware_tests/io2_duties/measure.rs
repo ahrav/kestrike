@@ -367,13 +367,12 @@ impl End<'_> {
                 &|sha256, judged| span.json(kind, sha256, judged),
             );
             let span = &fill.span;
-            let (fills, mut filled) = self.span(
+            let (fills, filled) = self.span(
                 (FILL_SAMPLES, fill.samples.text()),
                 whole && span.withheld().is_none(),
                 &|judged| span.lines(kind, judged).map(Vec::from),
                 &|sha256, judged| span.json(kind, sha256, judged),
             );
-            filled["load_refused"] = hit.load_refused.into();
             for mut lines in [hits, fills].into_iter().flatten() {
                 rows += 1;
                 lines[0] = membered(&lines[0], install_run);

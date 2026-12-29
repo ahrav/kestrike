@@ -30,7 +30,7 @@ use super::hit::unplayed;
 use super::log::{Moved, Sample, Sampling, TURNS, gate};
 use super::passes::{Passes, Requests};
 use super::rows::{FILL, id};
-use super::span::{PHASE, Spanned};
+use super::span::{Load, PHASE, Spanned};
 use super::tenure::{Turn, VIEW_US};
 
 /// The Publishes that a span asks inside it, at the least.
@@ -73,6 +73,8 @@ pub(super) struct FillSpan<'r> {
     opened_us: Option<u64>,
     /// The owner's report as [`Spanned::reported`] holds it.
     reported: [Value; 2],
+    /// The tenure's load, which stands ahead of the hit span.
+    load: Option<Load>,
     cut: Option<Cut>,
 }
 
@@ -124,13 +126,14 @@ impl<'r> FillSpan<'r> {
             loaded: 0,
             opened_us: None,
             reported: [Value::Null, Value::Null],
+            load: None,
             cut: None,
         })
     }
 
-    /// Takes the reads of the hit span's passes, in the call that ended that span.
-    pub(super) fn behind(&mut self, passes: Passes) {
-        self.passes = passes;
+    /// Takes the reads of the hit span's passes and what that span states of the load, in the call that ended it.
+    pub(super) fn behind(&mut self, passes: Passes, load: Option<Load>) {
+        (self.passes, self.load) = (passes, load);
     }
 
     /// One call of the watch, as [`HitSpan::turn`](super::hit::HitSpan::turn) takes it.
@@ -214,7 +217,7 @@ impl<'r> FillSpan<'r> {
 
     /// Opens the span at the last reading of the passes, and the file's phase of it behind an empty one of the load.
     fn opened(&mut self, session: u64) -> Result<(), Cut> {
-        let begin_us = self.passes.open(Requests::Fills);
+        let begin_us = self.passes.open(Requests::Fills).map_err(Cut::new)?;
         self.samples.begin("load", begin_us, None)?;
         self.samples.end(begin_us)?;
         self.samples.begin(PHASE, begin_us, None)?;
@@ -250,6 +253,7 @@ impl<'r> FillSpan<'r> {
                     counts: self.counts,
                     cut,
                     reported: self.reported,
+                    load: self.load,
                 },
                 session: self.session,
                 opening: self.opening,
@@ -313,7 +317,7 @@ impl Filled {
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let adopted = self.span.flight.as_ref().map(|flight| flight.adopted);
         match self.span.withheld() {
-            word @ Some("cut" | "requests") => word,
+            word @ Some("cut" | "load" | "requests") => word,
             _ if self.worked().is_err() => Some("log"),
             Some(word) => Some(word),
             None if self.loaded > 0 => Some("loaded"),

@@ -1,4 +1,4 @@
-//! The twelve calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The fourteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -14,10 +14,10 @@ use super::super::cell::owner::Shape;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
-use crate::host::serve::{Attachment, Handover};
+use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, Owner, PutConfig};
+use crate::net::{Datagrams, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -157,6 +157,26 @@ pub(super) fn tenures<'t>(
     }
 }
 
+/// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own
+/// thread.
+pub(super) fn endpoint<'k, 'm, 'a, T>(
+    (config, keys): (OwnerConfig, Keys<'k>),
+    transport: T,
+    receive: &'m PacketPool<'a>,
+) -> Endpoint<'k, 'm, 'a, T> {
+    Endpoint {
+        config,
+        keys,
+        transport,
+        receive,
+    }
+}
+
+/// The kind of the frame that ends a get which hits: this owner sends it behind the object's last DATA frame.
+pub(super) fn hit_end() -> Kind {
+    Kind::Complete
+}
+
 /// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a
 /// byte: an error, since this cell has no outcome of its own for it.
 pub(super) fn mismatched() -> Outcome {
@@ -177,9 +197,20 @@ pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
 }
 
 /// The figures of the owner's report that `RECORD` states, by name, as the other form names them.
-pub(super) const REPORTED: &[&str] = &["refused_class"];
+pub(super) const REPORTED: &[&str] = &[
+    "failed_publish",
+    "failed_receive",
+    "lends",
+    "record_waiters",
+    "record_waits",
+    "refused_class",
+    "reserve_refused_bootstrapping",
+    "room_waiters",
+    "room_waits",
+];
 
-/// The figures of [`REPORTED`], each null: this owner refuses no fill for a class.
+/// The figures of [`REPORTED`], each null: this tree is the baseline's, whose record states none of them, also the three
+/// that this owner's report holds.
 pub(super) fn reported<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Value {

@@ -2,9 +2,12 @@
 //!
 //! - ONE-EXTENT: every class of the shape fits one extent's payload, so the storage carries no sequence arena, which
 //!   `Duties::capturing` refuses, and each pool slot takes one checkpoint row.
-//! - SLOT-PER-PASS: a tenure writes a checkpoint slot once. The slot that a Publish leaves unnamed stays quarantined
-//!   to the tenure's end, and a start with no free slot is refused, so the layout holds one slot for each pass that
-//!   the tenure is planned for.
+//! - SLOT-PER-PASS: the layout holds one checkpoint slot for each pass that the tenure is planned for, which is what a
+//!   tenure that writes each slot once takes: the slot that a Publish leaves unnamed then stays quarantined to the
+//!   tenure's end, and a start with no free slot is refused. Each tenure of the start commit's storage writes a slot once.
+//!   One of this tree's storage takes a slot again once the store can name it no more, until a write of its metadata area
+//!   ends otherwise than written. So the count bounds the passes of the first, and it is no bound on those of the second
+//!   ahead of such an end.
 //! - POLICY-COVERS-POOL: the policy admits a member and a side-list entry for every pool slot, so a full pool starts a
 //!   pass, and the removals of a pass cannot end it at the side list's bound.
 //! - MAINTAINED: the volume carries watermarks, since the owner's maintenance, which frees the fill record of each
@@ -115,8 +118,10 @@ impl Plan {
     /// Plans a tenure of `shape` whose layout is sized for `fills` fills and `passes` checkpoints. Both are the
     /// caller's estimates, and the layout they size bounds the tenure: it ends as a fault at a pass's start that finds
     /// none of the layout's slots free, `passes` of them and at least [`MIN_SLOTS`], and where the journal comes within
-    /// its handoff margin. Passes can start once the tenure serves and its open has settled, so both counts take in the
-    /// load ahead of a measured span, and an eviction or an expiry counts with the fills.
+    /// its handoff margin. A tenure that uses its slots and its journal's blocks a second time, as SLOT-PER-PASS has it of
+    /// the slots, can run past both counts. The fills take in the load ahead of a measured span, and an eviction or an
+    /// expiry counts with them. The passes of a timed plan start at its watch's word, behind that load. Those of any other
+    /// plan can start once the tenure serves and its open has settled, so there the load counts in both.
     ///
     /// `residents` counts the resident keys of each class at their most, in the order of the shape's classes, and sums
     /// to the shape's keys. A tape that draws each key's class at equal weights gives no equal counts, so its caller
@@ -365,8 +370,8 @@ impl Plan {
             .map_err(|failure| format!("storage: {:?}", failure.error))
     }
 
-    /// The policy under which one pass follows another while the tenure serves, for the passes the layout holds a
-    /// slot for. Its time ceiling counts from `now_us`, a reading of the tenure's turn clock.
+    /// The policy under which one pass follows another while the tenure serves, for as long as the layout has a slot free
+    /// for the next one. Its time ceiling counts from `now_us`, a reading of the tenure's turn clock.
     ///
     /// # Errors
     ///

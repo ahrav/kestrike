@@ -11,7 +11,7 @@ use super::passes::{Flight, Passes, Requests};
 use super::record::{Built, TEST_BUILD, record};
 use super::rows::HIT;
 use super::sizing::Plan;
-use super::span::{Spanned, hits, steady};
+use super::span::{Load, Spanned, hits, steady};
 use super::tenure_tests::shape;
 use super::witness::Shown;
 
@@ -74,6 +74,11 @@ pub(super) fn spanned() -> Spanned {
         },
         cut: None,
         reported: [json!({"refused_class": 4}), json!({"refused_class": 4})],
+        load: Some(Load {
+            policy_turn: Some(900),
+            passes_ahead: 0,
+            fills_refused: 0,
+        }),
     }
 }
 
@@ -189,7 +194,7 @@ fn a_span_of_fills_stands_by_the_gaps_that_it_counted() {
     };
     read(&mut passes, 5_000, 1);
     read(&mut passes, 10_000, 2);
-    passes.open(Requests::Fills);
+    passes.open(Requests::Fills).unwrap();
     read(&mut passes, 15_000, 2);
     passes.close();
     read(&mut passes, 20_000, 3);
@@ -207,8 +212,10 @@ fn a_span_of_fills_stands_by_the_gaps_that_it_counted() {
 /// printed at no share. The ends:
 ///
 /// - a cut, whose text `RECORD` states;
+/// - a pass that started inside the load;
 /// - a request that was refused or that failed, a get and a fill alike;
-/// - a report that counts one more fill refused for its class at the end of the span than at its opening;
+/// - a report that counts one more fill refused for its class at the end of the span than at its opening, or one more that
+///   came ahead of the owner's start;
 /// - reads that bound no share, whose reason `RECORD` states;
 /// - a storage that showed a pass in flight for a microsecond less than 95 percent of the span;
 /// - a judge that printed no line of the row, or two.
@@ -236,6 +243,12 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
             Some("client: no session"),
         ),
         (
+            ended(|span| span.load.as_mut().unwrap().passes_ahead = 1),
+            &one,
+            "load",
+            None,
+        ),
+        (
             ended(|span| span.counts.refused = 1),
             &one,
             "requests",
@@ -256,6 +269,12 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
         ),
         (
             ended(|span| span.reported[1] = json!({"refused_class": 5})),
+            &one,
+            "requests",
+            None,
+        ),
+        (
+            ended(|span| span.reported[1]["reserve_refused_bootstrapping"] = json!(1)),
             &one,
             "requests",
             None,
@@ -306,7 +325,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     };
     let judged = Ok(vec![JUDGED.replace("p99", "p50"), JUDGED.to_owned()]);
     let span = spanned().json("io2", Some("ab12"), Some(&judged));
-    let mut stated = record(vec![span], (&plan, 5, false), built);
+    let mut stated = record(vec![span], (&plan, 5, Some(false)), built);
     let working = stated["working"].as_object_mut().unwrap();
     let limits = working.remove("admission");
     assert!(limits.is_some_and(|limits| limits.is_object()));
@@ -347,6 +366,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "failed": 0,
             "fills_refused": 0,
             "fills_failed": 0,
+            "load": {"policy_turn": 900, "passes_ahead": 0, "fills_refused": 0},
             "reported": {"opening": {"refused_class": 4}, "end": {"refused_class": 4}},
         }],
         "working": {

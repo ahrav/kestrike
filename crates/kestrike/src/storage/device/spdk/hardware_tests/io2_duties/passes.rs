@@ -34,10 +34,10 @@
 //! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes
 //!   nothing runs one pass behind the other. A pass owed ahead of the last one's end would be held a view period.
 //! - WITNESSED: the bound rests on the lane's deadline, so the storage's own word stands beside it ([`Witness`]). The time
-//!   seen in flight and the bound are lower bounds of one time, so a hit span stands where the time seen reads the share or
-//!   more, whatever its bound reads. Where a turn of the span, or a stretch with no pass seen, is longer than [`GAP_US`],
-//!   the bound's premise did not hold on it, and the bound can stand above the truth by an amount that no read shows. Such
-//!   a span states no bound.
+//!   seen in flight, but for the rest that the witness's ONE-STRETCH names, and the bound are lower bounds of one time. So
+//!   a hit span stands where the time seen reads the share or more, whatever its bound reads. Where a turn of the span, or
+//!   a stretch with no pass seen, is longer than [`GAP_US`], the bound's premise did not hold on it, and the bound can
+//!   stand above the truth by an amount that no read shows. Such a span states no bound.
 //! - MEASURED: a span of fills has no witness, and the ceiling of [`GAP_US`] is proven for no gap of it. So its bound takes
 //!   the time that [`Views`] counted of its gaps in the place of that ceiling, and the span stands where that bound reads
 //!   the share or more. The count takes in what a long turn or a stalled call adds, so the premise above says nothing of
@@ -162,10 +162,26 @@ struct Open {
     shown: Option<Shown>,
     /// Whether a naming stands behind the close.
     named: bool,
-    /// The first reading that no bound holds over.
+    /// The captures that the duties refused and abandoned, and the ones that the report skipped, from the opening to the
+    /// naming behind the close. No bound holds over any of them.
+    missed: [u64; 3],
+    /// Why the storage answers no more.
     broken: Option<String>,
     /// Whether the span measures its gaps, as one of fills does.
     measured: bool,
+}
+
+impl Open {
+    /// Why no bound holds over the span.
+    fn unbound(&self) -> Option<String> {
+        let [refused, abandoned, skipped] = self.missed;
+        let missed = (self.missed != [0; 3]).then(|| {
+            format!(
+                "captures of the span: {refused} refused, {abandoned} abandoned, {skipped} skipped by the report"
+            )
+        });
+        self.broken.clone().or(missed)
+    }
 }
 
 /// The reads of one watch, a turn at a time, over one span at a time.
@@ -186,8 +202,11 @@ pub(super) struct Passes {
 
 impl Passes {
     /// Reads `turn` at `at_us`, a reading of one clock that never goes back, and owes the duties a pass where OWED asks
-    /// it. A watch calls it once at each serving turn.
+    /// it. A call ahead of the duties' turn reads nothing, so a watch can hand it both calls of a serving turn.
     pub(super) fn turn(&mut self, at_us: u64, turn: &Turn<'_, '_>) {
+        if !turn.behind {
+            return;
+        }
         let own = (turn.checkpoint()).filter(|named| named.session == turn.session);
         let counts = turn.captures.refused.zip(turn.captures.abandoned);
         let named = own.map(|named| named.capture);
@@ -214,7 +233,7 @@ impl Passes {
     ) -> bool {
         let turn_us = at_us.saturating_sub(self.at_us);
         let moved = self.counts.is_some() && counts != self.counts;
-        let last = self.named;
+        let (last, before) = (self.named, self.counts);
         self.naming = named.is_some() && named != last;
         let follows = last.and_then(|last| last.checked_add(1)) == named;
         (self.at_us, self.counts) = (at_us, counts);
@@ -234,13 +253,13 @@ impl Passes {
                 span.late_us += turn_us.saturating_sub(TURN_US);
                 span.longest_us = span.longest_us.max(turn_us);
             }
-            if moved {
-                let why = format!("the duties' counts moved to {counts:?}");
-                span.broken.get_or_insert(why);
+            if let Some((before, now)) = before.zip(counts) {
+                span.missed[0] += now.0.saturating_sub(before.0);
+                span.missed[1] += now.1.saturating_sub(before.1);
             }
             if self.naming && !follows {
-                let why = format!("the report named capture {named:?} behind {last:?}");
-                span.broken.get_or_insert(why);
+                let skipped = (named.zip(last)).map(|(named, last)| named.saturating_sub(last));
+                span.missed[2] += u64::from(skipped.unwrap_or(0).saturating_sub(1)).max(1);
             }
             if self.naming {
                 match span.end_us {
@@ -269,18 +288,30 @@ impl Passes {
         }
     }
 
-    /// Whether the captures named last follow one another, so that a span can open at any reading until the next one.
+    /// Whether the captures named last follow one another, so that a span of fills can open at any reading until the next
+    /// one.
     pub(super) fn follows(&self) -> bool {
         self.chained > 1
     }
 
-    /// Opens a span of `requests` at the last reading, in the place of the one before, and returns that instant. The
-    /// caller asks [`opens`](Self::opens) or [`follows`](Self::follows) first.
-    pub(super) fn open(&mut self, requests: Requests) -> u64 {
-        let unmet = match requests {
-            Requests::Hits => self.opens() != Ok(true),
-            Requests::Fills => !self.follows(),
+    /// Opens a span of `requests` at the last reading, in the place of the one before, and returns that instant. A span of
+    /// hits opens where [`opens`](Self::opens) reads so, and one of fills where [`follows`](Self::follows) does.
+    ///
+    /// # Errors
+    ///
+    /// The text says why no span opens at this reading. The span before stays.
+    pub(super) fn open(&mut self, requests: Requests) -> Result<u64, String> {
+        let opens = self.opens()?;
+        let takes = match requests {
+            Requests::Hits => opens,
+            Requests::Fills => self.follows(),
         };
+        if !takes {
+            let (naming, chained) = (self.naming, self.chained);
+            return Err(format!(
+                "no span of {requests:?} opens at this reading: a naming {naming}, {chained} in a row"
+            ));
+        }
         self.span = Some(Open {
             begin_us: self.at_us,
             end_us: None,
@@ -290,11 +321,12 @@ impl Passes {
             witness: (requests == Requests::Hits).then(|| Witness::begun(self.at_us)),
             shown: None,
             named: false,
-            broken: unmet.then(|| "the span opened at a reading that takes none".to_owned()),
+            missed: [0; 3],
+            broken: None,
             measured: requests == Requests::Fills,
         });
         self.views.open(self.at_us);
-        self.at_us
+        Ok(self.at_us)
     }
 
     /// Closes the span at the last reading, and returns that instant. The bound stands once a later reading names the
@@ -310,7 +342,7 @@ impl Passes {
 
     /// Whether the span needs no further reading: a naming stands behind its close, or no bound holds over it.
     pub(super) fn whole(&self) -> bool {
-        (self.span.as_ref()).is_some_and(|span| span.named || span.broken.is_some())
+        (self.span.as_ref()).is_some_and(|span| span.named || span.unbound().is_some())
     }
 
     /// The span's share.
@@ -318,13 +350,13 @@ impl Passes {
     /// # Errors
     ///
     /// The text says why the reads bound no share: the duties hold no capture policy or the watch took no reading, no span
-    /// opened or closed, one opened at a reading that takes none, a count moved, a capture was not named, none was named
-    /// behind the close, or the storage's captures ended.
+    /// opened or closed, a capture of it was refused, abandoned or skipped by the report, with the count of each, none was
+    /// named behind the close, or the storage's captures ended.
     pub(super) fn flight(&self) -> Result<Flight, String> {
         self.opens()?;
         let span = (self.span.as_ref()).ok_or("no span opened behind a named pass")?;
-        if let Some(why) = &span.broken {
-            return Err(why.clone());
+        if let Some(why) = span.unbound() {
+            return Err(why);
         }
         let end_us = span.end_us.ok_or("the span did not close")?;
         let (refused, abandoned) = self.counts.unwrap_or_default();

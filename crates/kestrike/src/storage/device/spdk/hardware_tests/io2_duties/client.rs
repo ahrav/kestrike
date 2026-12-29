@@ -13,9 +13,12 @@
 //!   complete with anything else ends `Mismatched` over this tree's cell, and so does one that ended incomplete behind a
 //!   byte that is not the object's.
 //! - DECIDED: each flight ends once, at the latest in the first turn that starts [`WAIT_US`] behind the flight's own
-//!   start. A flight that ends in such a turn is no success: the product's client has expired a get by then, and a fill
-//!   whose answer is read then ends as an error, as a request does that the client had no room for until then. A fill
-//!   that ended so can still have published at the owner.
+//!   start, but in a client whose link or whose session's opening failed, where each turn is a cut, and beside a later
+//!   request that the client refuses for good, as it does each one behind a lost session: up to that request's own
+//!   deadline each turn is a cut, ahead of its reads. A flight that ends in a turn past its deadline is no success. The
+//!   product's client expires a get by the turn's opening reading. A fill ends as an error where the reading that ends its
+//!   sample stands at its deadline or behind it, though the owner can have published it. So does a request that the client
+//!   took no slot for until then.
 //! - ONE-CLOCK: each reading that a turn and its caller take of the clock stands at or behind the one before it, over the
 //!   client's life. A clock that goes back or does not read is a cut.
 
@@ -31,15 +34,13 @@ use crate::entropy::os_entropy;
 use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
 use crate::net::{
-    Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Outcome as Fetched, OwnerConfig,
-    PacketPool, PutRefused, Releases, RequestId, SessionState, ShardRoutes, SupplyRefused,
-    UploadConfig, UploadOutcome,
+    Caps, Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Outcome as Fetched,
+    OwnerConfig, PacketPool, PutRefused, Releases, RequestId, SessionState, ShardRoutes,
+    SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::{TestPlatform, arena};
 use crate::storage::{BufferArena, CacheVersion, EXTENT_PAYLOAD, EngineBudget, PoolKind, contain};
 
-/// Datagrams that one poll of the client receives at most, and request frames that it stages at most.
-const BATCH: u32 = 8;
 /// The bytes of a receive buffer at either end of the link.
 pub(super) const PACKET_LEN: u32 = 16_384;
 /// The deadline of a request, in microseconds behind its flight's start: the longest that the owner's endpoint keeps a
@@ -52,34 +53,39 @@ const TTL_MS: u32 = u32::MAX;
 /// The product's client over the client's end of the link.
 type Wire<'m> = Client<'m, LinkEnd<'m>>;
 
-/// The configuration of a client that fills the session which `owner` admits: its slots and its window are the owner's.
-/// Its receive boxes back a whole window for each of those slots, so a get of an admitted slot never waits for one.
+/// The configuration of a client of the session which `owner` admits. Its window is the owner's. Its slots, within the
+/// owner's, are one for each PUT that the owner admits, which is the workload's concurrency, and two more for requests
+/// that ended and whose slots a later turn frees. Its receive boxes back a whole window for each slot, so a get of an
+/// admitted slot never waits for one. Its batch is the owner's, so one poll of it receives all that one poll of the owner
+/// sent into an empty link.
 ///
 /// A get whose owner answers nothing is resent 30 times, behind a first wait of 3 ms that doubles to 24 ms, and then ends
-/// as failed, which comes to 693 ms. A fill's control frame is resent each 3 ms up to the request's deadline: the owner
-/// answers a repeated PREPARE only once the fill is ready for its data, and it can hold a fill in silence until then,
-/// while the fill waits for a free run, a write command or a buffer. A resend falls due once a poll at most, and at most
-/// four polls of this client stand between two of the owner on the same thread, so a stall of that thread spends four
-/// resends of the get's ladder at most.
+/// as failed. Those waits come to 693 ms where each poll is on time. A fill's control frame is resent each 3 ms up to the
+/// request's deadline: the owner answers a repeated PREPARE only once the fill is ready for its data, and it can hold a
+/// fill in silence until then, while the fill waits for a free run, a write command or a buffer. A resend falls due once
+/// a poll at most. Where the watch steps a front once in each of its calls, at most four polls of this client stand
+/// between two of the owner on the same thread, so a stall of that thread spends four resends of the get's ladder at most.
 /// The session's opening gives up behind 50 resends 20 ms apart.
-fn config(owner: &OwnerConfig) -> ClientConfig {
+pub(super) fn config(owner: &OwnerConfig) -> ClientConfig {
+    let (retry_us, window) = (3_000, owner.caps.window);
+    let slots = owner.caps.slots.min(owner.put.puts.saturating_add(2));
     ClientConfig {
         endpoint: owner.endpoint,
         principal: PRINCIPALS[0],
-        caps: owner.caps,
+        caps: Caps { slots, window },
         fetch: FetchConfig {
-            retry_us: 3_000,
+            retry_us,
             attempts: 30,
-            window: owner.caps.window,
-            boxes: owner.caps.slots * owner.caps.window,
+            window,
+            boxes: slots * window,
         },
         upload: UploadConfig {
-            retry_us: 3_000,
-            attempts: (WAIT_US / 3_000) as u32,
+            retry_us,
+            attempts: (WAIT_US / retry_us) as u32,
         },
         bootstrap_retry_us: 20_000,
         bootstrap_attempts: 50,
-        batch: BATCH,
+        batch: owner.batch,
     }
 }
 
@@ -108,7 +114,7 @@ impl Memory {
         let fragments = EXTENT_PAYLOAD.div_ceil(u64::from(FRAGMENT_LEN)) as u32;
         // The fixtures' arenas panic where they do not map.
         contain(|| Self {
-            packets: packet_arena(config.fetch.boxes + BATCH, PACKET_LEN),
+            packets: packet_arena(config.fetch.boxes + config.batch, PACKET_LEN),
             sources: arena(config.caps.slots * fragments),
             releases,
             puts: owner.put.puts as usize,
@@ -119,7 +125,7 @@ impl Memory {
 
     /// The client's receive pool, which keeps one batch from its data.
     pub(super) fn pool(&self) -> Result<PacketPool<'_>, Cut> {
-        PacketPool::new(&self.packets, PoolKind::PacketReceive, BATCH)
+        PacketPool::new(&self.packets, PoolKind::PacketReceive, self.config.batch)
             .map_err(|error| Cut::new(format!("client: packets {error:?}")))
     }
 }
@@ -206,17 +212,17 @@ enum Doing {
 
 impl Flight {
     /// Hands the request to the product's client, once. A client whose slots or whose boxes are taken refuses it, and the
-    /// flight is offered again at the next turn.
+    /// flight is offered again at the next turn, up to its deadline.
     ///
     /// # Errors
     ///
     /// The cut names a refusal for another cause than room, as one ahead of the session is.
     fn offered(&mut self, client: &mut Wire<'_>, now_us: u64) -> Result<(), Cut> {
-        if self.id.is_some() {
+        if self.id.is_some() || now_us >= self.deadline_us {
             return Ok(());
         }
         let key = key_bytes(self.request.key);
-        let left_us = self.deadline_us.saturating_sub(now_us);
+        let left_us = self.deadline_us - now_us;
         let taken = match &self.doing {
             Doing::Get { caps, .. } => match client.get(key, caps.0, caps.1, now_us, left_us) {
                 Err(GetRefused::ReceivePressure | GetRefused::RequestPressure) => return Ok(()),
@@ -235,9 +241,10 @@ impl Flight {
         Ok(())
     }
 
-    /// Moves the request on by what the client's poll at `now_us` brought, and returns its end once the client reads one.
-    fn moved(&mut self, client: &mut Wire<'_>, now_us: u64) -> Option<Outcome> {
-        let late = now_us >= self.deadline_us;
+    /// Moves the request on by what the client's last poll brought, and returns its end once the client reads one. `end_us`
+    /// is the reading behind that poll, which ends the request's sample.
+    fn moved(&mut self, client: &mut Wire<'_>, end_us: u64) -> Option<Outcome> {
+        let late = end_us >= self.deadline_us;
         let Some(id) = self.id else {
             return late.then_some(Outcome::Error);
         };
@@ -259,10 +266,7 @@ impl Flight {
                 if let Some(outcome) = client.put_outcome(id) {
                     // The product's client reads an answer ahead of its own deadlines, so a late one decides the fill
                     // there.
-                    return Some(match late {
-                        true => Outcome::Error,
-                        false => uploaded(outcome),
-                    });
+                    return Some(uploaded(outcome, late));
                 }
                 if !*prepared {
                     // Refused until the owner's authority for the fill is in.
@@ -307,9 +311,11 @@ pub(super) fn fetched(outcome: Fetched, handed: &Handed) -> Outcome {
 }
 
 /// The cell's outcome of a fill that the product's client decided as `outcome`. The owner's status for a fill that did
-/// not publish is a refusal, and a fill whose end no word of the owner settled failed.
-pub(super) fn uploaded(outcome: UploadOutcome) -> Outcome {
+/// not publish is a refusal, and a fill whose end no word of the owner settled failed. So did each one whose end was read
+/// `late`, at its deadline or behind it.
+pub(super) fn uploaded(outcome: UploadOutcome, late: bool) -> Outcome {
     match outcome {
+        _ if late => Outcome::Error,
         UploadOutcome::Published => Outcome::Acked,
         UploadOutcome::Failed(_) => Outcome::Refused,
         UploadOutcome::NotStarted | UploadOutcome::Unknown => Outcome::Error,
@@ -371,7 +377,8 @@ impl<'m> TapeClient<'m> {
         Ok(self.read_us)
     }
 
-    /// Whether the client's session stands, so that the owner takes its requests.
+    /// Whether the client's session opened. It answers true as well over a session that is lost since: the next request
+    /// that is offered then names the loss.
     pub(super) fn ready(&self) -> bool {
         self.client.state() == SessionState::Active
     }
@@ -390,13 +397,15 @@ impl<'m> TapeClient<'m> {
     /// Starts a flight for `request` of one of `objects`, asked for at `intended_us` and started at `start_us`, a
     /// [`read`](Self::read) of the clock that the turns take. A turn sends it once the product's client has a slot for it
     /// and room in its batch. The caller starts a flight only while the client is [`ready`](Self::ready): one that stands
-    /// ahead of the session cuts each turn, ahead of the frames that would open the session. The client holds as many
-    /// flights as its caller starts, and those past its slots wait: a front bounds them, and the client does not.
+    /// ahead of the session cuts each turn up to its deadline, ahead of the frames that would open the session. The client
+    /// holds as many flights as its caller starts, and those past its slots wait: a front bounds them, and the client does
+    /// not.
     ///
     /// # Errors
     ///
-    /// The cut names a request of no class, objects of more than one extent, or an invalidation, which no tape holds.
-    /// The client then holds no flight for the request.
+    /// The cut names a request of no class, a class among the objects that has no body or passes one extent, an
+    /// invalidation, which no tape holds, or a start whose deadline passes the clock's end. The client then holds no
+    /// flight for the request.
     pub(super) fn start(
         &mut self,
         (intended_us, start_us): (u64, u64),
@@ -412,11 +421,16 @@ impl<'m> TapeClient<'m> {
         let Some(&class) = objects.classes.get(class) else {
             return Err(Cut::new(format!("client: key {key} names no class")));
         };
-        // The wire's lengths, a fill's allocation and the source buffers each rest on this bound.
-        let long = |class: &Class| class.staged() as u64 > EXTENT_PAYLOAD;
-        if objects.classes.iter().any(long) {
-            return Err(Cut::new("client: a class passes one extent's payload"));
+        // The wire's lengths, a fill's allocation and the source buffers each rest on the bound of one extent, and a sample
+        // states its class's body, which the samples' reader refuses at 0.
+        let unfit = |class: &Class| class.body == 0 || class.staged() as u64 > EXTENT_PAYLOAD;
+        if objects.classes.iter().any(unfit) {
+            let why = "client: a class has no body or passes one extent's payload";
+            return Err(Cut::new(why));
         }
+        let deadline_us = start_us
+            .checked_add(WAIT_US)
+            .ok_or_else(|| Cut::new("client: a deadline past the clock"))?;
         let doing = match op {
             Op::Get => {
                 let (metadata, body) = sizing::caps(objects.classes);
@@ -435,7 +449,7 @@ impl<'m> TapeClient<'m> {
         self.flights.push(Flight {
             intended_us,
             start_us,
-            deadline_us: start_us.saturating_add(WAIT_US),
+            deadline_us,
             request,
             class,
             id: None,
@@ -444,10 +458,11 @@ impl<'m> TapeClient<'m> {
         Ok(())
     }
 
-    /// One turn of the client. The first turn asks for the session. Each turn sends what stands to be sent and takes one
-    /// batch from the link in one poll of the product's client, and then calls `ended` for each flight that this batch or
-    /// its deadline ended, with one reading of `clock` for all of them. That reading stands directly behind the poll,
-    /// ahead of each comparison and copy of a fragment and of each call of `ended`.
+    /// One turn of the client. The first turn asks for the session. Each turn offers what stands to be sent, as far as the
+    /// client's slots and its batch have room, and takes one batch from the link, in one poll of the product's client. It
+    /// then calls `ended` for each flight that this batch or its deadline ended, with one reading of `clock` for all of
+    /// them. That reading stands directly behind the poll, ahead of each comparison and copy of a fragment and of each call
+    /// of `ended`, and behind the timers and the sends of that same poll.
     ///
     /// # Errors
     ///
@@ -482,7 +497,7 @@ impl<'m> TapeClient<'m> {
         let end_us = self.read(clock)?;
         let mut at = 0;
         while let Some(flight) = self.flights.get_mut(at) {
-            match flight.moved(&mut self.client, now_us) {
+            match flight.moved(&mut self.client, end_us) {
                 None => at += 1,
                 Some(outcome) => {
                     let flight = self.flights.remove(at);
