@@ -16,18 +16,20 @@ mod sim_tests;
 pub(crate) mod tally_tests;
 mod watermark;
 #[cfg(test)]
+mod watermark_presence_tests;
+#[cfg(test)]
 mod watermark_tests;
 
 pub(crate) use client::Naming;
-pub(crate) use client::Resends;
 #[cfg(test)]
 pub(crate) use client::plant;
 #[cfg(test)]
 pub(crate) use client::probe::volume_decodes;
 pub use client::{
     Alarm, Bumped, Client, Enrolled, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied,
-    Tally, Tracked, Transferred,
+    Tally, Tracked, Transferred, Watch,
 };
+pub(crate) use client::{Relost, Resends};
 pub use contract::{
     AT_ONCE, ITEM_LIMIT, Instance, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable,
     Version, Write,

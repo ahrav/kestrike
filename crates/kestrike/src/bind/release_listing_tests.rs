@@ -7,24 +7,30 @@
 //! another device holds the word, and no command runs where it does or
 //! where the listing does not show one device at the index.
 //!
-//! Each case binds the fixture's ENI alone, describes the host's links
+//! Each case binds the fixture's ENI, alone but for one row that binds
+//! the controller beside it, describes the host's links
 //! once ([`fake_links::script`]), runs `Binder::release` over the fake
 //! kernel and reads what the release did from the kernel's command log
 //! and write log. A restore's route read lists the same links again, behind
 //! the addresses, and reads them as the first listing does.
 
 use super::binder::{BindError, mappings_path};
-use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
+use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder, observed};
 use super::eni::EniError;
 use super::fake_links::{self, LINKS, Link, VERSION};
-use super::fixture::{ENI_MAC, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{BDF, ENI_BDF, ENI_MAC, FakeMetadata, Fixture, VOLUME};
 use super::replay_control::lists;
 use super::restore_target_tests::{MTU, Seen, bound, release, targets_only_if6};
 
 /// The MAC of the fixture's other device, `ens5` at the interface index 5.
 const OTHER_MAC: &str = "0a:00:00:00:00:01";
-/// A version line of an iproute2 below the floor.
-const BELOW: &str = "ip utility, iproute2-6.0.0, libbpf 0.8.1\n";
+/// The version lines of two tools below the floor: iproute2 6.0.0, and
+/// 6.1.0, the release ahead of the floor, each as a build with libbpf
+/// prints it.
+const BELOW: [&str; 2] = [
+    "ip utility, iproute2-6.0.0, libbpf 0.8.1\n",
+    "ip utility, iproute2-6.1.0, libbpf 1.3.0\n",
+];
 
 /// The command lines of `seen` that are no listing: each sets or replaces
 /// state.
@@ -57,24 +63,43 @@ fn released_beside(links: &[Link]) -> Seen {
     seen
 }
 
-/// An `ip` below 6.1.0 is refused ahead of a release's first driver write:
-/// the release reads the tool's version, fails at its `network` step with
-/// the record kept, runs no other `ip` process and writes no driver file.
-/// The version line of the fixture's own tool is the control, under which
-/// the same release restores the ENI.
-#[test]
-fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write() {
-    let (fixture, binder) = bound();
+/// Binds the fixture's ENI, with the controller where `volume` names it,
+/// and releases the record twice: under a tool that prints `line`, which
+/// is below the floor, and then under the fixture's own.
+/// The first release reads the tool's version, fails at its `network`
+/// step with the record kept, starts and runs no other `ip` process and
+/// writes no driver file, so each recorded device stays on `vfio-pci`.
+/// The second is the control: the same release restores each recorded
+/// device and removes the record.
+fn refused_below_then_released(line: &str, volume: Option<&str>) {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, volume, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    binder.kernel.runs.borrow_mut().clear();
+    // The driver of the controller and of the ENI, as the fixture's sysfs shows them.
+    let drivers = || [observed(&fixture, BDF).0, observed(&fixture, ENI_BDF).0];
+    let vfio = Some("vfio-pci".to_owned());
+    let recorded = [
+        volume.map_or(Some("nvme".to_owned()), |_| vfio.clone()),
+        vfio,
+    ];
+    assert_eq!(
+        drivers(),
+        recorded,
+        "premise: the bind moved what it records"
+    );
     let bind_writes = binder.kernel.writes.borrow().len();
-    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
+    // The bind's own starts stand in the record ahead of the release's.
+    let bind_starts = binder.kernel.starts.borrow().len();
+    // One reply for the refused release's read; the control reads the fixture's own line.
+    (binder.kernel.queued.borrow_mut()).insert(VERSION.to_owned(), [Some(line.to_owned())].into());
     let below = release(&fixture, &binder);
     let driver_writes = binder.kernel.writes.borrow().len() - bind_writes;
-    (binder.kernel.outputs.borrow_mut()).insert(
-        VERSION.to_owned(),
-        Some(fake_links::VERSION_LINE.to_owned()),
-    );
+    let started = binder.kernel.starts.borrow()[bind_starts..].to_vec();
+    let below_drivers = drivers();
     binder.kernel.runs.borrow_mut().clear();
     let at = release(&fixture, &binder);
+    let at_drivers = drivers();
     drop(binder);
     drop(fixture);
     assert_eq!(
@@ -82,52 +107,99 @@ fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write(
             below.ended.as_str(),
             below.record_kept,
             &below.runs[..],
-            driver_writes
+            &started[..],
+            driver_writes,
+            below_drivers
         ),
-        ("step:network", true, &[VERSION.to_owned()][..], 0),
-        "(the release's end, the record kept, the command lines, the driver writes) under {BELOW:?}"
+        (
+            "step:network",
+            true,
+            &[VERSION.to_owned()][..],
+            &[VERSION.to_owned()][..],
+            0,
+            recorded
+        ),
+        "(the release's end, the record kept, the command lines, the processes started, the \
+         driver writes, the drivers of the controller and the ENI) under {line:?} over a record \
+         with the volume {volume:?}"
     );
     assert_eq!(
-        (at.ended.as_str(), at.record_kept, wrote_the_eni_alone(&at)),
-        ("ok", false, true),
-        "the control, under the fixture's own tool: {:?}",
+        (
+            at.ended.as_str(),
+            at.record_kept,
+            wrote_the_eni_alone(&at),
+            at_drivers
+        ),
+        (
+            "ok",
+            false,
+            true,
+            [Some("nvme".to_owned()), Some("ena".to_owned())]
+        ),
+        "the control, under the fixture's own tool, over a record with the volume {volume:?}: \
+         {:?}",
         at.runs
     );
 }
 
-/// An `ip` below 6.1.0 is refused ahead of a bind's first `ip` process:
+/// An `ip` below 6.2.0 is refused ahead of a release's first driver write,
+/// iproute2 6.0.0 and 6.1.0 alike, over a record of the ENI alone
+/// ([`refused_below_then_released`]).
+#[test]
+fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write() {
+    for line in BELOW {
+        refused_below_then_released(line, None);
+    }
+}
+
+/// An `ip` of iproute2 6.1.0 is refused ahead of a release's first driver
+/// write over a record that holds the controller beside the ENI as well
+/// ([`refused_below_then_released`]). A release restores the controller
+/// ahead of the ENI, so a release that held the tool to the floor behind
+/// the controller's restore passes the record of an ENI alone and fails
+/// here, at its driver writes and at the controller's driver.
+#[test]
+fn a_release_below_the_floor_writes_no_driver_file_of_a_recorded_controller() {
+    refused_below_then_released(BELOW[1], Some(VOLUME));
+}
+
+/// An `ip` below 6.2.0 is refused ahead of a bind's first other `ip`
+/// process, iproute2 6.0.0 and 6.1.0 alike:
 /// the bind of an ENI answers `Unverifiable("version")`, starts no `ip`
 /// beside the read of the version, fed or unfed, writes no driver file
 /// and leaves no record.
 #[test]
-fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process() {
-    let fixture = Fixture::new(4096);
-    let binder = new_binder(&fixture);
-    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
-    let answer = bind_eni(&binder, None, &FakeMetadata::new()).map(drop);
-    let runs = binder.kernel.runs.borrow().clone();
-    let starts = binder.kernel.starts.borrow().clone();
-    let driver_writes = binder.kernel.writes.borrow().len();
-    let record = mappings_path(&fixture.state_dir()).exists();
-    drop(binder);
-    drop(fixture);
-    assert!(
-        matches!(
-            answer,
-            Err(BindError::Eni(EniError::Unverifiable("version")))
-        ),
-        "{answer:?}"
-    );
-    assert_eq!(
-        (&runs[..], &starts[..], driver_writes, record),
-        (
-            &[VERSION.to_owned()][..],
-            &[VERSION.to_owned()][..],
-            0,
-            false
-        ),
-        "(the command lines, the processes started, the driver writes, a record) of the refused bind"
-    );
+fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_other_ip_process() {
+    for line in BELOW {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(line.to_owned()));
+        let answer = bind_eni(&binder, None, &FakeMetadata::new()).map(drop);
+        let runs = binder.kernel.runs.borrow().clone();
+        let starts = binder.kernel.starts.borrow().clone();
+        let driver_writes = binder.kernel.writes.borrow().len();
+        let record = mappings_path(&fixture.state_dir()).exists();
+        drop(binder);
+        drop(fixture);
+        assert!(
+            matches!(
+                answer,
+                Err(BindError::Eni(EniError::Unverifiable("version")))
+            ),
+            "{line:?}: {answer:?}"
+        );
+        assert_eq!(
+            (&runs[..], &starts[..], driver_writes, record),
+            (
+                &[VERSION.to_owned()][..],
+                &[VERSION.to_owned()][..],
+                0,
+                false
+            ),
+            "(the command lines, the processes started, the driver writes, a record) of the bind \
+             refused under {line:?}"
+        );
+    }
 }
 
 /// A first listing outside the closed form fails the release at its
@@ -158,18 +230,25 @@ fn a_first_listing_outside_the_closed_form_fails_the_release_before_any_command(
 fn a_bind_and_a_release_that_name_no_eni_start_no_ip_and_meet_no_floor() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
-    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
+    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW[1].to_owned()));
     let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
     let bind_runs = binder.kernel.runs.borrow().clone();
     let released = binder.release(&[]);
     let runs = binder.kernel.runs.borrow().clone();
+    // A process can be started and never fed: the record of starts holds it where the command
+    // lines do not.
+    let ip_starts: Vec<String> = (binder.kernel.starts.borrow().iter())
+        .filter(|start| start.split_whitespace().next() == Some("ip"))
+        .cloned()
+        .collect();
     drop(binder);
     drop(fixture);
     assert!(bound.is_ok() && released.is_ok(), "{bound:?}, {released:?}");
     assert_eq!(
-        (bind_runs, runs),
-        (vec![], vec![]),
-        "(the command lines of the bind, those of the bind and the release)"
+        (bind_runs, runs, ip_starts),
+        (vec![], vec![], vec![]),
+        "(the command lines of the bind, those of the bind and the release, the ip processes \
+         either started)"
     );
 }
 

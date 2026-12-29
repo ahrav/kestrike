@@ -1,4 +1,4 @@
-//! The eight calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The nine calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form.
 
 use std::io::Write;
@@ -118,6 +118,13 @@ pub(super) fn attachment(
 /// failed get.
 pub(super) fn mismatched() -> Outcome {
     Outcome::Mismatched
+}
+
+/// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area that ends
+/// otherwise than written does. The start commit's storage makes no second use of either and holds no such mark. It is a
+/// seam of a case: no watch of a measure calls it.
+pub(super) fn stray(storage: &Storage<TestPlatform>) {
+    storage.stray();
 }
 
 mod mismatched_tests {

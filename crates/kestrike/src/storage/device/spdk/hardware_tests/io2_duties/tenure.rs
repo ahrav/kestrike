@@ -180,12 +180,19 @@ pub(super) struct Turn<'t, 'l> {
     /// The tenure's storage, for what both trees let a borrower read of it. A watch changes nothing of it.
     pub(super) storage: &'t Storage<TestPlatform>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
+    stray: &'t dyn Fn(),
 }
 
 impl Turn<'_, '_> {
     /// The checkpoint in the owner's report entry, which the last record view read. Each call builds an entry.
     pub(super) fn checkpoint(&self) -> Option<NamedCheckpoint> {
         (self.named)()
+    }
+
+    /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
+    /// that ends otherwise than written does.
+    pub(super) fn stray(&self) {
+        (self.stray)();
     }
 }
 
@@ -466,10 +473,10 @@ fn seed<S: Store, L: WatermarkLog>(
 /// open short on it could leave its volume with the rig.
 ///
 /// `watch` runs twice in each serving turn, on this thread: behind the owner's poll and behind the duties' turn
-/// ([`Turn::behind`]). A tenure whose set-up failed, or whose thread came to run a lane or a helper's job itself, ends
-/// with no further call of it, and where the thread came to that in the first call, ahead of the duties' turn. `watch`
-/// does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its hook: the owner takes no turn and
-/// reads no stop meanwhile.
+/// ([`Turn::behind`]). A tenure whose set-up failed ends with no call of it. The flags of a thread that came to run a lane
+/// or a helper's job itself are read ahead of the first call and ahead of the duties' turn, and the tenure ends at that
+/// reading with no further call. `watch` does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its
+/// hook: the owner takes no turn and reads no stop meanwhile.
 ///
 /// # Errors
 ///
@@ -740,6 +747,7 @@ where
                             client: &wire,
                             storage: &storage,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
+                            stray: &|| host_form::stray(&storage),
                         });
                         if behind && owed.get() {
                             host_form::owe(duties);

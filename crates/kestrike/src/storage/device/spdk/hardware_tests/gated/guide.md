@@ -115,20 +115,24 @@ the cache's own owner.
   open by its owner and mode: a directory that passes both, and that the path came to name between the rule's
   read and their open, takes their records.
 
-  It lays once: beside an `authority` entry that stands when it looks, readable or not, it leaves that entry as
-  it stood and exits 1. The second `start` of a cycle so meets the record the first met, and a record lost
-  between the two starts stays lost: the second open is refused `local`. Both hold for a cycle that runs its
-  steps in the order above, among commands that take the owner lock. The case cannot tell a wiped directory
-  from one whose record the cache removed, and its write replaces an entry that a writer outside the lock
-  places between its look and its write.
+  It lays once. Beside an `authority` entry that stands when it looks, readable or not, it leaves that entry
+  as it stood and exits 1. Beside one that stands at its publish, having taken the name behind the look, it
+  exits 1 as well and neither replaces the entry nor writes its bytes. An entry that takes the name behind
+  the look and leaves it ahead of the publish refuses nothing. Its publish is a rename that replaces no
+  entry, so the rule rests on that rename, whoever else writes the state directory. The second `start` of a
+  cycle so meets the record the first met, where no other writer changed the directory between, and a
+  record lost between the two starts stays lost: the second open is refused `local`. Both hold for a cycle
+  that runs its steps in the order above. The case cannot tell a wiped directory from one whose record the
+  cache removed.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
   record does not read back and where its line does not print. A standard output that is closed is no such
   case: a write to it returns no error, so the case exits 0 there with the record laid and no line. Exit 1
-  rolls nothing back. Behind a line that does not print the record is laid; behind a record that does not
-  read back, and behind a write error, the
-  entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of 1 the
+  rolls nothing back. A line that does not print undoes no record: behind it the record that was read back
+  is laid; behind a record that does not read back, and behind a write error, the entry may stand. A second
+  `prepare` then exits 1 beside that entry until `wipe` runs, where no other writer changed the directory
+  between. On an exit of 1 the
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
   with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
@@ -1557,7 +1561,7 @@ through its group, at which the kernel clears bus mastering; it reads the comman
 decoding set and bus mastering clear; it reads the controller's capabilities, configuration and status; where
 the enable bit reads set it waits for ready, writes the bit clear and reads the status until ready reads
 clear; it reads the configuration and the status again as a proven disable, unchanged, and then the command
-register with bus mastering still clear; and it closes every descriptor of the function. That proof alone
+register with bus mastering still clear, and behind it the function's Transactions Pending clear; and it closes every descriptor of the function. That proof alone
 removes the mark, by its bytes: no word of this guide, no variable and no option does. Each of the two waits
 is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter.
 
@@ -1771,12 +1775,24 @@ exercise here ends the instance, so a value of true changes no row and leaves th
 asks nothing.
 
 The three files stand under the record's rule. `prepare` writes them only where the local source reports
-`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. `authority` is
-the last of the three writes, so a run that ends between two writes leaves no `authority`: a `start` is
-refused `local`, and the next `prepare` writes all three, under a key it draws. A run that ends inside a
-write can leave that write's staging entry; the next `prepare` then exits 1 at that file, and `wipe` clears
-the entry, as behind every exit of 1. A key that the entropy source does not give exits 1 with no entry
-written.
+`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. An `authority`
+entry that stands at the record's publish, having taken the name behind that look, is neither replaced nor
+written: the entry and its bytes are held, and `prepare` exits 1 with its writes of `host.key` and
+`assignment` in place. An entry that takes the name behind the look and leaves it ahead of the publish
+refuses nothing. A state directory that the local record's check refuses ahead of the record's write ends
+`prepare` with 1 as well, with no record written and those two writes in place. Those two writes are of
+the replacing form: each attempts to replace the entry under its name. A write that succeeds replaces a
+regular file or a symbolic link there, the link as the link itself. A directory is not replaced: `prepare`
+exits 1 at that file, with an earlier write of the two left standing. The record's rule covers neither
+name. `authority` is the last of the three writes, so a run that ends between two writes leaves no
+`authority`: a `start` is refused `local`, and the next `prepare` writes all three, under a key it draws,
+where no other writer changed the directory between. A run that ends inside a write can leave that write's
+staging entry. The next `prepare`'s acquisition of the owner lock attempts to sweep a complete staging
+entry of the record, `authority.tmp`: a regular file of the command's user under one name that is empty or
+holds a whole record. A staging entry that stands behind that acquisition, one the sweep kept or one of
+`host.key` or `assignment`, which that acquisition's sweep does not take, ends that `prepare` with 1 at
+that file, and `wipe` clears the entry, as behind every exit of 1. A key that the entropy source does not
+give exits 1 with no entry written.
 
 The line `AUTHORITY` carries two members more: `zone`, and `delete_on_termination`, which reads
 `false, stated and not read` for an `st1` volume and `unstated` for a local NVMe disk.
@@ -1804,14 +1820,15 @@ enrollment, and opens its serving window by an acknowledged read of the shard re
 read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
 supply rows S1 and S2.
 
-**The shape.** The owner opens the disk with the attach shape that the cache expects of the kind. On a
+**The shape.** The owner opens the disk with the attach shape of the host plan for the kind, with no rate
+stated; the row of `hdd` below is that plan's. On a
 thread that holds the kind's label, the start's check ahead of its launch and the owner's tenure both take
 that shape for the rig's shape record:
 
 | Kind | Read operations | Read commands | Read-ahead | Buffer bytes | Table depth | Metadata commands | Write join |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `nvme` | 8 | 16 | 1 | 131,072 | 24 | 1 | 0 |
-| `hdd` | 8 | 8 | 0 | 262,144 | 16 | 1 | 0 |
+| `nvme` | 72 | 72 | 1 | 131,072 | 96 | 1 | 0 |
+| `hdd` | 8 | 8 | 0 | 262,144 | 48 | 1 | 262,144 |
 
 The arena's pools, the storage, the table's depth and the endpoint follow the record. The layout reads no
 member of the shape, so a hold is armed by the regions that the same workload gives under the cell's
@@ -1858,13 +1875,23 @@ and volume, and its connector compares the locked entry with the one the fencer 
 plays in the cache's place on these kinds is the attachment listing, the gate, which is the fixture's, and
 the store, which is the soak store of the state directory.
 
-**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its twelve members and
+**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its thirteen members and
 states under `played` what the harness played in the cache's place. An adapter whose restart took its
 driver from the rig's own bind adds `restart-attach` there, at the write behind its accepted open. On a
 device the restart connects through the cache, so the record of a restart whose open was accepted states
 `attachment-listing` alone. The record of a restart whose open was refused, or whose owner ended ahead of
 that write, states nothing of the attach. A record written ahead of this word states none either: its
 restart took the rig's bind.
+
+The thirteenth member, `queue`, states the queue pairs of the start's driver: `pairs_requested`, the
+pairs that the row of the driver's kind asks (2 on `nvme`, 1 on `ebs` and `hdd`), which is what the
+fresh admission and the restart's attach ask of the device; `pairs`, the pairs the controller granted;
+and `entries` and `commands`, the entries of one pair and the commands it holds. It is null in a record
+written ahead of the tenure's connect and over a driver that states no grant, and each write behind a
+connect states the grant of the tenure's latest driver, so the record of an accepted open, of a kill
+behind it and of a clean stop states it. A start that is granted one pair of the two it asks attaches,
+serves over that one pair and states `"pairs_requested":2,"pairs":1`; it refuses nothing for the grant,
+as the owner's own start does, and the measuring cell alone refuses such a grant, under `queue-pairs`.
 
 Ahead of its tenure the owner of such a disk writes one line to its unit's error stream, `cell: CONNECT`
 and a JSON object: the run, the cycle, the ordinal, `"connector":"product"`, the kind, the PCI pair and the
@@ -1882,8 +1909,8 @@ fill of that class takes two commands, and all ten points hold.
 One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
 for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
 tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
-accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
-authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+accepts neither kind, and of the shipped programs the soak run alone attaches the two under an
+authority, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
 switch: the store client's create writes such a record at generation 1 in every build
 (`ShardRecord::creatable`).
 
@@ -2242,13 +2269,21 @@ that ended with 0. Where the cell's result passed, the step judges the start the
 - it takes each key that A left invalidated, a key whose last row is an invalidation of the tenure ahead,
   and ends with exit 1 where the ledger holds none;
 - it sends each such key one fill at the invalidation's version and then one read, under the judged open's
-  session. The owner has to refuse the fill as `Contended`, the status the cache gives a covered version,
-  and the read has to miss. A fill that the owner acknowledges, and a hit behind a refused fill, read
-  `check:covered-fill`, name the key on standard error and end the step with no further request. A fill
-  that the owner refuses with another status or with none, as a device error, a pressure or a closed gate
-  ends it, ends the check with exit 1, and so does another answer.
+  session. The owner has to refuse the fill as `Contended` at the fill's BEGIN, where the cache reads a
+  version's coverage, and the read has to miss. A fill that the owner acknowledges, and a hit behind a
+  refused fill, read `check:covered-fill`, name the key on standard error and end the step with no further
+  request. A fill that the owner refuses with another status or with none, as a device error, a pressure or
+  a closed gate ends it, ends the check with exit 1, and so does another answer. A fill that the owner
+  refuses behind its BEGIN states its status with a mark, as `Contended behind the BEGIN`, and the step
+  holds the whole stated word against `Contended`, so such a fill ends the check with exit 1, one refused as
+  `Contended` included: a reservation is refused as `Contended` for other causes than coverage, a suffix log
+  that cannot record the fill among them.
 
-The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
+The owner states the status of a fill it refused in the reply's member `refused_as`, whatever stage the fill
+had reached: the status alone, as `Contended`, beside a fill it refused at the BEGIN, ahead of the put's
+PREPARE, and the status with the mark `behind the BEGIN`, as `ObjectPressure behind the BEGIN`, beside a fill
+it refused behind the BEGIN, at its reservation or later. The cell's `fill` names the stated word in its
+error for a fill the owner refused, and so does the step. The step appends no row to
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
 which also replaces the cell's `RESULT` line. Where the ledger has left its name in the directory the cell
@@ -2267,8 +2302,9 @@ A pass of the cycle shows one host and two volumes, neither physically removed. 
 and answered the provider's create with a volume that stood already. The zone loop ran none of the steps: the
 case called them in its order. The pass shows that B opened cold at the generation behind A's, that each key
 missed ahead of its refill, and that, for each key that A left invalidated, B's owner refused a fill at the
-invalidation's version as contended: the owner read that coverage from the store's pages. A pass says nothing
-of a provider's detach or of a deployed control plane.
+invalidation's version as contended at the fill's BEGIN, the stage at which the cache reads a version's
+coverage and ahead of the fill's reservation: the owner read that coverage from the store's pages. A pass says
+nothing of a provider's detach or of a deployed control plane.
 
 ## The takeover's cases
 
@@ -2324,7 +2360,9 @@ in the order of their names:
 It exits 2, with no record, for a word outside its form, an ask behind the detach's return, instants that do not rise, a `FORMER` that is another
 host's or equals `SUCCESSOR`, a lifecycle lock another command holds, a ledger that another writer holds (a
 `fill` under way) or whose length changed between the case's look and its lock, and a record that already
-stands. It exits 1 where the last start's open was refused and where the record or its line does not publish.
+stands. It exits 1, with no record, where the last start's open was refused, and where the ledger's invalidations make
+the record longer than 1,044,480 bytes: a reader of the record takes 1 MiB, and `probe` adds to the record behind
+`mark`. It exits 1 as well where the record or its line does not publish.
 
 ### probe
 
@@ -2555,7 +2593,7 @@ A start that is refused ahead of the gated tenure publishes the open record alon
 tenure, the codes `carried`, `pair`, `local`, `store`, an act's name and a refused takeover among them,
 publishes the record ahead of the refused open. A store read that fails ahead of an act is recorded as
 `read`, the record's last entry, and ends the case under that code. A restart's record is accepted where
-its first Report shows B's pair holding; a takeover's where A's pair and B's pair differ, its first Report
+its first Report shows B's pair holding and no other; a takeover's where A's pair and B's pair differ, its first Report
 shows A's pair holding and its second B's pair alone, where each Report's rows are what its bytes hold, and
 where the mark's reading stands at or behind the second listing's by 900 seconds at most and at or ahead of
 the first Report's. A Report shows a pair holding where the product's parser reads its bytes, under the

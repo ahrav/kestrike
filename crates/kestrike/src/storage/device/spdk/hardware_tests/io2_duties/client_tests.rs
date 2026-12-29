@@ -152,9 +152,10 @@ fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
 }
 
 /// A fill is acknowledged although its owner is unheard for its first 100 ms, which is longer than twenty resends 3 ms
-/// apart last: every frame toward the client is dropped until then. The fill behind it ends failed although the owner
-/// published it, since the client's clock passes the fill's deadline while its `PutResult` frame stands in the link. A fill
-/// that the owner refuses, as it does ahead of its log's opening, is sent again.
+/// apart last: every frame toward the client is dropped until then. Its `PutResult` frame is read in a turn that starts a
+/// microsecond ahead of its deadline. The fill behind it ends failed although the owner published it, since the turn that
+/// reads its `PutResult` starts at its deadline. A fill that the owner refuses, as it does ahead of its log's opening, is
+/// sent again.
 #[test]
 fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_is_no_success() {
     let sized = mixed(2);
@@ -167,21 +168,24 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let key = ends.len() as u64;
+        let mut at = now_us() + ahead_us;
         if client.ready() && client.in_flight() == 0 {
-            (begun_us, asked) = (now_us(), None);
-            let begin = (begun_us, begun_us);
+            (begun_us, asked) = (at, None);
+            let begin = (at, at);
             client
                 .start(begin, request(Op::Fill, key), objects)
                 .unwrap();
         }
         let stands = client.in_flight() == 1;
-        if stands && key == 0 && now_us() < begun_us + 100_000 {
+        if stands && key == 0 && at < begun_us + 100_000 {
             client.net.borrow_mut().clear(0);
         }
         let published =
             |frame: &Header| frame.kind == Kind::PutResult && Some(frame.request) == asked;
-        if stands && key == 1 && frames(&client.net, 0).iter().any(published) {
-            ahead_us = WAIT_US;
+        if stands && frames(&client.net, 0).iter().any(published) {
+            let late = begun_us + WAIT_US - u64::from(key == 0);
+            ahead_us += late - at;
+            at = late;
         }
         let end = &mut |flight: Flight, outcome, end_us| {
             if outcome != Outcome::Refused {
@@ -193,7 +197,7 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
             }
             Ok(())
         };
-        client.turn(&mut || Some(now_us() + ahead_us), end).unwrap();
+        client.turn(&mut || Some(at), end).unwrap();
         let sent = frames(&client.net, 1).into_iter();
         let mut begun = sent.filter(|frame| frame.kind == Kind::PutBegin);
         asked = begun.next_back().map(|frame| frame.request).or(asked);

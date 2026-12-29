@@ -113,6 +113,8 @@ pub(super) struct Script {
     pub(super) origins: Vec<Origin>,
     /// Results for the next I/O-queue submits; an empty queue answers 0.
     pub(super) submit_rc: VecDeque<i32>,
+    /// The callback and the argument of the last timeout registration.
+    pub(super) timeout: Option<(sys::spdk_nvme_timeout_cb, *mut c_void)>,
     /// When set, an accepted I/O-queue submit runs its own callback with the next scripted status before it answers, and an accepted Get Features submit does the same with its scripted status.
     pub(super) submit_inline: bool,
     /// When set, a refused I/O-queue submit runs its own callback with the next scripted status before it answers its nonzero result.
@@ -238,7 +240,8 @@ pub(super) struct Script {
     /// When set, the script models a medium whose sectors are the size of the namespace facts the attach read, the
     /// size the attached driver counts its transfers in: a write the script will accept copies its `count` sectors of
     /// payload into `media`, and a read it will accept fills each sector of its range from `media`, or with zeros for
-    /// a sector `media` lacks, both before the submit runs any callback.
+    /// a sector `media` lacks, both before the submit runs any callback. With `medium` unset and the driver's
+    /// sector size known, an accepted read fills its whole range with zeros.
     pub(super) medium: bool,
     /// The modeled medium's written sectors, by LBA, each one sector long; a sector it lacks reads as zeros.
     pub(super) media: BTreeMap<u64, Vec<u8>>,
@@ -248,6 +251,8 @@ pub(super) struct Script {
     pub(super) connected: Option<([u8; 16], String)>,
     /// The `disable_read_changed_ns_list_log_page` byte of the last connect's options.
     pub(super) connected_list_option: Option<u8>,
+    /// The `transport_retry_count` byte of the last connect's options.
+    pub(super) connected_retries: Option<u8>,
     /// The callback the next admin poll runs after the poll's own completions.
     pub(super) polling: Option<Box<dyn FnOnce()>>,
     /// Whether each Changed Namespace List read stays outstanding past the handler's wait, so the handler frees the
@@ -349,6 +354,22 @@ pub(super) fn notice_of_at_next_admin_poll(
 
 thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
+    static SCRIPTED_SECTORS: RefCell<Vec<([usize; 2], usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records the sector size of the driver whose first and last completion contexts stand at `contexts`. A read
+/// names its driver by the context it passes as its callback argument.
+pub(super) fn scripted_sector(contexts: [usize; 2], sector: u32) {
+    let sector = usize::try_from(sector).unwrap();
+    SCRIPTED_SECTORS.with_borrow_mut(|sectors| {
+        sectors.retain(|&([first, last], _)| last < contexts[0] || contexts[1] < first);
+        sectors.push((contexts, sector));
+    });
+}
+
+fn sector_of(arg: *mut c_void) -> Option<usize> {
+    let holds = |&&([first, last], _): &&([usize; 2], usize)| (first..=last).contains(&arg.addr());
+    SCRIPTED_SECTORS.with_borrow(|sectors| sectors.iter().find(holds).map(|&(_, sector)| sector))
 }
 
 static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -527,18 +548,20 @@ fn run_admin(callback: sys::spdk_nvme_cmd_cb, arg: *mut c_void, status: u16) {
 }
 
 /// The modeled medium's sector size when the script models one and will accept the next I/O-queue submit: the size
-/// the attach read from the namespace facts, which the driver counts its transfers in.
+/// recorded for the driver that owns the completion context `arg`, or else the size the last attach read from the
+/// namespace facts. The driver counts its transfers in that size.
 ///
 /// # Panics
 ///
-/// When the script models a medium for a driver whose attach read no namespace facts.
-fn modeled(script: &Script) -> Option<usize> {
+/// `modeled` panics if the script models a medium, will accept the next I/O-queue submit, and finds neither a sector
+/// size for `arg` nor a fallback size in `script.attached_sector`.
+fn modeled(script: &Script, arg: *mut c_void) -> Option<usize> {
     if !script.medium || script.submit_rc.front().is_some_and(|&rc| rc != 0) {
         return None;
     }
     Some(
-        script
-            .attached_sector
+        sector_of(arg)
+            .or(script.attached_sector)
             .expect("a modeled medium takes its sector size from the attach's namespace facts"),
     )
 }
@@ -674,6 +697,7 @@ unsafe impl Native for Scripted {
         opts.extended_host_id = [0xa5; 16];
         super::native::set_host_id(opts, exhid);
         opts.disable_read_changed_ns_list_log_page = 0;
+        opts.transport_retry_count = DEFAULT_RETRIES;
         opts.io_queue_size = DEFAULT_QUEUE_ENTRIES;
     }
 
@@ -693,6 +717,7 @@ unsafe impl Native for Scripted {
         SCRIPT.with_borrow_mut(|script| {
             script.connected = Some((opts.extended_host_id, address));
             script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
+            script.connected_retries = Some(opts.transport_retry_count);
             script.connected_host_id = Some(opts.host_id);
             script.connected_queue_size = Some(opts.io_queue_size);
             script.uncleared = false;
@@ -929,10 +954,11 @@ unsafe impl Native for Scripted {
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         _: u64,
         _: u64,
-        _: sys::spdk_nvme_timeout_cb,
-        _: *mut c_void,
+        callback: sys::spdk_nvme_timeout_cb,
+        arg: *mut c_void,
     ) {
         record(Call::RegisterTimeout, ctrlr.addr());
+        SCRIPT.with_borrow_mut(|script| script.timeout = Some((callback, arg)));
     }
 
     unsafe fn read(
@@ -945,7 +971,8 @@ unsafe impl Native for Scripted {
         arg: *mut c_void,
     ) -> i32 {
         SCRIPT.with_borrow(|script| {
-            if let Some(sector) = modeled(script) {
+            let refused = script.submit_rc.front().is_some_and(|&rc| rc != 0);
+            if let Some(sector) = modeled(script, arg) {
                 let zeros = vec![0; sector];
                 for at in 0..u64::from(count) {
                     let bytes = script.media.get(&(lba + at)).unwrap_or(&zeros);
@@ -961,6 +988,12 @@ unsafe impl Native for Scripted {
                         )
                     };
                 }
+            } else if let (false, Some(sector)) =
+                (refused, sector_of(arg).or(script.attached_sector))
+            {
+                let len = usize::try_from(count).unwrap() * sector;
+                // SAFETY: the driver supplied `count` sectors of writable payload for this read.
+                unsafe { std::ptr::write_bytes(payload.cast::<u8>(), 0, len) };
             }
         });
         submit(
@@ -982,7 +1015,7 @@ unsafe impl Native for Scripted {
         arg: *mut c_void,
     ) -> i32 {
         SCRIPT.with_borrow_mut(|script| {
-            if let Some(sector) = modeled(script) {
+            if let Some(sector) = modeled(script, arg) {
                 for at in 0..u64::from(count) {
                     let offset = usize::try_from(at).unwrap() * sector;
                     let mut bytes = vec![0; sector];
@@ -1450,6 +1483,8 @@ fn a_service_call_that_polls_an_outstanding_statistics_command_allocates_nothing
 }
 
 pub(super) const DEFAULT_QUEUE_ENTRIES: u32 = 256;
+/// The `transport_retry_count` that the pinned release fills by default.
+const DEFAULT_RETRIES: u8 = 4;
 
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
 pub(super) fn facts() -> NamespaceFacts {
@@ -2448,6 +2483,31 @@ fn a_submit_admits_only_whole_sector_lengths_inside_the_limits() {
         assert_eq!(out.len(), 1, "{len} bytes reach a 512-byte-sector device");
         assert_eq!(out[0].token, token);
     }
+    let wide = SpdkDisk::<Scripted>::scripted("scripted:sectors-last", limits);
+    let mut drivers = [(disk, 4096), (fine, 512), (wide, 4096)];
+    drivers[2].0.mark_verified(memory(4096));
+    for (n, at) in [0, 1, 2, 1, 0, 1, 2, 0].into_iter().enumerate() {
+        // For reads 5 through 7, the modeled medium must zero exactly the selected driver's requested range and leave
+        // the guard bytes unchanged.
+        SCRIPT.with_borrow_mut(|script| script.medium = n >= 5);
+        let (driver, len) = &mut drivers[at];
+        // SAFETY: no command holds `page`, and the pointer spans it.
+        unsafe { backing.as_ptr().write_bytes(0xFF, 3 * 4096) };
+        let token = CommandToken::from_raw(300 + n as u64);
+        // SAFETY: `memory(len)` lies in `page`, which outlives the command.
+        unsafe { driver.submit_read(token, DeviceRange::new(0, *len).unwrap(), memory(*len)) }
+            .unwrap();
+        out.clear();
+        driver.pick_completions(&mut CompletionSink::new(&mut out, 1));
+        assert_eq!(out.len(), 1, "read {n}");
+        // SAFETY: the read ended, so no command holds `page`.
+        let bytes = unsafe { std::slice::from_raw_parts(backing.as_ptr(), 3 * 4096) };
+        let (range, guard) = bytes.split_at(*len as usize);
+        assert!(
+            range.iter().all(|&byte| byte == 0) && guard.iter().all(|&byte| byte == 0xFF),
+            "read {n}: the scripted read fills the {len} bytes of its driver's range and none behind them"
+        );
+    }
 }
 
 #[test]
@@ -2840,6 +2900,58 @@ pub(super) fn submit_kind(
 
 pub(super) fn count(call: Call) -> usize {
     calls().iter().filter(|&&made| made == call).count()
+}
+
+/// A healthy poll can report `0x8004` for an accepted write: generic NVMe Invalid Field in Command with Do Not Retry
+/// set. The driver withholds the terminal, keeps the write's record accepted, records a `Reset` event, and
+/// refuses the next write as `DeviceGone`. With Do Not Retry clear (`0x0004`), the driver delivers the terminal
+/// with its status and accepts the next write.
+#[test]
+fn a_write_ended_with_the_unsent_status_word_gets_no_terminal_and_the_driver_submits_no_more() {
+    use crate::storage::ControllerEvent;
+
+    for (status, delivered, event) in [
+        (0x8004u16, vec![], Some(ControllerEvent::Reset)),
+        (0x0004, vec![(0, DeviceStatus::Nvme(0x0004))], None),
+    ] {
+        SCRIPT.take();
+        let address = format!("scripted:unsent-{status:04x}");
+        let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits(2));
+        let mut page = [0u8; 4096];
+        disk.mark_verified(DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096));
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(status));
+        submit_kind(&mut disk, Kind::Write, 0, &mut page).unwrap();
+        let mut out = Vec::with_capacity(2);
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 2));
+        let picked: Vec<_> = (out.iter())
+            .map(|completion| (completion.token.raw(), completion.status))
+            .collect();
+        assert_eq!(
+            picked, delivered,
+            "{status:#06x}: the terminals of the pick"
+        );
+        let witness = disk.witness();
+        assert_eq!(
+            (witness.accepted, witness.staged, witness.certified),
+            (usize::from(event.is_some()), 0, 0),
+            "{status:#06x}: the write's record"
+        );
+        assert_eq!(
+            (disk.controller_event(), disk.lost()),
+            (event, event.is_some()),
+            "{status:#06x}"
+        );
+        assert_eq!(
+            submit_kind(&mut disk, Kind::Write, 1, &mut page).err(),
+            event.map(|_| (RefusalReason::DeviceGone, None)),
+            "{status:#06x}: the write behind it"
+        );
+        assert_eq!(
+            count(Call::Submit),
+            1 + usize::from(event.is_none()),
+            "{status:#06x}: the writes the native layer was handed"
+        );
+    }
 }
 
 #[test]

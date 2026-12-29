@@ -589,7 +589,7 @@ case "${1-}:${ROW_STANDIN-}" in
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-built-under-another-profile-than-its-own"
     [ -z "$(git status --porcelain)" ] || exit 1
     [ ! -L scripts/part.sh ] || . scripts/part.sh || exit 1
-    mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
+    mkdir -p "$EVIDENCE" && git rev-parse HEAD > "$EVIDENCE/commit.txt" && cp fixture/e/* "$EVIDENCE"/
     if [ "${ROW_STANDIN-}" = move-head ]; then
       git -C "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" -c user.name=lane -c user.email=lane@example.invalid \
         commit -q --allow-empty -m "a commit behind the run's start" || exit 1

@@ -247,6 +247,7 @@ fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
         slot_count: descriptor.slot_count,
         n_max: 1024,
         record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 
@@ -527,7 +528,8 @@ pub(super) fn live<D: super::super::super::device::Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
 ) {
-    match volume.begin_replay(storage.feed_contract(), 0) {
+    assert_eq!(storage.feed_contract(), volume.storage().feed_contract());
+    match crate::storage::store_tests::replay_fixture(volume) {
         Ok(State::Replaying) => assert_eq!(volume.complete_replay(), Ok(State::Live)),
         Ok(State::Live) => assert_eq!(
             volume.metadata.warm.as_ref().map(|warm| warm.rows()),
@@ -2215,6 +2217,105 @@ fn a_load_over_four_lanes_and_many_ticks_serves_every_key_at_live() {
     );
 }
 
+/// Per lane, each mark tick checks at most `INSTALL_RUN` destination entries for collisions and places at most
+/// `INSTALL_RUN` pairs. The stage takes the tick count of its busiest lane, and the load
+/// then opens with one resident slot per entry.
+#[test]
+fn each_mark_tick_takes_one_install_run_per_lane() {
+    use super::INSTALL_RUN;
+    let (store, entries, writer) = written_in(many, 200);
+    relaunch_in(
+        many,
+        &store,
+        &[],
+        whole(&entries),
+        |storage, volume, control| {
+            reach(volume, control, Stage::Mark);
+            let warm = volume.metadata.warm.as_ref().unwrap();
+            let (lanes, band) = (warm.split.lanes, warm.split.band);
+            assert!(
+                lanes == 4 && warm.destinations <= lanes,
+                "a lane per destination"
+            );
+            let routed: Vec<usize> = (0..lanes)
+                .map(|destination| {
+                    let pieces = warm.converted.iter();
+                    let pieces = pieces.filter(|piece| piece.destination == destination);
+                    pieces
+                        .map(|piece| piece.placed.len() + piece.late.len())
+                        .sum()
+                })
+                .collect();
+            let extents: Vec<usize> = (0..lanes)
+                .map(|lane| {
+                    (warm.converted.iter())
+                        .map(|piece| piece.extents[lane].len())
+                        .sum()
+                })
+                .collect();
+            let all = (routed.iter().sum(), extents.iter().sum(), warm.units);
+            assert_eq!(all, (200, 200, 200), "every entry holds one unit");
+            let run = |left: usize| left.min(INSTALL_RUN);
+            let runs = |work: usize| work.div_ceil(INSTALL_RUN);
+            let needs = |lane: usize| {
+                let passes = 3 * runs(routed[lane]).max(1) - 2;
+                passes.max(runs(extents[lane]))
+            };
+            let expected = (0..lanes).map(needs).max().unwrap();
+            assert!(expected > 1, "premise: the marks span ticks");
+            let mut model = vec![([0; 3], 0); lanes];
+            let mut before = vec![0; lanes];
+            let mut ticks = 0;
+            while stage(volume) == Some(Stage::Mark) {
+                tick(volume, control);
+                ticks += 1;
+                let warm = volume.metadata.warm.as_ref().unwrap();
+                for (lane, (passes, marked)) in model.iter_mut().enumerate() {
+                    let entries = routed[lane];
+                    for pass in 0..3 {
+                        if pass == 0 || passes[pass - 1] == entries {
+                            passes[pass] += run(entries - passes[pass]);
+                        }
+                    }
+                    *marked += run(extents[lane] - *marked);
+                    let found =
+                        warm.marks
+                            .get(lane)
+                            .map_or(([entries; 3], extents[lane]), |marks| {
+                                let pass = 3 * marks.grouped + marks.pass as usize;
+                                let mut found = [0; 3];
+                                found[..pass.min(3)].fill(entries);
+                                if pass < 3 {
+                                    found[pass] = marks.at;
+                                }
+                                (found, marks.marked)
+                            });
+                    assert_eq!(found, (*passes, *marked), "lane {lane}, tick {ticks}");
+                    let placed = warm
+                        .pairs
+                        .get(lane)
+                        .map_or(0, |pairs| pairs.iter().filter(|pair| pair.tag != 0).count());
+                    let held = warm.held.chunks(band).nth(lane).unwrap_or(&[]);
+                    let held: usize = held.iter().map(|word| word.count_ones() as usize).sum();
+                    assert!(
+                        placed - before[lane] <= INSTALL_RUN,
+                        "lane {lane}, tick {ticks}"
+                    );
+                    assert_eq!(
+                        held, *marked,
+                        "lane {lane}, tick {ticks}: a unit per extent"
+                    );
+                    before[lane] = placed;
+                }
+            }
+            assert_eq!(ticks, expected, "the ticks of the busiest lane");
+            settle(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!((units(storage), resident(storage)), (writer, entries.len()));
+        },
+    );
+}
+
 /// A publication tick whose index shard gate another holder keeps retries within the tick and leaves the rest to a
 /// later tick; once the gate is free the load completes and every key serves.
 #[test]
@@ -2471,7 +2572,7 @@ fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, us
         layout,
         reader: session,
         coverage: fenced(&[]),
-        captures: false,
+        captures_until: None,
     };
     let unit = super::super::super::IO_UNIT as u32;
     let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();
@@ -3400,6 +3501,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                     outcome,
                     cause: warm.cause,
                     unread_units: warm.unread_units,
+                    failed_read: warm.failed_reads.any,
                     unread_blocks: warm.suffix_missed,
                     authority: crate::failover::serving::State::Recovering,
                     identity: true,
@@ -4059,6 +4161,23 @@ fn planted(
     planted.collect()
 }
 
+/// `grouped` advances `destination`'s collision check until completion or the first collision.
+fn grouped(
+    converted: &[super::Converted],
+    checked: (
+        &(crate::index::KeyHasher, crate::index::ValidatedIndex),
+        &(Vec<usize>, usize),
+    ),
+    destination: usize,
+) -> (super::Pairs, bool) {
+    let (mut marks, mut pairs) = (super::Marks::default(), Vec::new());
+    let mut collided = false;
+    while !collided && marks.grouped == 0 {
+        collided = marks.group(converted, checked, (destination, &mut pairs));
+    }
+    (pairs, collided)
+}
+
 /// The conversion of one destination holding `held` in two chunks, the second starting a quarter in, and the
 /// destination's collision check, run inline on the measuring thread over 4,096 slots and payload units: the
 /// conversion, the destination's publication pairs, the bytes the two allocated at their peak and the
@@ -4081,8 +4200,7 @@ fn measured(
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let converted = super::convert::<false>(job);
-    let (pairs, collided) =
-        super::destination_pairs(std::slice::from_ref(&converted), (&routing, &groups), 0);
+    let (pairs, collided) = grouped(std::slice::from_ref(&converted), (&routing, &groups), 0);
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
     let mut converted = converted;
     if collided {
@@ -4858,7 +4976,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
                 writer: volume.authority.session().get(),
             }));
         }
-        let (_, collided) = super::destination_pairs(&converted, (&routing, &groups), 0);
+        let (_, collided) = grouped(&converted, (&routing, &groups), 0);
         let peak = crate::instrument::peak_bytes().wrapping_sub(live);
         assert!(!collided);
         assert!(converted.iter().all(|piece| piece.refusal.is_none()));
@@ -5423,7 +5541,11 @@ fn a_withdrawal_before_a_stage_s_gate_is_read_under_the_gate() {
 #[test]
 fn repeated_finds_exactly_the_equal_words() {
     let mut rng = super::super::super::seeded::SplitMix64::new(1151);
-    let mut table = Vec::new();
+    let mut table = super::Seen::default();
+    let repeated = |words: &[u64], table: &mut super::Seen| {
+        table.begin(words.len());
+        words.iter().any(|&word| table.repeats(word))
+    };
     for round in 0..600 {
         let len = match round % 5 {
             0 => rng.below(3) as usize,
@@ -5446,11 +5568,7 @@ fn repeated_finds_exactly_the_equal_words() {
         let mut sorted = words.clone();
         sorted.sort_unstable();
         let expected = sorted.windows(2).any(|pair| pair[0] == pair[1]);
-        assert_eq!(
-            super::repeated(words.iter().copied(), &mut table),
-            expected,
-            "round {round}"
-        );
+        assert_eq!(repeated(&words, &mut table), expected, "round {round}");
     }
     for (words, expected) in [
         (&[0, 7, 9][..], false),
@@ -5459,34 +5577,25 @@ fn repeated_finds_exactly_the_equal_words() {
         (&[0, 0][..], true),
         (&[4, 0, 8][..], false),
     ] {
-        assert_eq!(
-            super::repeated(words.iter().copied(), &mut table),
-            expected,
-            "words {words:?}"
-        );
+        assert_eq!(repeated(words, &mut table), expected, "words {words:?}");
     }
 }
 
 /// What a storage's finalization returned.
 type Finalized = Result<super::super::super::Finalization, super::super::super::FinalizeError>;
 
-/// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
-/// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
-/// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
-/// slot service after each call. Returns the units free after the release and after the service, the finalization's
-/// result and the unmap count.
-fn closed_after_its_publication(
+/// At `Stage::Commit`, the warm attempt has published all three pairs and still awaits `LoadComplete`. The helper
+/// commits if `commit` is true and withdraws otherwise, then releases the volume.
+fn released_after_its_publication(
     commit: bool,
-    sweep: bool,
-) -> ((u64, u64), (u64, u64), Finalized, usize) {
-    use super::super::super::budget::WorkBudget;
-    use super::super::super::publication_tests::drain;
-    use super::super::super::test_platform::Op;
+) -> (
+    Storage<TestPlatform>,
+    super::super::super::BufferArena<TestPlatform>,
+) {
     let (store, entries, _) = written(3);
-    let mut storage = narrow();
-    let platform_log = storage.platform.log();
+    let storage = narrow();
     let buffers = arena_with(4, 9);
-    let (held, serviced) = {
+    {
         let (mut volume, control) = attach_over(&storage, &buffers, &store).unwrap();
         let load = decoded(&storage, &entries, volume.authority.session().get(), false);
         volume.assume_warm(load, fenced(&[])).unwrap();
@@ -5519,22 +5628,57 @@ fn closed_after_its_publication(
             out.clear();
         }
         assert!(volume.release().is_ok());
-        let held = units(&storage);
-        storage.close();
-        drain(&storage);
-        if sweep {
-            for _ in 0..2 {
-                let report = storage
-                    .close_service(&mut WorkBudget::new(1 << 16))
-                    .unwrap();
-                assert!(report.complete, "premise: {report:?}");
-                drain(&storage);
-            }
+    }
+    (storage, buffers)
+}
+
+/// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
+/// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
+/// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
+/// slot service after each call. Returns the units free after the release and after the service, the finalization's
+/// result and the unmap count.
+fn closed_after_its_publication(
+    commit: bool,
+    sweep: bool,
+) -> ((u64, u64), (u64, u64), Finalized, usize) {
+    use super::super::super::budget::WorkBudget;
+    use super::super::super::publication_tests::drain;
+    use super::super::super::test_platform::Op;
+    let (mut storage, _buffers) = released_after_its_publication(commit);
+    let platform_log = storage.platform.log();
+    let held = units(&storage);
+    storage.close();
+    drain(&storage);
+    if sweep {
+        for _ in 0..2 {
+            let report = storage
+                .close_service(&mut WorkBudget::new(1 << 16))
+                .unwrap();
+            assert!(report.complete, "premise: {report:?}");
+            drain(&storage);
         }
-        (held, units(&storage))
-    };
+    }
+    let serviced = units(&storage);
     let ended = storage.finalize(&mut WorkBudget::new(1 << 16));
     (held, serviced, ended, platform_log.ranges(Op::Unmap).len())
+}
+
+#[test]
+fn a_close_behind_a_warm_attempt_ended_past_its_publication_keeps_the_storage_mapped_and_frees_the_arena()
+ {
+    use super::super::super::test_platform::Op;
+    use super::super::super::{CloseBlockers, CloseRefusal, Released};
+    let (mut storage, buffers) = released_after_its_publication(false);
+    let log = storage.platform.log();
+    let installed = CloseBlockers {
+        held_slots: 3,
+        ..CloseBlockers::default()
+    };
+    assert_eq!(storage.close_out(), Err(CloseRefusal::Held(installed)));
+    assert_eq!(log.ranges(Op::Unmap), []);
+    assert!(log.live_bytes() > 0);
+    assert_eq!(storage.mapped_bytes(), log.live_bytes());
+    assert!(matches!(buffers.release(), Ok(Released::Complete)));
 }
 
 /// ENDED-HOLDS past the publication: a warm attempt withdrawn after it published every pair and before its commit
@@ -6143,7 +6287,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
                     0 => String::new(),
                     missed => format!(
                         " unread_units=0 first_unread_unit=- unread_blocks={missed} first_unread_lsn=- \
-                         disputed_units=0 disputed_blocks=0 second_reads=0"
+                         disputed_units=0 disputed_blocks=0 second_reads=0 first_unit_read=- first_lsn_read=-"
                     ),
                 };
                 assert_eq!(
@@ -6820,4 +6964,125 @@ fn a_restart_value_over_a_device_gone_before_the_gate_step_admits_no_medium() {
             "room for {room} events: (medium admissions, readiness, outcome)"
         );
     }
+}
+
+#[test]
+fn a_warm_load_s_commit_lists_its_restored_slots_by_place_ahead_of_the_first_request() {
+    use super::super::super::place::PlaceLists;
+    let (store, entries, _) = written(3);
+    relaunch(
+        &store,
+        |storage, reader| decoded(storage, &entries, reader, false),
+        |storage, volume, control| {
+            let live = storage.live_pool().unwrap();
+            assert_eq!(
+                live.place.cursor(),
+                0,
+                "premise: no slot is listed ahead of the load"
+            );
+            settle(volume, control);
+            assert_eq!(volume.readiness(), State::Loaded);
+            let access = live.lock().unwrap();
+            assert!(live.place.built(), "the commit lists every slot");
+            let listed = live.place.listed();
+            let slots = live.records().len();
+            assert_eq!(listed, PlaceLists::scanned(live.records(), slots));
+            let restored: usize = listed.iter().map(|(_, slots)| slots.len()).sum();
+            assert_eq!(
+                restored, 3,
+                "each restored slot stands in its region's list"
+            );
+            access.release();
+        },
+    );
+}
+
+#[test]
+fn a_warm_load_s_commit_starts_a_sweep_at_the_load_s_clock_and_a_loaded_sweep_replaces_it() {
+    use super::super::super::evict::Sweep;
+    let (store, entries, _) = written(3);
+    relaunch(
+        &store,
+        |storage, reader| decoded(storage, &entries, reader, false),
+        |storage, volume, control| {
+            settle(volume, control);
+            assert_eq!(volume.readiness(), State::Loaded);
+            let live = storage.live_pool().unwrap();
+            let start = live.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(start, 3, "premise: the load stores its last installed step");
+            assert_eq!(
+                storage.sweep(),
+                Sweep { start, victims: 0 },
+                "a load with no stored sweep starts one with no victim counted"
+            );
+            let loaded = Sweep {
+                start: 1,
+                victims: 2,
+            };
+            storage.resume_sweep(loaded);
+            assert_eq!(storage.sweep(), loaded);
+        },
+    );
+}
+
+#[test]
+fn a_load_s_member_of_its_last_step_behind_leased_members_at_the_tail_is_the_selection_s_choice() {
+    use super::super::super::budget::WorkBudget;
+    use super::super::super::evict::{Commit, OBSERVE_COMMIT};
+    use std::sync::atomic::Ordering::Relaxed;
+    thread_local! {
+        static CHOSEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+    fn note(victim: super::super::super::allocation::AllocationId, _: Option<Commit>) {
+        CHOSEN.set(Some(victim.slot_index()));
+    }
+    let (store, entries, _) = written(7);
+    let turned = (0..8).any(|_| {
+        relaunch(
+            &store,
+            |storage, reader| decoded(storage, &entries, reader, false),
+            |storage, volume, control| {
+                settle(volume, control);
+                live(storage, volume);
+                let pool = storage.live_pool().unwrap();
+                let mut access = pool.lock().unwrap();
+                let mut members = access.tables().queue().members();
+                access.release();
+                members.reverse();
+                let clock = pool.insert_step.load(Relaxed);
+                let last = |&slot: &usize| pool.steps()[slot].load(Relaxed) == clock;
+                let Some(last) = members.iter().position(last).filter(|at| (1..6).contains(at))
+                else {
+                    return false;
+                };
+                let mut reader = storage.register().unwrap();
+                let leases: Vec<_> = (members[..last].iter())
+                    .map(|&slot| {
+                        let entry = entries.iter().find(|entry| entry.slot() == slot);
+                        lookup(&mut reader, &entry.expect("a member's entry").key, 4).unwrap()
+                    })
+                    .collect();
+                CHOSEN.set(None);
+                OBSERVE_COMMIT.with(|cell| cell.set(Some(note)));
+                let report = storage
+                    .evict_step(&mut WorkBudget::new(1 << 16), |_, _| true)
+                    .unwrap();
+                OBSERVE_COMMIT.with(|cell| cell.set(None));
+                assert_eq!(
+                    (CHOSEN.get(), report.commit),
+                    (Some(members[last]), Some(Commit::History)),
+                    "leases hold the {last} members from the tail, and the selection chooses the unread member \
+                     behind them, which the load linked with its last step; the fixture's volume holds no open \
+                     log, so the commit of a restored key refuses. Tail first: {members:?}, {report:?}"
+                );
+                drop(leases);
+                true
+            },
+        )
+    });
+    assert!(
+        turned,
+        "premise: one of the thread's next eight sessions turns the load's list of seven so that the member of \
+         the load's last step stands between the tail and the head"
+    );
 }

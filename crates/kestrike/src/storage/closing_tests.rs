@@ -720,29 +720,30 @@ fn a_found_pair_naming_another_incarnation_poisons_the_shard_during_the_sweep() 
     assert_eq!(storage.live_pool().unwrap().refs(id.slot_index()), 1);
 }
 
-/// The groups of a table whose extent work bound equals `groups - 1`, the
-/// probes a retired pass makes after visiting held slots of bitmap word 0:
-/// summary word 0 marks no other word, so one summary word per later group.
+/// The returned group count makes `extent_bound` equal the number of probes a
+/// retired pass makes after visiting held slots of bitmap word 0: summary
+/// word 1, then one probe per `SCAN_WORDS` later summary words, rounding up.
 /// The bound grows with the slot count, so the count is found by
 /// iteration.
 fn held_volume_groups() -> usize {
+    use super::pending::SCAN_WORDS;
     let mut groups = 100;
     for _ in 0..8 {
         let bound = held_volume_storage(groups)
             .pool_report()
             .unwrap()
             .extent_bound;
-        if bound == groups - 1 {
+        if bound == 1 + (groups - 2).div_ceil(SCAN_WORDS) {
             return groups;
         }
-        groups = bound + 1;
+        groups = SCAN_WORDS * (bound - 2) + 3;
     }
     panic!("no group count matches its extent work bound");
 }
 
 fn held_volume_storage(groups: usize) -> Storage<TestPlatform> {
     let config = super::config::StorageConfig {
-        engine_budget: 1 << 27,
+        engine_budget: 1 << 31,
         lease_limit: 64,
         ..super::publish_tests::storage_config(groups * super::pending::GROUP_SLOTS)
     };
