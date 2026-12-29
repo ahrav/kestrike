@@ -152,6 +152,8 @@ pub struct Held<'l, 'f, 'a, O: Owner + ?Sized> {
 pub struct Tenure<C, R> {
     pub label: Option<Ended>,
     pub planned: bool,
+    /// [`body`] returns this value as [`Ending::done`].
+    pub done: bool,
     pub unpublished: Option<Box<Status>>,
     pub client: Option<C>,
     pub returned: Option<R>,
@@ -226,6 +228,7 @@ struct Told<'t> {
 struct Ran {
     label: Option<Ended>,
     planned: bool,
+    done: bool,
     unpublished: Option<Box<Status>>,
     end: End,
 }
@@ -277,6 +280,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
     let mut ran = Ran {
         label: Some(Ended::Fault),
         planned: false,
+        done: false,
         unpublished: None,
         end: End::default(),
     };
@@ -306,6 +310,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
     let Ran {
         mut label,
         mut planned,
+        done,
         unpublished,
         mut end,
     } = ran;
@@ -324,6 +329,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
         last,
         held,
         lost,
+        done,
     }
 }
 
@@ -378,6 +384,7 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                 Some(tenure) => {
                     ran.label = tenure.label;
                     ran.planned = tenure.planned;
+                    ran.done = tenure.done;
                     ran.unpublished = tenure.unpublished;
                     (tenure.client, tenure.returned, tenure.proof)
                 }

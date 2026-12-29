@@ -460,6 +460,7 @@ where
                     last: false,
                     held: true,
                     lost: !owner.port_stopped(at),
+                    done: false,
                 }
             }
         };

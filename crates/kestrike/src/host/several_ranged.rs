@@ -170,6 +170,7 @@ fn unserved<C, R>(label: Ended) -> Tenure<C, R> {
     Tenure {
         label: Some(label),
         planned: false,
+        done: false,
         unpublished: None,
         client: None,
         returned: None,

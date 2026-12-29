@@ -689,6 +689,7 @@ impl Owner for Framed {
                 None => Ended::Rerun,
             }),
             planned: ported.served.is_some(),
+            done: false,
             unpublished: None,
             client: None,
             returned: None,

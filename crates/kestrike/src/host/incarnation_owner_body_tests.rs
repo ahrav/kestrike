@@ -623,6 +623,7 @@ fn tenure<'s>(
             Label::Rerun
         }),
         planned,
+        done: false,
         unpublished: ending.unpublished,
         client: Some(Probe {
             sim,

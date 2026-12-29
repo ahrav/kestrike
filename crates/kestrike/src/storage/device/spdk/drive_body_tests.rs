@@ -299,6 +299,7 @@ impl Rig {
         Tenure {
             label: Some(Ended::Stopped),
             planned: true,
+            done: false,
             unpublished: None,
             client: Some(()),
             returned: Some(disk),
@@ -359,6 +360,7 @@ impl Rig {
         Tenure {
             label: Some(Ended::Fault),
             planned: false,
+            done: false,
             unpublished: None,
             client: Some(()),
             proof: disk.stop_proof(),
@@ -744,6 +746,7 @@ impl owner_body::Owner for Quiet {
                 Ended::Stopped
             }),
             planned: true,
+            done: false,
             unpublished: None,
             client: None,
             returned: None,
@@ -1322,6 +1325,7 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
         Tenure {
             label: Some(if asked { Ended::Rerun } else { Ended::Stopped }),
             planned: true,
+            done: false,
             unpublished: None,
             client: None,
             returned: None,

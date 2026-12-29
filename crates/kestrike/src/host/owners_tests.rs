@@ -304,6 +304,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         last: false,
         held: false,
         lost: false,
+        done: false,
     }
 }
 
@@ -648,6 +649,77 @@ fn an_unwind_of_the_holder_and_an_owner_s_unwind_past_its_frame_each_end_every_o
         );
         assert_eq!(stage.count(began(1)), 1, "{cause}");
     }
+}
+
+#[test]
+fn an_owner_that_ends_for_good_starts_no_more_and_its_sibling_serves_until_the_process_s_stop() {
+    let stage = Stage::default();
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let done = start.owner == 0;
+        let way = [Way::Lost, Way::Planned][start.owner];
+        let part = Part {
+            way,
+            beside: done,
+            ..PLANNED
+        };
+        Ending {
+            done,
+            ..frame(&stage, start, part)
+        }
+    };
+    let mut script = || {
+        let ended = stage.at(Line::Cleaned(0));
+        let long = ended.is_some_and(|ended| stage.now() >= ended + 10 * BACKOFF_US);
+        if long && !stage.stop.swap(true, Ordering::AcqRel) {
+            stage.log(Line::AskedAll);
+        }
+    };
+    let (over, held) = ran_held(&stage, 2, &mut script, &body);
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!((over, held), (Over::Requested, vec![]), "{lines:?}");
+    assert_eq!(
+        (stage.count(began(0)), stage.count(began(1))),
+        (1, 1),
+        "ten backoffs behind its end owner 0 has not started again: {lines:?}"
+    );
+    let at = |wanted: Line| place(&lines, wanted, "for good");
+    assert!(
+        at(Line::Told(1)) > at(Line::AskedAll),
+        "the sibling's word stands clear until the process's stop: {lines:?}"
+    );
+    assert!(at(Line::Closed) > at(Line::Cleaned(1)), "{lines:?}");
+}
+
+#[test]
+fn a_process_whose_every_owner_ended_for_good_closes_its_drive_with_no_stop_request() {
+    let stage = Stage::default();
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let part = Part {
+            way: Way::Lost,
+            beside: start.owner == 0,
+            ..PLANNED
+        };
+        Ending {
+            done: true,
+            ..frame(&stage, start, part)
+        }
+    };
+    let began_at = Instant::now();
+    let mut script = || {
+        let stands = began_at.elapsed() > Duration::from_secs(60);
+        assert!(!stands, "the loop turns on with no owner left");
+    };
+    let (over, held) = ran_held(&stage, 2, &mut script, &body);
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!((over, held), (Over::Done, vec![]), "{lines:?}");
+    assert_eq!(
+        (stage.count(began(0)), stage.count(began(1))),
+        (1, 1),
+        "{lines:?}"
+    );
+    let closed = place(&lines, Line::Closed, "for good");
+    let last = [0, 1].map(|owner| place(&lines, Line::Cleaned(owner), "for good"));
+    assert!(last.iter().all(|ended| closed > *ended), "{lines:?}");
 }
 
 #[test]

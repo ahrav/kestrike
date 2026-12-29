@@ -1570,6 +1570,7 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
             last: false,
             held: false,
             lost: false,
+            done: false,
         }
     };
     let terms = Terms {
@@ -2272,6 +2273,7 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
         last: false,
         held: false,
         lost: false,
+        done: false,
     };
     let body = |start: Start<'_, Seat<Scripted>, ()>| {
         start.pulse.seated();
