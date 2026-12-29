@@ -7,6 +7,7 @@
 //! index mark hides, gets no
 //! verdict ahead of any write. Every other row gets a directory of its own under the scratch
 //! directory, with the start tree inside it, laid by `overlay::laid` from `HEAD`'s blobs; then the
+//! refusal of a configured build target of another platform than the host's; then the
 //! install's digest in the scratch tree's record, the lock where the start commit tracks none, and
 //! one `cargo check` of the package's library test target under the supervisor, whose JSON
 //! messages give the row's lines.
@@ -19,13 +20,15 @@
 //! ends the build through the supervisor, which takes SIGTERM and stops its process group, and
 //! then takes the same way out. The kernel sends the supervisor SIGTERM when the tool's process
 //! ends, so a SIGKILL of the tool while the build runs ends the build as well; the directory then
-//! stays. The steps ahead of the build, the lay, the install's reads and `cargo metadata`, run to
-//! their end with no read of the record of signals between them: a signal recorded during them
+//! stays. The steps ahead of the build, the lay, the reads of the Cargo configuration and of the
+//! host, the install's reads and `cargo metadata`, run to their end with no read of the record of signals between them: a signal recorded during them
 //! takes effect behind the last of them, ahead of the build, which then does not start.
 //!
 //! The check takes no refusal of a Cargo configuration file outside the start tree: it publishes
 //! no executable, so it holds no flag of one, and it reads the operator's own configuration as it
-//! stands. Three settings it makes itself, as the cell's recipe does for its builds: the target
+//! stands, but for one value: a `build.target` that names another platform than the host's own
+//! gives the row no verdict, since the two overlays stand in modules that compile on 64-bit Linux
+//! alone and a build for another platform reads neither. Three settings it makes itself, as the cell's recipe does for its builds: the target
 //! directory, the intermediate build directory and the lock's path of both Cargo starts of a row
 //! name places inside the row's start tree, so no configuration moves the build's files out of the
 //! directory that is removed or hands Cargo another lock than the one the tool compared. What
@@ -49,13 +52,17 @@ use super::lock;
 use super::messages::{Place, faults};
 use super::table::{Lock, Row};
 use crate::environ::{Environ, get, set};
+use crate::json::Value;
 use crate::ownership::foreign_toolchain_paths;
-use crate::process::{Interrupt, Overlong, exit_code, exited_within, spawned_hooked};
+use crate::process::{
+    Interrupt, Overlong, captured_within, exit_code, exited_within, spawned_hooked,
+};
 use crate::temp_dir::make_temp_dir;
 use crate::text::escaped;
 use crate::tools::baseline_executor::compiled::ended_with_parent;
 use crate::tools::baseline_executor::environment::{children, refused, supported};
 use crate::tools::baseline_executor::overlay::laid;
+use crate::tools::cargo_config;
 use crate::tools::lane_supervise;
 use crate::tools::pre_push_checks::scratch_refusal;
 
@@ -428,8 +435,111 @@ fn pinned(children: &Environ, tree: &Path) -> Environ {
     cargo
 }
 
-/// `built` lays the row's overlay of `head` into the row's directory, readies the install's
-/// record and the lock, and compiles. It reads the record of signals once, behind those steps
+/// The text that names the host's own platform in a Cargo configuration, beside the host's triple.
+const HOST_TUPLE: &str = "host-tuple";
+
+/// `host` returns the host's own platform as the Cargo of the environment `cargo` names it in the
+/// start tree at `tree`: the text behind `host: ` on the one line of `cargo -vV` that opens so,
+/// read within [`cargo_config::LIMIT`]. A line that is no UTF-8 is none.
+///
+/// # Errors
+///
+/// `the host's platform is not read: cargo -vV CAUSE`, with `CAUSE` one of `did not start: ERROR`,
+/// `was not captured: ERROR`, `did not end within 60 seconds`, `exited N`, `died with signal N`,
+/// and `printed N lines that open with "host: "` for none or several.
+fn host(cargo: &Environ, tree: &Path) -> Result<String, String> {
+    let unread = |cause: String| format!("the host's platform is not read: cargo -vV {cause}");
+    let started = crate::git::spawned(cargo, "cargo", |command| {
+        command.arg("-vV").current_dir(tree).stdin(Stdio::null());
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        Ok(())
+    });
+    let child = started.map_err(|error| unread(format!("did not start: {error}")))?;
+    let limit = cargo_config::LIMIT;
+    // The record of signals is a new one, so the capture meets no recorded signal.
+    let output = match captured_within(child, limit, &Interrupt::new()) {
+        Ok(Ok(Some(output))) => output,
+        Ok(Ok(None)) => {
+            let late = format!("did not end within {} seconds", limit.as_secs());
+            return Err(unread(late));
+        }
+        Ok(Err(error)) => return Err(unread(format!("was not captured: {error}"))),
+        Err(stop) => return Err(unread(format!("was interrupted by signal {}", stop.0))),
+    };
+    match exit_code(output.status) {
+        0 => {}
+        code if code < 0 => {
+            return Err(unread(format!("died with signal {}", code.unsigned_abs())));
+        }
+        code => return Err(unread(format!("exited {code}"))),
+    }
+    let hosts: Vec<&str> = output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok()?.strip_prefix("host: "))
+        .collect();
+    match hosts.as_slice() {
+        [host] => Ok((*host).to_owned()),
+        _ => Err(unread(format!(
+            "printed {} lines that open with \"host: \"",
+            hosts.len()
+        ))),
+    }
+}
+
+/// `hosted` reads the Cargo configuration in effect in the start tree at `tree`, in the
+/// environment `cargo` of the row's Cargo starts, and passes where it sets no `build.target` or
+/// one that names the host's own platform alone: a text that is the host's triple, as [`host`]
+/// returns it, or `host-tuple`, or a list that holds a member and whose members are each such a
+/// text. The build names no target itself, so under a configured target of another platform it
+/// would compile neither overlay, whose modules compile on 64-bit Linux alone, and under an empty
+/// list no unit at all, and the row would pass unread. The JSON form of the configuration leaves
+/// out the environment; the tool refuses a `CARGO_BUILD_TARGET` of its caller ahead of every row
+/// and sets none. The host is asked for only where a target is configured, and the tool reads no
+/// target file: a path is another text than the host's triple.
+///
+/// # Errors
+///
+/// The sentence of `cargo_config::merged` for a configuration that does not read; the refusal of
+/// [`host`]; `the Cargo configuration in effect for the start tree sets build.target to an empty
+/// list, which names no platform, so Cargo compiles no unit`; and, for each other value that is
+/// not the host's own, `the Cargo configuration in effect for the start tree sets build.target to
+/// another platform than this host's, HOST`.
+fn hosted(cargo: &Environ, tree: &Path) -> Result<(), String> {
+    const SETS: &str = "the Cargo configuration in effect for the start tree sets build.target to";
+    let config = cargo_config::merged(cargo, tree.as_os_str(), None, cargo_config::LIMIT)?;
+    let target = match config.get("build") {
+        Some(Value::Object(build)) => build.get("target"),
+        _ => None,
+    };
+    let text = |value: &Value| match value {
+        Value::String(text) => text.to_str().map(str::to_owned),
+        _ => None,
+    };
+    let named: Vec<Option<String>> = match target {
+        None => return Ok(()),
+        Some(Value::Array(members)) => members.iter().map(text).collect(),
+        Some(single) => vec![text(single)],
+    };
+    if named.is_empty() {
+        return Err(format!(
+            "{SETS} an empty list, which names no platform, so Cargo compiles no unit"
+        ));
+    }
+    let host = host(cargo, tree)?;
+    let own = |name: &Option<String>| {
+        name.as_deref()
+            .is_some_and(|name| name == host || name == HOST_TUPLE)
+    };
+    match named.iter().all(own) {
+        true => Ok(()),
+        false => Err(format!("{SETS} another platform than this host's, {host}")),
+    }
+}
+
+/// `built` lays the row's overlay of `head` into the row's directory, refuses a configured build
+/// target that is not the host's own ([`hosted`]), readies the install's record and the lock, and
+/// compiles. It reads the record of signals once, behind those steps
 /// and ahead of the build: a signal recorded by then ends the row with no build. `stop` is the
 /// one [`compiled`] takes.
 fn built(
@@ -444,6 +554,10 @@ fn built(
     if let Err(words) = laid(row.overlay, run.top, head, &place.tree, children) {
         return no_verdict(format!("the lay failed: {words}"));
     }
+    let cargo = pinned(children, &place.tree);
+    if let Err(cause) = hosted(&cargo, &place.tree) {
+        return no_verdict(cause);
+    }
     if let Some(install) = &row.install {
         match install::taken(install, [run.top, &place.tree], children) {
             Err(cause) => return no_verdict(cause),
@@ -455,7 +569,6 @@ fn built(
             }
         }
     }
-    let cargo = pinned(children, &place.tree);
     if row.lock == Lock::Head
         && let Err(cause) = lock::adapted(run.top, head, &place.tree, &cargo)
     {

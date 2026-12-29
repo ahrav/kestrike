@@ -51,8 +51,17 @@ const SUPERVISOR: &str = "#!/bin/sh\n\
 
 /// The stand-in for Cargo: it records its words, its working directory and the three places the
 /// tool names for Cargo, and runs the plan of the package it is asked for, or the plan `metadata`
-/// for that command.
+/// for that command. A start that reads the configuration or the host, by its first word, is
+/// recorded in `cargo.probes` alone, with its working directory, and answered by the plan `config`
+/// or `host`, or with an empty table and the line `host: first-host-linux`.
 const CARGO: &str = "#!/bin/sh\n\
+    case \"$1\" in -Zunstable-options|-vV)\n\
+    printf '%s: %s\\n' \"$(pwd)\" \"$*\" >> \"$0.probes\"\n\
+    plan=config; answer='{}'\n\
+    [ \"$1\" = -vV ] && plan=host && answer='host: first-host-linux'\n\
+    [ -f \"$0.$plan\" ] || { printf '%s\\n' \"$answer\"; exit 0; }\n\
+    . \"$0.$plan\"; exit;;\n\
+    esac\n\
     printf '%s\\n' \"$*\" >> \"$0.args\"\n\
     pwd >> \"$0.cwd\"\n\
     printf '%s\\n' \"$CARGO_TARGET_DIR\" \"$CARGO_BUILD_BUILD_DIR\" \"$CARGO_RESOLVER_LOCKFILE_PATH\" \
@@ -898,6 +907,124 @@ fn a_scratch_directory_the_tool_cannot_take_is_refused_ahead_of_every_row() {
         assert_eq!(names_in(scratch), [""; 0], "nothing is made");
     }
     assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A Cargo configuration in effect for the start tree that sets `build.target` to another platform
+/// than the host's own refuses the row ahead of the install's reads and of the build: the build
+/// names no target, so it would compile for that platform, read neither overlay and pass. A
+/// target of the host's own builds as before, with no `--target` among the build's words; the
+/// host is asked for only where a target is configured; a list is the host's own where it holds
+/// a member and each member is, with `host-tuple` as the host's name, so a list with one other
+/// member and the empty list, under which Cargo compiles no unit, are refused; and a
+/// configuration or a host that does not read gives no verdict and no build. The stand-in for
+/// Cargo states the host's line, and the expected trees are the working directories it recorded.
+#[test]
+fn a_configured_build_target_of_another_platform_refuses_the_row_ahead_of_its_build() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    let set = |target: &str| {
+        let table = format!("{{\"build\":{{\"target\":{target}}}}}");
+        fixture.plan("config", &format!("printf '%s\\n' '{table}'\n"));
+    };
+    // The probes of the last run, each as the stand-in recorded it: its tree and its words.
+    let probes = || {
+        let record = fixture.root.join("bin/cargo.probes");
+        let recorded = fs::read_to_string(&record).expect("the run read the configuration");
+        fs::remove_file(record).unwrap();
+        let lines = recorded.lines().map(|line| {
+            let (tree, words) = line.split_once(": ").expect("a probe's line");
+            (tree.to_owned(), words.to_owned())
+        });
+        lines.collect::<Vec<_>>()
+    };
+    let read = "-Zunstable-options config get --format json";
+    let sets = "one: no verdict: the Cargo configuration in effect for the start tree sets \
+                build.target to";
+    let other = format!("{sets} another platform than this host's, first-host-linux\n");
+    let refused = |line: &str, context: &str| {
+        let found = fixture.run(&rows);
+        assert_eq!(
+            found,
+            (NO_VERDICT, line.to_owned(), String::new()),
+            "{context}"
+        );
+    };
+    let passed = (
+        0,
+        format!("one: compiles over {}\n", fixture.start),
+        String::new(),
+    );
+    let check = "check --locked -p one --lib --profile test --message-format=json\n";
+
+    set("\"other-platform\"");
+    refused(&other, "another platform");
+    // A row that asks for an install whose records the start tree lacks: the target's refusal
+    // stands ahead of the install's reads.
+    let mut installed = fixture.row("one");
+    installed.install = Some(Install {
+        records: "records",
+        script: "native/digest.sh",
+    });
+    let found = fixture.run(&[installed]);
+    assert_eq!(found, (NO_VERDICT, other.clone(), String::new()));
+    assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+    probes();
+
+    set("\"first-host-linux\"");
+    assert_eq!(fixture.run(&rows), passed, "the host's own platform");
+    assert_eq!(
+        fixture.recorded("cargo.args"),
+        check,
+        "no --target is added"
+    );
+    let cwd = fixture.recorded("cargo.cwd");
+    let tree = cwd.trim_end().to_owned();
+    let both = [(tree.clone(), read.to_owned()), (tree, "-vV".to_owned())];
+    assert_eq!(probes(), both, "both probes run in the start tree");
+
+    fs::remove_file(fixture.root.join("bin/cargo.config")).unwrap();
+    assert_eq!(fixture.run(&rows), passed, "no target");
+    let asked: Vec<String> = probes().into_iter().map(|(_, words)| words).collect();
+    assert_eq!(asked, [read], "the host is not asked for");
+
+    set("[\"first-host-linux\", \"host-tuple\"]");
+    assert_eq!(fixture.run(&rows), passed, "a list of the host's own");
+    set("[\"first-host-linux\", \"other-platform\"]");
+    refused(&other, "a list with one other member");
+    set("[]");
+    let empty =
+        format!("{sets} an empty list, which names no platform, so Cargo compiles no unit\n");
+    refused(&empty, "a list with no member");
+    probes();
+
+    fixture.plan("config", "exit 7\n");
+    let found = fixture.run(&rows);
+    let tree = probes().remove(0).0;
+    let unread = format!(
+        "one: no verdict: cargo config get in '{tree}' exited 7; its standard error is withheld, \
+         since it can quote a configuration value\n"
+    );
+    assert_eq!(found, (NO_VERDICT, unread, String::new()));
+
+    set("\"first-host-linux\"");
+    let unhosted = "one: no verdict: the host's platform is not read: cargo -vV";
+    fixture.plan("host", "exit 5\n");
+    refused(&format!("{unhosted} exited 5\n"), "a host that fails");
+    fixture.plan(
+        "host",
+        "echo 'host: first-host-linux'\necho 'host: second-host-linux'\n",
+    );
+    let several = format!("{unhosted} printed 2 lines that open with \"host: \"\n");
+    refused(&several, "two hosts");
+    assert_eq!(
+        fixture.recorded("cargo.args"),
+        check.repeat(3),
+        "the three rows that passed built, and no other"
+    );
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 

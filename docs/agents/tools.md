@@ -4703,10 +4703,18 @@ start commit. It lays the row through `laid` of
 [the tool baseline-executor](#the-tool-baseline-executor) lays through: each laid file from `HEAD`'s
 blob, the start form over the exchanged file, the patches, each held to its digest ahead of the one
 `git apply`, the module's line, and the four checks of the
-tree. It then readies the native install's record and, for the row `cell`, the lock, and starts its own
+tree. It then reads the Cargo configuration in effect in the start tree, through `merged` of
+[the tool cargo-config](#the-tool-cargo-config), and gives the row no verdict where `build.target`
+names another platform than the host's own: such a build compiles neither overlay. The host's own
+platform is the `host: ` line of `cargo -vV`, which the tool asks for only where a target is
+configured; the text `host-tuple` names it as well, and a list names it where it holds a member and
+each member does. An empty list is refused in words of its own, since Cargo compiles no unit under it.
+The tool passes no `--target` itself, so a configured target of the host's own is built as Cargo
+builds it. It then readies the native install's record and, for the row `cell`, the lock, and starts its own
 image as `lane-supervise --drain 30m cargo check --locked -p kestrike --lib --profile test
---message-format=json` in the start tree. Both Cargo starts of a row, `cargo metadata` for the lock and
-the check, run with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at the tree's own `target` and
+--message-format=json` in the start tree. Each Cargo start of a row, the read of the configuration,
+`cargo -vV`, `cargo metadata` for the lock and
+the check, runs with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at the tree's own `target` and
 `CARGO_RESOLVER_LOCKFILE_PATH` at the tree's own `Cargo.lock`, as the cell's recipe exports the three
 for its builds. The tool reads
 Cargo's JSON messages and no word of Cargo's text, and a row whose messages it could not read gets no
@@ -4726,11 +4734,13 @@ One line a row goes to standard output, in the table's order, and each notice to
 | The build passed its limit | `ROW: no verdict: the build passed its limit of 30m`, behind a line for each error the compiler had reported by then; an error in a laid file among them makes the row broken | 3, or 1 |
 | The build failed with no compiler error | `ROW: no verdict: the build failed with no compiler error, Cargo's exit N`, behind the last 40 lines of Cargo's standard error | 3 |
 | The build's messages do not read | `ROW: no verdict: PATH: KIND`, with `PATH` the row's `messages.json` and `KIND` the read's error, whatever the build's exit; the limit's line follows it where the build passed its limit | 3 |
+| The Cargo configuration in effect for the start tree sets `build.target` to another platform than the host's | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to another platform than this host's, HOST`, with `HOST` the host's triple | 3 |
+| It sets `build.target` to a list with no member | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to an empty list, which names no platform, so Cargo compiles no unit` | 3 |
 | Cargo adds or moves a package in the lock it adapts | `ROW: no verdict: Cargo adds or moves the package NAME VERSION in the lock it adapts from HEAD's` | 3 |
 | The lay's own refusal | `ROW: no verdict: the lay failed: WORDS` | 3 |
 | A change under a path the row reads is not committed | `ROW: no verdict: PATH is changed and not committed` | 3 |
 | A file under such a path carries an index mark, assume-unchanged or skip-worktree | `ROW: no verdict: PATH carries an index mark, so its working file is not compared` | 3 |
-| Another refusal of a row's step: a Git read that fails or warns, a Cargo that does not adapt the lock, a supervisor that does not start | `ROW: no verdict: WORDS` | 3 |
+| Another refusal of a row's step: a Git read that fails or warns, a Cargo configuration or a host's platform that does not read, a Cargo that does not adapt the lock, a supervisor that does not start | `ROW: no verdict: WORDS` | 3 |
 | A refusal ahead of every row | `start-form-overlays: no verdict: WORDS` | 3 |
 | An argument | `usage: start-form-overlays` on standard error | 2 |
 | A recorded SIGINT, SIGTERM or SIGHUP | `start-form-overlays: signal N` on standard error | 128 + N |
@@ -4802,7 +4812,7 @@ with the end in `WORDS`; where the directory stays as well, the two are one line
 `start-form-overlays: TREE stays: WORDS; the build's stop is not confirmed (WORDS), so a process of it can still run and write there`.
 The tool stops no such process, and the exit stays the row's own: 3, 1, or 128 plus the number behind
 a recorded signal. The steps ahead of
-the build, the lay, the install's reads and `cargo metadata`, run to their end with no read of the
+the build, the lay, the reads of the Cargo configuration and of the host, the install's reads and `cargo metadata`, run to their end with no read of the
 record of signals between them: a signal recorded during them takes effect behind the last of them,
 ahead of the build, which then does not start. The kernel sends the
 supervisor SIGTERM when the tool's process ends, so a SIGKILL of the tool while the build runs ends
@@ -4816,10 +4826,12 @@ What a pass does not show:
 - It runs no case. `cargo check` of the library's test target generates no code for that target and links
   no test executable, so an error that only code generation or the link gives passes it.
 - It holds no flag of a measured executable. The tool takes no refusal of a Cargo configuration file
-  outside the start tree, as the tool `baseline-executor` does, and reads the operator's own Cargo
-  configuration as it stands, but for the three places it names itself.
-- It compiles for the target that the host's Cargo configuration names. The two overlays stand in
-  modules that compile on 64-bit Linux alone, so a build for another platform reads neither.
+  outside the start tree, as the tool `baseline-executor` does: it reads the operator's own Cargo
+  configuration as it stands, but for the three places it names itself and for a `build.target` of
+  another platform than the host's, which it refuses.
+- It compiles for the host's platform alone. It compares the configured target's text with the host's
+  triple and reads no target file, and it reads the configuration once, ahead of the build: a file that
+  changes between that read and the build is not seen.
 - It compiles with the test profile's debug assertions on, where the measured executable is a release
   build. A line under `cfg(not(debug_assertions))` is read by no run of the check; neither directory
   holds one.
@@ -4839,7 +4851,8 @@ limit behind an error, messages that were not read behind a failed build, behind
 limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
-with no verdict in both orders, the lock, each refused lay, each scratch directory the tool refuses, a
+with no verdict in both orders, a configured target of another platform, of the host's own and in a
+list, a configuration and a host that do not read, the lock, each refused lay, each scratch directory the tool refuses, a
 recorded signal and a refused line of a passing run, a stop of the build that the supervisor's end does
 not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
 that stays beside it, and what each end of the supervisor confirms, the table against the cell's recipe, the walk
