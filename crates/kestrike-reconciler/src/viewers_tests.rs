@@ -19,7 +19,9 @@ fn the_second_read_refuses_a_valid_directory_of_another_zone_put_there_behind_th
     let path = scratch.directory(|directory| directory["zone"] = json!(2));
     let rezoned = directory::read(&path).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(rezoned.zone().0, 2, "a valid listing of zone 2");
-    let refused = reread(&service).err().expect("a listing of another zone");
+    let Err(refused) = reread(&service) else {
+        panic!("the second read took a listing of another zone");
+    };
     assert_eq!(
         refused.to_string(),
         format!(
