@@ -116,7 +116,8 @@ pub(super) fn over_the_rig(asked: &Asked<'_>) -> Left {
 
 /// The bound volume's rig carries the tenure of the sealed workload: the stand's arena holds the plan's pools and the
 /// reservation's buffers, the attach runs dry over them inside the stand's budget, and the gated owner's limits pass the
-/// tenure's bounds. The plan holds each object of the population, and no plan holds one pass more.
+/// tenure's bounds. The plan holds each object of the population, and no plan holds one pass more. The tenure registers
+/// the key by which the cell clears the volume's reservation behind each run of the kind.
 #[test]
 fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
     let cell = workload(&[]).plan("a-run", 64 << 30, 0);
@@ -127,7 +128,10 @@ fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
     println!("{slots} passes of {} units", plan.layout.slot_units);
     assert!(slots >= 206 + 2, "{slots} passes");
     assert!(Plan::new(&shape, &residents, 600_000, slots + 1).is_err());
-    let limits = Adapter::<Spdk<'_, '_>>::limits(&Bound::new().unwrap());
+    let bound = Bound::new().unwrap();
+    let key = Adapter::<Spdk<'_, '_>>::pair(&bound).key;
+    assert_eq!(key.encode(), 0x1_0000_0001);
+    let limits = Adapter::<Spdk<'_, '_>>::limits(&bound);
     timed(limits).unwrap();
     let arena = device::arena(&shape, TestPlatform::heap(4096)).unwrap();
     let planner = Planner {

@@ -137,6 +137,6 @@ The baseline's executor differs from the start commit's product code by nothing:
 
 ## The state of the volume behind a run
 
-- **The reservation stays.** The product takes the volume's reservation for its pair and gives none up. Behind a run the volume is reserved to the pair that every run of the kind's cell issues as, and the cell's next run is admitted under it. The kernel's own read of the node can be refused meanwhile. `RECORD` states that read as `kernel_read`.
+- **The reservation stays.** The product takes the volume's reservation, of the type Exclusive Access, under the key `0x100000001`, and gives none up. Behind a run the volume is reserved to the pair that every run of the kind's cell issues as, until the cell clears that key, and the cell's next run is admitted under it. The kernel's own read of the node can be refused meanwhile. `RECORD` states that read as `kernel_read`.
 - **The metadata stays.** The next run of any case zeroes it ahead of its open.
 - **A run cut inside its bring-up, behind the volume's attach,** leaves the volume bound with the boot's mark, as a run whose driver's stop is unproven does. The host is rebooted ahead of the next bind.

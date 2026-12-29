@@ -316,8 +316,8 @@ pub(super) struct End<'e> {
 
 impl End<'_> {
     /// Publishes the samples, has the judge read their sealed copy where the span stands and the run is whole behind it,
-    /// and returns the run's lines with its `RECORD`. A run is whole where its time has not passed, the volume was handed
-    /// back and the teardown left nothing undone.
+    /// and returns the run's lines with its `RECORD`. A run is whole where the volume was handed back and the teardown
+    /// left nothing undone. The judge's run holds itself to the run's limit.
     pub(super) fn ended(&self, behind: Behind, stated: Stated) -> Ended {
         let Behind {
             ran,
@@ -330,7 +330,7 @@ impl End<'_> {
             Err(why) => (Some(why), None),
         };
         let copy = (ran.as_ref()).and_then(|(left, _)| self.published(left.samples.text()));
-        let whole = released.is_ok() && teardown.is_none() && inside(clock_us(), self.limit_us);
+        let whole = released.is_ok() && teardown.is_none();
         let stands = |left: &Left| whole && left.span.withheld().is_none();
         let judged = match (&ran, &copy) {
             (Some((left, _)), Some(copy)) if stands(left) => Some(self.judged(copy)),
