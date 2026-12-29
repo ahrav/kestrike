@@ -153,8 +153,8 @@ pub(super) fn tenures<'t>(
     }
 }
 
-/// The cell's outcome of a get that ended complete with other bytes than the named object's: an error, since this cell
-/// has no outcome of its own for it.
+/// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a
+/// byte: an error, since this cell has no outcome of its own for it.
 pub(super) fn mismatched() -> Outcome {
     Outcome::Error
 }

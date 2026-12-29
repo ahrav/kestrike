@@ -230,7 +230,8 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
                 FAULT.set(Some(Fault::WriteRefused));
                 Instant::now()
             });
-            if let Some(checkpoint) = turn.checkpoint()
+            if turn.behind
+                && let Some(checkpoint) = turn.checkpoint()
                 && checkpoint.session == turn.session
                 && named.last() != Some(&checkpoint)
             {
@@ -356,8 +357,9 @@ fn a_tenure_whose_owner_withdrew_ends_as_a_fault() {
 
 /// A thread that comes to run a lane or a helper's job itself behind the tenure's first check ends the tenure as a fault
 /// behind its driver's stop. The rig's start of the driver sets the flag ahead of the lane's start, and then no turn is
-/// watched. The first watched turn sets it ahead of the capture pool's start, and then no second turn is watched.
-/// `stop` stands unset, so a tenure that took no notice would serve on with the encode on the owner's thread.
+/// watched. The first call of the watch sets it ahead of the capture pool's start, and then neither the duties' turn
+/// behind that call nor a second call runs. `stop` stands unset, so a tenure that took no notice would serve on with the
+/// encode on the owner's thread.
 #[test]
 fn a_thread_that_comes_to_run_a_helper_s_job_itself_ends_the_tenure() {
     let shape = shape();
@@ -941,4 +943,26 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     assert!(INTERPOSE_AFTER_ISSUE.get().is_none(), "no facade issued");
     assert_eq!(ended, Err(Cut::unproven("the bring-up unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
+}
+
+/// A bring-up that passes the open's bound behind the attach leaves the owner in the tenure's hands. The tenure tears that
+/// owner down and stops its driver: one stop, nothing kept with the rig, and a cut that names the bound and reads proven,
+/// so its caller can hand the volume back. The turn clock reads eleven seconds later from the bring-up's issue of the
+/// storage's facade on, which comes behind the attach.
+#[test]
+fn a_bring_up_past_the_open_s_bound_gives_its_driver_back() {
+    let setup = owner_setup();
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    let _clocked = Clocked::by(None);
+    INTERPOSE_AFTER_ISSUE.set(Some(|_| PLANT.set(Some((0, Plant::Later(PAST))))));
+    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+    assert!(INTERPOSE_AFTER_ISSUE.get().is_none(), "no facade issued");
+    let cut = ended.expect_err("a bring-up past the bound");
+    let named = cut.what.starts_with("bring-up: ") && cut.what.ends_with(", past the open's bound");
+    assert_eq!((named, cut.unproven), (true, false), "{cut:?}");
+    assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }

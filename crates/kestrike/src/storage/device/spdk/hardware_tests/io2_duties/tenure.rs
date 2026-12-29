@@ -5,8 +5,8 @@
 //! - DUTIES-OWN-PASS: the tenure hands the duties a capture policy and turns them. It starts, steps and publishes no
 //!   pass, so a checkpoint of the tenure's session that the owner's report names comes from a Publish that the
 //!   duties' own pass submitted to the lane.
-//! - LANE-APART: the lane takes the client that the tenure opened before the first serving turn, on a thread of its
-//!   own, and the recovery helpers that encode a cut run on theirs. The tenure refuses a thread that sets
+//! - LANE-APART: the lane takes the store's client that the tenure opened before the first serving turn, on a thread of
+//!   its own, and the recovery helpers that encode a cut run on theirs. The tenure refuses a thread that sets
 //!   `INLINE_RECOVERY` or `PARK_RECOVERY`, which would run either on the owner's thread. It reads both flags ahead of its
 //!   first write, ahead of the lane's start and ahead of each duties' turn.
 //! - SHIPPED-POLL: the tenure of a plan that times a span turns `WAIT_RECOVERY` off on the owner's thread ahead of each
@@ -21,8 +21,8 @@
 //!   and an arena that carry the plan, with the buffers free that the open takes, an attach that a dry run takes, a clock
 //!   that reads, and no entry at the store's name in the state directory.
 //! - SEED-ONCE: the tenure makes the store's directory itself, by a create that asks mode 0700 and refuses a taken
-//!   name, directly ahead of the client's open, and it refuses a state directory that holds an entry at the store's
-//!   name, whatever the entry holds. The module does these two things for a fresh store and no more. The client's open
+//!   name, directly ahead of the open of the store's client, and it refuses a state directory that holds an entry at the
+//!   store's name, whatever the entry holds. The module does these two things for a fresh store and no more. That open
 //!   then creates the watermark log, and the seed behind it the coverage page, the shard and the volume record. For
 //!   each of the four, the store's look for an absent name and its publication are two steps. In the start commit's
 //!   tree the publication is a rename that replaces what stands at the name, and the create then reports success.
@@ -30,12 +30,12 @@
 //!   the four can put a log or a record at its name between the look and the rename, and the rename replaces it. In
 //!   this tree the publication refuses a taken name, so what took the name stands and the create returns a refusal. On
 //!   both trees the tenure's create does not make the directory known to be empty at the open, and a tenure starts
-//!   fresh and opens cold only where no such writer came. A second client of this process over the same directory is
-//!   admitted: no lock of the file store refuses it, and in the start commit's tree its open can write an older
+//!   fresh and opens cold only where no such writer came. A second store client of this process over the same directory
+//!   is admitted: no lock of the file store refuses it, and in the start commit's tree its open can write an older
 //!   watermark over a newer one. Keeping one from the tenure's store directory while the tenure lives is the duty of
 //!   whoever holds the tenure's lock value, the `watch` hook of a case and its threads among them: that hook runs on
 //!   the tenure's thread while the tenure lives. The duty runs from the tenure's call until the lane, where one
-//!   started, has joined and the tenure's client is dropped, behind a refused step and behind a cut that reads
+//!   started, has joined and the tenure's store client is dropped, behind a refused step and behind a cut that reads
 //!   unproven as well. No code holds that duty. The owner lock of the state directory, which the caller holds, keeps
 //!   out the processes that take it. Behind its create the module holds off no process that does not take it: such a
 //!   process can replace the directory, or put a log or a record in it that the open takes for the store's own.
@@ -62,12 +62,13 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::num::NonZeroU16;
 use std::os::unix::fs::DirBuilderExt;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 use super::super::cell::owner::{CellRig, Cut, MARKED, condemned_at_draw};
 use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::super::gated::sizing::INTERVALS;
-use super::client::{Memory, TapeClient};
+use super::client::{Memory, PACKET_LEN, TapeClient};
 use super::host_form;
 use super::sizing::Plan;
 use crate::bind::{FreshRecords, OwnerLock};
@@ -89,7 +90,7 @@ use crate::host::duties::{Open, Periods, Records};
 use crate::host::fencer::{Fencer, Release};
 use crate::host::link::StatusCell;
 use crate::host::recover::{Reached, Recovery, Role, Sources};
-use crate::host::serve::{Custody, Endpoint, Served};
+use crate::host::serve::{Custody, Endpoint, Served, teardown};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, MAX_DATAGRAM, PacketPool, owner_tests};
@@ -120,7 +121,6 @@ pub(super) const STORE_DEADLINE_US: u64 = 5_000;
 /// drain. Each is held at a reading of the turn clock: the fencer's, one ahead of each poll of the bring-up, and the
 /// tenure's own behind it. It interrupts no connect, no store request and no poll, which can each pass it.
 const PATIENCE_US: u64 = 10_000_000;
-const PACKET_LEN: u32 = 16_384;
 /// The number of the seed's one attach event, whose reservation key the host-local record holds.
 const ATTACH: u32 = 0;
 
@@ -159,13 +159,20 @@ pub(super) trait Adapter<'a, R: CellRig<'a>> {
     fn unwrap(&self, disk: Self::Disk) -> R::Disk;
 }
 
-/// What a serving turn shows its watch, behind the duties' turn.
+/// What a serving turn shows its watch, in each of its two calls. The first follows the owner's poll, ahead of the
+/// duties' turn, so a client that is turned in it reads what the owner has just sent. The second follows the duties' turn,
+/// so a client that is turned in it sends what fell due meanwhile ahead of the owner's next poll. A serving turn is the
+/// unit that is counted, with both calls of the watch inside it.
 pub(super) struct Turn<'t, 'l> {
     /// The tenure's session.
     pub(super) session: u64,
+    /// Whether the duties' turn of this serving turn has run: false in the first call and true in the second. A watch that
+    /// reads the duties' state, the captures, the checkpoint and what it owes them, reads it where this is true.
+    pub(super) behind: bool,
     /// The duties' counts of refused and abandoned captures.
     pub(super) captures: Captures,
-    /// Set by a watch that asks the duties for a pass over a tenure that changed nothing ([`host_form::owe`]).
+    /// Set in the second call by a watch that asks the duties for a pass over a tenure that changed nothing
+    /// ([`host_form::owe`]). Set in the first call, it asks for none.
     pub(super) owed: &'t Cell<bool>,
     /// The one client of the owner's endpoint, over its end of the owner's link. It sends and receives nothing but where
     /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
@@ -449,27 +456,30 @@ fn seed<S: Store, L: WatermarkLog>(
 /// bound of the plan's layout that the duties stand at, an open of theirs that stopped, or a withdrawal of the owner
 /// that names no exit ends it as one too, so a tenure that ran its passes to its stop is one that returns
 /// [`Exit::Stopped`]. The store is the soak's file store, which this call makes under the state directory that `local`'s
-/// lock holds, and the lane thread can own its client. The owner's endpoint admits one client, which the tenure makes
-/// over the owner's link and each turn shows `watch` ([`Turn::client`]). Where no watch turns it, no request reaches the
-/// owner.
+/// lock holds, and the lane thread can own the store's client. The owner's endpoint admits one wire client, which the
+/// tenure makes over the owner's link and each turn shows `watch` ([`Turn::client`]). Where no watch turns it, no request
+/// reaches the owner. Behind the last serving turn nothing turns it either: what the owner sent it and it has not
+/// received is dropped there, with the references to the owner's buffers, so the teardown's drain waits for none of it.
 ///
 /// `stop` is read behind each serving turn, and a set-up that failed ends the tenure at the first one whatever `stop`
 /// reads. One that is set while the tenure opens waits for that turn, or for the refusal that ends the open. Cutting the
 /// open short on it could leave its volume with the rig.
 ///
-/// `watch` runs behind each duties' turn that returned, on this thread. A tenure whose set-up failed, or whose thread
-/// came to run a lane or a helper's job itself, ends with no call of it at that turn. `watch` does bounded work and never
-/// waits, as [`serve`](crate::host::serve()) asks of its hook: the owner takes no turn and reads no stop meanwhile.
+/// `watch` runs twice in each serving turn, on this thread: behind the owner's poll and behind the duties' turn
+/// ([`Turn::behind`]). A tenure whose set-up failed, or whose thread came to run a lane or a helper's job itself, ends
+/// with no further call of it, and where the thread came to that in the first call, ahead of the duties' turn. `watch`
+/// does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its hook: the owner takes no turn and
+/// reads no stop meanwhile.
 ///
 /// # Errors
 ///
 /// The cut names the refused step. The tenure makes no second try and no cold fallback, and a refused recovery or
 /// bring-up ends it with the cause in the cut. The cut reads unproven where the rig holds an earlier driver, where the
 /// rig's start of the driver reads so or did not settle, where the driver's stop failed, where a step unwound with the
-/// driver in its hands, or where what the step held stays with the rig: an outstanding command table, the volume or the
-/// owner of a refused bring-up, or the owner of a teardown that did not drain. The store's directory can stand from its
-/// create on, so a tenure that fails there or behind it can leave an entry at the store's name, which refuses the next
-/// try over that state directory.
+/// driver in its hands, or where what the step held stays with the rig: an outstanding command table, the volume of a
+/// refused bring-up, or an owner whose teardown did not drain, behind its serving or behind a bring-up that ended short of
+/// live. The store's directory can stand from its create on, so a tenure that fails there or behind it can leave an entry
+/// at the store's name, which refuses the next try over that state directory.
 pub(super) fn tenure<'a, R, W>(
     rig: &mut R,
     adapter: &W,
@@ -517,6 +527,7 @@ where
     };
     let links = [Default::default(); 2];
     let (near, transport, net) = crate::net::link::network(64, MAX_DATAGRAM, 21, links);
+    let link = Rc::clone(&net);
     let wire = RefCell::new(TapeClient::new((&memory, &pool), (near, net))?);
     OWN.set(0);
     turns.own()?;
@@ -661,7 +672,12 @@ where
                 Custody::Volume { volume, .. } => Err(kept(&rig, volume, "the volume")),
                 Custody::Owner(owner) => {
                     let what = format!("the owner, {:?}", owner.open_reason());
-                    Err(kept(&rig, owner, &what))
+                    let torn = contain(|| teardown(&gate, *owner, || turns.now(), PATIENCE_US));
+                    match torn {
+                        Ok(Ok(shutdown)) => stopped(shutdown.disk),
+                        Ok(Err(held)) => Err(kept(&rig, held, &what)),
+                        Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
+                    }
                 }
             };
             return Err(Cut::new(what).behind(released));
@@ -683,31 +699,51 @@ where
             capturing(&gate, lane, (holder, periods), (plan, now))
         });
         let mut duties = setup.unwrap_or_else(|_| Err("the duties' setup unwound".to_owned()));
+        // Set by the hook of each serving turn and cleared by each reading of the loop's clock, so a reading that finds it
+        // clear stands behind the last turn, where nothing takes the client's datagrams out of the link any more.
+        let turned = Cell::new(true);
         // The owner's last release runs outside the loop's own unwind boundary, with the driver in its hands.
         let served = contain(|| {
             crate::host::serve(
                 &gate,
                 owner,
                 stop,
-                || turns.now(),
+                || {
+                    if !turned.replace(false) {
+                        let mut link = link.borrow_mut();
+                        link.kill(0);
+                        link.release_tx();
+                    }
+                    turns.now()
+                },
                 |owner, now| {
-                    let duties = match (&mut duties, threaded(plan.timed)) {
-                        (Ok(duties), Ok(())) => duties,
-                        (Err(why), _) => return Some(Exit::Fault(why.clone())),
-                        (_, Err(why)) => return Some(Exit::Fault(why)),
+                    turned.set(true);
+                    let duties = match &mut duties {
+                        Ok(duties) => duties,
+                        Err(why) => return Some(Exit::Fault(why.clone())),
                     };
-                    let exit = duties.turn(owner, now);
-                    let owed = Cell::new(false);
-                    watch(&Turn {
-                        session,
-                        captures: duties.captures(),
-                        owed: &owed,
-                        client: &wire,
-                        storage: &storage,
-                        named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
-                    });
-                    if owed.get() {
-                        host_form::owe(duties);
+                    let mut exit = None;
+                    for behind in [false, true] {
+                        // The first call of the watch can set a flag, so both are read again ahead of the duties' turn.
+                        if let Err(why) = threaded(plan.timed) {
+                            return Some(Exit::Fault(why));
+                        }
+                        if behind {
+                            exit = duties.turn(owner, now);
+                        }
+                        let owed = Cell::new(false);
+                        watch(&Turn {
+                            session,
+                            behind,
+                            captures: duties.captures(),
+                            owed: &owed,
+                            client: &wire,
+                            storage: &storage,
+                            named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
+                        });
+                        if behind && owed.get() {
+                            host_form::owe(duties);
+                        }
                     }
                     let stands = match (owner.authority_state(), duties.open()) {
                         (State::Withdrawn | State::Closed, _) => {

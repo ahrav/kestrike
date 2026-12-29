@@ -17,6 +17,10 @@ use super::tenure::{STORE_DEADLINE_US, VIEW_US};
 /// publication group as a power of two.
 pub(super) const TEST_BUILD: [(&str, u64); 2] = [("PUBLISH_RUN", 4), ("RUN_BITS", 2)];
 
+/// The steps of a serving turn, in their order: the owner's poll with its sends, the watch, the duties' turn and the watch
+/// again. A run under another order times another interval, so a record that lacks it is offered for no row.
+pub(super) const WATCHED: [&str; 4] = ["poll", "watch", "duties", "watch"];
+
 /// The build whose executable ran the measure.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Built<'b> {
@@ -41,6 +45,7 @@ pub(super) fn record(
         "spans": spans,
         "working": {
             "in_flight_share_percent": SHARE_PERCENT,
+            "watched": WATCHED,
             "turn_us": TURN_US,
             "view_us": VIEW_US,
             "store_deadline_us": STORE_DEADLINE_US,
