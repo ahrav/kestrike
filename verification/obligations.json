@@ -9025,6 +9025,45 @@
       "reference": "the stand-in client of measure-drive, whose clock steps by the turn"
     },
     {
+      "id": "d-lane-fails-a-run-worse-than-the-baseline",
+      "property": "P14",
+      "transition": "bash scripts/tool.sh measure-compare rows on the MEASURE lines of one run of the end-to-end benchmark, the benchmark's recorded baseline and the targets file of the record's kind",
+      "invariant": "a run whose value for a row of the record is worse than the row's figure by more than the row's sealed noise floor, in the row's direction and in exact decimals, fails, as does a run with no line for a row of the record and a run against a record whose row the targets file lacks; a row whose recorded spread stands above its noise floor is judged by neither word, goes to the head lead and fails the run; every other run passes, a value at the floor among them",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_compare::rows::tests::each_row_of_the_boundary_table_takes_its_word_and_a_row_that_is_not_clear_fails_the_run",
+        "tools::measure_compare::rows::tests::each_drawn_row_takes_the_word_of_the_predicate_over_whole_thousandths"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_compare::rows::tests::negative_control_a_comparison_with_above_rows_reversed_judges_a_worse_row_clear",
+          "violation": "the word of the row above-one-unit-past"
+        },
+        {
+          "test": "tools::measure_compare::rows::tests::negative_control_a_comparison_that_skips_a_missing_row_prints_no_word_for_it",
+          "violation": "the word of the row row-missing"
+        }
+      ],
+      "reference": "the boundary table of the cases, fourteen rows whose words are worked by hand, and for the drawn rows the predicate word_by_thousandths of the cases, written apart from the comparison over whole thousandths; LIMITS: the cases read what the comparison returns in the test's process, its report, its notes and whether the run failed, and no cited case runs the launcher scripts/tool.sh, the read of the three files, the write to standard output or the process's exit; no cited case starts the client case of the hardware profile end-to-end, whose cases over stand-in children run in the cache crate's library, and no run on a pair of hosts stands behind this record"
+    },
+    {
+      "id": "d-lane-refuses-an-incomplete-baseline",
+      "property": "P13",
+      "transition": "bash scripts/tool.sh measure-compare rows reading the benchmark's recorded baseline",
+      "invariant": "a record that lacks a member of its form, at any depth of the form, is refused by the path of that member",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_compare::record::tests::a_record_that_lacks_a_member_of_its_form_is_refused"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_compare::record::tests::negative_control_a_reader_that_defaults_a_missing_member_takes_the_record",
+          "violation": "the record without form"
+        }
+      ],
+      "reference": "the table MISSING of the cases, the twenty-two members of the record's form written by hand, each with the path that its refusal names; LIMITS: the case reads what the reader returns in the test's process, and no cited case runs the launcher scripts/tool.sh, the read of the record's file, the empty standard output of a refused input or the process's exit, which the built tool's cases of the crate's integration target hold; no cited case starts the client case of the hardware profile end-to-end"
+    },
+    {
       "id": "d-late-completion-delays-no-send",
       "property": "P1",
       "transition": "a steady request whose decision the client holds for many turns",
