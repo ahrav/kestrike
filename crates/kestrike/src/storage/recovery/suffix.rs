@@ -8,8 +8,8 @@
 //!   write completion, and carries at most [`runs`](SuffixLog::runs) consecutive blocks. Each block names
 //!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
 //!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
-//!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued, and the next command carries
-//!   all its blocks from the same LSN, so every write attempt of a block carries the same unit bytes.
+//!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued. Each resend writes the failed
+//!   command's exact LSN range, preserving each block's unit bytes across attempts.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -968,7 +968,10 @@ impl SuffixLog {
                 return None;
             }
         }
-        let most = (self.run.0.clamp(1, COMMAND_BLOCKS as usize)).max(whole);
+        let most = match whole {
+            0 => self.run.0.clamp(1, COMMAND_BLOCKS as usize),
+            failed => failed,
+        };
         let mut taken = 0;
         for (sealed, unit) in (self.sealed.iter_mut().zip(units)).take(most) {
             let turns = taken > 0 && j > 0 && sealed.lsn.is_multiple_of(j);
@@ -1008,7 +1011,7 @@ impl SuffixLog {
     }
 
     /// If `lsn` matches `outstanding`, `failed` keeps the command's blocks and payloads queued for retry. The next
-    /// successful `take_within` carries all of those blocks (RESEND-WHOLE).
+    /// successful `take_within` carries the failed command's exact LSN range (RESEND-WHOLE).
     pub fn failed(&mut self, lsn: u64) {
         if self.outstanding == Some(lsn) {
             self.outstanding = None;
