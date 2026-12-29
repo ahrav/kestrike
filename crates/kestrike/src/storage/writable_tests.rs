@@ -4633,6 +4633,75 @@ fn a_body_whose_first_or_last_frame_another_reference_holds_keeps_the_order_of_i
 }
 
 #[test]
+fn a_piece_of_another_arena_at_the_first_a_middle_or_the_last_place_of_a_run_is_copied_and_the_pieces_ahead_stay_lent()
+ {
+    // (whether the first piece is lent alone, so that the rest takes the second segment first; the foreign piece)
+    let rows = [
+        (false, 17),
+        (false, 23),
+        (false, 30),
+        (true, 16),
+        (true, 24),
+        (true, SIXTEEN.2 - 1),
+    ];
+    for (alone, n) in rows {
+        let (storage, buffers) = sixteen_chunk_storage();
+        let other = arena_with(SIXTEEN.2 as u32, 1);
+        let mut dev = Device::granting(&storage, &buffers, (SIXTEEN.1, 8));
+        dev.volume.lend_ahead(true);
+        let payload = bytes(SIXTEEN.0, 44);
+        let mut fill = reserve(&storage, &key(1), 0, SIXTEEN.0).unwrap();
+        let first = fill.lends(&dev.volume).unwrap();
+        let fragments = cut(SIXTEEN.0, first);
+        let (mut packets, mut pieces) = frames(&buffers, &payload, first, AROUND);
+        let (mut foreign, mut elsewhere) = frames(&other, &payload, first, AROUND);
+        packets[n] = foreign.swap_remove(n);
+        pieces[n] = elsewhere.swap_remove(n);
+        drop((foreign, elsewhere));
+        let mut pieces = pieces.into_iter();
+        let (lent, before) = (
+            super::writable::LENT.get(),
+            super::volume_fixture::writes(&dev.control),
+        );
+        if alone {
+            let (piece, checksum) = pieces.next().unwrap();
+            let one = fill.lend(&mut dev.volume, piece, checksum, &mut ample_io());
+            assert!(one.is_ok(), "premise: the first piece is lent alone");
+        }
+        let rings = dev.control.rung().len();
+        let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+        assert_eq!(
+            offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+            Ok(SIXTEEN.2 - usize::from(alone)),
+            "piece {n}, first piece alone: {alone}"
+        );
+        let after = super::writable::LENT.get();
+        // A piece copied where its segment's run is empty goes ahead of the list in the segment's buffer, and the pieces behind it are lent.
+        let (copied, in_place): (usize, usize) = match n {
+            16 => (fragments[n].len(), SIXTEEN.2 - 1),
+            _ => (fragments[n..].iter().map(|range| range.len()).sum(), n),
+        };
+        assert_eq!(
+            (after.0 - lent.0, after.1 - lent.1),
+            (copied, in_place),
+            "piece {n}, first piece alone: {alone}: the bytes copied and the pieces lent in place"
+        );
+        let rung: Vec<usize> = dev.control.rung()[rings..]
+            .iter()
+            .map(|writes| writes - before)
+            .collect();
+        assert_eq!(
+            rung,
+            [2],
+            "piece {n}, first piece alone: {alone}: both commands leave in the last flush"
+        );
+        settle(&mut dev.volume, &dev.control);
+        sixteen_stored(&storage, dev, fill, &payload);
+        drop(packets);
+    }
+}
+
+#[test]
 fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its_own_place() {
     let (storage, buffers) = sixteen_chunk_storage();
     let (mut dev, mut fill, payload, packets, mut pieces) =
