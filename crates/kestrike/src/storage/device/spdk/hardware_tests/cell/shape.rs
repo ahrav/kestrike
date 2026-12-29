@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
 use super::binding::{Rated, session_at};
-use super::device::{limits, requested};
+use super::device::{limits, queue_depth};
 use super::json::{self, Field};
 use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
 use super::tools::sha256_of;
@@ -324,7 +324,7 @@ pub(crate) fn granted(capacity: u64, values: &Values) -> Result<Limits, String> 
         boundary: 0,
         max_queue_size: IO_QUEUE,
     };
-    let granted = namespace.limits(requested(values.table_depth).queue_depth);
+    let granted = namespace.limits(queue_depth(values.table_depth));
     granted.map_err(|error| format!("{error:?}"))
 }
 

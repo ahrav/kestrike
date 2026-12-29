@@ -2105,9 +2105,10 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
     let log = Log::default();
     let mut card = Card::new(&log);
     card.own = Some(epoch_6.pair());
+    let requests = Requests::default();
     let (activated, _) = run(
         &mut setup,
-        &mut counting(&store, &Requests::default()),
+        &mut counting(&store, &requests),
         tests::local_record().pair().key,
         &mut card,
     );
@@ -2118,6 +2119,14 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
         "the kept record replays"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume)), 1);
+    // The passing run sends the store the bump and the Confirm of the shard record and the fence's one write of
+    // each coverage page. A write of the volume record, committed or refused, would be one request more.
+    let pages = usize::from(tests::shard_record(0).pages.get());
+    assert_eq!(
+        requests.seen().1,
+        2 + pages,
+        "no enrollment write: the store's write requests are the bump, the Confirm and one a coverage page"
+    );
 }
 
 #[test]
@@ -3732,6 +3741,7 @@ fn production_attach_refuses_keyless_and_invalid_config_without_publication() {
         queue_pairs: 1,
         timeout_io_us: 1,
         timeout_admin_us: 1,
+        slice: None,
     };
     assert!(matches!(
         SpdkDisk::<crate::storage::device::Spdk>::attach(
@@ -6567,6 +6577,7 @@ fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow
         queue_pairs: 1,
         timeout_io_us: 1,
         timeout_admin_us: 1,
+        slice: None,
     };
     let mut judged = |overflow: StandInOverflow| {
         let judged = (

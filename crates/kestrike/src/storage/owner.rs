@@ -96,6 +96,8 @@ pub struct PoolReport {
     /// of the suffix backlog for the host report's entry raises nothing, and the store lane's lost tries stand in
     /// its completions and are no part of this count.
     pub capture_lost: usize,
+    /// The pool counts refused holds on failed-write extents.
+    pub holds_refused: u64,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
     /// The escrow `U`: units promised to builders and not yet placed, a
@@ -158,6 +160,7 @@ pub(super) struct Pool {
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
     pub(super) failed_writes: super::failed_writes::FailedWrites,
+    pub(super) holds_refused: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
 
@@ -572,6 +575,7 @@ impl<P: Platform> Storage<P> {
             ledger: pool.ledger(),
             failed_tries: pool.failed_tries(),
             capture_lost: pool.capture_lost.load(Ordering::Relaxed),
+            holds_refused: pool.holds_refused.load(Ordering::Relaxed),
             pending_marks: pool
                 .telemetry()
                 .pending_marks

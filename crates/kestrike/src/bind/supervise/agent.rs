@@ -49,8 +49,8 @@
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
 //!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
 //!   ahead of a tenure, which stays until one report carried it (`Agent::held_short` of `host::agent`), or
-//!   kept it as a tenure's last status whose count of refused
-//!   capture starts stands above what a sealed report carried for that tenure.
+//!   kept it as a tenure's last status one of whose counts of refused capture starts, failed reads and
+//!   failed writes stands above what a sealed report carried for that tenure.
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: through a successor's `Starting` status labelled `held` for up to the restart
