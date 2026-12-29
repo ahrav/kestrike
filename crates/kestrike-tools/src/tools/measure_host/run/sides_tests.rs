@@ -37,6 +37,7 @@ struct StandIn {
     span: Cell<u64>,
     per_s: Cell<u64>,
     pointed: Cell<bool>,
+    unclocked: Cell<bool>,
     producer: Option<made::Cell>,
 }
 
@@ -72,6 +73,7 @@ impl StandIn {
             span: Cell::new(SPAN),
             per_s: Cell::new(PER_S),
             pointed: Cell::new(false),
+            unclocked: Cell::new(false),
             producer: None,
         }
     }
@@ -123,7 +125,8 @@ impl StandIn {
     }
 
     fn holds(&self, record: &str, fault: &str) -> bool {
-        self.fault.get() == (record, fault)
+        let (own, faults) = self.fault.get();
+        own == record && faults.split(" and ").any(|own| own == fault)
     }
 
     fn passed(&self, us: u64) -> u64 {
@@ -167,7 +170,8 @@ fn settled(given: &HashMap<String, Vec<String>>, per_s: u64, begin_us: u64) -> S
 
 impl Host for StandIn {
     fn now_us(&self) -> Result<u64, String> {
-        Ok(self.now_us.get())
+        let read = !self.unclocked.get();
+        read.then(|| self.now_us.get()).ok_or("no clock".to_owned())
     }
 
     fn raw(&self, args: &[OsString]) -> u8 {
@@ -350,7 +354,7 @@ impl Host for StandIn {
         u8::from(refused)
     }
 
-    fn start(&self, owners: &Owners) -> Result<Ran, String> {
+    fn start(&self, owners: &Owners) -> Result<(Ran, Result<(), String>), String> {
         self.log.borrow_mut().push("start".to_owned());
         self.environs.borrow_mut().push(owners.environ.clone());
         self.words.borrow_mut().extend(owners.args.iter().cloned());
@@ -381,7 +385,9 @@ impl Host for StandIn {
                 (true, _) => "other\n".to_owned(),
                 (false, _) => format!("{line}{fill}"),
             };
-            fs::write(out, text).expect("the output");
+            if !fault("silent") {
+                fs::write(out, text).expect("the output");
+            }
             fs::create_dir(&state).expect("the state directory");
             let release = match (fault("unreleased"), fault("unbound")) {
                 (true, _) => "\"the driver is not given back\"",
@@ -418,13 +424,22 @@ impl Host for StandIn {
         if fault("away") {
             self.away.set(true);
         }
+        self.unclocked.set(fault("unclocked"));
+        if fault("full") {
+            fs::write(owners.dir.with_file_name("series.new"), "").expect("a taken name");
+        }
+        let written = match fault("unwritten") {
+            true => Err("start-record is not written".to_owned()),
+            false => Ok(()),
+        };
         let refused = ["unstarted", "unbound", "gate"].map(fault).contains(&true);
-        Ok(Ran {
+        let ran = Ran {
             owners: owned,
             released_us: vec![("load", at)],
             refusal: refused.then(|| "an owner failed".to_owned()),
             asks: 2,
-        })
+        };
+        Ok((ran, written))
     }
 
     fn node(&self, serial: &str) -> Option<String> {
@@ -771,6 +786,36 @@ fn a_drive_whose_release_is_not_proven_is_written_no_more_and_its_side_is_kept()
     let run = ran_of(&host, &scratch.0, (Metric::Hit, Load::Half), 1, (11, 20));
     run.expect("a failed measure with a proven release");
     assert_eq!(voids(&scratch.0), ["absent"]);
+}
+
+#[test]
+fn a_reboot_that_a_drive_needs_is_the_first_sentence_whatever_else_failed_behind_its_owner() {
+    for (fault, held, other) in [
+        ("running and unwritten", "may still run", "start-record"),
+        ("running and unclocked", "may still run", "no clock"),
+        (
+            "unreleased and silent",
+            "no release",
+            "the output of owner 0",
+        ),
+        (
+            "running and full",
+            "may still run",
+            "the series is not written",
+        ),
+    ] {
+        let scratch = Scratch::new("measure-host-run-reboot");
+        let host = StandIn::faulty("cache-2", fault);
+        let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, 1).expect_err(fault);
+        let (first, behind) = ended.split_once(". ").unwrap_or((&ended, ""));
+        assert!(first.contains("reboot the host first"), "{fault}: {ended}");
+        assert!(first.contains("DRIVE0") && first.contains(held), "{ended}");
+        assert!(behind.contains(other), "{fault}: {ended}");
+        let log = host.log.borrow();
+        let conditions = log.iter().filter(|line| line.starts_with("condition"));
+        assert_eq!(conditions.count(), 4, "{fault}: {log:?}");
+        assert_ne!(log.last().map(String::as_str), Some("point"), "{fault}");
+    }
 }
 
 #[test]

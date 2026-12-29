@@ -214,12 +214,10 @@ fn the_record_states_each_owner_s_own_end_and_a_failed_write_leaves_it_to_the_ca
         assert!(whole.contains(text), "{text}: {whole}");
     }
     assert!(record(&asked, &ran(None), boot).ends_with("\"exit\": 0}\n"));
-    assert!(written(&asked, ran(None), boot).is_ok());
+    assert!(written(&asked, &ran(None), boot).is_ok());
     let kept = fs::read_to_string(scratch.0.join("start-record")).expect("the record");
     assert_eq!(kept, record(&asked, &ran(None), boot));
-    let taken = written(&asked, ran(Some("late")), boot)
-        .err()
-        .expect("an entry stands");
+    let taken = written(&asked, &ran(Some("late")), boot).expect_err("an entry stands");
     assert_eq!(taken.0, 3);
     assert!(
         taken.1.ends_with(&record(&asked, &ran(Some("late")), boot)),

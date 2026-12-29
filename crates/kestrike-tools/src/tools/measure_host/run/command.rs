@@ -76,8 +76,9 @@ impl Host for Real<'_> {
         judged(args, false)
     }
 
-    fn start(&self, owners: &Owners) -> Result<Ran, String> {
-        start::kept(owners).map_err(|(_, why)| why)
+    fn start(&self, owners: &Owners) -> Result<(Ran, Result<(), String>), String> {
+        let (ran, written) = start::kept(owners).map_err(|(_, why)| why)?;
+        Ok((ran, written.map_err(|(_, why)| why)))
     }
 
     fn node(&self, serial: &str) -> Option<String> {

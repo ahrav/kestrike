@@ -29,7 +29,7 @@ pub(super) trait Host {
     fn now_us(&self) -> Result<u64, String>;
     fn raw(&self, args: &[OsString]) -> u8;
     fn judge(&self, args: &[OsString]) -> u8;
-    fn start(&self, owners: &Owners) -> Result<Ran, String>;
+    fn start(&self, owners: &Owners) -> Result<(Ran, Result<(), String>), String>;
     fn node(&self, serial: &str) -> Option<String>;
     fn signal(&self) -> Option<i32>;
     fn pause(&self, length: Duration);
@@ -320,11 +320,7 @@ impl Run<'_> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
         let release = made.release_us;
         let owners = self.owners(name, pair, release);
-        let ran = self.host.start(&owners)?;
-        self.ended_us = self.host.now_us()?;
-        if let Some(why) = &ran.refusal {
-            said(&format!("the owners of {name}: {why}"), 1);
-        }
+        let (ran, written) = self.host.start(&owners)?;
         let ended = ran.owners.iter().zip(&self.drives);
         let held = ended
             .filter_map(|(owner, drive)| Some(format!("{}: {}", drive.serial, unproven(owner)?)));
@@ -332,6 +328,11 @@ impl Run<'_> {
         if !held.is_empty() {
             let bound = "no proof that these drives are free, so reboot the host first";
             self.stop = Some(format!("{bound}: {held}"));
+        }
+        written?;
+        self.ended_us = self.host.now_us()?;
+        if let Some(why) = &ran.refusal {
+            said(&format!("the owners of {name}: {why}"), 1);
         }
         let alive = |own: &Ended| own.pid.is_some() && own.exit.or(own.signal).is_none();
         if ran.owners.iter().any(alive) {
@@ -461,15 +462,21 @@ impl Run<'_> {
                 let side = if raw {
                     let seeded = (&self.workload, pair);
                     let length = self.plan.raw_length(&self.asked, &self.ceiling, seeded)?;
-                    self.raw_side(&format!("raw-{pair}"), &length, self.plan.limit_s)?
-                        .unwrap_or_else(|_| null())
+                    let side = self.raw_side(&format!("raw-{pair}"), &length, self.plan.limit_s);
+                    side.map(|side| side.unwrap_or_else(|_| null()))
                 } else {
-                    self.cache_side(&format!("cache-{pair}"), pair)?
+                    self.cache_side(&format!("cache-{pair}"), pair)
                 };
-                let last = self.pairs.last_mut().expect("the pair was pushed");
-                last[if raw { 1 } else { 2 }] = side;
-                self.saved()?;
-                self.stop.take().map_or(Ok(()), Err)?;
+                let saved = side.and_then(|side| {
+                    let last = self.pairs.last_mut().expect("the pair was pushed");
+                    last[if raw { 1 } else { 2 }] = side;
+                    self.saved()
+                });
+                match (self.stop.take(), saved) {
+                    (None, saved) => saved?,
+                    (Some(held), Ok(())) => return Err(held),
+                    (Some(held), Err(why)) => return Err(format!("{held}. Behind that, {why}")),
+                }
                 self.unsignalled()?;
             }
         }
