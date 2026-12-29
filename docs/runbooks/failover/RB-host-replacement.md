@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 92 |
+| Revision | 93 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -597,8 +597,16 @@ For the shard of each role, the named host:
    host's latest publication alone and can pass over the first of the two. The shard record's standby naming
    the host proves that the planner counted it. A census entry naming the host proves that a reservation
    exists, which another writer can have made: it shows this loop's count only where the entry
-   stands at the shard record's target and the shard row reads `Enrolling` with no blocker, since the planner
-   takes no step for an entry at an earlier target, or for one whose row carries `NoEligibleHost`.
+   stands at the shard record's target and the shard row reads `Enrolling` with no blocker, since an entry at
+   an earlier target was reserved for a tenure the record has left, and the planner takes no step for one
+   whose row carries `NoEligibleHost`.
+   An entry at an earlier attempt of the record's owner does not show that the loop sent nothing: for a row
+   whose `need` reads `Standby` the planner reserves that entry again at the record's target and, on a tick
+   whose writes cover it, takes the host's next step behind that reservation (`Start::next` in
+   `failover/zone_loop/plan.rs`), and the row reads phase `Unreserved`, the state of its reservation, on each
+   tick whose survey finds the record's attempt above the entry's. Read the host's attach entry in the active
+   volume's record and the shard record's `standby:` line for what the loop sent
+   ([reading a store record](README.md#reading-a-store-record)).
    A report that holds no entry
    for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
