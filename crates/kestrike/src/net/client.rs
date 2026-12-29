@@ -904,6 +904,17 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.first_taken_us(&self.requests, id)
     }
 
+    /// `drain_touched` calls `each` once per distinct touched slot, in ascending slot order.
+    #[inline]
+    pub(crate) fn drain_touched(&mut self, each: impl FnMut(u16)) {
+        self.fetch.drain_touched(each);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_next(&self, id: RequestId) -> bool {
+        self.fetch.holds_next(&self.requests, id)
+    }
+
     /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
     pub fn cancel(&mut self, id: RequestId) {
         self.fetch.cancel(&mut self.requests, id);

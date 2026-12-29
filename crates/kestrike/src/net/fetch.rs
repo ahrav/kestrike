@@ -815,6 +815,8 @@ pub struct FetchCore<'p> {
     board: u64,
     /// The slots whose request may have a CANCEL, GET or ACK to send; `poll` visits only these and the slots the board marks.
     marked: Marks,
+    /// Since the last [`drain_touched`](Self::drain_touched), `touched` holds each slot where the core stored a fragment of the slot's GET or counted its outcome.
+    touched: Marks,
     /// Boxes the live requests reserve: the sum of their initial grants.
     promised: u32,
     timers: Timers,
@@ -835,6 +837,7 @@ impl<'p> FetchCore<'p> {
             .checked_mul(slots as usize)?
             .checked_mul(size_of::<Option<Held<'p>>>())?
             .checked_add(Marks::charge(slots.saturating_add(1)))?
+            .checked_add(Marks::charge(slots))?
             .checked_add(Timers::charge(slots))?
             .checked_add(slots as usize * size_of::<u16>())
     }
@@ -873,6 +876,7 @@ impl<'p> FetchCore<'p> {
             releases,
             board: releases.board(),
             marked: Marks::new(slots + 1),
+            touched: Marks::new(slots),
             promised: 0,
             timers: Timers::new(slots),
             cursor: 0,
@@ -896,9 +900,16 @@ impl<'p> FetchCore<'p> {
 
     /// Counts one decided GET in its outcome class and in the total.
     #[inline]
-    fn count(&mut self, outcome: Outcome, by: Decider) {
+    fn count(&mut self, slot: u16, outcome: Outcome, by: Decider) {
         self.report.outcomes.count(outcome, by);
         self.decided += 1;
+        self.touched.set(slot);
+    }
+
+    /// `drain_touched` calls `each` once per distinct touched slot, in ascending slot order.
+    #[inline]
+    pub(super) fn drain_touched(&mut self, mut each: impl FnMut(u16)) {
+        self.touched.drain(|slot| each(slot as u16));
     }
 
     /// The core requires the `ClientRequests` namespace used at construction; a pairing mismatch panics.
@@ -1154,6 +1165,7 @@ impl<'p> FetchCore<'p> {
                 return false;
             }
         }
+        self.touched.set(id.slot());
         if !bound_empty {
             fetch.filled += 1;
             fetch.spent = false;
@@ -1190,7 +1202,7 @@ impl<'p> FetchCore<'p> {
         let mut left = None;
         if let Some(manifest) = received {
             fetch.decide(Outcome::Complete, Decider::Owner, now_us);
-            self.count(Outcome::Complete, Decider::Owner);
+            self.count(id.slot(), Outcome::Complete, Decider::Owner);
             fetch.ack_due = false;
             fetch.gap_ack_due = false;
             let receipt = Receipt {
@@ -1278,7 +1290,7 @@ impl<'p> FetchCore<'p> {
         {
             let outcome = Outcome::of(status, fetch.handed > 0);
             fetch.decide(outcome, by, self.now_us);
-            self.count(outcome, by);
+            self.count(id.slot(), outcome, by);
             let cancel = match by {
                 Decider::Wait => Some(Status::TimedOut),
                 Decider::Cancel => Some(Status::Cancelled),
@@ -1319,15 +1331,8 @@ impl<'p> FetchCore<'p> {
         id: RequestId,
     ) -> Option<FragmentLease<'p>> {
         self.check_pair(requests);
-        let window = self.config.window;
         let fetch = requests.fetch_mut(id)?;
-        if fetch.handed >= fetch.base {
-            return None;
-        }
-        // `handed` lies at most a window below `base`.
-        let at = entries(id, window).start
-            + wrap(fetch.base_at + window - (fetch.base - fetch.handed), window) as usize;
-        let held = self.held[at].take()?;
+        let held = self.held[Self::next_at(self.config.window, id, fetch)?].take()?;
         let index = fetch.handed;
         fetch.handed += 1;
         Some(FragmentLease {
@@ -1339,6 +1344,23 @@ impl<'p> FetchCore<'p> {
             index,
             copied: held.copied,
         })
+    }
+
+    #[inline]
+    fn next_at(window: u32, id: RequestId, fetch: &Fetch) -> Option<usize> {
+        if fetch.handed >= fetch.base {
+            return None;
+        }
+        // `handed` lies at most a window below `base`.
+        let back = fetch.base - fetch.handed;
+        Some(entries(id, window).start + wrap(fetch.base_at + window - back, window) as usize)
+    }
+
+    #[cfg(test)]
+    pub(super) fn holds_next(&self, requests: &ClientRequests<'_>, id: RequestId) -> bool {
+        (requests.fetch(id))
+            .and_then(|fetch| Self::next_at(self.config.window, id, fetch))
+            .is_some_and(|at| self.held[at].is_some())
     }
 
     /// Request `id`'s outcome once decided.
