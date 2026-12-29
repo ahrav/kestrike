@@ -2,7 +2,7 @@ use super::cause::Cause;
 use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
-use super::inputs_tests::inputs_of;
+use super::inputs_tests::{inputs_of, inputs_over};
 use super::recover::{
     Reached, Recovery, Role, Sources, Tenure, fresh_exit, fresh_rerun_status, held_status, recover,
     restart_exit, role, uncompletable, uncompletable_status,
@@ -28,7 +28,8 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::execution_bytes;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{
-    b_host, b_pair, c_host, c_pair, holder_of, instance_of, lineage, with_c, with_c_and_b,
+    b_host, b_pair, c_host, c_pair, holder_of, holder_on, instance_of, lineage, with_c,
+    with_c_and_b,
 };
 use crate::net::ownership::session_of;
 use crate::storage::BufferArena;
@@ -344,12 +345,15 @@ where
     L: crate::storage::store::WatermarkLog,
 {
     let log = fresh_tests::Log::default();
-    let mut local = fresh_tests::holding(&log, (identity.local)());
+    let held = (identity.local)();
+    let volume = VolumeId::new(&held.binding().volume).unwrap();
+    let holder = holder_on(volume, identity.host, instance_of(identity.host));
+    let mut local = fresh_tests::holding(&log, held);
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached),
-        (&inputs_of(identity.host), &[]),
+        (&inputs_over(holder), &[]),
         Sources {
             client,
             local: &mut local,
@@ -3084,7 +3088,9 @@ fn a_refused_restart_keeps_its_class_and_cause_where_the_unused_clock_s_drop_unw
         (ended, status.recovery(STARTED_US + AGE_US))
     });
     let ((exit, cause, class), part) = quiet;
-    let withheld = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
+    // The Report passed its deadline, which the cause says behind the check.
+    let check = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
+    let withheld = super::cause::Cause::Late(Box::new(check));
     assert_eq!(cause, Some(withheld), "the quiet refusal's cause");
     assert!(class.is_some(), "the quiet refusal's class");
     assert_ne!(

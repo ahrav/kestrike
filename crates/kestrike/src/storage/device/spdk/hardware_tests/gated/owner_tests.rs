@@ -129,6 +129,14 @@ impl Doubled {
             at_connect: None,
         }
     }
+
+    /// A double whose drivers state `limits`.
+    pub(super) fn limited(limits: ReservationLimits) -> Self {
+        Self {
+            limits,
+            ..Self::new()
+        }
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
@@ -227,6 +235,7 @@ pub(super) fn widened(shape: &Shape) -> Wide<'_> {
     Wide {
         shape,
         width: shape.concurrency,
+        cut: None,
     }
 }
 
@@ -473,6 +482,7 @@ where
     let wide = Wide {
         width: run.width.unwrap_or(shape.concurrency),
         shape: &shape,
+        cut: None,
     };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
@@ -1616,21 +1626,21 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (5, 3),
-        "the fresh start: the trait's, the device adapter's, and the three adapters that hand on their inner \
+        (6, 4),
+        "the fresh start: the trait's, the device adapter's, and the four adapters that hand on their inner \
          adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (5, 3),
-        "the restart's start: the trait's, the device adapter's, and the three adapters that hand on their \
+        (6, 4),
+        "the restart's start: the trait's, the device adapter's, and the four adapters that hand on their \
          inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (5, 3),
-        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
-         adapters', which hand on their inner adapter's"
+        (6, 4),
+        "the trait's method, the device adapter's, and the recording, the reading, the returned owner's and \
+         the held history's adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -1892,6 +1902,7 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         let wide = Wide {
             shape: &shape,
             width,
+            cut: None,
         };
         sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
     };

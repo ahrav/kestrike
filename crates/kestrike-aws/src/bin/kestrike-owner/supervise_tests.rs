@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child;
 use kestrike::bind::supervise::{Exited, Failed, LABELS, RECORD_NAME, REPORT_NAME, Stopped};
-use kestrike::bind::{LOCK_NAME, Mappings, OwnerLock, mappings_path};
+use kestrike::bind::{LOCK_NAME, Mappings, OwnerLock};
 use kestrike::failover::report::{Ended as Label, Reader, ReportKey};
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_client;
@@ -374,6 +374,62 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
     removed([files, state]);
 }
 
+#[test]
+fn supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_record_and_its_first_child()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let _locks = locking();
+    let mode = |path: &Path, bits| {
+        let bits = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(path, bits).expect("the entry's mode");
+    };
+    // The line the shell says over each row's directory, which holds the mappings alone: its one read
+    // refuses, for a state directory that others can read or for the host key, and builds no agent.
+    let open = "kestrike-owner: supervise: agent none: state directory\n";
+    for (row, directory, said) in [
+        ("supervise-ruled-0755", 0o755, open),
+        ("supervise-ruled-0700", 0o700, NO_AGENT),
+    ] {
+        let (files, state, config) = lab_host(row, None);
+        let loaded = Config::load(&config).expect("the configuration");
+        let supervised = || {
+            let (stop, mut err) = (AtomicBool::new(true), Vec::new());
+            let word = Supervise {
+                program: Path::new("/nonexistent/kestrike-owner"),
+                stop: &stop,
+                err: &mut err,
+            };
+            let ended = word.run(&config, &loaded);
+            (ended, String::from_utf8(err).expect("lines of text"))
+        };
+        let mappings = state.join("mappings");
+        mode(&state, directory);
+        mode(&mappings, 0o666);
+        let owner = std::fs::metadata(&mappings).expect("the mappings").uid();
+        let refused = format!(
+            "kestrike-owner: supervise: the mappings: Io(Custom {{ kind: InvalidData, error: Unruled \
+             {{ path: \"{}\", owner: {owner}, mode: 0666 }} }})\n",
+            mappings.display()
+        );
+        assert_eq!(supervised(), (1, refused), "{row}");
+        let record = state.join(RECORD_NAME);
+        let made = std::fs::symlink_metadata(&record).map_err(|error| error.kind());
+        assert_eq!(
+            made.err(),
+            Some(io::ErrorKind::NotFound),
+            "{row}: the refusal stands ahead of the supervisor's record"
+        );
+        mode(&mappings, 0o600);
+        assert_eq!(
+            supervised(),
+            (0, said.to_owned()),
+            "{row}: a record of mode 0600 passes to the stop request"
+        );
+        assert_eq!(std::fs::read(&record).expect("the record"), b"", "{row}");
+        removed([files, state]);
+    }
+}
+
 /// The case whose child answers `supervise` through the binary's entry under a file size limit.
 const LIMIT_CASE: &str = "supervise_tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor";
 /// The case whose child supervises with a standard error nobody reads.
@@ -672,7 +728,7 @@ fn sealed() {
     let report = Reader::default()
         .accept(&sealed, |_| Some(ReportKey::derive(&key)))
         .expect("the report's reader accepts the file");
-    let mappings = Mappings::read(&mappings_path(&state)).expect("the mappings");
+    let mappings = Mappings::ruled_at(&state).expect("the mappings");
     let nvme = mappings.nvme.expect("the mappings' volume");
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
     let holder = lab_client(&mut lock, &nvme).map(|(_, _, (_, host, _))| host);

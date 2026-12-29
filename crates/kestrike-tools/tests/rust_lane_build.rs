@@ -1335,9 +1335,9 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     let script = lane_script();
     let lane_text = body(&script, "workspace");
     let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=$BUILT . peak-rss run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
-               PEAK_RSS_OUTCOMES=\"$EVIDENCE\"\n    WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\" \"${STABLE_CARGO[@]}\" \
+               PEAK_RSS_OUTCOMES=\"$EVIDENCE\"\n    PEAK_RSS_THREADS=tools=8 WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\" \"${STABLE_CARGO[@]}\" \
                test --locked --workspace --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  \
-               judge 123m --cfg ordinary --outcomes \"$EVIDENCE\"\n";
+               judge 150m --cfg ordinary --outcomes \"$EVIDENCE\"\n";
     assert!(lane_text.contains(run), "{lane_text}");
     first(
         r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n",
@@ -1387,7 +1387,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     let again = body(&script, "unheld_case");
     let second: u64 = first(
-        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib \\\n    --exclude kestrike-c -- --exact "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
+        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib --test tools \\\n    --exclude kestrike-c -- --exact "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
         again,
     )[1]
         .parse()

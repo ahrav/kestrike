@@ -34,8 +34,7 @@
 //!   [`Burst`] only when its port's device lease and every pool's device
 //!   name one device that the registration leased. [`EnaPort`] runs the ENA port
 //!   only as qualified, starts it only over a verified registration, proves
-//!   its DMA stop by clearing bus mastering and reading the function with no
-//!   request pending before the driver frees anything,
+//!   its DMA stop by the function's own reset behind the driver's stop,
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
 //!   ([`StartupReport`]), and [`PATCHES`] states the native patch set's digest
@@ -144,9 +143,9 @@
 //!   environment's exit handler runs it at an exit through the C library's
 //!   exit, frees those queues. It is no verified clear of bus mastering,
 //!   and an orderly exit promises neither a reset nor a stop of the
-//!   device's writes. What stops
-//!   the device's writes is a clear of bus mastering: a port's stop, the
-//!   release's stop of the allowed functions or of a claimed function, or
+//!   device's writes. What ends
+//!   an ENA function's writes is a reset: its own, which a port's stop and
+//!   the release's stop of the allowed functions make, or the kernel's at
 //!   VFIO's close of the device at the process's end. Process exit is not a
 //!   proof that DMA stopped: in no-IOMMU mode an exit can release that
 //!   backing before VFIO's close disables bus mastering, an orderly exit
@@ -166,7 +165,9 @@
 //!   reads the clear back where a port of its environment shows it to
 //!   control the function, and it reads the function's command register,
 //!   writing nothing, where none does. Where
-//!   that is not shown, the start does not return
+//!   that is not shown, the process is held: a linked start returns
+//!   `Contained` while its polling thread parks for good, and the client
+//!   program's starter parks for good in its place
 //!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
 //!   registration, caller's attach or port's attach its release stops the
 //!   allowed functions itself, or is held there, and behind a failed
@@ -211,6 +212,7 @@ mod dataplane_tests;
 mod device_file;
 mod dma;
 mod ena;
+mod ena_reset;
 #[cfg(test)]
 mod ena_reset_log_tests;
 #[cfg(test)]
@@ -241,6 +243,9 @@ pub(crate) mod mock;
 mod pci;
 #[cfg(test)]
 pub(crate) mod pci_tests;
+mod pin;
+#[cfg(test)]
+pub(crate) mod pin_tests;
 mod recovery;
 mod registration;
 #[cfg(test)]
@@ -280,11 +285,11 @@ pub(crate) use dataplane::{StopFailure, watched};
 pub(crate) use device_file::{DeviceFile, Unopened};
 pub(crate) use dma::NativeDma;
 pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, OpenRoads};
-#[cfg(test)]
-pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
+#[cfg(test)]
+pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
@@ -298,8 +303,11 @@ pub(crate) use hosted::runtime::in_reach;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
+#[cfg(test)]
+pub(crate) use pci::{BUS_MASTER, MEMORY};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
-pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
+pub(crate) use pci::{Command, nothing_pending, quiet_command};
+pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
     ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,

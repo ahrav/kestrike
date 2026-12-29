@@ -45,7 +45,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::flip::volume_state;
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::{StandbyGate, flip_pends};
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{
+    Host, ShardRecord, StatedLimits, VolumeId, VolumeRecord, VolumeState,
+};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
@@ -54,7 +56,8 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
-    Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
+    Alarm, CallTimes, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred,
+    WatermarkLog,
 };
 use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
@@ -105,6 +108,13 @@ pub enum Job {
         own: Target,
         bounds: SuffixBounds,
     },
+    PageStep {
+        requests: Vec<PageRequest>,
+        possible: PossiblyNamed,
+        read: Read<ShardRecord>,
+        own: Target,
+        bounds: SuffixBounds,
+    },
     /// Publishes `staged` over `read`, which shows `own`, under the proof `cut` and the capture epoch `epoch` the owner
     /// thread read directly before the submit. The tenure knows `read`'s checkpoint when its set holds that slot.
     Publish(Box<Publish>),
@@ -136,6 +146,7 @@ pub enum Job {
         read: Read<ShardRecord>,
         outgoing: Outgoing,
         target: Host,
+        own: Option<StatedLimits>,
     },
     /// The owner's pair drop: an exact-version replace of `read`, the volume record a [`Job::View`] returned, with
     /// [`VolumeRecord::dropped`] of `pairs` for `session`, which keeps the record's fence (EndOrder). The caller
@@ -207,6 +218,13 @@ pub enum Done {
     /// mutex, the storage or opened log belongs to a different pair than the set, or the set does not hold the read
     /// under `own`. `lost` holds the step's tries of the capture mutex that found it held.
     Step {
+        possible: PossiblyNamed,
+        stepped: Result<Read<ShardRecord>, WriteRefused>,
+        due: Option<SuffixDue>,
+        lost: LostTries,
+    },
+    PageStep {
+        replies: Vec<PageReply>,
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
@@ -342,6 +360,32 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 lost,
             }
         }
+        Job::PageStep {
+            requests,
+            mut possible,
+            read,
+            own,
+            bounds,
+        } => {
+            let mut lost = LostTries::default();
+            let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
+                checkpoint::suffix_step(
+                    client,
+                    &mut possible,
+                    (read, own),
+                    storage,
+                    bounds,
+                    &mut lost,
+                )
+            });
+            Done::PageStep {
+                replies,
+                possible,
+                stepped,
+                due,
+                lost,
+            }
+        }
         Job::Publish(publish) => {
             let Publish {
                 mut possible,
@@ -397,6 +441,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             read,
             outgoing,
             target,
+            own,
         } => {
             #[cfg(test)]
             let skips = crate::host::duties::transfer_tests::planted_enrollment_unread();
@@ -404,7 +449,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => admits_transfer(client, read.value(), target),
+                false => admits_transfer(client, read.value(), target, own.as_ref()),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -444,10 +489,15 @@ pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     record: &ShardRecord,
     target: Host,
+    own: Option<&StatedLimits>,
 ) -> Result<(), StoreError> {
     let refused = StoreError::Stale(Stale::Target);
     let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
     if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    let stated = own.zip(volume.value().stated(target));
+    if stated.is_some_and(|(own, stated)| !stated.holds(own)) {
         return Err(refused);
     }
     if record.spare.is_none() {
@@ -485,11 +535,14 @@ impl std::fmt::Debug for Plane {
     }
 }
 
-/// The store client's tally since `Client::open` and its alarm, copied on the lane thread after a job.
+/// After a job, the lane thread snapshots the store client's monitors. `outcomes` covers the period since
+/// `Client::open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitors {
     pub outcomes: Tally,
     pub alarm: Alarm,
+    pub silent: u64,
+    pub calls: Option<CallTimes>,
 }
 
 impl Monitors {
@@ -497,6 +550,8 @@ impl Monitors {
         Self {
             outcomes: client.outcomes(),
             alarm: client.alarm(),
+            silent: client.silent(),
+            calls: client.call_times(),
         }
     }
 }
@@ -922,7 +977,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
     /// A deferred `Job::Step` uses the `(head, durable)` pair captured at submission when `with_suffix` succeeds.
     fn queue(&mut self, job: Job) {
         let sample = match &job {
-            Job::Step { .. } => {
+            Job::Step { .. } | Job::PageStep { .. } => {
                 let sampled = self.storage.with_suffix(|log| (log.head(), log.durable()));
                 sampled.ok()
             }

@@ -4388,6 +4388,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),

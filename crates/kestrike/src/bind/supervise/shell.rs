@@ -62,9 +62,10 @@
 //!   `Withdrawn`: GRACE-SUM of the core) is published behind its incarnation's end, where it would start
 //!   that count again for a process that has ended. A refused status of such a phase is dropped with its
 //!   child, a final status the owner built under one among them, and the next child's first status states
-//!   the end by its label. A death by signal leaves no status, so no hand-over opens: the cell holds at the
-//!   wait what the child's frames of that turn published, the supervision's agent takes it behind the wait
-//!   and the reading of the end's time, and with no agent the cell keeps the status it held. For each
+//!   the end by its label. A death by signal leaves no status, so no hand-over opens and the cell keeps the
+//!   status it held. That status is what the child's frames of that turn published; it stands in the cell
+//!   at the wait, and the supervision's agent, where it has one, takes it behind the wait and the reading of
+//!   the end's time. For each
 //!   publish the core asks for, the
 //!   shell publishes the status the keeper hands out for that incarnation, unchanged, and answers with what
 //!   the cell said. It compares no status with
@@ -383,6 +384,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         wake: None,
         spaced: false,
         forward: false,
+        signaled: false,
         last: None,
         sealer: None,
     };
@@ -435,6 +437,7 @@ struct Shell<'s> {
     spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
+    signaled: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
     /// The supervision's agent, where its one read and the agent's construction passed (AGENT-TURN).
@@ -569,7 +572,8 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
+        let shown = ended.or(self.signaled.then_some(Ended::Fault));
+        let words = |status: RawFd| (self.program.words)(incarnation, shown, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();
@@ -822,6 +826,10 @@ impl Shell<'_> {
         let (waited, ended, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
+                let kept = (self.program.exited)(code, Some(Ended::Fault))
+                    .label
+                    .is_some();
+                self.signaled &= kept;
                 if exited.last {
                     self.last = Some(code);
                 }
@@ -831,6 +839,7 @@ impl Shell<'_> {
             }
             None => {
                 let signal = status.signal().unwrap_or_default();
+                self.signaled = true;
                 (Waited::Signal(signal), (None, false), None)
             }
         };
