@@ -2034,7 +2034,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 100);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 101);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2409,6 +2409,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         hold("host-silent"),
         hold("fresh-held-zone-host"),
         hold("fresh-held-operator"),
+        hold("moved-unserved"),
         ("retirement-parked-fresh", "entries.role", "standby".into()),
         (
             "retirement-parked-fresh",
