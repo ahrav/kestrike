@@ -1051,8 +1051,32 @@ fn slot(at: u64, item: &Item) -> Vec<u8> {
     bytes
 }
 
+/// Holds a call of the file store for the microseconds of `KESTRIKE_LAB_STORE_WAIT_US=READ,WRITE`, read once; an
+/// absent variable holds none.
+#[cfg(kestrike_lab)]
+fn lab_wait(write: bool) {
+    static WAIT: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    let (read, written) = *WAIT.get_or_init(|| {
+        std::env::var("KESTRIKE_LAB_STORE_WAIT_US").map_or((0, 0), |text| {
+            let (read, written) = text
+                .split_once(',')
+                .expect("KESTRIKE_LAB_STORE_WAIT_US=READ,WRITE");
+            (
+                read.parse().expect("READ in us"),
+                written.parse().expect("WRITE in us"),
+            )
+        })
+    });
+    let us = if write { written } else { read };
+    if us > 0 {
+        std::thread::sleep(std::time::Duration::from_micros(us));
+    }
+}
+
 impl Store for LocalStore {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        #[cfg(kestrike_lab)]
+        lab_wait(false);
         *self.failed.held() = None;
         self.read_settled(key).map_err(|error| {
             self.failed.note(&self.dir, record_name(key), &error);
@@ -1086,6 +1110,8 @@ impl Store for LocalStore {
     /// previous, torn or new bytes beside the intact record, and the file loads the record before or after the
     /// write.
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        #[cfg(kestrike_lab)]
+        lab_wait(true);
         // SETTLED-READ: a committed write's own sync put its slot on the device. After `NotCommitted` or `Unknown` the
         // device may lack the record's current slot. While `key` is outside `settled`, `read_settled` must write back
         // and sync the slot before returning `Ok(Some(item))`.
