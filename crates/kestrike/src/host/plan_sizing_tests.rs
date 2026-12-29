@@ -1780,6 +1780,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
          let one wait 1,118 turns; on `ebs`, at 11 puts in 4 turns, those figures are none and 2,708. One run \
          each on a simulated device.",
     );
+    page.states(&format!(
+        "where a filling of the volume brings {} gets or more",
+        grouped(crate::storage::FOLLOWED)
+    ));
+    page.states("one get in 1,024 finds an object older than the age that the volume keeps");
+    page.states("In a simulation of 963,800 objects of 4,096 bytes on `nvme`");
+    page.states(
+        "In a simulation of 54,075 objects a list of 90 in 100 missed none at 5 gets a put",
+    );
     let on = |kind| {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));

@@ -223,12 +223,38 @@ that gets had each read once took 4 puts a turn on `nvme` and let none wait in
 `ebs`, at 11 puts in 4 turns, those figures are none and 2,708. One run each on
 a simulated device.
 
+A full volume on `nvme` or `ebs` first gives up an object that is older than its
+gets, where a filling of the volume brings 262,144 gets or more. An object's age
+is the count of puts since its own, and one get in 1,024 finds an object older
+than the age that the volume keeps. So gets of the newest objects find them all
+while these are at most 95 in 100 of those that rest. In a simulation of 963,800
+objects of 4,096 bytes on `nvme`, with one put of a new object to 19 gets, gets
+drawn evenly over the newest objects and each missed object put again, this many
+of 100 gets missed in the fifth filling of the volume:
+
+| Newest objects read, of 100 at rest | Oldest by age first | Without the age |
+| --- | --- | --- |
+| 85 | 0.00 | 1.18 |
+| 90 | 0.00 | 2.80 |
+| 95 | 0.00 | 5.66 |
+| 100 | 7.10 | 8.98 |
+
+With fewer gets the volume goes by the marks alone. In a simulation of 54,075
+objects a list of 90 in 100 missed none at 5 gets a put, for 17.2 without the
+age, and at 3 gets a put the two read alike. A volume that had run without the
+age, and so had lost and stored again objects of the list, held a list of 90 in
+100 within one filling; a list of 95 in 100 still missed 2.8 of 100 gets behind
+four. Behind a warm start, which leaves the objects in no order of their puts, a
+list of 90 in 100 missed 3.3 of 100 gets in the first filling, 0.6 in the second
+and none behind it, for 3.4, 2.9 and 2.8 without the age. One run each; no
+device ran for these figures.
+
 Gets that come back to more than nine tenths of a full volume's objects lose
-some of them to eviction. In a simulation of 58,300 objects with one put of a
-new object to 19 gets, a set of 95 in 100 that was read all the time missed
-2.2 of 100 gets and a set of 99 in 100 missed 3.5; at 89 in 100 and below it
-missed none. Size a volume so that what is read again and again stays below
-nine tenths of its objects.
+some of them to eviction, but for the newest objects above. In a simulation of
+58,300 objects with one put of a new object to 19 gets, a set of 95 in 100 that
+was read all the time missed 2.2 of 100 gets and a set of 99 in 100 missed 3.5;
+at 89 in 100 and below it missed none. Size a volume so that what is read again
+and again stays below nine tenths of its objects.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
@@ -1024,11 +1050,11 @@ with a store of 60 ms a call and a view each 50 ms, 3,953 of 229,204 PUTs found
 no free slot in the 60 ms that a PUT waits for one, and were refused.
 
 The units kept free cost hits where they are a large part of a volume. In
-runs on a simulated volume of 10 GiB with 78,125 units kept, 3 in 100 of
-its units, gets drawn evenly over the newest nine tenths of the objects that
-rest with none kept found 82.82 in 100 of their keys, for 85.22 with none
-kept. With units kept in the proportion of a volume of 64 GiB, 0.47 in 100,
-they found 85.58.
+runs on a simulated volume of 10 GiB without the age, with 78,125 units kept,
+3 in 100 of its units, gets drawn evenly over the newest nine tenths of the
+objects that rest with none kept found 82.82 in 100 of their keys, for 85.22
+with none kept. With units kept in the proportion of a volume of 64 GiB, 0.47
+in 100, they found 85.58.
 
 The puts follow the volume's free slots as well. Here a volume's slots are
 those of its keys and its spare ones: the slots above them wait for removals

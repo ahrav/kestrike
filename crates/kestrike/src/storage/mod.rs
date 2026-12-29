@@ -1266,6 +1266,8 @@ pub use extent::{
 pub use finalize::{Blockers, Finalization, FinalizeError, Phase, Progress};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use gate::GateError;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use horizon::FOLLOWED;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use image::FillImage;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
