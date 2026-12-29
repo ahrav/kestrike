@@ -27,9 +27,10 @@ pub(super) struct Built<'b> {
     pub(super) install_run: usize,
 }
 
-/// The measure's member of `RECORD`: `spans`, each as [`Spanned::json`](super::span::Spanned::json) gives it, and `working`. `used` counts the passes
-/// that the tenure's duties published, of those that the plan holds a checkpoint slot for. `waits` is the switch by
-/// which a poll of a helpers' pool waits for a running job, as the tenure read it.
+/// The measure's member of `RECORD`: `spans`, each as [`Spanned::json`](super::span::Spanned::json) gives it, and
+/// `working`. `used` is the capture that the owner's report named last, of the captures that the plan holds a checkpoint
+/// slot for. `waits` is the switch by which a poll of a helpers' pool waits for a running job, as the thread read it at
+/// the span's opening.
 pub(super) fn record(
     spans: Vec<Value>,
     (plan, used, waits): (&Plan, u32, bool),

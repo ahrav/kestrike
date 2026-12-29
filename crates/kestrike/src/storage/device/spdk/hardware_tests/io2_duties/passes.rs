@@ -14,25 +14,25 @@
 //!   start to its adoption ahead of its naming, and none ran between two of them, since the captures follow one another
 //!   and each start that ended otherwise moves a count. So the span holds time with no pass only between the adoption of
 //!   one of these `n + 2` captures and the next start, and behind the last one at most up to its naming.
-//! - GAP-BOUNDED: while the span's requests move no suffix log, no such gap outlasts [`GAP_US`] as long as each store
-//!   call of the lane ends inside its deadline and each turn inside [`TURN_US`]. The adoption of a Publish finds the lane idle, and sends it a record view that is due by then or a
-//!   suffix step. Two routes end the gap:
-//!   - The policy's ceiling, at the start commit: it counts from the start of the pass that ended, so ahead of the gap, and
-//!     a start that it makes due waits for that step alone.
+//! - GAP-BOUNDED: no such gap outlasts [`GAP_US`] while the span's requests move no suffix log, each store call of the
+//!   lane is answered inside its deadline, and each turn ends inside [`TURN_US`]. The adoption of a Publish finds the
+//!   lane idle, and sends it a record view that is due by then or a suffix step. Two routes end the gap:
+//!   - The policy's ceiling, at the start commit: it counts from the start of the pass that ended, so ahead of the gap,
+//!     and a start that it makes due waits for that step alone.
 //!   - A publication that the watch owes, in this tree, where the ceiling starts no pass over a tenure that changed
-//!     nothing. The view ahead of the Publish left the lane before the Publish took it, so the next one is due inside a
-//!     view period of the adoption, and it names the capture. The watch owes the next pass at that turn. The pass starts at
-//!     the turn behind it, or behind one more step where the turn sent one.
+//!     nothing. The view ahead of the Publish was sent before it, so the next one is due inside a view period of the
+//!     adoption, and it names the capture. The watch owes the next pass at that turn. The pass starts at the turn behind
+//!     it, or behind one more step where the turn sent one.
 //!
 //!   A view makes two store calls and a step at most two. The gap holds the view period, or the first step where that is
-//!   longer, then the view, the second step and five turns: the adoption of each of the three jobs, the turn that sends the
-//!   view and the start's own. The file store enforces no deadline, and no read shows a store call that outlasts it: on
-//!   that store the bound rests on the deadline as the duties' periods state it.
-//! - BEHIND-A-PASS: a span opens at a naming that follows another by one capture with the counts unmoved. So the gap it can
-//!   open in is no gap behind the tenure's first Publish, which the log's opening lengthens, and each capture named
-//!   inside the span was adopted inside it.
-//! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes nothing
-//!   runs one pass behind the other. A pass owed at another turn could be held a view period behind the last one's end.
+//!   longer, then the view, the second step and five turns: the adoption of each of the three jobs, the turn that sends
+//!   the view and the start's own. The file store enforces no deadline, and no naming shows a store call that outlasts
+//!   it: on that store the bound rests on the deadline as the duties' periods state it.
+//! - BEHIND-A-PASS: a span opens at a naming that follows another by one capture with the counts unmoved. So the gap that
+//!   it can open in is not the one behind the tenure's first Publish, which the log's opening lengthens, and each capture
+//!   named inside the span was adopted inside it.
+//! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes
+//!   nothing runs one pass behind the other. A pass owed ahead of the last one's end would be held a view period.
 //! - WITNESSED: the bound rests on the lane's deadline, so the storage's own word stands beside it ([`Witness`]). A span
 //!   whose bound and whose time seen in flight both read the share or more stands. Where it holds a stretch with no pass
 //!   seen that is longer than [`GAP_US`], the bound's premise did not hold on it, and its line says so.

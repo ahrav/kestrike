@@ -197,7 +197,9 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
 
 /// `RECORD` states a printed span with its share and the parts it is computed from, and the working values of the run: the
 /// policy of the plan that the tenure ran, its passes planned and used, the poll of the helpers' pools, and the test
-/// build's three constants with the commit whose files ran. The pace is the plan's own, here one that a case set.
+/// build's three constants with the commit whose files ran. The pace is the plan's own, here one that a case set. Of the
+/// judge's output it states the digest, worked here by another program over the two lines, and the one line that was
+/// relayed. A judge that refused leaves its words, and no digest.
 #[test]
 fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     let shape = shape();
@@ -219,7 +221,8 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "why": null,
             "samples_sha256": "ab12",
             "phase": "steady",
-            "judged": JUDGED,
+            "judge_output_sha256": "833dc850f6af973daed1d248f0baeda2cfa3037304eb9d05e0aadba7a4f2f7d3",
+            "judge_measure": "hit-latency-p99",
             "relayed": JUDGED.replace("p99", "p99-duties-capture"),
             "flight": {
                 "length_us": 8_000_000,
@@ -266,6 +269,11 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
         },
     });
     assert_eq!(stated, expected);
+    let refused = Err("measure-judge exited 1".to_owned());
+    let refused = spanned().json("io2", None, Some(&refused));
+    let members = ["withheld", "why", "judge_output_sha256", "judge_measure"];
+    let told = json!(["judge", "measure-judge exited 1", null, null]);
+    assert_eq!(json!(members.map(|member| &refused[member])), told);
     let policy = plan.policy(0).unwrap();
     assert_eq!(
         policy.paced_unit_ns(),

@@ -5,15 +5,16 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::super::cell::ops::{Op, Outcome};
-use super::super::cell::owner::CellRig;
+use super::super::cell::ops::{Op, Request};
+use super::super::cell::owner::{CellRig, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Header;
 use super::super::cell::timed::Row;
 use super::client::Objects;
 use super::client_tests::{SEED, mixed, now_us, request};
 use super::hit::{HitSpan, Left, Played};
-use super::sizing::Plan;
+use super::sizing::{Plan, RECORD};
+use super::sizing_tests::small;
 use super::span::hits;
 use super::tenure::tenure;
 use super::tenure_tests::doubled;
@@ -38,19 +39,51 @@ fn gets(every_us: u64, keys: impl Iterator<Item = u64>) -> Vec<Row> {
     (0..).zip(keys).map(row).collect()
 }
 
-/// Loads [`KEYS`] and plays `rows` as a hit span over one tenure of the simulated rig, under passes that leave `pace_ms`
-/// between two unit writes, or the plan's own pace for none. The tenure ends clean behind the span.
-fn played(rows: &[Row], pace_ms: Option<u64>) -> Left {
-    let (shape, residents) = mixed(KEYS);
-    let mut plan = Plan::new(&shape, &residents, 2 * KEYS, 128).unwrap();
-    plan.timed = true;
+/// What a case sets of its run.
+struct Run {
+    /// The milliseconds between two unit writes of a pass, and none for the plan's own pace.
+    pace_ms: Option<u64>,
+    /// The plan's word that it times a span.
+    timed: bool,
+    /// The most requests that stand at once.
+    flights: usize,
+}
+
+const RUN: Run = Run {
+    pace_ms: None,
+    timed: true,
+    flights: 8,
+};
+
+/// What a run left, with the instants at which the owner's report named another capture.
+struct Ran {
+    left: Left,
+    namings: Vec<u64>,
+}
+
+/// Loads the keys of `shape` and plays `rows` as a hit span over one tenure of the simulated rig. The tenure ends clean
+/// behind the span.
+fn played(
+    (shape, residents): &(Shape, Vec<u64>),
+    rows: &[Row],
+    Run {
+        pace_ms,
+        timed,
+        flights,
+    }: Run,
+) -> Ran {
+    let mut plan = Plan::new(shape, residents, 2 * shape.keys, 128).unwrap();
+    plan.timed = timed;
     if let Some(pace_ms) = pace_ms {
         plan.paced_unit_ns = pace_ms * 1_000_000;
     }
-    let load: Vec<Row> = (0..KEYS)
+    let load: Vec<Row> = (0..shape.keys)
         .map(|key| Row {
             offset_us: None,
-            request: request(Op::Fill, key),
+            request: Request {
+                class: key as usize % shape.classes.len(),
+                ..request(Op::Fill, key)
+            },
         })
         .collect();
     let played = Played {
@@ -60,7 +93,7 @@ fn played(rows: &[Row], pace_ms: Option<u64>) -> Left {
             seed: SEED,
             classes: &shape.classes,
         },
-        flights: 8,
+        flights,
     };
     let header = Header {
         kind: "io2".to_owned(),
@@ -70,17 +103,25 @@ fn played(rows: &[Row], pace_ms: Option<u64>) -> Left {
     let mut span = HitSpan::new(played, (&header, "a-run", 1 << 20)).unwrap();
     let setup = owner_setup();
     let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, &shape);
+    let mut rig = Sim::shaped(&arena, shape);
+    let (mut namings, mut named) = (Vec::new(), None);
     let (stop, mut first) = (AtomicBool::new(false), None);
     let records = owner_records(&setup);
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
         let since = first.get_or_insert_with(Instant::now);
+        let checkpoint = turn.checkpoint();
+        if checkpoint != std::mem::replace(&mut named, checkpoint) {
+            namings.push(now_us());
+        }
         let over = span.turn(turn, &mut || Some(now_us()));
         stop.store(over || since.elapsed() > PATIENCE, Ordering::Release);
     });
     assert_eq!(ended, Ok(Exit::Stopped));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
-    span.left()
+    Ran {
+        left: span.left(),
+        namings,
+    }
 }
 
 /// The rows of one phase of a samples file, each as its seven values. The file holds the five phases that the judge asks
@@ -129,7 +170,11 @@ fn judged(text: &str) -> String {
 fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_counts() {
     let tape = gets(20_000, (0..550).map(|nth| nth * 37 % (KEYS + 20)));
     let rows = hits(&tape, KEYS).unwrap();
-    let left = played(&rows, Some(1_250));
+    let run = Run {
+        pace_ms: Some(1_250),
+        ..RUN
+    };
+    let left = played(&mixed(KEYS), &rows, run).left;
     let (span, text) = (&left.span, left.samples.text());
     println!("{:?}, {} passes used", span.flight, left.used);
     assert_eq!(span.withheld(), None, "{span:?}");
@@ -174,6 +219,7 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
 ///   reads under 95 percent.
 /// - A get that names another version of its key ends as other bytes, which counts as failed.
 /// - A get of a key that the load did not fill misses. It cuts the span there, with no fill sent.
+/// - Over the tenure of a plan that times no span the helpers' pools wait for a running job at a poll, so none opens.
 #[test]
 fn a_span_under_the_share_or_with_a_request_that_did_not_hit_prints_no_line() {
     let tape = || gets(10_000, (0..100).map(|nth| nth % KEYS));
@@ -181,12 +227,15 @@ fn a_span_under_the_share_or_with_a_request_that_did_not_hit_prints_no_line() {
     other[40].request.version = 2;
     let mut absent = tape();
     absent[60].request.key = KEYS;
-    for (rows, word, ends) in [
-        (tape(), "share", (100, 100, 0)),
-        (other, "requests", (100, 99, 1)),
-        (absent, "cut", (61, 60, 0)),
+    let missed = "steady: the get of key 130 missed, and the hit span sends no fill";
+    let waits = "steady: a helpers' pool waits for its running job";
+    for (rows, timed, word, ends, cut) in [
+        (tape(), true, "share", (100, 100, 0), None),
+        (other, true, "requests", (100, 99, 1), None),
+        (absent, true, "cut", (61, 60, 0), Some(missed)),
+        (tape(), false, "cut", (0, 0, 0), Some(waits)),
     ] {
-        let left = played(&rows, None);
+        let left = played(&mixed(KEYS), &rows, Run { timed, ..RUN }).left;
         let (span, counts) = (&left.span, &left.span.counts);
         let line = judged_line();
         assert_eq!(span.lines("io2", &[line]).map(drop), Err(word), "{span:?}");
@@ -194,14 +243,46 @@ fn a_span_under_the_share_or_with_a_request_that_did_not_hit_prints_no_line() {
         assert_eq!(ended, ends, "{span:?}");
         let fills = (counts.fills_refused, counts.fills_failed);
         assert_eq!(fills, (0, 0), "{span:?}");
-        if word == "cut" {
-            let why = &span.cut.as_ref().unwrap().what;
-            assert_eq!(
-                why,
-                "steady: the get of key 130 missed, and the hit span sends no fill"
-            );
-        }
+        let why = span.cut.as_ref().map(|cut| cut.what.as_str());
+        assert_eq!((why, left.waits), (cut, !timed), "{span:?}");
     }
+}
+
+/// The instant that the line `edge` of the phase `name` states in a samples file.
+fn edge(text: &str, name: &str, edge: &str) -> u64 {
+    let lines = text.lines().map(serde_json::from_str::<serde_json::Value>);
+    let edges = lines
+        .map_while(Result::ok)
+        .filter(|line| line["phase"] == name);
+    edges.filter_map(|line| line[edge].as_u64()).next().unwrap()
+}
+
+/// A span opens behind the load's last fill, though the report named captures that would take a span while the load ran.
+/// The load of 3,000 keys, one at a time, lasts longer than two passes at the plan's own pace. A span that opened at the
+/// second naming would send none of the fills that are left, and its gets of the last keys would miss.
+#[test]
+fn a_span_opens_behind_the_load_s_last_fill_though_passes_were_named_ahead_of_it() {
+    const LOADED: u64 = 3_000;
+    let shape = Shape {
+        bytes: 128 << 20,
+        ..small(LOADED, &[(0, 8_076)], RECORD).unwrap()
+    };
+    let sized = (shape, vec![LOADED]);
+    let mut rows = gets(1_000, (0..300).map(|nth| LOADED - 1 - nth));
+    rows.iter_mut().for_each(|row| row.request.class = 0);
+    let one = Run { flights: 1, ..RUN };
+    let Ran { left, namings } = played(&sized, &rows, one);
+    let text = left.samples.text();
+    let loaded_us = edge(text, "load", "end_us");
+    let ahead = namings.iter().filter(|&&at_us| at_us < loaded_us).count();
+    println!("{ahead} namings ahead of the load's end");
+    assert!(ahead >= 2, "{ahead} namings ahead of the load's end");
+    assert!(edge(text, "steady", "begin_us") >= loaded_us);
+    let counts = left.span.counts;
+    assert_eq!(
+        (left.span.cut, counts.completed, counts.hits),
+        (None, 300, 300)
+    );
 }
 
 /// A line of the judge for a span that it did not read.
@@ -221,8 +302,7 @@ impl Drop for Restored {
 
 /// The tenure of a plan that times a span has its helpers' pools polled as a shipped build polls them, and one of another
 /// plan as a test build does. Each watched turn reads the switch so, and the thread reads what it read before once the
-/// tenure ends. A timed tenure whose thread comes to wait at a poll again ends as a fault at its next turn, and no span
-/// opens over a tenure that does.
+/// tenure ends. A timed tenure whose thread comes to wait at a poll again ends as a fault at its next turn.
 #[test]
 fn a_timed_tenure_polls_its_helpers_as_a_shipped_build_does_and_refuses_a_thread_that_waits() {
     let _restored = Restored(WAIT_RECOVERY.get());

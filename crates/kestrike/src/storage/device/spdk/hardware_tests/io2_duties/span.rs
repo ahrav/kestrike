@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::Row;
+use super::super::cell::tools::sha256_of;
 use super::super::io2::relay::{clipped, renamed};
 use super::super::io2::tenure::Counted;
 use super::passes::{Flight, GAP_US};
@@ -109,9 +110,10 @@ impl Spanned {
     }
 
     /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, its samples
-    /// file's digest with the phase that holds the span, the judge's line of the row as printed and as relayed, its share
-    /// with what bounds it, and its requests by their ends. `judged` is what the judge's run gave, its lines or the text
-    /// of its refusal, where it ran. The counts stand here whatever kept the row back.
+    /// file's digest with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
+    /// measure whose line was relayed with that line, its share with what bounds it, and its requests by their ends. It
+    /// holds no line under the judge's own id, which is a sealed row's. `judged` is what the judge's run gave, its lines or
+    /// the text of its refusal, where it ran. The counts stand here whatever kept the row back.
     pub(super) fn json(
         &self,
         kind: &str,
@@ -124,7 +126,10 @@ impl Spanned {
             None => (&[][..], None),
         };
         let printed = self.lines(kind, lines);
-        let own = renamed(lines, kind, (&[self.row], ""));
+        let output = judged.and_then(|judged| judged.as_ref().ok()).map(|lines| {
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            sha256_of(text.as_bytes())
+        });
         let why = (self.cut.as_ref().map(|cut| &cut.what))
             .or(self.flight.as_ref().err())
             .or(refusal);
@@ -138,7 +143,8 @@ impl Spanned {
             "why": why.map(|why| clipped(why)),
             "samples_sha256": samples_sha256,
             "phase": PHASE,
-            "judged": own.first(),
+            "judge_output_sha256": output,
+            "judge_measure": printed.is_ok().then_some(self.row),
             "relayed": printed.as_ref().ok().map(|[line, _]| line),
             "flight": flight.map(|flight| json!({
                 "length_us": flight.length_us,
