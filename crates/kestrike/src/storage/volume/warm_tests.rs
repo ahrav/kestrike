@@ -1578,6 +1578,73 @@ fn units_a_load_left_out_return_one_hold_a_turn_behind_the_first_publish_and_eac
     );
 }
 
+#[test]
+fn a_kept_place_stays_taken_and_apart_from_the_units_a_load_left_out_which_the_first_publish_returns()
+ {
+    use super::super::super::conservation::Holdings;
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    use super::super::super::owner_fixture::{fill_holds, held_units, units_free};
+    use super::super::super::publish_tests::budget;
+    use super::super::super::writable_tests::reserve;
+    use crate::storage::FillReserveError;
+    let (store, entries, _) = written(5);
+    relaunch_covered(
+        &store,
+        &[key(1), key(3), key(5)],
+        whole(&entries),
+        |storage, volume, control| {
+            let judged = |case: &str| {
+                let (mut holdings, mut bindings) = (Holdings::default(), Vec::new());
+                storage.bindings_into(&mut bindings).unwrap();
+                storage.holdings_into(&mut holdings);
+                assert_eq!(holdings.judge(&bindings), Ok(()), "{case}");
+            };
+            let left = |volume: &TestVolume<'_, '_>| volume.fills_held().map(|held| held.units);
+            settle(volume, control);
+            replayed(storage, volume);
+            storage.readiness.opened();
+            assert_eq!((left(volume), storage.kept_units()), (Some(3), 0));
+            let free = units(storage).0;
+            fill_holds(storage, crate::storage::extent::HOLD_LIMIT);
+            let mut fill = reserve(storage, &key(9), 0, 40).expect("premise: the reservation");
+            let place = held_units(storage, fill.id());
+            let body = super::super::super::writable_tests::bytes(40, 9);
+            fill.receive(
+                volume,
+                &body,
+                &mut super::super::super::volume_fixture::ample_io(),
+            )
+            .expect("premise: the volume takes the bytes");
+            let (write, _) =
+                *(submitted(control, Operation::Write).last()).expect("premise: its write");
+            control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
+            for _ in 0..8 {
+                tick(volume, control);
+            }
+            assert!(fill.progress(volume).failed, "premise: the write failed");
+            fill.abort();
+            let _ = storage.service(&mut budget()).unwrap();
+            fill_holds(storage, 0);
+            assert_eq!(storage.kept_units(), u64::from(place.1));
+            assert_eq!((left(volume), units(storage).0), (Some(3), free - 1));
+            judged("one kept unit beside three left out");
+            volume.replaced();
+            for _ in 0..8 {
+                tick(volume, control);
+            }
+            assert_eq!((left(volume), units(storage).0), (None, free - 1 + 3));
+            assert_eq!(storage.kept_units(), u64::from(place.1));
+            assert!(!units_free(storage, place), "the kept place stays taken");
+            judged("the kept unit alone");
+            assert_eq!(
+                reserve(storage, &key(10), 0, 40).err(),
+                Some(FillReserveError::WritesFailed)
+            );
+        },
+    );
+}
+
 /// A chunk that dropped its first entry, as a seal drops a superseded one, names each entry it holds by the entry's
 /// place in the run: the places skip the dropped one and each reads its own entry back. The load installs the held
 /// entries from those places, so the dropped key misses at `Live` and each held key serves its own bytes.
@@ -7214,5 +7281,189 @@ fn a_load_s_member_of_its_last_step_behind_leased_members_at_the_tail_is_the_sel
         turned,
         "premise: one of the thread's next eight sessions turns the load's list of seven so that the member of \
          the load's last step stands between the tail and the head"
+    );
+}
+
+/// The 960-unit payload spans four regions for ordering by place.
+fn joined() -> Storage<TestPlatform> {
+    let mut config = StorageConfig {
+        lease_limit: 16,
+        ..storage_config(256)
+    };
+    config.volume = super::super::test_volume_with(960 * super::super::super::IO_UNIT, 32, 256);
+    config.volume.write_join = super::super::super::volume_fixture::BUFFER;
+    let storage = storage_from(
+        &config,
+        &index_config(&[256], (1, 1), 1),
+        TestPlatform::heap(PAGE),
+    );
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+fn joined_starts() -> Vec<u64> {
+    let low = (0..50).map(|k| 2 * k);
+    let high = (0..28).map(|k| 200 + 2 * k);
+    low.chain(high)
+        .chain((0..88).map(|k| 256 + 8 * k))
+        .collect()
+}
+
+fn joined_start(slot: usize) -> u64 {
+    let starts = joined_starts();
+    starts[slot * 37 % starts.len()]
+}
+
+fn joined_entries() -> Vec<CaptureEntry> {
+    use super::super::super::extent::ExtentLocator;
+    let (_, template, _) = written(1);
+    let entry = |slot: usize| CaptureEntry {
+        key: key(slot as u8 + 1),
+        allocation: (slot as u64) << 32 | 1,
+        extents: vec![ExtentLocator::new(joined_start(slot), 1).unwrap().bits()],
+        ..template[0].clone()
+    };
+    (0..joined_starts().len()).map(entry).collect()
+}
+
+fn listed(storage: &Storage<TestPlatform>) -> Vec<usize> {
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut members = access.tables().queue().members();
+    access.release();
+    members.reverse();
+    members
+}
+
+fn joined_order() -> Vec<u64> {
+    let starts = joined_starts();
+    starts[50..].iter().chain(&starts[..50]).copied().collect()
+}
+
+#[test]
+fn the_tick_that_installs_the_last_entry_of_a_volume_of_one_place_keeps_the_lanes_order() {
+    let entries = joined_entries();
+    relaunch_in(
+        joined,
+        &media(MEDIA),
+        &[],
+        |storage, _| handed_by_shard(storage, &entries),
+        |storage, volume, control| {
+            reach(volume, control, Stage::Install);
+            for _ in 0..8 {
+                assert_eq!(stage(volume), Some(Stage::Install));
+                tick(volume, control);
+            }
+            assert_ne!(
+                stage(volume),
+                Some(Stage::Install),
+                "eight ticks install the 128 slots of the first lane, 16 a tick"
+            );
+            let lanes = |tick: usize| {
+                (16 * tick..16 * tick + 16).chain(128 + 16 * tick..(144 + 16 * tick).min(166))
+            };
+            let by_lane: Vec<usize> = (0..8).flat_map(lanes).collect();
+            assert_eq!(
+                listed(storage),
+                by_lane,
+                "the list from its tail behind the last install tick: each tick's slots of lane 0, then of lane 1"
+            );
+            settle(volume, control);
+            assert_eq!(volume.readiness(), State::Loaded);
+            let starts: Vec<u64> = listed(storage).into_iter().map(joined_start).collect();
+            assert_eq!(
+                starts,
+                joined_order(),
+                "the list from its tail at the commit: the starts from the cursor at 99 on"
+            );
+        },
+    );
+}
+
+#[test]
+fn the_order_by_place_of_a_warm_load_takes_four_ticks_over_166_members_and_each_ends_with_every_member_linked()
+ {
+    use super::super::super::place::PlaceLists;
+    let entries = joined_entries();
+    relaunch_in(
+        joined,
+        &media(MEDIA),
+        &[],
+        |storage, _| handed_by_shard(storage, &entries),
+        |storage, volume, control| {
+            reach(volume, control, Stage::Order);
+            let live = storage.live_pool().unwrap();
+            let mut access = live.lock().unwrap();
+            let cursor = access.tables().extents().cursor();
+            access.release();
+            assert_eq!(
+                cursor,
+                Some(99),
+                "premise: the cursor stands at the longest free run, units 99 to 199"
+            );
+            let before = listed(storage);
+            tick(volume, control);
+            assert!(live.place.built(), "the first tick lists every slot");
+            assert_eq!(
+                live.place.listed(),
+                PlaceLists::scanned(live.records(), 256)
+            );
+            assert_eq!(listed(storage), before, "the first tick moves no member");
+            let order = joined_order();
+            let moved_behind_each_tick = [28 + 32, 28 + 32 + 32, 28 + 32 + 32 + 24 + 50];
+            for moved in moved_behind_each_tick {
+                assert_eq!(stage(volume), Some(Stage::Order));
+                tick(volume, control);
+                let list = listed(storage);
+                assert_eq!(list.len(), 166, "{moved} moved: every member is linked");
+                let newest: Vec<u64> = (list[166 - moved..].iter())
+                    .map(|&slot| joined_start(slot))
+                    .collect();
+                assert_eq!(
+                    newest,
+                    order[..moved],
+                    "{moved} moved: the moved members stand at the head by place"
+                );
+                let rest: Vec<usize> = (before.iter().copied())
+                    .filter(|slot| list[..166 - moved].contains(slot))
+                    .collect();
+                assert_eq!(
+                    list[..166 - moved],
+                    rest,
+                    "{moved} moved: the others keep their order"
+                );
+            }
+            assert_eq!(stage(volume), Some(Stage::Publish));
+        },
+    );
+}
+
+#[test]
+fn a_warm_load_whose_lists_by_place_the_allocator_refuses_ends_unloadable_for_memory() {
+    use super::super::super::place::REFUSED;
+    let entries = joined_entries();
+    REFUSED.with(|refused| refused.set(true));
+    let ended = relaunch_in(
+        joined,
+        &media(MEDIA),
+        &[],
+        |storage, _| handed_by_shard(storage, &entries),
+        |storage, volume, control| {
+            reach(volume, control, Stage::Order);
+            tick(volume, control);
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                resident(storage),
+                writes(control),
+            )
+        },
+    );
+    REFUSED.with(|refused| refused.set(false));
+    let refused = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+    assert_eq!(
+        ended,
+        (refused, State::Withheld, 166, 0),
+        "(outcome, readiness, resident slots, device writes)"
     );
 }

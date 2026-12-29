@@ -304,6 +304,7 @@ struct Refused {
     linked: Vec<usize>,
     refused: Vec<Step>,
     later: Vec<Step>,
+    counts: (u64, u64),
 }
 
 fn refused_by_the_log(hits: u8, calls: usize) -> Refused {
@@ -319,6 +320,8 @@ fn refused_by_the_log(hits: u8, calls: usize) -> Refused {
     let (linked, _) = domain(&storage);
     storage.with_suffix(|log| log.hold(true)).unwrap();
     let refused = (0..calls).map(|_| step(&storage)).collect();
+    let totals = storage.maintain_totals();
+    let counts = (totals.refused, totals.hand_backs);
     storage.with_suffix(|log| log.hold(false)).unwrap();
     let later = (0..OBJECTS).map(|_| step(&storage)).collect();
     drop(storage);
@@ -327,6 +330,7 @@ fn refused_by_the_log(hits: u8, calls: usize) -> Refused {
         linked,
         refused,
         later,
+        counts,
     }
 }
 
@@ -359,6 +363,11 @@ fn a_hundred_commits_that_the_log_refuses_leave_the_hand_on_the_candidate_and_th
         assert_eq!(
             victims, order,
             "{hits} hits: with room in the log the first victim is the oldest member with a clear bit"
+        );
+        assert_eq!(
+            seen.counts,
+            (100, 100),
+            "{hits} hits: the storage's totals count each refusal of the log and each return of the hand"
         );
     }
 }
