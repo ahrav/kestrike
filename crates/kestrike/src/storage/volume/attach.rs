@@ -8,9 +8,9 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::device::{
     AttachFacts, AttachShape, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken,
-    Disk, IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal,
-    Rejected, SMALL_EXTENT, TableReport, Terminal, ValidDeviceGeometry, check_geometry,
-    check_reserve, reservation_slot_bytes, slot_of,
+    DeviceNotes, Disk, EbsCounters, IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress,
+    Quiesced, ReadShare, Refusal, Rejected, SMALL_EXTENT, StatisticsHandle, TableReport, Terminal,
+    ValidDeviceGeometry, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
 };
 use super::super::extent::ExtentLocator;
 use super::super::geometry::EXTENT_PAYLOAD;
@@ -301,6 +301,8 @@ pub struct VolumeReport {
     pub pairs_refused: u64,
     /// The physical-clock provider's trust state, the monotonic sample after its last trusted reading, and the publications that persisted no portable pair, by cause.
     pub clock: ClockReport,
+    pub statistics: Option<EbsCounters>,
+    pub notes: DeviceNotes,
 }
 
 /// What one [`Volume::poll_storage`] call did.
@@ -2408,12 +2410,31 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// `service_disk` runs the driver's housekeeping after the attach gate passes and while the serving machine's withdrawal cause is `None`; see [`Disk::service`].
     pub fn service_disk(&mut self) {
-        if self.metadata.fenced.is_some() && self.authority.machine.cause().is_none() {
+        if self.services_driver() {
             Self::with_arm(&mut *self, |volume| {
                 volume.table.service_disk();
                 volume.observe_driver_loss();
             });
         }
+    }
+
+    fn services_driver(&self) -> bool {
+        self.metadata.fenced.is_some() && self.authority.machine.cause().is_none()
+    }
+
+    /// `None` means the volume does not service the driver; `Some(false)` can also mean the table lacks a statistics handle.
+    pub(crate) fn service_asked(&mut self, ask: bool) -> Option<bool> {
+        if !self.services_driver() {
+            return None;
+        }
+        let Some(statistics) = self.table.statistics_handle() else {
+            return Some(false);
+        };
+        if ask {
+            statistics.request();
+        }
+        self.service_disk();
+        Some(self.table.service_waits())
     }
 
     pub fn ring(&mut self) -> u32 {
@@ -2422,10 +2443,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// The volume's counters and its clock report, copied without a clock read.
     pub fn report(&self) -> VolumeReport {
+        let handle = self.table.statistics_handle();
+        let reading = handle.as_ref().and_then(StatisticsHandle::latest);
         VolumeReport {
             clock: self.clock.report,
+            statistics: reading.as_ref().and_then(EbsCounters::of),
+            notes: self.device_notes(),
             ..self.report
         }
+    }
+
+    pub(crate) fn device_notes(&self) -> DeviceNotes {
+        let handle = self.table.statistics_handle();
+        handle.map(|handle| handle.notes()).unwrap_or_default()
     }
 
     pub fn read_count(&self) -> Option<super::touches::ReadCount> {
