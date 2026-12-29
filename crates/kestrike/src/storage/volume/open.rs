@@ -279,7 +279,7 @@ coded!(restart::Check = "restart::Check":
     PastLimit(past: fields), Volume(trigger),
     Exhausted(refusal), SuffixOnly, Named, Local(local), Driver(driver), Ready(failed), HostId(failed),
     FirstReport(failed), NotHolding(refusal), Unobserved, Bump(error), Preempt(failed), SecondReport(failed),
-    NotSole(refusal), Coverage(refused)
+    NotSole(refusal), Coverage(refused), Confirm(error)
 );
 coded!(fresh::Check = "fresh::Check":
     Records(error), Unobserved, Deposed, Restart, Reach(reach), PastLimit(past: fields), Volume(trigger), Origin,
