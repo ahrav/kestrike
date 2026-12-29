@@ -517,7 +517,7 @@ fn the_start_form_names_the_type_that_its_cell_s_rig_answers_for_its_device_dire
     assert_eq!(types, ["pub(super) type AdmittedDevice<'d> = &'d Path;"]);
 }
 
-/// The four functions of the forms that build a value of the cell are the same text in both, but for the members that the start commit's cell lacks, each with the one value this tree's form states. No build of this tree compiles the start form, so a member changed in one form alone would give the baseline another rig, bench, plan or record than this tree's and pass every other case here. Where the module is laid over the start commit both texts are the start form, which names none of those members. The tick and the engine budget are held to the start commit's constants, which its rig attaches with. The case reads text: it shows no build of the start form.
+/// The five functions of the forms that build a value of the cell are the same text in both, but for the members that the start commit's cell lacks, each with the one value this tree's form states, and for the line by which the start form drops the numbers that its `tenures` has no member for. No build of this tree compiles the start form, so a member changed in one form alone would give the baseline another tenure, rig, bench, plan or record than this tree's. Where the module is laid over the start commit both texts are the start form, which names none of those members. The tick and the engine budget are held to the start commit's constants, which its rig attaches with. The case reads text: it shows no build of the start form.
 #[test]
 fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit_s_cell_lacks() {
     use super::super::TICK;
@@ -539,6 +539,10 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
     );
     let lacking = usize::from(compiled != start);
     for (name, lacked) in [
+        (
+            "tenures",
+            "        admitted: admitted.unwrap_or_default(),\n",
+        ),
         ("rig", attached),
         ("bench", attached),
         ("plan", "        fills: None,\n"),
@@ -548,8 +552,11 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
             let text = function_text(form, name).split_once("\npub(super) fn ");
             text.expect(name).1
         });
-        assert_eq!(built.matches(lacked).count(), lacking, "{name}");
-        assert_eq!(built.replace(lacked, ""), stated, "{name}");
+        let found = [built, stated].map(|text| text.matches(lacked).count());
+        assert_eq!(found, [lacking, 0], "{name}");
+        let dropped = "    let _ = admitted;\n";
+        let shared = |text: &str| text.replace(lacked, "").replace(dropped, "");
+        assert_eq!(shared(built), shared(stated), "{name}");
     }
     let tick = (TICK.submit_burst, TICK.terminal_burst, TICK.validate_bytes);
     assert_eq!((tick, ENGINE_BUDGET), ((8, 8, 1 << 20), 1 << 28));
