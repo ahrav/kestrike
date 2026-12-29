@@ -1487,3 +1487,42 @@ pub(crate) fn rx_drawn_stands<'a, D: Datagrams<'a>>(
     let _ = transport.send(&[]);
     assert_eq!(transport.rx_drawn(), drawn, "a send of no datagram");
 }
+
+/// A transport that takes every datagram and records its peer and its count of earlier sends.
+#[derive(Debug, Default)]
+pub(crate) struct Counts(pub(crate) Vec<(PeerId, u8)>);
+
+impl<'a> Datagrams<'a> for Counts {
+    fn receive<'p>(
+        &mut self,
+        _: &'p PacketPool<'a>,
+        _: &mut [Option<PacketLease<'p>>],
+        _: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        Ok(0)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
+    fn reclaim(&mut self) {}
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.send_counted(batch, &vec![0; batch.len()])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        let peers = batch.iter().map(|datagram| datagram.peer);
+        self.0.extend(peers.zip(resends.iter().copied()));
+        Ok(batch.len())
+    }
+}
