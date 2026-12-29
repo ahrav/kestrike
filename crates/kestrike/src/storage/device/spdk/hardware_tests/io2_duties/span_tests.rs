@@ -145,7 +145,7 @@ fn a_span_of_fills_states_no_bound_and_prints_no_row() {
         read(&mut passes, 5, 1);
         read(&mut passes, 5, 2);
         assert_eq!(passes.opens(), Ok(true));
-        passes.open(Requests::Fills);
+        passes.open(Requests::Fills).unwrap();
         for nth in 0..2_400 {
             read(&mut passes, if nth == 1_200 { turn_ms } else { 5 }, 2);
         }

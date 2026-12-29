@@ -253,10 +253,15 @@ impl Passes {
         }
     }
 
-    /// Opens a span of `requests` at the last reading, in the place of the one before, and returns that instant. The
-    /// caller asks [`opens`](Self::opens) first.
-    pub(super) fn open(&mut self, requests: Requests) -> u64 {
-        let unmet = self.opens() != Ok(true);
+    /// Opens a span of `requests` at the last reading, in the place of the one before, and returns that instant.
+    ///
+    /// # Errors
+    ///
+    /// The text says why no span opens at this reading ([`opens`](Self::opens)). The span before stays.
+    pub(super) fn open(&mut self, requests: Requests) -> Result<u64, String> {
+        if !self.opens()? {
+            return Err(format!("no span of {requests:?} opens at this reading"));
+        }
         self.span = Some(Open {
             begin_us: self.at_us,
             end_us: None,
@@ -266,9 +271,9 @@ impl Passes {
             witness: (requests == Requests::Hits).then(|| Witness::begun(self.at_us)),
             shown: None,
             named: false,
-            broken: unmet.then(|| "the span opened at a reading that takes none".to_owned()),
+            broken: None,
         });
-        self.at_us
+        Ok(self.at_us)
     }
 
     /// Closes the span at the last reading, and returns that instant. The bound stands once a later reading names the
@@ -291,7 +296,7 @@ impl Passes {
     /// # Errors
     ///
     /// The text says why the reads bound no share: the duties hold no capture policy or the watch took no reading, no span
-    /// opened or closed, one opened at a reading that takes none, a count moved, a capture was not named, none was named
+    /// opened or closed, a count moved, a capture was not named, none was named
     /// behind the close, or the storage's captures ended.
     pub(super) fn flight(&self) -> Result<Flight, String> {
         self.opens()?;

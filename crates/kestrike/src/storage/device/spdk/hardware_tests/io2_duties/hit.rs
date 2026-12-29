@@ -178,7 +178,7 @@ impl<'r> HitSpan<'r> {
                     ));
                 }
                 self.reported[0] = reported.into();
-                let begin_us = self.passes.open(Requests::Hits);
+                let begin_us = self.passes.open(Requests::Hits).map_err(Cut::new)?;
                 self.samples.begin(PHASE, begin_us, None)?;
                 let Played {
                     hits,

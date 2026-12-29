@@ -41,7 +41,7 @@ fn read(line: &[Ran], length_us: u64) -> (Result<Flight, String>, (u64, u64)) {
         let named = line.iter().rposition(|ran| ran.named_us <= at_us);
         passes.read(at_us, named.map(|nth| nth as u32 + 1), Some((0, 0)));
         if span.is_none() && passes.opens().unwrap() {
-            span = Some(passes.open(Requests::Fills));
+            span = Some(passes.open(Requests::Fills).unwrap());
         }
         if end_us == u64::MAX && span.is_some_and(|begin_us| at_us >= begin_us + length_us) {
             end_us = passes.close();
@@ -175,7 +175,7 @@ fn over(readings: &[Reading], close_ms: u64) -> (Passes, Vec<bool>) {
         let owes = passes.read(at_ms * MS, named, counts);
         if !open && passes.opens() == Ok(true) {
             open = true;
-            passes.open(Requests::Hits);
+            passes.open(Requests::Hits).unwrap();
         } else if open && !closed && at_ms >= close_ms {
             closed = true;
             passes.close();
@@ -301,8 +301,16 @@ fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
             passes.read(at_us, named, counts);
         }
         assert_eq!(passes.opens(), Ok(opens), "at {at_ms} ms");
-        passes.open(Requests::Hits);
-        assert_eq!(passes.whole(), !opens, "opened at {at_ms} ms");
+        let opened = passes.open(Requests::Hits).ok();
+        assert_eq!(opened, opens.then_some(at_ms * MS));
+        passes.close();
+        let why = passes.flight().unwrap_err();
+        let ends = if opens {
+            "behind the span's close"
+        } else {
+            "no span opened"
+        };
+        assert!(why.contains(ends), "at {at_ms} ms: {why}");
     }
 }
 
@@ -326,8 +334,14 @@ fn a_late_turn_s_excess_is_taken_off_the_share() {
     let flight = passes.flight().unwrap();
     assert_eq!(flight.late_us, TURN_US);
     assert!(flight.shown.is_some());
+    assert!(passes.open(Requests::Fills).is_err());
+    assert_eq!(
+        passes.flight(),
+        Ok(flight),
+        "the span before a refused opening"
+    );
     passes.read(1_000_005 * MS, Some(5), none);
-    passes.open(Requests::Fills);
+    passes.open(Requests::Fills).unwrap();
     passes.close();
     passes.read(1_000_010 * MS, Some(6), none);
     let shown = passes.flight().map(|flight| flight.shown);
