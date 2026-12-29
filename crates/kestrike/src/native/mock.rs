@@ -553,6 +553,8 @@ pub(crate) struct Counted {
     pub(crate) reads: Cell<u32>,
     /// A reset the case asks for: the next service reports it pending, once.
     pub(crate) reset: Cell<bool>,
+    /// What the service that reports that reset runs ahead of its answer, once: a case's act inside the turn whose poll reads the reset, as a stop that closes admission there.
+    pub(crate) at_reset: Cell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl MockPort {
@@ -742,6 +744,11 @@ unsafe impl Port for MockPort {
     fn service(&mut self) -> Health {
         self.calls += 1;
         let asked = (self.counted.as_ref()).is_some_and(|counted| counted.reset.take());
+        if asked
+            && let Some(act) = (self.counted.as_ref()).and_then(|counted| counted.at_reset.take())
+        {
+            act();
+        }
         if std::mem::take(&mut self.reset) | asked {
             Health::Reset
         } else {

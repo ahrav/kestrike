@@ -2751,7 +2751,9 @@ fn unprotected() {
 }
 
 /// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise and status, and this command line opens with none of them\n";
+/// It prints the same line for `format-set` with a word behind it. The line names eight of the nine lab words
+/// and not `format-set`.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status and launch, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -2791,7 +2793,8 @@ fn full_device() -> std::fs::File {
 /// and two lines,
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
-/// its module answered from a command line the entry refused. For each of the lab words in its full
+/// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
+/// configuration. For each of the lab words in its full
 /// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
 /// again that status and, behind the lab line, the word's own line on the refused configuration and no
 /// other: the entry hands the word's module the whole command line. The form of `run` is sent once more
@@ -2836,13 +2839,14 @@ fn unanswered() {
     let retire = act("retire", ["--volume", "vol-0a"]);
     let mut abandon = act("abandon", ["--volume", "vol-0a"]);
     abandon.extend(["--others", "0"]);
-    let forms: [(&[&str], &str); 8] = [
+    let forms: [(&[&str], &str); 9] = [
         (&["init", "--config", "relative.conf"], unloaded),
         (&["reset", "--config", "relative.conf"], unloaded),
         (&retire, unloaded),
         (&abandon, unloaded),
         (&["supervise", "--config", "relative.conf"], unloaded),
         (&["status", "--config", "relative.conf"], unloaded),
+        (&["launch", "--config", "relative.conf"], unloaded),
         (&run, unloaded),
         (
             &relayed,
@@ -3146,7 +3150,8 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
 /// ignored ahead of its lab line and of all lab words, so the write of the lab line and the write of
-/// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
+/// each word's usage fail as writes ([`unprotected`]). `launch` is one of those words. A child the signal ended
+/// is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
 /// child answers `run` and `reset` through the binary's entry and requires of each the status of a refused
 /// command line. That status is also the entry's own for a command line it refuses, so it does not tell a
