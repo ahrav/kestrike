@@ -680,9 +680,9 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
             "{other:?}"
         );
     }
-    let stated = |recovery: &[usize], bytes: u64| {
+    let stated_at = |recovery: &[usize], operations: u64, bytes: u64| {
         let rated = Config {
-            volume_iops: Some(256_000),
+            volume_iops: Some(operations),
             volume_bytes_per_sec: Some(bytes),
             ..configured()
         };
@@ -692,7 +692,22 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
         let lacks = plan.body_check_shortfall();
         (plan.body_check_cpus().to_vec(), left, lacks)
     };
+    let stated = |recovery: &[usize], bytes: u64| stated_at(recovery, 256_000, bytes);
     let most = 4_194_304_000;
+    for (operations, checks) in [
+        (16_000, vec![]),
+        (64_000, vec![]),
+        (99_999, vec![]),
+        (100_000, vec![9]),
+        (256_000, vec![9]),
+    ] {
+        let (asked, _, lacks) = stated_at(&[3, 5, 9], operations, most);
+        assert_eq!(
+            (asked, lacks),
+            (checks, None),
+            "{operations} operations a second"
+        );
+    }
     assert_eq!(stated(&[3, 5, 9], most), (vec![9], vec![3, 5], None));
     assert_eq!(stated(&[3, 5], most), (vec![5], vec![3], None));
     assert_eq!(

@@ -824,10 +824,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "At most {} writes stand open at the device at once, one for each put.",
         shaped.open_writes
     ));
-    let threads = |bytes: u64| {
+    let threads = |(operations, bytes): (u64, u64)| {
         let stated = Config {
             clients: rated.clients.clone(),
-            volume_iops: rated.volume_iops,
+            volume_iops: Some(operations),
             volume_bytes_per_sec: Some(bytes),
             ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
         };
@@ -836,19 +836,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let plan = Plan::starting(&stated, cpus, Some(&mapped)).expect("the rates plan");
         plan.body_check_cpus().len()
     };
-    let (unaided, checked) = (2_980_u64, 10_600_u64);
+    let (unaided, checked, least) = (2_980_u64, 10_600_u64, 100_000_u64);
     assert_eq!(
-        [unaided * 1_000_000, unaided * 1_000_000 + 1, rates.1].map(threads),
-        [0, 1, 1]
+        [
+            (least, unaided * 1_000_000),
+            (least, unaided * 1_000_000 + 1),
+            (least - 1, rates.1),
+            rates,
+        ]
+        .map(threads),
+        [0, 1, 0, 0]
     );
     page.states(&format!(
-        "an owner of an `ebs` volume with a stated rate above {} bytes a second asks one more",
-        grouped(unaided * 1_000_000)
+        "an owner of an `ebs` volume with stated rates above {} bytes and of at least {} operations a second asks \
+         one more",
+        grouped(unaided * 1_000_000),
+        grouped(least),
     ));
     page.states(&format!(
-        "An owner whose file states more than {} bytes a second checks the bodies of its uploads and of its \
-         hits on one thread beside its own",
-        grouped(unaided * 1_000_000)
+        "An owner whose file states more than {} bytes and at least {} operations a second checks the bodies of its \
+         uploads and of its hits on one thread beside its own",
+        grouped(unaided * 1_000_000),
+        grouped(least)
     ));
     page.states(&format!(
         "An owner's thread that checks each body itself was read to carry {} MB of fills a second on a full \
