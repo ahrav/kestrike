@@ -332,6 +332,18 @@ pub(crate) fn refused(records: &ShardRecords) -> bool {
     })
 }
 
+pub(crate) fn tick_judges(
+    records: &ShardRecords,
+    owner: Option<HostEvidence>,
+    (instances, volumes): (bool, bool),
+) -> bool {
+    let tenure = match refused(records) {
+        true => matches!(owner, Some(HostEvidence::Live | HostEvidence::Lost)),
+        false => instances,
+    };
+    tenure && (records.record.reach != Reach::Attached || volumes)
+}
+
 impl Evidence {
     pub(crate) fn opened(rows: &Rows<'_>) -> Option<Self> {
         let record = &rows.records.record;

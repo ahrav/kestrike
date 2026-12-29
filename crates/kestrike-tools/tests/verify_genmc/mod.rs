@@ -315,6 +315,7 @@ impl Host {
         );
         let code = judged.status.code().expect("the judge exits");
         put(&evidence.join("exit.txt"), &format!("{code}\n"));
+        put(&evidence.join("commit.txt"), &format!("{REVISION}\n"));
         evidence
     }
 

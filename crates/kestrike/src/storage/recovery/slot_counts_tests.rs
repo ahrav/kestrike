@@ -5,7 +5,7 @@
 //! entries whose rows all lie on intact units.
 
 use super::capture::CaptureEntry;
-use super::checkpoint::{SlotLoad, UNIT_LEN};
+use super::checkpoint::{Chunk, SlotLoad, UNIT_LEN};
 use super::checkpoint_tests::{canonical, checkpoint};
 use super::compact_unit_tests::{
     Units, capacity, compact_slot, long_entries, read, sealed_under, twin, unit_0,
@@ -495,11 +495,35 @@ fn an_entry_count_is_checked_across_a_window_edge_two_gaps_and_a_lost_first_row(
     }
 }
 
-const DRAWS: usize = 400;
+#[test]
+fn a_counted_entry_past_two_gaps_that_one_entry_each_fills_loads_the_slot_cold() {
+    for write in BOTH {
+        let least = Form::Compact.bounds(write).0;
+        let long = 8 + least + 4;
+        let extents = [
+            &vec![1; least - 8][..],
+            &[long],
+            &vec![1; least - 12],
+            &[long, 1],
+        ]
+        .concat();
+        let slot = Slot::compact(write, &extents, &[least, least, least, least, 5]);
+        let (rows, entries) = slot.stated();
+        let gaps = slot.gaps(&[2, 4]);
+        assert!(
+            gaps.len() == 2 && gaps.iter().all(|gap| gap.spanned && gap.witnessed == least),
+            "premise: one entry's rows fill each gap: {gaps:?}"
+        );
+        let more = (rows + 1, entries + 1);
+        judge_forged(&slot, &[2, 4], more, "one more entry of one row");
+    }
+}
+
+const DRAWS: usize = 1000;
 
 fn drawn(rng: &mut SplitMix64, write: BlockWrite, form: Form) -> Slot {
     let mut below = |bound: usize| rng.below(bound as u64) as usize;
-    let data = 1 + below(3);
+    let data = 1 + below(5);
     let least = form.bounds(write).0;
     let fewest = ((data - 1) * least).max((data - 1) * FULL) + 1;
     let total = fewest + below(data * FULL - fewest + 1);
@@ -610,6 +634,14 @@ fn forged_counts_load_cold_exactly_where_the_intact_units_refute_them() {
                         Err(unit_0) => {
                             failed.splice(0..0, unit_0.then_some(0));
                             assert_cold(&load, (failed, unread), &what);
+                            if form == Form::Rows {
+                                let held = load.shards.iter().flatten().map(Chunk::len);
+                                assert_eq!(
+                                    (load.slot_found as usize, held.sum::<usize>()),
+                                    (kept.len(), kept.len()),
+                                    "{what}: found and held entries"
+                                );
+                            }
                         }
                     }
                 }
