@@ -131,8 +131,9 @@ targets x86-64-v2.
 ## A first result without a device
 
 `kestrike_version`, a call of the C library, returns the generation of the
-library's ABI. Save this program as `first.c` in the repository's root. It
-includes the library's header:
+library's ABI, and `KESTRIKE_ABI_VERSION` is the generation its header states.
+Save this program as `first.c` in the repository's root. It includes that
+header and prints both numbers:
 
 ```c
 #include <stdio.h>
@@ -140,7 +141,8 @@ includes the library's header:
 #include <kestrike.h>
 
 int main(void) {
-    printf("kestrike_version() = %u\n", (unsigned)kestrike_version());
+    printf("library %u, header %u\n", (unsigned)kestrike_version(),
+           (unsigned)KESTRIKE_ABI_VERSION);
     return 0;
 }
 ```
@@ -149,8 +151,12 @@ Compile and run it there:
 
 ```sh
 cc first.c -o first -I crates/kestrike-c/include -L target/release -Wl,-rpath,'$ORIGIN/target/release' -lkestrike_c
-./first    # kestrike_version() = 2
+./first    # library N, header N: one number twice
 ```
+
+Two different numbers mean that the library was built from another revision
+than the header: build the library again with the first command of
+[Build](#build).
 
 `kestrike-client check --state DIR` reads the `end` record of a client's state
 directory and prints one `RESULT` line. `DIR` is an absolute path to a
