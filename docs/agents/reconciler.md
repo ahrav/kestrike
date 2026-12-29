@@ -3729,10 +3729,17 @@ finds not serving, and the journal reads once
 The `table` or `region` word then names another fleet's table, or the
 directory file is another zone's or was written anew without the zone's
 retired hosts. A zone's own directory passes, since each later version
-keeps every host with its instance. The hold ends in the same run at a
-directory that lists one of those instances, and a retired host counts.
-Stop the unit and set the word right where the table is another fleet's:
-the watermark then holds that table's marks, as below.
+keeps every host with its instance.
+
+Settle first whose table it is, by the operator's own record of the zone's
+table and Region. Where it is another fleet's, stop the unit and set the
+word right: the watermark then holds that table's marks, as below. Add no
+row to the directory there. One listed instance ends the hold for every
+record of the table, and a loop that writes then moves that fleet's
+standbys. Where the table is the zone's own, the hold ends in the same run
+at a directory that lists one of those instances, and a retired host
+counts. List each host that the entries bind, since the end of the hold
+shows one right row and says nothing of the others.
 
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
