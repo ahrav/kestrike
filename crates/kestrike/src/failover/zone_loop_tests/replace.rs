@@ -5478,6 +5478,97 @@ fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() 
     }
 }
 
+/// The replacement step's read of a volume's attachments starts a debt's pair of omitting listings again where
+/// it holds the instance of the host the debt charges, and changes nothing where it holds another host's alone.
+/// The debt stands on the owner, by an attach record write that timed out and did not commit, and a peer
+/// records the zone's other host as the attacher between the survey that takes the debtor's first absence and
+/// that survey's step. The surveys behind the step omit shard 1, past the loop's restart read, so none of them
+/// binds the debt to the record's attacher. They read no volume listing until the survey a settle time behind
+/// the one that follows the first listing, which reads the listing whole: the pair that the first listing
+/// started is due there. Behind a read that showed the debtor's instance alone that listing is a first absence
+/// and the owner is still charged; behind a read that showed the attacher's instance alone it ends the debt and
+/// shard 3's replacement takes the owner's slot. Both rows fail under a step that matches its read to the
+/// attacher of the record it read, and the second under a step that starts the pair again for any instance its
+/// read holds.
+#[test]
+fn a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no_other_host_s() {
+    use crate::failover::records::ERA;
+    for shows_debtor in [true, false] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot(false);
+        let config = cell.bounds.config();
+        let (settle_us, max_us) = (config.detach_settle_us, config.debt_max_us);
+        // Past the loop's first `debt_max_us` no restart read is made, so a survey that omits shard 1 reads no
+        // record of it.
+        while cell.now_us < super::observe::START + max_us {
+            cell.tick();
+        }
+        cell.fixture.headroom.attachments = gauge(62);
+        cell.fault_next(Arm::Timeout { commit: false });
+        let (_, outcomes) = cell.tick();
+        let unknown = Verdict::Wait(Reason::Unknown);
+        assert_eq!(replace_step(&outcomes, 1), (Some(owner), unknown, None));
+        assert_eq!(attachers(&cell, first), [], "the write is lost");
+        let attacher = (1..=cell.fixture.hosts)
+            .map(crate::failover::sim::host)
+            .find(|host| *host != owner)
+            .expect("the zone's other host");
+        activate(&mut cell, attacher);
+        let first_us = cell.now_us;
+        let mut omitted = cell.survey();
+        assert_eq!(charged_hosts(&cell), [(owner, 1)], "the first listing");
+        peer(&cell).record_attach(first, attacher, ERA).unwrap();
+        assert_eq!(attachers(&cell, first), [attacher]);
+        let shown = if shows_debtor { owner } else { attacher };
+        let instance = super::directory::instance(shown.get());
+        cell.fixture.world.attach(first, instance);
+        let plan = &mut omitted.edit().plan;
+        plan.steps.retain(|step| step.shard() == shard(1));
+        let step = replace_step(&cell.actuate(&omitted), 1);
+        let read = match shows_debtor {
+            true => (
+                Some(owner),
+                Verdict::Alarm(Reason::Foreign),
+                Some(Replaced::Rejected),
+            ),
+            false => (Some(owner), Verdict::Wait(Reason::Moved), None),
+        };
+        assert_eq!(step, read, "debtor {shows_debtor}: the step");
+        cell.fixture.world.detach(first, instance);
+        list_shard_1(&mut cell, false);
+        cell.drain(attacher);
+        cell.fixture.world.faults.volumes = true;
+        while cell.now_us < first_us + settle_us {
+            cell.now_us += TICK;
+            cell.survey();
+            let behind_us = cell.now_us - first_us;
+            assert_eq!(
+                charged_hosts(&cell),
+                [(owner, 1)],
+                "debtor {shows_debtor}: no listing {behind_us} us behind the first"
+            );
+        }
+        cell.fixture.world.faults.volumes = false;
+        cell.now_us += TICK;
+        assert_eq!(cell.now_us, first_us + TICK + settle_us);
+        let due = cell.survey();
+        let (charged, third) = match shows_debtor {
+            true => (vec![(owner, 1)], None),
+            false => (Vec::new(), Some(owner)),
+        };
+        assert_eq!(
+            charged_hosts(&cell),
+            charged,
+            "debtor {shows_debtor}: where the first pair is due"
+        );
+        assert_eq!(replace_hosts(&due), [(3, third)], "debtor {shows_debtor}");
+    }
+}
+
 #[test]
 fn no_debt_charges_its_host_past_debt_max_us_whatever_the_loop_reads() {
     use crate::failover::report::RecordedRole;
