@@ -931,15 +931,13 @@ fn holds_at_device(entry: &VolumeEntry) -> bool {
     device_hold(entry) && !store_step()
 }
 
-/// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the
-/// hold of that entry ([`entry_hold`]). [`owner_hold`] and `Zone::host_side` both name the hold here, so the
-/// survey row and the gate view use `owner_side`'s result; [`owner_hold`] adds `ShardRecords::unsent` to the gate view only.
 #[inline]
 fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
     if records.held {
         return Some(Blocker::RestartHeld);
     }
-    owner.and_then(entry_hold)
+    (owner.and_then(entry_hold))
+        .or_else(|| (records.unformatted).then_some(Blocker::DeviceFailureHold))
 }
 
 /// `owner_hold` returns `RestartHeld` for `ShardRecords::unsent`, else [`owner_side`]'s result for the owner's entry.
@@ -2000,9 +1998,7 @@ impl<'a> Zone<'a> {
     }
 
     fn host_side(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
-        owner_side(records, owner)
-            .or_else(|| (records.unformatted).then_some(Blocker::DeviceFailureHold))
-            .or_else(|| self.standby_side(records))
+        owner_side(records, owner).or_else(|| self.standby_side(records))
     }
 
     /// The named standby's host-side blocker: `SelfSuspect` while its fresh report shows a self-suspicion dwell and
@@ -3841,6 +3837,7 @@ impl<'a> Zone<'a> {
             let other = admitted(Ranked::Moved).or_else(|| admitted(Ranked::Plain));
             Ok(other.unwrap_or(ranked))
         };
+        let unplaced = |start: &Start<'a>| start.need == Need::Standby && !holds.operator;
         let fresh = queue.partition_point(|(_, start)| start.need == Need::Fresh);
         #[cfg(test)]
         let fresh = if FRESH_FIRST.get() { fresh } else { usize::MAX };
@@ -3895,6 +3892,15 @@ impl<'a> Zone<'a> {
             let shard = record.shard;
             let exchange = exchanges.contains(&shard);
             let standby = charged > 0 && start.need == Need::Standby;
+            let slot = self.census.slot(shard);
+            if slot.is_none() && self.census.len() + tally.added >= self.cap() {
+                let plan = &mut shards[at];
+                (plan.state, plan.blocker) = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+                if start.need == Need::Fresh {
+                    waiting.push(start);
+                }
+                continue;
+            }
             if reserved >= config.enroll_inflight_max as usize && !exchange {
                 // A hold or the full window that would stop this start's new attach with a unit free judges
                 // it: a start under a hold enters neither list, and one the window stops is the window's.
@@ -3907,6 +3913,9 @@ impl<'a> Zone<'a> {
                 if enrolling && !matches!(bar, Some(Bar::Hold)) {
                     shards[at].limit = Some(Limit::EnrollInflightMax);
                 }
+                if enrolling && matches!(bar, Some(Bar::Hold)) && unplaced(&start) {
+                    shards[at].blocker = shards[at].blocker.or(Some(Blocker::NoEligibleHost));
+                }
                 if standby {
                     match bar {
                         Some(Bar::Hold | Bar::Share) => {}
@@ -3917,14 +3926,6 @@ impl<'a> Zone<'a> {
                 continue;
             }
             let plan = &mut shards[at];
-            let slot = self.census.slot(shard);
-            if slot.is_none() && self.census.len() + tally.added >= self.cap() {
-                (plan.state, plan.blocker) = (ShardState::NoCandidate, Some(Blocker::CensusFull));
-                if start.need == Need::Fresh {
-                    waiting.push(start);
-                }
-                continue;
-            }
             let shared = shares(&start, held);
             let chosen = chooses(&start, &tally, shared, opened);
             let (host, attach) = match chosen {
@@ -3943,7 +3944,12 @@ impl<'a> Zone<'a> {
             let key = (shard, host, record.active);
             let credit = match bars(attach, &key, shared, opened) {
                 Ok(credit) => credit,
-                Err(Bar::Hold) => continue,
+                Err(Bar::Hold) => {
+                    if unplaced(&start) {
+                        plan.blocker = plan.blocker.or(Some(Blocker::NoEligibleHost));
+                    }
+                    continue;
+                }
                 Err(bar) => {
                     let full = opened >= config.attach_starts_per_window as usize;
                     if full || matches!(bar, Bar::Window) {
@@ -5382,8 +5388,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Survey {
         self.returned(now_us);
         let mut observation = self.observe(directory, sources, now_us);
+        let listed = observation.complete.instances;
         if let Ok(view) = &mut observation.zone {
-            self.prove(view, now_us, sources);
+            self.prove(view, listed, now_us, sources);
         }
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.recall(&observation, (started_us, now_us), sources);

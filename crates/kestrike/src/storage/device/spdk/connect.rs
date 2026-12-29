@@ -179,6 +179,11 @@ impl FreshAdmission {
     pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
         Self { authority, config }
     }
+
+    #[cfg(test)]
+    pub(crate) fn queue_pairs(&self) -> u32 {
+        self.config.queue_pairs
+    }
 }
 
 /// The single-reach fresh sequence's admission ahead of its bump: the assignment's authentication and the checks of
