@@ -1094,3 +1094,66 @@ fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
     stop(&mut rig, tenure).unwrap();
     assert_eq!(free(), whole);
 }
+
+/// The plain measure's road on a fresh drive: the product's shape of `nvme`, its journal, and bodies in fragments, through the five phases over the simulated drive. A cell whose fills took their bodies by a copy counts fewer lending fills than fills, and one whose restart lost an object reads fewer hits than the eight gets of keys filled ahead of it.
+#[test]
+fn under_the_plan_of_nvme_each_fill_of_a_run_in_fragments_lends_and_the_restart_hits_each_get() {
+    use super::merge::parts;
+    use super::phases::{End, gated_pooled};
+    use super::phases_tests::{FIRST_US, WARM_TAPE, planned};
+    use super::samples::header_line;
+    use crate::storage::volume_fixture::facts_for;
+    use crate::storage::{AttachFacts, QueueGrant};
+    fn facts(capacity: u64) -> Option<AttachFacts> {
+        let (kind, shape) = crate::host::plan::planned_shape("nvme");
+        let mut facts = facts_for(capacity, shape.buffer_bytes);
+        facts.kind = kind;
+        facts.identify.grant(QueueGrant {
+            entries: 128,
+            commands: 96,
+            pairs: crate::storage::AttachShape::queue_pairs(kind),
+        });
+        Some(facts)
+    }
+    let mut plan = planned(200_000);
+    let classes = plan.shape.classes.clone();
+    let product = Record::selected("nvme", None).unwrap();
+    assert!(product.is_some(), "premise: the host plans a shape of nvme");
+    let journaled = Record::journaled(product, plan.shape.concurrency, "nvme");
+    let lent = packets(&classes, RUN).unwrap();
+    let record = Record::lending(Some(journaled), plan.shape.concurrency, lent);
+    plan.shape.record = Some(record);
+    let pool = pool(&classes, WIDE, 0);
+    let (scratch, tape) = (Scratch::new(), super::tape::Tape::parse(WARM_TAPE).unwrap());
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    rig.facts = Some(facts);
+    let (_, clocks) = super::journal_tests::clocks();
+    let now = Cell::new(FIRST_US);
+    let clock = || {
+        now.set(now.get() + 250);
+        Some(now.get())
+    };
+    let taken = (Some(&pool), End::Refill, Some(&clocks));
+    let ran = gated_pooled(&mut rig, scratch.path(), &plan, &tape, clock, None, taken);
+    assert_eq!(ran.cut.as_ref().map(|cut| cut.what.as_str()), None);
+    assert_eq!(ran.samples.mismatched(), 0, "each hit read the bytes laid");
+    let header = header_line(tape.header(), "made-run-1");
+    let sampled = parts(ran.samples.text(), &header).unwrap();
+    // The tape's load: three fills of 4,096 body bytes and five of 200,000.
+    let load = (sampled[0].fills, sampled[0].fill_bytes);
+    assert_eq!(load, (8, 3 * 4096 + 5 * 200_000));
+    let (_, fragments) = arrival(&pool).record();
+    let count = |member: &str| fragments["load"][member].as_u64().expect(member);
+    assert_eq!(count("bodies"), 8, "each fill's every fragment passed");
+    assert_eq!(
+        (count("first_lent") + count("first_copied"), count("copied")),
+        (8, 0),
+        "each fill of the load lent its fragments, and no body went by a copy: {fragments}"
+    );
+    let phase = |name: &str| ran.busy.iter().position(|(phase, _)| *phase == name);
+    let restart = phase("restart").expect("the restart ran");
+    // The restart replays the tape's nine gets. Eight ask for a key that the load filled or, for key 8, that the steady phase filled behind its miss; key 9 lies past the steady span, so its get is the first to ask for it, misses and is filled.
+    let (rows, hits) = (sampled[restart].rows, ran.busy[restart].1.turns.hits);
+    assert_eq!((rows, hits), (10, 8), "nine gets and the fill of key 9");
+}
