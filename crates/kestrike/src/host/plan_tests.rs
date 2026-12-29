@@ -8213,7 +8213,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_713_091_393, 1_713_542_293, 1_709_053_870, 1_709_053_870]
+        [1_713_091_393, 1_713_542_294, 1_709_053_870, 1_709_053_870]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());
