@@ -42,6 +42,7 @@ enum Act {
     StrikeInRegister,
     LoseLease,
     LosePort,
+    LoseWatchdog,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +124,7 @@ struct Sim {
     serial: Mutex<()>,
     unserial: AtomicU32,
     unproven: AtomicBool,
+    unwatched: AtomicBool,
     dir: PathBuf,
 }
 
@@ -159,6 +161,7 @@ impl Sim {
             serial: Mutex::default(),
             unserial: AtomicU32::new(0),
             unproven: AtomicBool::new(false),
+            unwatched: AtomicBool::new(false),
             dir,
         }
     }
@@ -454,6 +457,9 @@ impl<'s> owner_body::Owner for Rig<'s> {
 
     fn watchdog(&self) -> Result<Watchdog, String> {
         self.0.held_serial();
+        if self.0.unwatched.swap(false, Ordering::AcqRel) {
+            return Err("planted at the undo's watchdog".to_owned());
+        }
         Ok(registration_tests::watchdog())
     }
 
@@ -529,6 +535,9 @@ fn tenure<'s>(
     }
     if act == Act::LosePort {
         std::mem::forget(registration.device_attached());
+    }
+    if act == Act::LoseWatchdog {
+        sim.unwatched.store(true, Ordering::Release);
     }
     let lent = Lent::take(sim, owner);
     let link = Link::default();
@@ -1058,6 +1067,46 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
             );
             settled(&sim, &lines);
         }
+    });
+}
+
+#[test]
+fn a_proven_stop_with_no_undo_keeps_its_arena_counted_and_the_next_start_enters_with_it() {
+    let id = format!(
+        "{MODULE}::a_proven_stop_with_no_undo_keeps_its_arena_counted_and_the_next_start_enters_with_it"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let played = played(&[Act::LoseWatchdog], true, 2, 1 << 40);
+        let lines = &played.lines;
+        assert_eq!(played.over, Over::Requested, "{lines:?}");
+        let refused = Line::Refused {
+            owner: 0,
+            step: Step::Watchdog,
+        };
+        assert_eq!(played.sim.count(&refused), 1, "{lines:?}");
+        let (kept, unwound, noted, unproven, _) = ends(lines, 0)[0];
+        assert!(
+            kept.storage == 0 && kept.arena > 0,
+            "the storage is finalized and the arena stays registered and mapped: {lines:?}"
+        );
+        assert_eq!(
+            (unwound, noted, unproven),
+            (false, false, false),
+            "each leased device proved its stop: {lines:?}"
+        );
+        let entered = |line: &Line| match line {
+            Line::Placed { owner: 0, kept } => Some(*kept),
+            _ => None,
+        };
+        let entered: Vec<Kept> = lines.iter().filter_map(entered).collect();
+        assert_eq!(
+            entered,
+            [Kept::default(), kept],
+            "the next start enters with the arena's bytes: {lines:?}"
+        );
+        assert_eq!(played.sim.count(&Line::Served(0)), 2, "{lines:?}");
+        sibling_served(&played);
+        settled(&played.sim, lines);
     });
 }
 
