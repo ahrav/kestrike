@@ -117,8 +117,8 @@ fn a_flush_sends_each_run_below_the_count_and_keeps_the_newest_run_open_from_the
     volume.begin_write_turn(3);
     assert_eq!(
         volume.turn_write_room(),
-        2,
-        "the held run holds one command of the turn's allowance"
+        3,
+        "the held run takes no command of the turn's allowance"
     );
 
     assert_eq!(segment(&mut volume, &arena, sets[CASE + 1].1, 2, 1), Ok(()));
@@ -155,7 +155,8 @@ fn a_flush_sends_each_run_below_the_count_and_keeps_the_newest_run_open_from_the
     assert_eq!(volume.write_held, 0);
 }
 #[test]
-fn a_held_run_goes_out_at_the_join_s_bytes_and_behind_a_newer_run_with_the_count_at_the_device() {
+fn a_held_run_goes_out_at_the_join_s_bytes_and_stays_beside_a_newer_run_with_the_count_at_the_device()
+ {
     let storage = deep_storage(JOIN);
     let arena = deep_arena();
     let (mut volume, control) = deep(&storage, &arena);
@@ -196,17 +197,24 @@ fn a_held_run_goes_out_at_the_join_s_bytes_and_behind_a_newer_run_with_the_count
     );
     volume.flush_writes();
     let unit = u64::from(UNIT);
+    let states: Vec<_> = (volume.open_runs.iter())
+        .map(|index| {
+            let run = &volume.runs[*index as usize];
+            (run.state, run.start, run.len)
+        })
+        .collect();
     assert_eq!(
-        accepted_writes(&control)[HOLD + 1..],
-        [(first + 5 * unit, UNIT)],
-        "the flush sends the run that is no longer the newest"
+        (states, accepted_writes(&control).len()),
+        (
+            vec![
+                (RunState::Open, first + 5 * unit, UNIT),
+                (RunState::Open, first + 7 * unit, UNIT)
+            ],
+            HOLD + 1
+        ),
+        "the flush sends neither run and both stay open in the order of their places"
     );
-    assert_eq!(
-        (volume.open_runs.len(), newest(&volume)),
-        (1, (RunState::Open, 1, UNIT)),
-        "the newest run stays open in its place"
-    );
-    held_matches_census(&volume, "the newer run held");
+    held_matches_census(&volume, "two runs held");
 
     drain(&mut volume, &control);
     let mut joined = vec![paint(1); UNIT as usize];
@@ -537,21 +545,33 @@ fn a_run_that_a_flush_sealed_goes_out_at_the_next_flush_with_the_count_at_the_de
     units.extend([1, 1, 1]);
     let sets = adjacent(&storage, &mut volume, &units);
     occupy(&mut volume, &arena, &control, &sets, HOLD - 1);
-    volume.begin_write_turn(1);
-    for index in [CASE, CASE + 2] {
-        assert_eq!(segment(&mut volume, &arena, sets[index].1, 1, 1), Ok(()));
-    }
+    volume.begin_write_turn(0);
+    assert_eq!(segment(&mut volume, &arena, sets[CASE].1, 1, 1), Ok(()));
     volume.flush_writes();
     assert_eq!(
         (accepted_writes(&control).len(), newest(&volume)),
-        (HOLD, (RunState::Sealed, 1, UNIT)),
-        "premise: below the count the flush seals both runs, and the turn's one command sends the first"
+        (HOLD - 1, (RunState::Sealed, 1, UNIT)),
+        "premise: below the count the flush tries the run, and the spent allowance seals it"
     );
+    let mut buffer = arena
+        .acquire(PoolKind::ReceiveWrite)
+        .expect("a free buffer");
+    buffer.bytes_mut()[..IO_UNIT].fill(paint(2));
+    assert!(
+        volume.write_empty_record(sets[CASE + 2].1, buffer).is_ok(),
+        "premise: an empty record's command brings the count to the device"
+    );
+    assert_eq!(control.outstanding(), HOLD);
     volume.begin_write_turn(1);
+    assert_eq!(
+        volume.turn_write_room(),
+        0,
+        "the sealed run takes the turn's one command"
+    );
     volume.flush_writes();
     assert_eq!(
         accepted_writes(&control)[HOLD..],
-        [(start(&storage, &sets, CASE + 2), UNIT)],
+        [(start(&storage, &sets, CASE), UNIT)],
         "the sealed run goes out with the count at the device"
     );
     assert!(volume.open_runs.is_empty());
@@ -559,8 +579,7 @@ fn a_run_that_a_flush_sealed_goes_out_at_the_next_flush_with_the_count_at_the_de
     drain(&mut volume, &control);
 }
 #[test]
-fn a_run_that_the_count_would_hold_is_sealed_at_a_spent_allowance_and_goes_out_at_the_next_turn_s_flush()
- {
+fn a_run_that_the_count_holds_stays_open_at_a_spent_allowance_and_takes_a_later_segment() {
     let storage = deep_storage(JOIN);
     let arena = deep_arena();
     let (mut volume, control) = deep(&storage, &arena);
@@ -573,21 +592,27 @@ fn a_run_that_the_count_would_hold_is_sealed_at_a_spent_allowance_and_goes_out_a
     volume.flush_writes();
     assert_eq!(
         (accepted_writes(&control).len(), newest(&volume)),
-        (HOLD, (RunState::Sealed, 1, UNIT)),
-        "a spent allowance seals the run that the count would hold open"
+        (HOLD, (RunState::Open, 1, UNIT)),
+        "the flush tries no run that the count holds, so a spent allowance seals none"
     );
+    assert_eq!(segment(&mut volume, &arena, sets[CASE + 1].1, 2, 1), Ok(()));
     volume.begin_write_turn(1);
     volume.flush_writes();
     assert_eq!(
-        accepted_writes(&control)[HOLD..],
-        [(start(&storage, &sets, CASE), UNIT)],
-        "the sealed run goes out at the next turn's flush with the count at the device"
+        (accepted_writes(&control).len(), newest(&volume)),
+        (HOLD, (RunState::Open, 2, 2 * UNIT)),
+        "the next turn's flush holds the run with the later segment"
     );
+    control.tick(1);
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    volume.flush_writes();
     assert_eq!(
-        (volume.open_runs.len(), control.outstanding()),
-        (0, HOLD + 1)
+        accepted_writes(&control)[HOLD..],
+        [(start(&storage, &sets, CASE), 2 * UNIT)],
+        "the terminal that takes the device below the count sends the run whole"
     );
-    held_matches_census(&volume, "the sealed run sent");
+    held_matches_census(&volume, "the held run sent");
     drain(&mut volume, &control);
 }
 #[test]
@@ -598,7 +623,7 @@ fn a_flush_that_a_spent_allowance_stops_at_an_older_run_leaves_the_newest_run_op
     let mut units = vec![1; CASE];
     units.extend([1, 1, 1, 1]);
     let sets = adjacent(&storage, &mut volume, &units);
-    occupy(&mut volume, &arena, &control, &sets, HOLD);
+    occupy(&mut volume, &arena, &control, &sets, HOLD - 1);
     for index in [CASE, CASE + 2] {
         assert_eq!(segment(&mut volume, &arena, sets[index].1, 1, 1), Ok(()));
     }
@@ -609,7 +634,7 @@ fn a_flush_that_a_spent_allowance_stops_at_an_older_run_leaves_the_newest_run_op
         .collect();
     assert_eq!(
         (states, accepted_writes(&control).len()),
-        (vec![RunState::Sealed, RunState::Open], HOLD),
+        (vec![RunState::Sealed, RunState::Open], HOLD - 1),
         "the spent allowance stops the flush at the older run and leaves the newest open"
     );
     assert_eq!(segment(&mut volume, &arena, sets[CASE + 3].1, 2, 1), Ok(()));
@@ -617,7 +642,7 @@ fn a_flush_that_a_spent_allowance_stops_at_an_older_run_leaves_the_newest_run_op
     volume.begin_write_turn(2);
     volume.flush_writes();
     assert_eq!(
-        accepted_writes(&control)[HOLD..],
+        accepted_writes(&control)[HOLD - 1..],
         [(start(&storage, &sets, CASE), UNIT)],
         "the older run goes out and the count holds the newest"
     );
@@ -649,13 +674,21 @@ fn a_read_takes_the_kept_slot_beside_a_held_run_and_a_second_read_waits_for_one_
     assert_eq!(
         (
             accepted_writes(&control).len(),
+            volume.open_runs.len(),
             newest(&volume),
             volume.write_room(),
             volume.borrowed_read_slots(),
             volume.share_full()
         ),
-        (room - 1, (RunState::Open, 1, UNIT), 0, READS - 1, false),
-        "premise: the writes and the held run hold every lent read slot, and one read slot stays"
+        (
+            HOLD,
+            room - HOLD,
+            (RunState::Open, 1, UNIT),
+            0,
+            READS - 1,
+            false
+        ),
+        "premise: the writes and the held runs hold every lent read slot, and one read slot stays"
     );
     held_matches_census(&volume, "the lent slots held");
 
@@ -693,8 +726,8 @@ fn a_read_takes_the_kept_slot_beside_a_held_run_and_a_second_read_waits_for_one_
             newest(&volume).0,
             accepted_writes(&control).len()
         ),
-        (submitted + 2, 1, RunState::Open, room - 1),
-        "one write terminal gives the second read its slot while the run stays held"
+        (submitted + 2, 1, RunState::Open, HOLD),
+        "one write terminal gives the second read its slot while the runs stay held"
     );
     held_matches_census(&volume, "the read's slot");
 }
@@ -1336,4 +1369,75 @@ fn a_large_record_placed_in_one_unit_extents_joins_at_the_join_and_not_at_the_sm
     let progress = volume.write_progress(record).expect("live");
     assert!(progress.is_ready(), "{progress:?}");
     assert_eq!(volume.write_held, 0);
+}
+
+#[test]
+fn a_filled_run_ends_at_the_bound_of_the_records_it_holds_and_its_source_keeps_the_bound_of_its_rest()
+ {
+    let ones = |count: usize| vec![1; count];
+    type Row = (Vec<u32>, usize, Option<u32>, (u32, bool), &'static str);
+    let rows: [Row; 3] = [
+        (
+            ones(20),
+            10,
+            Some(SMALL),
+            (4 * UNIT, true),
+            "small records fill a command to the small join and leave their rest",
+        ),
+        (
+            [ones(12), vec![5]].concat(),
+            12,
+            None,
+            (17 * UNIT, false),
+            "a large record that a small run reaches raises its bound to the join",
+        ),
+        (
+            [vec![5; 11], vec![4, 5], ones(3)].concat(),
+            12,
+            Some(WIDE),
+            (3 * UNIT, true),
+            "a source that gave its large record away is bound as small again",
+        ),
+    ];
+    for (records, upper, sent, rest, what) in rows {
+        let storage = classed_storage(false);
+        let arena = classed_arena();
+        let (mut volume, control) = classed(&storage, &arena);
+        let units = [ones(CASE), records].concat();
+        let sets = adjacent(&storage, &mut volume, &units);
+        occupy(&mut volume, &arena, &control, &sets, HOLD);
+        for index in (CASE + upper..units.len()).chain(CASE..CASE + upper) {
+            assert_eq!(
+                segment(&mut volume, &arena, sets[index].1, index % 15, units[index]),
+                Ok(()),
+                "{what}: set {index}"
+            );
+        }
+        assert_eq!(volume.open_runs.len(), 2, "{what}: premise: two runs meet");
+        volume.flush_writes();
+        let first = start(&storage, &sets, CASE);
+        assert_eq!(
+            accepted_writes(&control)[HOLD..],
+            Vec::from_iter(sent.map(|len| (first, len))),
+            "{what}"
+        );
+        let run = &volume.runs[volume.open_runs[0] as usize];
+        assert_eq!(
+            (volume.open_runs.len(), (run.len, run.small)),
+            (1, rest),
+            "{what}"
+        );
+        held_matches_census(&volume, what);
+        drain(&mut volume, &control);
+        for index in CASE..units.len() {
+            let len = (units[index] * UNIT) as usize;
+            assert_eq!(
+                control.device(start(&storage, &sets, index) as usize, len),
+                vec![paint(index % 15); len],
+                "{what}: set {index}"
+            );
+            let progress = volume.write_progress(sets[index].1).expect("live");
+            assert!(progress.is_ready(), "{what}: set {index}: {progress:?}");
+        }
+    }
 }
