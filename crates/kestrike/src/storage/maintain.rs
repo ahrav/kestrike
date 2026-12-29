@@ -1905,7 +1905,7 @@ fn lab_domain(read: &DomainReport) {
     CALLS.fetch_add(1, Ordering::Relaxed);
     match read.admit() {
         Admit::Rest => 0,
-        Admit::Policy => POLICY.fetch_add(1, Ordering::Relaxed),
+        Admit::Policy | Admit::Owed => POLICY.fetch_add(1, Ordering::Relaxed),
         Admit::Place(_) => PLACE.fetch_add(1, Ordering::Relaxed),
     };
     let now = std::time::SystemTime::now()
