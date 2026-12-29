@@ -2902,18 +2902,24 @@ pub(super) fn count(call: Call) -> usize {
     calls().iter().filter(|&&made| made == call).count()
 }
 
-#[test]
-fn a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop() {
+type Submit = fn(
+    &mut SpdkDisk<'_, Scripted>,
+    Kind,
+    u64,
+    &mut [u8; 4096],
+) -> Result<(), (RefusalReason, Option<i32>)>;
+
+/// Refuses the one submit of each kind with a callback inside it, and follows the staged terminal through two submits by
+/// `later`, an unproven quiesce and the proven stop. `prefix` names the case's drivers.
+fn the_staged_terminal_is_held_until_the_proven_stop(prefix: &str, later: Submit) {
     use crate::storage::ControllerEvent;
 
     for kind in [Kind::Read, Kind::Write, Kind::Register] {
         for rc in [-libc::EINVAL, -libc::ENOMEM] {
             let case = (kind, rc);
             SCRIPT.take();
-            let mut disk = SpdkDisk::<Scripted>::scripted(
-                &format!("scripted:inline-refused-{kind:?}-{rc}"),
-                limits(1),
-            );
+            let mut disk =
+                SpdkDisk::<Scripted>::scripted(&format!("{prefix}-{kind:?}-{rc}"), limits(1));
             disk.set_reservation_limits(ReservationLimits::new(3, 2, 10, 20).unwrap());
             let mut page = [0u8; 4096];
             register().encode(&mut page[..16]);
@@ -2955,16 +2961,11 @@ fn a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop() {
 
             for token in 1..3 {
                 assert_eq!(
-                    submit_kind(&mut disk, kind, token, &mut page),
-                    Err((RefusalReason::DeviceGone, None)),
-                    "{case:?}: submit {token} after the refused one"
+                    (later(&mut disk, kind, token, &mut page), count(submit_call)),
+                    (Err((RefusalReason::DeviceGone, None)), 1),
+                    "{case:?}: submit {token} after the refused one reaches no native call"
                 );
             }
-            assert_eq!(
-                count(submit_call),
-                1,
-                "{case:?}: a gone driver hands the native layer no further command"
-            );
             assert_eq!(
                 disk.witness().accepted,
                 accepted,
@@ -3018,6 +3019,42 @@ fn a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop() {
             assert_eq!(count(Call::Poll), 0, "{case:?}");
         }
     }
+}
+
+#[test]
+fn a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop() {
+    the_staged_terminal_is_held_until_the_proven_stop("scripted:inline-refused", submit_kind);
+}
+
+/// The submit of a driver that reads no loss: it hands the record the refused submit freed to the next command, under the
+/// context the native layer already ran a callback on.
+fn submit_on_the_freed_record(
+    _: &mut SpdkDisk<'_, Scripted>,
+    kind: Kind,
+    _: u64,
+    page: &mut [u8; 4096],
+) -> Result<(), (RefusalReason, Option<i32>)> {
+    let refused = SCRIPT.with_borrow(|script| script.submits[0]);
+    let handles = (
+        std::ptr::without_provenance_mut(refused.ns),
+        std::ptr::without_provenance_mut(refused.qpair),
+        NonNull::from(page).cast().as_ptr(),
+    );
+    let sectors = (refused.lba, refused.count);
+    let own = (refused.callback, refused.arg);
+    match submit(kind == Kind::Write, handles, sectors, own, None) {
+        0 => Ok(()),
+        rc => panic!("the script accepts the planted submit, and it answered {rc}"),
+    }
+}
+
+#[test]
+#[should_panic(expected = "(Read, -22): submit 1 after the refused one reaches no native call")]
+fn negative_control_a_driver_that_reads_no_loss_reuses_the_record_of_the_refused_submit() {
+    the_staged_terminal_is_held_until_the_proven_stop(
+        "scripted:inline-reused",
+        submit_on_the_freed_record,
+    );
 }
 
 #[test]

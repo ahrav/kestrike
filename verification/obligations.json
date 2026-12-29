@@ -28057,7 +28057,12 @@
       "tests": [
         "storage::device::spdk::disk_tests::a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::device::spdk::disk_tests::negative_control_a_driver_that_reads_no_loss_reuses_the_record_of_the_refused_submit",
+          "violation": "(Read, -22): submit 1 after the refused one reaches no native call"
+        }
+      ],
       "reference": "the Scripted fixture's native call log and callback origin log, and the driver witness's accepted and staged counts, the accepted count read before the later submits"
     },
     {

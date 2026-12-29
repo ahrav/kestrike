@@ -176,7 +176,6 @@
   "spdk-qpair-aborts-follow-stop-proof",
   "spdk-staging-reuse-finality-boundary",
   "staging-certification-verified",
-  "staging-record-refused-after-inline-callback-is-never-reused-before-stop",
   "standby-designation-names-one-enrolled-host",
   "standby-need-equals-its-reference-predicate-verified",
   "store-client-tally-and-alarm-observe-only",
