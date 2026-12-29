@@ -1432,3 +1432,32 @@ fn a_file_beside_an_ended_owner_s_entry_that_is_no_utf_8_names_no_number_and_ref
         "the start makes its directory and names it"
     );
 }
+
+/// Rejects a scan that reads the line of a build that named the owner's directory as a start's directory:
+/// that build's empty start directory then counts as a file, and its owner's bytes stay taken with no page
+/// held.
+#[test]
+fn a_line_that_names_an_owner_s_directory_counts_while_a_start_directory_below_it_holds_an_entry() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-owner-line");
+    let owner = scratch.held.path().parent().unwrap().to_owned();
+    let ended = || {
+        drop(enter(&fixture.host, &locks, B, 5_000).expect("the owner that ends"));
+        fs::write(
+            locks.join("budgets.0.held"),
+            format!("{}\n", owner.display()),
+        )
+        .unwrap();
+    };
+    ended();
+    drop(enter(&fixture.host, &locks, A, 5_000).expect("an empty start directory holds no page"));
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+    scratch.held.mapped("arena", 4096, |_| Ok(())).unwrap();
+    ended();
+    let refused = enter(&fixture.host, &locks, A, 5_000).expect_err("the file below counts");
+    let counted = format!(
+        "{B} (ended, its files stand under {}) 5000 bytes",
+        owner.display()
+    );
+    assert!(refused.to_string().contains(&counted), "{refused}");
+}

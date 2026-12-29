@@ -773,10 +773,19 @@ fn unescaped(line: &str) -> Option<Vec<u8>> {
     (bytes.escape_ascii().to_string() == line).then_some(bytes)
 }
 
-/// `stands` treats `NotFound` when opening `dir` as empty and every other read error as evidence of an entry.
+/// `stands` treats `NotFound` when opening a directory as empty and every other read error as evidence of an
+/// entry. When `owner_named` matches the final component of `dir`, `stands` tests the immediate children and
+/// returns `true` on the first entry error or child for which `holds` returns `true`.
 fn stands(dir: &Path) -> bool {
-    match fs::read_dir(dir) {
+    let holds = |dir: &Path| match fs::read_dir(dir) {
         Ok(mut files) => files.next().is_some(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    };
+    if !dir.file_name().is_some_and(super::held_memory::owner_named) {
+        return holds(dir);
+    }
+    match fs::read_dir(dir) {
+        Ok(mut starts) => starts.any(|start| start.map_or(true, |start| holds(&start.path()))),
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
 }
