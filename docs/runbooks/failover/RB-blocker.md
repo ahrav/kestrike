@@ -3821,9 +3821,16 @@ in a row whose check refuses, its entry reads `entries.role` `unrecorded` beside
 refuse. Beside an owner whose host reads live, whatever the owner's report reads of `health`, it reads the standby
 silent on the survey that accepts the report, as the `standby-silent` row states
 ([RB-route-standby-capacity](RB-route-standby-capacity.md)), and, where another host passes its candidate rules,
-names another standby, with no act of a person. Where the owner's host reads lost, unknown or in conflict the loop
-reads no standby silent, each nomination of that standby is refused at its local check, and the shard has no
-owner while its row reads `Protected` and no alarm of its own fires: read it by the ownership guide
+names another standby, with no act of a person. Where the owner's host reads lost the loop reads no standby
+silent, each nomination of that standby is refused at its local check and the shard has no owner: its row
+reads `Protected` with the blocker `StandbyStalled` once the silence bound passes with no wait entry of the
+standby, the rows of an unserved shard fire for it, and past the bound of
+[a lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act) the loop names another host
+for the standby's place ([the loop names another host](#the-loop-names-another-host-for-the-standbys-place)),
+with no act of a person. Where the owner's host reads unknown or in conflict the loop reads no standby silent,
+counts no such bound and names no other host, each nomination of that standby is refused at its local check,
+and where that owner serves no longer the shard has no owner while its row reads `Protected` and no alarm of
+its own fires: read it by the ownership guide
 ([RB-route-ownership](RB-route-ownership.md)) and escalate to `{escalation_owner}` with the entry. The host keeps
 its attach of the volume and its enrolled pair. While its report states the refusal the plan gives it no
 reservation and no designation for that shard, and a census entry that names it goes to another host.

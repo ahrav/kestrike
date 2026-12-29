@@ -119,13 +119,6 @@
 //!   the slot that gave its unit away from the start that took it and asks both in that order, so a start admitted
 //!   ahead of a restart can wait behind the other slot, until that slot enrolls or gives its unit away
 //!   `attach_stuck_us` behind the new loop's first request or sighting of it.
-//! - ORDER: in-flight steps, fresh need first, by shard; then the `End` and `Detach` steps by shard; then the
-//!   `ReleaseAttach` steps by shard, so each follows every `Attach` and `Detach` of the plan and the listings they
-//!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most `Shared` shards past
-//!   `E = 0` lacking a live named standby whose pair is enrolled (`Zone::protected`), then shard; then releases
-//!   by shard; then the `Replace` steps (REPLACE); and last the
-//!   release DIRECTORY-SCOPE gives an entry outside the directory, behind every step of a listed shard. A line
-//!   the plan refuses (`Plan::refused`) is no step and has no place in this order.
 //! - FRESH-FIRST: `admit` counts a `Need::Fresh` start of a shard with no census entry as refused when the census
 //!   alone stops it: the active volume's health is known, so the start enters the queue; the tick has an in-flight
 //!   unit left under `enroll_inflight_max` when the start is judged; and its candidate passes the tick's tally, the
@@ -723,6 +716,7 @@ struct Start<'a> {
     need: Need,
     incumbent: Option<Host>,
     records: &'a ShardRecords,
+    next: Option<Step>,
 }
 
 enum Work<'a> {
@@ -1136,6 +1130,12 @@ pub(crate) fn need_of(records: &ShardRecords, lost: impl Fn(Host) -> bool) -> Op
     standbys::need_of(&records.record, &records.active, lost)
 }
 
+/// `reaches` returns true when `slot` and `to` have the same generation and owner and `slot`'s attempt is at most
+/// `to`'s attempt.
+pub(super) fn reaches(slot: Target, to: Target) -> bool {
+    slot.generation == to.generation && slot.owner == to.owner && slot.attempts <= to.attempts
+}
+
 pub(super) fn displaced(
     view: &ZoneView,
     records: &ShardRecords,
@@ -1146,9 +1146,7 @@ pub(super) fn displaced(
     let standby = record.standby?;
     let slot = slot?;
     let other = slot.host != standby && slot.host != record.owner;
-    let tenure = slot.target.generation == record.generation
-        && slot.target.owner == record.owner
-        && slot.target.attempts <= record.attempts;
+    let tenure = reaches(slot.target, Target::of(record));
     let reads = |host: Host| {
         let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
         at.ok().map(|at| view.hosts[at].verdict)
@@ -2444,6 +2442,7 @@ impl<'a> Zone<'a> {
                 need,
                 incumbent,
                 records,
+                next: None,
             };
             // `admit` refuses this start at the census check and counts it for FRESH-FIRST; it reserves nothing.
             let work = if queued {
@@ -2461,8 +2460,7 @@ impl<'a> Zone<'a> {
         if !reservable(volume) {
             return blocked(ShardState::Closed, Blocker::AttachClosed);
         }
-        if let Some(slot) = slot.filter(|slot| slot.target == target && !failed(slot.host)) {
-            let host = slot.host;
+        let resume = |host: Host| {
             let parked = core::cell::Cell::new(None);
             let unlisted = displaced == Some(host) && self.listed(records, host) == Some(false);
             let (phase, blocker, step) = if volume.enrolled(host).is_some() && unlisted {
@@ -2570,20 +2568,32 @@ impl<'a> Zone<'a> {
                 (None, Some(cause)) => Work::Parked(record, cause),
                 (None, None) => Work::Idle,
             };
-            return (
+            (
                 ShardState::Enrolling { need, phase, host },
                 blocker,
                 work,
                 closed,
-            );
+            )
+        };
+        if let Some(slot) = slot.filter(|slot| slot.target == target && !failed(slot.host)) {
+            return resume(slot.host);
         }
+        let renewed = slot.filter(|slot| {
+            need == Need::Standby && reaches(slot.target, target) && !failed(slot.host)
+        });
+        let next = renewed.and_then(|slot| match resume(slot.host) {
+            (_, _, Work::InFlight(_, step), _) => Some((slot.host, step)),
+            _ => None,
+        });
         match self.choose(records, need, incumbent, &Tally::default()) {
             Ok((host, _)) => {
                 let phase = EnrollPhase::Unreserved;
+                let next = next.filter(|&(held, _)| held == host);
                 let start = Start {
                     need,
                     incumbent,
                     records,
+                    next: next.map(|(_, step)| step),
                 };
                 let state = ShardState::Enrolling { need, phase, host };
                 (state, None, Work::Start(start), None)
@@ -4859,6 +4869,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let claim = claim.filter(|_| owed);
                 let work = match work {
                     Work::InFlight(_, Step::Attach { host, .. }) if barred(host) => Work::Idle,
+                    Work::Start(start) => {
+                        let stops = |step: &Step| matches!(*step, Step::Attach { host, .. } if barred(host));
+                        let next = start.next.filter(|step| !stops(step));
+                        Work::Start(Start { next, ..start })
+                    }
                     work => work,
                 };
                 // HOLD-UNDER-NAMED-SHARD: `reserve`, the attach step and `designate` refuse a volume whose record
@@ -4988,14 +5003,13 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         }
     }
     flight.sort_by_key(|(need, step)| (*need != Need::Fresh, step.shard()));
-    for (_, step) in flight {
+    let held = |step: &Step| {
         let attaching = matches!(step, Step::RecordAttach { .. } | Step::Attach { .. });
         let recording = matches!(step, Step::RecordAttach { .. });
-        if (holds.operator && attaching) || (holds.zone_host && recording) {
-            continue;
-        }
-        steps.push(step);
-    }
+        (holds.operator && attaching) || (holds.zone_host && recording)
+    };
+    flight.retain(|(_, step)| !held(step));
+    steps.extend(flight.iter().map(|(_, step)| *step));
     let flown = steps.len();
     let gone = |step: &Step| matches!(step, Step::ReleaseAttach { .. });
     steps.extend(reclaims.iter().copied().filter(|step| !gone(step)));
@@ -5130,6 +5144,53 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         .extend(stood.filter(|step| !paged(step.shard())));
     steps.extend(replaces);
     steps.extend(zone.release_outside(context.tick));
+    let mut room = (context.bounds.config().writes_per_tick as usize).saturating_sub(steps.len());
+    let mut renewals = Vec::new();
+    for &(_, start) in &queue {
+        let Some(
+            next @ (Step::RecordAttach {
+                shard,
+                host,
+                target,
+            }
+            | Step::Attach {
+                shard,
+                host,
+                target,
+            }
+            | Step::Designate {
+                shard,
+                host,
+                target,
+            }),
+        ) = start.next.filter(|step| room > 0 && !held(step))
+        else {
+            continue;
+        };
+        let reserve = Step::Reserve {
+            shard,
+            host,
+            target,
+        };
+        if let Some(admitted) = steps.iter().position(|step| *step == reserve) {
+            steps.remove(admitted);
+            renewals.push(reserve);
+            flight.push((start.need, next));
+            room -= 1;
+        }
+    }
+    if !renewals.is_empty() {
+        renewals.sort_by_key(Step::shard);
+        flight.sort_by_key(|(need, step)| (*need != Need::Fresh, step.shard()));
+        let ahead = |(need, _): &&(Need, Step)| *need == Need::Fresh;
+        let first = flight.iter().filter(ahead);
+        let rest = flight.iter().filter(|held| !ahead(held));
+        let laid: Vec<Step> = (first.map(|(_, step)| *step))
+            .chain(renewals)
+            .chain(rest.map(|(_, step)| *step))
+            .collect();
+        steps.splice(..flown, laid);
+    }
     let kept_back = |step: &Step| {
         matches!(*step, Step::End { shard, host, fenced: false }
             if context.withheld.get(&shard).is_some_and(|&target| target != host))

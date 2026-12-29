@@ -28,7 +28,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
 use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{Short, refuses, short_of_service};
+use crate::failover::zone_loop::plan::{Short, reaches, refuses, short_of_service};
 use crate::failover::zone_loop::silent::{UNHEALTHY_REPORTS, owner_serves};
 use crate::failover::zone_loop::status::Moved;
 use crate::net::ownership::Shard;
@@ -533,7 +533,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(_) => Reached::Enrolled,
             };
             let kept = (clocks.get(&held.shard).copied()).filter(|clock| {
-                (clock.host, clock.volume, clock.attempt) == (host, record.active, attempt)
+                let (reserved, live) = clock.attempt;
+                (clock.host, clock.volume, live) == (host, record.active, attempt.1)
+                    && reaches(reserved, target)
             });
             let read = kept.is_some_and(|clock| clock.read);
             let kept = kept.filter(|clock| reached <= clock.reached);
@@ -554,6 +556,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 withheld: false,
                 read,
             });
+            clock.attempt = attempt;
             if bare {
                 clock.since_us = now_us;
                 clocks.insert(held.shard, clock);
