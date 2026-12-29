@@ -163,7 +163,9 @@ the cache's own owner.
   is laid all the same, and the first `start` then refuses the open as `local`. The attachment is compared
   with nothing: a gated open takes the laid record's own, so any word of the form passes.
 - **`start`** and **`!start`** run with one list of words: the variables of the cell's usage text and, with an
-  instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below. `!start`, the start behind the
+  instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below. The cycle's first `start` under
+  `activation-write` or `root-slot-write` prints `INSTANT` and the state's word once its owner is parked at the
+  hold, leaves the unit parked and exits 3, as "The hold and the trip record" states. `!start`, the start behind the
   interruption, makes the reading stated below ahead of its bind. Both run one build of the test executable:
   a cycle ends with the build that seeded it. The cycle's first tenure seeds the volume record with the layout
   it sized, and a later tenure whose own sizing needs another entry cap is refused `sizing-carried`, ahead of
@@ -197,7 +199,10 @@ the cache's own owner.
   later start ends `store` as well, with no write.
 - **`fill`**, the cell's case of that name, prints one line behind its last act, `FILLED` and a JSON object of
   `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
-  them, and exits 0. A fill that ends with another status prints no such line.
+  them, and exits 0. A fill that ends with another status prints no such line. Behind a gated owner's open
+  record whose start armed one of the six states of a fill, it prints `INSTANT` and the state's word once the
+  owner is parked at the hold, and a fill that is cut there prints no `FILLED`; "The hold and the trip record"
+  states the line and the exits.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
@@ -244,7 +249,7 @@ the cache's own owner.
 
 | Variable | Value |
 | --- | --- |
-| `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
+| `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start`, its owner and, behind a gated owner's open record, the cell's `fill` read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
 | `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
@@ -616,12 +621,21 @@ take passes on behind an `unheld` line that says so. The two segment states hold
 the tenure's first payload write, so they need every class of the workload to give a record longer than the
 shape's buffer, 16,384 bytes by default: a first fill of one write command would have its header's write
 held as a later segment. The two header states need a fill of more than one write command. No command of
-this tree refuses a workload that falls short of either: the refusal at `start` comes with the held start.
+this tree refuses a workload that falls short of either.
 
-At this tree no command waits for `cell-trip` or prints a line for a hold. A cycle armed under an instant
-holds its write, and its owner's unit then stays at the hold with nothing printed: a state that stands in
-the first `start` and a state of the fill both end at the cell's limit, or at the interruption. The held
-start and the case that runs the fill beside the trip record come with the change on top of this one.
+Two commands print a line for the hold: `INSTANT` and the state's word, one flushed line, once the trip
+record stands confirmed and states the command's run, cycle, start and state, by the start record's digest.
+Under `activation-write` and `root-slot-write` the cycle's first `start` prints it, with no open record: the
+owner's unit is live at the hold, and `start` sends it no stop, releases nothing of the device, drops the
+lifecycle lock and exits 3. Exit 0 is an open that stands, which this is not. Under the six states of a fill
+the cell's `fill` prints it, behind the open record of the start that armed the state: it exits 0 where the
+held act's call then ended with no reply or at its limit, and 1 for another error. The unit stays at the hold
+until the interruption or a `stop` ends it. A hold that does not stand inside the command's limit gives no
+such line: `start` stops its own unit, releases the device and exits 1, as behind every failed wait, and so
+it does where its owner opened with no hold; `fill` exits 1, and a fill whose arming ended unheld prints
+`FILLED` and exits 1 with no `INSTANT`. The cycle's second `start` asks for no hold. A fill behind a start
+that armed no such hold, or under another word, is the plain fill. The crash exercise's `fill` prints `HELD`
+and `INSTANT` for its ten points, as "The point of a crash exercise's kill" states.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
 buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
@@ -644,12 +658,15 @@ record beside an entry at the mark's name, of any kind, or beside a name that do
 one as well beside the mark moved aside, an entry `cell-trip-pending.<pid>.aside` of the state directory,
 or in a state directory that does not list or that holds more entries than the cell's scans admit (16,384,
 the directory's two lock files not counted): the look for such an entry is counted as the cell counts a
-scan, ends at the first entry past that bound, and a listing that was cut shows no mark's absence. The
+scan, ends at the first entry past that bound, and a listing that was cut shows no mark's absence. These
+are refusals of a command's admission, which reads what an earlier start left. The wait of the first
+`start` and of `fill` for their own hold refuses nothing there: it takes no trip record beside the mark or
+beside the mark moved aside, prints no line while such an entry stands, and reads again. The
 mark's removal holds the mark at that name between the
 step that takes it from its name and its unlink, and returns an entry to the mark's name where it finds
 that the entry it took is not the mark. So each reader looks at the mark's name, then for such an entry,
 then at the mark's name again, and takes no trip record while a removal of its mark can still return the
-mark. `start` and
+mark. At that admission `start` and
 the owner exit 2, the reading states no unit and its reason, and the check reads `check:reading`, also
 beside a report that an earlier reading made of that trip record. One fact comes ahead of that code: where
 a completed write's piece fails its comparison, the check reads `check:completed-write`. The held unit is
@@ -751,7 +768,9 @@ record and records and holds nothing; under `control`, and with no instant, noth
 `cell-trip` that stands beside no `cell-writes`, one that does not read as a trip record, one that stands
 beside `cell-trip-pending`, and one of another
 tenure than the header of `cell-writes` states, by its run, cycle, start, start record and instant, are
-refused inputs: `start` and the owner exit 2. These refusals stand under a named instant alone: a command
+refused inputs of a command's admission: `start` and the owner exit 2. Behind its admission, the wait of
+the first `start` and of `fill` holds a trip record to its own run, cycle, start, start record and state:
+one of another tenure ends the command with exit 1 and no line. The admission's refusals stand under a named instant alone: a command
 that names no instant, or runs under `control`, reads neither record. A trip record's line is taken only
 where its range is one a device command names, in the shape of its state's write as the wrapper holds it
 (one unit at unit 8 for the activation record; one block of at most 16,384 bytes at byte 0 or at the byte

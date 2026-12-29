@@ -1,6 +1,8 @@
 //! The four commands of a crash with device writes outstanding on the gated owner. `fill` sends the cycle's pattern
 //! to the instant its start was armed with, `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
-//! next start until the recorded ranges are covered, and `check` judges the cycle.
+//! next start until the recorded ranges are covered, and `check` judges the cycle. The relay of `fill` also serves
+//! the cell's `fill` behind a gated owner's hold at a state of a fill ([`held_fill`]), which prints the `INSTANT`
+//! line alone.
 //!
 //! Invariants:
 //!
@@ -120,7 +122,7 @@ use super::super::cell::measure::{clock_us, inside, marked, tagged};
 use super::super::cell::ops::{Op, Request, key_bytes};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::{Opening, follows, unwritten};
+use super::super::cell::rules::{Composition, Opening, follows, unwritten};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed, hex};
@@ -268,6 +270,16 @@ pub(super) enum Word {
     Closed,
 }
 
+/// The lines a fill's watcher writes for the record it relays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lines {
+    /// `HELD` with the record's line and then `INSTANT` with the instant's word: the crash exercise's fill.
+    Both,
+    /// `INSTANT` with the state's word alone, in the form of the fixture owner's line: the cell's fill behind
+    /// a gated owner's hold at a state of a fill.
+    Instant,
+}
+
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
 /// and the first call error, paired with whether that call ran its hook. [`Relay`] raises `sent` where the
@@ -394,7 +406,8 @@ impl Drop for Ended<'_> {
 }
 
 /// `watched` reads for the owner's record of `instant` until it stands or `done` is raised, and relays it: `HELD`
-/// with the record, then `INSTANT` with the instant's word on a line of its own. A held instant's record names that
+/// with the record, then `INSTANT` with the instant's word on a line of its own, or under [`Lines::Instant`] that
+/// second line alone. A held instant's record names that
 /// word; the record beside `streaming` answers the fill's one ask, whose number `asked` holds once it is published.
 /// `watched` relays a matching record only when `session` is `Some(record.session)`. For a point it reads the
 /// standing trip record in the place of the owner's record, which [`super::point::held`] holds to the fill's start
@@ -425,7 +438,7 @@ pub(super) fn watched(
     (asked, sent): (&AtomicU64, &AtomicBool),
     (done, word): (&AtomicBool, &OnceLock<Word>),
     (limit, now): (&Mutex<Option<u64>>, Shared<'_>),
-    out: &mut impl Write,
+    (lines, out): (Lines, &mut impl Write),
 ) -> Result<bool, String> {
     loop {
         let last = done.load(Ordering::Acquire);
@@ -468,8 +481,11 @@ pub(super) fn watched(
                 return Ok(false);
             }
             drop(limit);
-            let written = tagged(out, "HELD", record.trim_end())
-                .and_then(|()| tagged(out, "INSTANT", instant.word()));
+            let held = match lines {
+                Lines::Both => tagged(out, "HELD", record.trim_end()),
+                Lines::Instant => Ok(()),
+            };
+            let written = held.and_then(|()| tagged(out, "INSTANT", instant.word()));
             return match written {
                 Ok(()) => Ok(true),
                 Err(error) => Err(format!("standard output: {:?}", error.kind())),
@@ -784,21 +800,10 @@ pub(super) fn filling_with<C: Call>(
             -> std::io::Result<std::thread::ScopedJoinHandle<'s, Result<bool, String>>>,
     ),
 ) -> i32 {
-    let hold = {
-        let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
-        if let Some((open, ledger)) = &exercise.peer {
-            inputs.push(("PEER_OPEN", open.as_path()));
-            inputs.push(("PEER_LEDGER", ledger.as_path()));
-        }
-        outside_state(&exercise.base.state, &inputs)
-            .and_then(|()| commands::state_held(&exercise.base.state, owner))
-    };
-    let hold = match hold {
-        Ok(hold) => hold,
+    let (hold, pinned) = match held_state(exercise, owner) {
+        Ok(held) => held,
         Err(why) => return usage(&why),
     };
-    let mut pinned = exercise.clone();
-    pinned.base.state = commands::pinned(&hold);
     let exercise = &pinned;
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let armed = last_start(dir)
@@ -818,6 +823,153 @@ pub(super) fn filling_with<C: Call>(
     if behind_earlier && given.instant.is_some_and(Instant::held) {
         return usage(&unarmed_behind(given, armed.as_ref(), last));
     }
+    let held = (exercise, hold, last);
+    let relay = (given, Lines::Both);
+    relaying(held, relay, connect, (clock, pause), out, (now, spawn))
+}
+
+/// `held_state` takes a fill's own hold of the state directory, which `owner` owns, and returns it with
+/// `exercise` pinned to the directory it holds: the fill reads and writes there, whatever the configured path
+/// names later.
+///
+/// # Errors
+///
+/// The refusal of an input inside the state directory and of a state directory the fill cannot hold.
+fn held_state(exercise: &Exercise, owner: u32) -> Result<(std::fs::File, Exercise), String> {
+    let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
+    if let Some((open, ledger)) = &exercise.peer {
+        inputs.push(("PEER_OPEN", open.as_path()));
+        inputs.push(("PEER_LEDGER", ledger.as_path()));
+    }
+    let hold = outside_state(&exercise.base.state, &inputs)
+        .and_then(|()| commands::state_held(&exercise.base.state, owner))?;
+    let mut pinned = exercise.clone();
+    pinned.base.state = commands::pinned(&hold);
+    Ok((hold, pinned))
+}
+
+/// `powered` is whether the cell's `fill` under the state `state` relays that state's hold behind the last
+/// start `last` of the cycle in `dir`. It does where every one of these holds. The last start's open record is
+/// a gated owner's. The writes record stands, and its header states the run and the cycle of `base`, `last` as
+/// the start that created it, by that start's record, and `state`. Its hold was armed by a state and by no
+/// point of a crash, which waits for a publication.
+///
+/// A record that does not read selects nothing: the fill then reads no state, as it does behind a start that
+/// armed none.
+pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> bool {
+    let any_launch = Base {
+        launch: None,
+        ..base.clone()
+    };
+    let gated =
+        |(open, _): (Opening, String)| matches!(open.composition, Composition::Cache { .. });
+    let Ok(Some(header)) = super::hold::standing(dir) else {
+        return false;
+    };
+    let stated = (
+        header.run.as_str(),
+        header.cycle,
+        header.ordinal,
+        header.instant,
+    );
+    opened(dir, last, &any_launch).is_ok_and(|open| open.is_some_and(gated))
+        && stated == (base.run.as_str(), base.cycle, last, state)
+        && header.created(dir).is_ok()
+        && super::hold::pointing(dir) == Ok(Some(false))
+}
+
+/// `held_fill` is the cell's `fill` of `var` behind a gated owner's hold at a state of a fill: the fill of the
+/// exercise `power-interruption`. The arm's word and the instant's word select it where they name a state of
+/// a fill: a state of the open, a word of another list, an empty word and every word under the control arm
+/// select nothing. Under its own hold of the state directory it then reads what the last start armed
+/// ([`powered`]). Where that is the state `var` names, it sends the pattern as [`filling`] does at a point,
+/// waits for the confirmed trip record of that start and state ([`super::point::held`]) and prints `INSTANT`
+/// with the state's word as its one line. Where it is not, it sends nothing and hands `connect` back: the
+/// caller's fill is the plain one.
+///
+/// Behind its line it exits as [`filling`] does behind a relayed instant: 0 where it sent every act or was cut
+/// at the hold, its call ending with no reply or at its limit, and 1 for another error of a call. It exits 1
+/// with no line where no hold stood inside the limit of its wait, also behind a pattern it sent whole, and
+/// where the trip record is another start's or state's. It exits 2 where the standing fill does.
+///
+/// # Errors
+///
+/// `connect`, unused, where the fill's words and the last start's records select no hold of a state.
+pub(crate) fn held_fill<C: Call, F>(
+    var: Var<'_>,
+    fill: (&Exercise, u32),
+    connect: F,
+    out: &mut (impl Write + Send),
+) -> Result<i32, F>
+where
+    F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+{
+    held_fill_at(var, fill, connect, out, &clock_us)
+}
+
+/// `held_fill_at` is [`held_fill`] on the clock `now` for the fill's wait for its relay.
+pub(super) fn held_fill_at<C: Call, F>(
+    var: Var<'_>,
+    (exercise, owner): (&Exercise, u32),
+    connect: F,
+    out: &mut (impl Write + Send),
+    now: Shared<'_>,
+) -> Result<i32, F>
+where
+    F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+{
+    let state = match super::instant::worded(var) {
+        Ok(super::instant::Word::State(state)) if !state.opens() => state,
+        _ => return Err(connect),
+    };
+    let Ok((hold, pinned)) = held_state(exercise, owner) else {
+        return Err(connect);
+    };
+    let exercise = &pinned;
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let last = match last_start(dir) {
+        Ok(last) if powered(state, (dir, base, last)) => last,
+        _ => return Err(connect),
+    };
+    let given = Given {
+        instant: Some(Instant::Point(state)),
+        ..Given::default()
+    };
+    let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+    let held = (exercise, hold, last);
+    let relay = (&given, Lines::Instant);
+    Ok(relaying(
+        held,
+        relay,
+        connect,
+        timing,
+        out,
+        (now, |scope, watcher| {
+            std::thread::Builder::new().spawn_scoped(scope, watcher)
+        }),
+    ))
+}
+
+/// `relaying` is the fill of an exercise that admitted it: the standing fill behind the last start `last`, in
+/// the state directory that `hold` holds and `exercise` is pinned to, with the watcher that relays the record
+/// of `given`'s instant in `lines`, the wait for that relay, and the exits [`filling`] states. `now` and
+/// `spawn` are those of [`filling_with`].
+fn relaying<C: Call>(
+    (exercise, hold, last): (&Exercise, std::fs::File, u64),
+    (given, lines): (&Given, Lines),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    (clock, pause): Timing<'_>,
+    out: &mut (impl Write + Send),
+    (now, spawn): (
+        Shared<'_>,
+        impl for<'s> FnOnce(
+            &'s std::thread::Scope<'s, '_>,
+            Box<dyn FnOnce() -> Result<bool, String> + Send + 's>,
+        )
+            -> std::io::Result<std::thread::ScopedJoinHandle<'s, Result<bool, String>>>,
+    ),
+) -> i32 {
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = Noted {
         call: RefCell::new(None),
         under: RefCell::new(None),
@@ -916,7 +1068,7 @@ pub(super) fn filling_with<C: Call>(
             let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
                 let of = (instant, session, exercise.keys);
-                let relayed = watched(at, of, asks, ends, (limit, now), out);
+                let relayed = watched(at, of, asks, ends, (limit, now), (lines, out));
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
             })

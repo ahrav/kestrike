@@ -34,7 +34,8 @@ pub(crate) const INSTANT: &str = "INSTANT";
 
 /// The text a refusal of the instant's word prints ahead of the cell's usage text.
 pub(crate) const WORDS: &str = "\
-The gated start and its owner also read:
+The gated start and its owner also read these words, and the cell's fill behind a gated owner's open record
+reads the first two for a state of a fill:
   KESTRIKE_CELL_ARM          event, or unset, has them read KESTRIKE_CELL_INSTANT for a state of the write path;
                              under control they read no such state, the owner's unit gets neither word of the
                              writes record and the tenure runs unrecorded. The arm is the writes record's: a
@@ -82,7 +83,13 @@ write's range through its driver, keeps the write of a -write state from the dev
 completion of a -landed state's, appends the hold's line to cell-writes, makes the mark cell-trip-pending
 durable, replaces cell-trip, takes the mark away once that publish returned, and parks. Where the mark's
 removal does not return, it parks where no entry is seen at the mark's name, and beside an entry there it
-does not park and withdraws the cell-trip it published. A
+does not park and withdraws the cell-trip it published. Once cell-trip stands confirmed and states the
+command's run, cycle, start and state, one command prints INSTANT and the state's word as one flushed line.
+Under activation-write and root-slot-write that is the cycle's first start, whose owner parks ahead of its
+open: it prints no OPEN, sends its unit no stop, releases nothing and exits 3. Under the six states of a fill
+it is the cell's fill behind the open record of the start that armed the state: it exits 0 where the held
+act's call then ended with no reply or at its limit and 1 for another error. A hold that does not stand
+inside the command's limit gives no such line, and the command exits 1. A
 cell-trip beside no cell-writes, one beside cell-trip-pending, one that is no trip record's line, and one
 of another tenure than
 cell-writes states, exit 2. The start that

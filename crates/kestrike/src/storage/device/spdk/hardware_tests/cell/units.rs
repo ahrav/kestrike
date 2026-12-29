@@ -885,30 +885,82 @@ impl Units for Systemd {
     }
 }
 
-/// `awaited` polls for start `ordinal`'s open record while its unit may run. Each poll reads the records or the
-/// units' listing and then the clock. Between polls it sleeps for the smaller of `POLL` and the time left to
-/// `limit_us`, and it starts the next poll only if the post-sleep clock reading is below `limit_us`.
+/// What a start reads of the hold its words arm ahead of its owner's open. `W` is the word of the state the
+/// owner parks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the gated owner alone arms a hold, and the test build alone holds that owner"
+    )
+)]
+pub(crate) enum Hold<W> {
+    /// The words arm no hold ahead of the open: the start waits for its open record alone.
+    Unarmed,
+    /// The words arm a hold, and no confirmed record of it stands.
+    Awaited,
+    /// The owner's confirmed record of the hold stands and states this start.
+    Standing(W),
+}
+
+/// What a start's wait for its owner ended on, short of an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a wait returns one value, and the open record travels in it by value, as it did alone"
+)]
+pub(crate) enum Awaited<W> {
+    /// The start's open record and its line, or `None` where the unit ended and left no open record.
+    Open(Option<(Opening, String)>),
+    /// The owner is parked at the hold of this word: no open record stands and the listing names its unit.
+    Hold(W),
+}
+
+/// `awaited` is [`awaited_by`] for a start whose words arm no hold, with the thread's sleep between polls.
 ///
 /// # Errors
 ///
-/// `awaited` returns a record or listing error before it reads the clock. It returns "the open record did not
-/// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read.
+/// As [`awaited_by`].
+#[cfg(test)]
 pub(crate) fn awaited(
     at: (&Path, &Base, u64),
     workload_sha256: &str,
     units: &mut dyn Units,
     clock: Clock<'_>,
 ) -> Result<Option<(Opening, String)>, String> {
-    awaited_by(at, workload_sha256, units, clock, &mut std::thread::sleep)
+    let unarmed = &mut || Ok(Hold::<std::convert::Infallible>::Unarmed);
+    let pause = &mut std::thread::sleep;
+    match awaited_by(at, workload_sha256, units, clock, pause, unarmed)? {
+        Awaited::Open(open) => Ok(open),
+        Awaited::Hold(never) => match never {},
+    }
 }
 
-pub(crate) fn awaited_by(
+/// `awaited_by` polls for start `ordinal`'s open record while its unit may run, and for the hold that `hold`
+/// reads where the start's words arm one. Each poll reads the hold, then the records or the units' listing, and
+/// then the clock. Between polls it calls `pause` with the smaller of `POLL` and the time left to `limit_us`,
+/// and it starts the next poll only if the clock reading behind the pause is below `limit_us`.
+///
+/// It returns the hold's word only where `hold` reads the hold as standing, no ready record and no open record
+/// stand, and a row of the listing names the start's unit: a row that names no unit shows no owner at the
+/// hold. Beside a standing hold and no such row the poll goes on as with no hold. A record that a poll read
+/// counts only where the clock reading behind it is below `limit_us`.
+///
+/// # Errors
+///
+/// `awaited_by` returns the error of `hold`, a record or listing error before it reads the clock. Where `hold`
+/// reads a hold as armed and an accepted open record stands, it returns that the owner opened with no hold.
+/// It returns "the open record did not stand inside the limit" where a reading is at or past `limit_us` or
+/// the clock cannot be read.
+pub(crate) fn awaited_by<W>(
     (dir, base, ordinal): (&Path, &Base, u64),
     workload_sha256: &str,
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
-) -> Result<Option<(Opening, String)>, String> {
+    hold: &mut dyn FnMut() -> Result<Hold<W>, String>,
+) -> Result<Awaited<W>, String> {
     let unit = unit_name(base, ordinal);
     let ready = || match ready_digest(dir, ordinal, base)? {
         Some(loaded) if loaded != workload_sha256 => Err(loaded_another(ordinal)),
@@ -916,23 +968,41 @@ pub(crate) fn awaited_by(
     };
     let late = || "the open record did not stand inside the limit".to_owned();
     loop {
+        let held = hold()?;
+        let armed = !matches!(held, Hold::Unarmed);
         let found = if ready()? {
-            Some(opening(dir, ordinal, base)?)
-        } else if (units.active(&prefix(base), limit_us)?.iter()).any(|live| live.may_be(&unit)) {
-            None
+            Some(Awaited::Open(opening(dir, ordinal, base)?))
         } else {
-            let ended = opening(dir, ordinal, base)?;
-            let confirmed = ready()?;
-            if let Some((open, _)) = &ended
-                && open.open != Opened::Refused
-                && !confirmed
-            {
-                return Err(format!(
-                    "the owner of start {ordinal} ended and left no ready record behind its open"
-                ));
+            let live = units.active(&prefix(base), limit_us)?;
+            let parked = live.iter().any(|live| live.named && live.unit == unit);
+            match held {
+                Hold::Standing(word) if parked && opening(dir, ordinal, base)?.is_none() => {
+                    Some(Awaited::Hold(word))
+                }
+                _ if live.iter().any(|live| live.may_be(&unit)) => None,
+                _ => {
+                    let ended = opening(dir, ordinal, base)?;
+                    let confirmed = ready()?;
+                    if let Some((open, _)) = &ended
+                        && open.open != Opened::Refused
+                        && !confirmed
+                    {
+                        return Err(format!(
+                            "the owner of start {ordinal} ended and left no ready record behind its open"
+                        ));
+                    }
+                    Some(Awaited::Open(ended))
+                }
             }
-            Some(ended)
         };
+        if let Some(Awaited::Open(Some((open, _)))) = &found
+            && armed
+            && open.open != Opened::Refused
+        {
+            return Err(format!(
+                "the owner of start {ordinal} opened, and its words arm a hold ahead of its open"
+            ));
+        }
         let Some(now) = clock().filter(|&now| now < limit_us) else {
             return Err(late());
         };

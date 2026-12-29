@@ -28,10 +28,10 @@ use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused, STOOD,
-    Shared, Signals, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling, filling_with,
-    kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed, unreached,
-    watched,
+    Handed, Interrupted, JUDGED, Lacking, Lines, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused,
+    STOOD, Shared, Signals, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling,
+    filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
+    unreached, watched,
 };
 use super::instant_tests::heard;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
@@ -11937,7 +11937,7 @@ fn last_turn(
         (&asked, &raised),
         (&raised, word),
         (&Mutex::new(limit), now),
-        &mut out,
+        (Lines::Both, &mut out),
     );
     let open = word.get().is_none();
     (relayed, String::from_utf8(out).unwrap(), open)
@@ -14354,3 +14354,4 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
 }
 
 mod point;
+mod power;

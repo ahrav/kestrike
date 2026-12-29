@@ -22,9 +22,9 @@ fn given(point: State) -> Given {
     }
 }
 
-type Devices = Rc<RefCell<Vec<SimControl>>>;
+pub(super) type Devices = Rc<RefCell<Vec<SimControl>>>;
 
-fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
+pub(super) fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
     cycle: &Cycle,
     (rig, adapter): (&mut Sim<'a>, &mut W),
     (ordinal, ceiling_ns, devices): (u64, u64, &Devices),
@@ -71,7 +71,7 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
     served
 }
 
-fn flags() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+pub(super) fn flags() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
     (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -85,7 +85,7 @@ fn ceiling(point: State) -> u64 {
     }
 }
 
-struct Killed<W> {
+pub(super) struct Killed<W> {
     tenured: Tenured,
     fill: (i32, String),
     live: bool,
@@ -93,7 +93,7 @@ struct Killed<W> {
     doubled: W,
 }
 
-fn killed<W: Made>(cycle: &Cycle, rig: &mut Sim<'_>, point: State) -> Killed<W> {
+pub(super) fn killed<W: Made>(cycle: &Cycle, rig: &mut Sim<'_>, point: State) -> Killed<W> {
     killed_by(cycle, rig, point, hold::Armed::Pointed(point))
 }
 

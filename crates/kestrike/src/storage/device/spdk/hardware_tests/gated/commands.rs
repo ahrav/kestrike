@@ -28,7 +28,7 @@ use super::super::cell::owner::{Cpus, ENGINE_BUDGET, OpenRecord, Opened, Refused
 use super::super::cell::rules::Composition;
 use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_name};
+use super::super::cell::units::{Hold, Systemd, Units, named as shown, prefix, unit_name};
 use super::clock::{self, Provider};
 use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
@@ -510,6 +510,32 @@ impl<B: Cast> Owner for Worded<B> {
             .collect();
         names.extend(own);
         names
+    }
+
+    /// The hold a cycle's first start under `activation-write` or `root-slot-write` waits for in the place of
+    /// its open record: the owner issues that write ahead of its open and parks there. The hold stands where
+    /// [`super::point::held`] takes the trip record as confirmed and as this start's, by its run, cycle,
+    /// ordinal, state and start record. Every other start waits for its open record alone: a later start of
+    /// the cycle reads [`hold::Armed::Later`], and a state of a fill is held behind the open.
+    ///
+    /// # Errors
+    ///
+    /// As [`super::point::held`]: a confirmed trip record of another run, cycle, start or state, or of
+    /// another start record than the one that stands at `ordinal`.
+    fn hold(
+        &self,
+        (dir, base, ordinal): (&Path, &Base, u64),
+    ) -> Result<Hold<&'static str>, String> {
+        let hold::Armed::First(state) = self.1 else {
+            return Ok(Hold::Unarmed);
+        };
+        if !state.opens() {
+            return Ok(Hold::Unarmed);
+        }
+        Ok(match super::point::held(dir, (base, ordinal), state)? {
+            Some(_) => Hold::Standing(state.name()),
+            None => Hold::Awaited,
+        })
     }
 
     #[cfg(test)]
