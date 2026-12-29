@@ -830,10 +830,10 @@ Pull requests and pushes to `main` run, in dependency order:
    pre-push row starts the four commands. The step is their one automatic
    run, and no runner runs the lane today: run them before pushing a
    change under `campaign-perf/`, to either sealed file, to
-   `shape-records.md`, to `merge.rs`, `subcommands.rs`,
-   `start-commit-recipe.md` or the merged samples fixture
-   `fixtures/merged.jsonl` of the cell, or to the tools `measure-symbols`
-   and `cargo-config`, whose words the cases read.
+   `shape-records.md`, to `merge.rs`, `measure.rs`, `ops.rs`,
+   `subcommands.rs`, `start-commit-recipe.md` or the merged samples
+   fixture `fixtures/merged.jsonl` of the cell, or to the tools
+   `measure-symbols` and `cargo-config`, whose words the cases read.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`

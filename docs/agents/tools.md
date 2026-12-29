@@ -5052,7 +5052,8 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
 
 ## The busy time of the measuring owner
 
-Beside exit 0 `kestrike-measure` prints two lines that no `measure-` tool reads: `BUSY`, the
+Beside exit 0 the words `measure` and `kinds-measure` of `kestrike-measure`, and those two
+alone, print two lines that no `measure-` tool reads: `BUSY`, the
 saturation's busy turns with its hits, and `FILL-BUSY`, the load's busy turns with its
 acknowledged fills and `made_ns`, the harness's own preparation of those fills. The usage text of
 its word `measure` states the rule of a busy turn and each member.
@@ -5159,7 +5160,8 @@ who owns the state directories. It starts no owner, and no program of the reposi
 - `volume_rates` is the pair of rates that a unit's run stated of its volume, and a run that stated none writes
   no such member. Units that differ in it, a unit that states the pair beside one that states none among them,
   are refused as `unlike`. A member of another form than the two rates `operations` and `bytes_per_s` above 0,
-  a null among them, is refused as `missing`. The record does not state the rates.
+  a null among them, is refused as `missing`. The record does not state the rates. A merge whose units state
+  no `volume_rates` passes this rule and shows nothing of the rates that their volumes ran at.
 - `clock` is the cell's word for the clock that its volume attaches: `scripted`, `segment` or
   `segment-untrusted`. It is not the clock of the stamps, and equal words show no common time namespace,
   host or boot.
