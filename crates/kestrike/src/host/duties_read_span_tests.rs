@@ -693,6 +693,10 @@ fn a_failed_read_of_a_slot_of_one_data_unit_reads_no_unit_alone_and_holds_on_eac
     for standby in [false, true] {
         let what = format!("standby {standby}");
         let mut world = base.fork();
+        crate::failover::takeover::tests::rewrite(&world.volume.0, |record| ShardRecord {
+            attempts: 1,
+            ..record
+        });
         let identity = match standby {
             true => Identity::standby(),
             false => Identity::owner(),
