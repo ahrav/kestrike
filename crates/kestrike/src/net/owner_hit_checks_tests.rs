@@ -1,14 +1,22 @@
-use crate::storage::owner_fixture::{Device, arena, publish, storage};
+use crate::storage::owner_fixture::{
+    Device, Shape, arena, publish, sequence_storage_for_puts, storage,
+};
 use crate::storage::{CpuSet, Crc32c, EngineBudget};
 
 use super::auth::KeyRing;
+use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::{Outcome, Releases};
+use super::frame::{AUTHENTICATED_LEN, Direction, Header, Kind, Status, put_body_at};
 use super::geometry::FRAGMENT_LEN;
 use super::hit_walk::{Keyed, ThreadWalk};
 use super::link::{Faults, network};
+use super::owner::DropReason;
 use super::owner_tests::{
-    Mux, OWNER, PRINCIPALS, client, collect, drive, entries, key, open, payload, pool, start_on,
+    Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, client, collect, drive, entries, key, open, payload,
+    pool, start_on,
 };
+use super::put_tests::{Scene, request, scene_roomy_over};
+use super::put_turn_tests::{THREE, Upload, free, piece, ready};
 
 const FRAGMENT: usize = FRAGMENT_LEN as usize;
 
@@ -182,4 +190,248 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
         charged[0], charged[1],
         "the second start charges no second ring"
     );
+}
+
+const PEER: usize = 1;
+const OTHER: usize = 0;
+
+/// The most rounds that a wait takes. Each round sleeps for [`ROUND_WAIT`], so a wait spans 20 seconds and more of the host's time, in which a checking thread that shares its CPU with the threads of other cases gets its turn, and 40 milliseconds of the scene's own time.
+const ROUNDS: u64 = 400_000;
+const ROUND_WAIT: std::time::Duration = std::time::Duration::from_micros(50);
+
+fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
+    let mut header: [u8; HEADER_LEN] = *frame.first_chunk().expect("a whole header");
+    header[AUTHENTICATED_LEN] ^= 1;
+    let route = (OWNER.endpoint, Direction::ClientToOwner);
+    scene.rings[peer].datagram(PeerId(0), route, &header, &frame[put_body_at(frame)..])
+}
+
+struct Fill<'o> {
+    upload: Upload,
+    object: &'o [u8],
+    count: u32,
+    sent: u32,
+    grant: u32,
+    wrong: Option<u32>,
+    results: u32,
+    errors: Vec<u16>,
+}
+
+impl<'o> Fill<'o> {
+    fn ready(
+        scene: &mut Scene<'_, '_>,
+        (peer, at, name): (usize, u64, u8),
+        object: &'o [u8],
+        wrong: bool,
+    ) -> Self {
+        let (upload, count) = ready(scene, peer, at, name, object);
+        Self {
+            upload,
+            object,
+            count,
+            sent: 0,
+            grant: count.min(THREE.put.window),
+            wrong: wrong.then_some(count / 2),
+            results: 0,
+            errors: Vec::new(),
+        }
+    }
+
+    fn ended(&self) -> bool {
+        self.results > 0 || !self.errors.is_empty()
+    }
+
+    fn offer(&mut self, scene: &mut Scene<'_, '_>) {
+        if self.ended() || self.sent >= self.grant.min(self.count) {
+            return;
+        }
+        let peer = self.upload.peer;
+        let (header, body) = piece(scene, self.upload, self.object, self.sent);
+        let mut frame = scene.sealed(peer, &header, &body, |_| {});
+        if self.wrong == Some(self.sent) {
+            frame = wrongly_tagged(scene, peer, &frame);
+        }
+        scene.nets[peer].borrow_mut().inject(1, &frame);
+        self.sent += 1;
+    }
+
+    fn hear(&mut self, peer: usize, replies: &[Header]) {
+        let own = |reply: &&Header| peer == self.upload.peer && reply.request == self.upload.at;
+        for reply in replies.iter().filter(own) {
+            match reply.kind {
+                Kind::PutAck => self.grant = self.grant.max(reply.grant),
+                Kind::PutResult => self.results += 1,
+                Kind::PutError => self.errors.push(reply.status),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn run(scene: &mut Scene<'_, '_>, fills: &mut [Fill<'_>]) {
+    for _ in 0..ROUNDS {
+        fills.iter_mut().for_each(|fill| fill.offer(scene));
+        scene.turns(1);
+        for peer in [OTHER, PEER] {
+            let replies = scene.replies(peer);
+            fills.iter_mut().for_each(|fill| fill.hear(peer, &replies));
+        }
+        if fills.iter().all(Fill::ended) {
+            return;
+        }
+        std::thread::sleep(ROUND_WAIT);
+    }
+    let left: Vec<_> = (fills.iter())
+        .map(|fill| (fill.sent, fill.grant, fill.count, fill.results))
+        .collect();
+    panic!("an upload stays open behind {ROUNDS} rounds: {left:?}");
+}
+
+fn hit(scene: &mut Scene<'_, '_>, name: u8) -> (Option<Outcome>, Vec<u8>, usize) {
+    let before = scene.owner.volume_report().validated_bytes;
+    let (now, wait) = (scene.turn * 100, 600_000_000);
+    let id = (scene.clients[OTHER].get(key(name), 0, 1 << 20, now, wait))
+        .expect("the client admits the GET");
+    let (mut bytes, mut outcome) = (Vec::new(), None);
+    for _ in 0..ROUNDS {
+        scene.read_round(OTHER);
+        collect(&mut scene.clients[OTHER], id, &mut bytes);
+        outcome = scene.clients[OTHER].outcome(id);
+        if outcome.is_some() {
+            break;
+        }
+        std::thread::sleep(ROUND_WAIT);
+    }
+    assert!(scene.clients[OTHER].retire(id), "the ended GET retires");
+    for _ in 0..RECEIPT_TURNS {
+        scene.read_round(OTHER);
+    }
+    let folded = scene.owner.volume_report().validated_bytes - before;
+    (outcome, bytes, folded as usize)
+}
+
+fn fills_cross_on_the_checking_thread(len: usize, ahead: bool, wrong: bool) {
+    let case = format!("{len} bytes, lends ahead {ahead}, a wrong tag {wrong}");
+    let (largest, shape) = (
+        33 * FRAGMENT,
+        Shape {
+            units: 960,
+            slots: 8,
+        },
+    );
+    let storage = sequence_storage_for_puts(largest, shape, (6, THREE.put.puts, 6));
+    scene_roomy_over(storage, THREE, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(ahead);
+        let permitted = CpuSet::current().expect("the thread's affinity reads");
+        let cpu = permitted.cpus().last().expect("a permitted CPU");
+        let mut budget = EngineBudget::new(1 << 20);
+        (scene.owner.check_bodies_on(&[cpu], &mut budget)).expect("the checking thread starts");
+        assert_eq!(
+            (
+                scene.owner.body_check_threads(),
+                scene.owner.hits_checked_apart()
+            ),
+            (1, true),
+            "premise: the owner's one body checker is the thread, which also holds the hits' taker"
+        );
+        let idle = free(&scene);
+        let objects = [
+            payload(len, 4301),
+            payload(253_888, 4302),
+            payload(45_000, 4303),
+        ];
+        let mut fills = [
+            Fill::ready(&mut scene, (PEER, request(1, 1), 5), &objects[0], wrong),
+            Fill::ready(&mut scene, (PEER, request(0, 1), 6), &objects[1], false),
+            Fill::ready(&mut scene, (OTHER, request(1, 1), 7), &objects[2], false),
+        ];
+        let (verdicts, refused) = (scene.owner.body_verdicts(), unauthenticated(&scene));
+        run(&mut scene, &mut fills);
+        let taken = scene.owner.body_verdicts() - verdicts;
+        let ends: Vec<_> = (fills.iter())
+            .map(|fill| (fill.results, fill.errors.clone()))
+            .collect();
+        let sent: u32 = fills.iter().map(|fill| fill.sent).sum();
+        let whole: u32 = fills[1..].iter().map(|fill| fill.count).sum();
+        if !wrong {
+            assert_eq!(ends, [(1, vec![]), (1, vec![]), (1, vec![])], "{case}");
+            assert_eq!(
+                taken,
+                whole + fills[0].count,
+                "{case}: the thread made the verdict of every fragment, and the turn checked none"
+            );
+        } else {
+            let refusal = vec![Status::IntegrityError as u16];
+            assert_eq!(
+                ends,
+                [(0, refusal), (1, vec![]), (1, vec![])],
+                "{case}: the wrong tag ends its own upload, and the two bodies beside it publish"
+            );
+            assert_eq!(unauthenticated(&scene) - refused, 1, "{case}");
+            let least = whole + fills[0].count / 2 + 1;
+            assert!(
+                (least..=sent).contains(&taken),
+                "{case}: the thread made {taken} verdicts of {sent} fragments sent"
+            );
+        }
+        let published = scene.owner.put_report().published;
+        assert_eq!(published, if wrong { 2 } else { 3 }, "{case}");
+        scene.reopen(OTHER);
+        if wrong {
+            assert!(!scene.visible(5), "{case}: nothing is published");
+            let (outcome, bytes, _) = hit(&mut scene, 5);
+            assert_eq!(
+                (outcome, bytes.len()),
+                (Some(Outcome::Missing), 0),
+                "{case}: no hit"
+            );
+            assert_eq!(scene.live(), 0, "{case}: every upload's place is free");
+            assert_eq!(free(&scene), idle, "{case}: every packet is back");
+            let again = Fill::ready(&mut scene, (PEER, request(1, 2), 5), &objects[0], false);
+            let mut again = [again];
+            run(&mut scene, &mut again);
+            assert_eq!(
+                (again[0].results, &again[0].errors[..]),
+                (1, &[][..]),
+                "{case}: the key and the wire slot take the next upload"
+            );
+        }
+        for (name, object) in (5..).zip(&objects) {
+            let (outcome, bytes, folded) = hit(&mut scene, name);
+            assert_eq!(outcome, Some(Outcome::Complete), "{case}: key {name}");
+            assert!(
+                bytes == *object,
+                "{case}: key {name} returns its fill's bytes"
+            );
+            assert!(
+                folded < object.len().min(FRAGMENT),
+                "{case}: key {name}: the owner folded {folded} bytes of the hit, more than a header"
+            );
+        }
+        assert_eq!(free(&scene), idle, "{case}: every packet is back");
+    });
+}
+
+fn unauthenticated(scene: &Scene<'_, '_>) -> u64 {
+    scene.owner.report().dropped_by[DropReason::Unauthenticated as usize]
+}
+
+#[test]
+fn a_fill_of_4_096_and_of_253_888_bytes_checked_on_a_named_cpu_s_thread_publishes_and_its_hit_through_that_thread_returns_its_bytes()
+ {
+    for len in [4_096, 253_888] {
+        for ahead in [true, false] {
+            fills_cross_on_the_checking_thread(len, ahead, false);
+        }
+    }
+}
+
+#[test]
+fn a_wrong_tag_in_the_middle_fragment_of_a_fill_checked_on_the_thread_publishes_nothing_serves_no_hit_and_frees_its_place()
+ {
+    for len in [4_096, 253_888] {
+        for ahead in [true, false] {
+            fills_cross_on_the_checking_thread(len, ahead, true);
+        }
+    }
 }

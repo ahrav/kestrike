@@ -334,7 +334,8 @@ fn a_send_under_5_s_takes_the_kept_answer_and_runs_no_lookup() {
 
 /// From `RENEW` (5 s) to `KEPT` (30 s), sends reuse the kept answer while
 /// one held lookup renews it, and a send after the renewal takes the
-/// renewed addresses.
+/// renewed addresses. A send 1 ms past the first answer's `KEPT` takes the
+/// renewed addresses, and the lookup count stays at two.
 #[test]
 fn from_5_s_one_helper_renews_the_kept_answer_and_it_serves_under_30_s() {
     static CLOCK: Hand = Hand::new();
@@ -366,6 +367,11 @@ fn from_5_s_one_helper_renews_the_kept_answer_and_it_serves_under_30_s() {
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     RELEASED.store(true, Ordering::SeqCst);
     assert!(eventually(|| send() == Ok(vec![other()])));
+    assert!(eventually(|| lookup.helpers.busy() == 0));
+    CLOCK.set(KEPT + MS);
+    assert_eq!(send(), Ok(vec![other()]));
+    assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
 }
 
 /// A failed renewal leaves the kept answer in use until `KEPT` (30 s),

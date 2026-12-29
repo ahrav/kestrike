@@ -249,6 +249,9 @@ const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.unc
 const CHANGES_A_KEY: u64 = 4;
 /// [`Plan::recorded`] accepts `JOURNAL_MAX` when that delta-block limit reproduces the recorded layout.
 const JOURNAL_MAX: u64 = 16_384;
+/// [`Plan::recorded`] accepts `JOURNAL_LONG` on every device kind when that delta-block limit reproduces the
+/// recorded layout.
+const JOURNAL_LONG: u64 = 65_536;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
@@ -991,7 +994,7 @@ pub struct Plan {
     keeps: bool,
     /// The tuple stores delta-block limits: the selected limit first, then the limits the device kind admits for
     /// volume records.
-    region: (u64, [u64; 2]),
+    region: (u64, [u64; 3]),
 }
 
 impl Plan {
@@ -1040,7 +1043,7 @@ impl Plan {
         }
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let admitted = [AttachShape::delta_region(kind), JOURNAL_MAX];
-        let stated = (admitted.into_iter())
+        let stated = (admitted.into_iter().chain([JOURNAL_LONG]))
             .find(|most| Self::laid(config, *most).as_ref() == Some(recorded));
         match stated {
             Some(most) => Self::regioned(config, recovery, mapped, most),
@@ -1357,7 +1360,10 @@ impl Plan {
             walk_slots,
             rest,
             keeps,
-            region: (most, [AttachShape::delta_region(kind), JOURNAL_MAX]),
+            region: (
+                most,
+                [AttachShape::delta_region(kind), JOURNAL_MAX, JOURNAL_LONG],
+            ),
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
