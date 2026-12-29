@@ -213,6 +213,7 @@ mod dataplane_tests;
 mod device_file;
 mod dma;
 mod ena;
+mod ena_reset;
 #[cfg(test)]
 mod ena_reset_log_tests;
 #[cfg(test)]
@@ -303,8 +304,10 @@ pub(crate) use hosted::runtime::in_reach;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
+#[cfg(test)]
+pub(crate) use pci::{BUS_MASTER, MEMORY};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
-pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
+pub(crate) use pci::{Command, nothing_pending, quiet_command};
 pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
