@@ -5051,7 +5051,7 @@ behind the publish, and the next takeover does not load the entry.
 
 A load reads a suffix that a later one follows only below its certified end, and
 the chain's last suffix up to its reserved end (`readEnd`; `closed`, `replayed`
-and `records` in `storage/recovery/delta_replay.rs`). `ClosedEndExact` states what
+and `Fold::records` in `storage/recovery/delta_replay.rs`). `ClosedEndExact` states what
 that rule owes: once a later tenure's suffix is recorded, each later load that
 installs takes from the earlier suffix exactly what the load which established its
 end took. The ghost `applied` holds what that load put into its inserted and its
