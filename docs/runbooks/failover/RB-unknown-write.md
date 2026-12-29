@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). The operator retries no write. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -434,6 +434,25 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   and go to step 4: where the record names the ticket's writer host owner, to the watch of the withdrawn
   owner's one restart in the branch behind a transfer write, and for every other owner to the last branch,
   the watch of the owner the record names.
+
+  A first start whose first bump got no reply, on a shard record of shared reach, in short. No client was served
+  from this volume in this generation, so no stored object is at stake. The start asks again by itself first, for
+  at most 10 rounds and about 20 seconds, and pages nobody where that succeeds: it goes on and serves. The page
+  `unknown-recovery-write` with kind `fresh`, check `bump` and `next` `flip` says that it did not succeed. The
+  process is parked by then, and its marker makes every later start of that attachment refuse. Read the shard
+  record as step 2 states, and act by its `attempts:` line:
+
+  | The shard record reads | What it means | What you do |
+  | --- | --- | --- |
+  | this host, `attempts: 0` | no bump has landed, and one can still land | keep the volume and the marker; read `spare` in the record. With none, as on a new shard, escalate to `{escalation_owner}`; with one, open [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) |
+  | this host, `attempts: 1` | a bump landed, this start's or that of another process of its host. The parked process ends by itself, and the start behind it refuses `local` with `next` `flip` | the same; ahead of an exit B, RB-retirement asks for its proof that no owner of this tenure serves |
+  | another host, or a later generation | the shard has moved on | this step's Deviation |
+
+  A new shard has no spare, and no command of this tree ends its first two rows
+  ([RB-activation step 5](RB-activation.md#step-5-operator-commands-exist-for-the-gated-steps)): it has no owner
+  until that road exists. Do not remove the marker, which is the host's one record of this refusal, and do not
+  make the shard's records again: a write that is still out could match them. The paragraph that follows states
+  the same case in full, with `check` `retention` beside it.
 
   For a fresh acquisition on a shard record of shared reach: the start settles a lost reply of its first bump by
   itself before it reports a refusal (`Fresh::settle` in `failover/fresh.rs`). In each round it reads the volume
