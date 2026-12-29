@@ -15,7 +15,7 @@
     "tag": 32,
     "max_entries": 128,
     "max_len": 73698,
-    "bound": "a report is 354 + 573 * n bytes for n entries; at 128 entries it is 73,698 bytes, within 73,728 bytes, 18 pages of 4,096, and one fifth of the store's 409,600-byte item limit; 30 bytes are left at 128 entries, so the next count of an entry needs another bound or another form"
+    "bound": "a report is 354 + 573 * n bytes for n entries; at 128 entries it is 73,698 bytes, within 81,920 bytes, 20 pages of 4,096 and one fifth of the store's 409,600-byte item limit; a reader also takes a report of schema 13, 354 + 611 * n bytes and 78,562 at 128 entries, which leaves 3,358 bytes of the bound, 26 an entry"
   },
   "wire": {
     "order": "a report is the header, the host part, one entry per volume and the tag; each part lists its fields in wire order with their widths in bytes, and a field's offset is the sum of the widths before it in its part; a row whose parent field is null holds zero bytes",
@@ -1366,7 +1366,7 @@
     "entries.phase": "label: the owner process's phase",
     "entries.ended": "label: the kind of the one exit that ended the owner process's last incarnation",
     "entries.named": "the last accepted shard record names the host its standby on the volume it names active; null without an accepted shard record; bit 0 of the second flags byte, known by bit 4",
-    "entries.roll_due": "the tenure stands at a bound that asks for a planned same-host restart; null without a source; bit 1 of the second flags byte, known by bit 5",
+    "entries.roll_due": "the tenure stands at a bound that asks for a planned same-host restart, or a transfer request found a device write of the tenure that ended without a posted success; null without a source; bit 1 of the second flags byte, known by bit 5",
     "entries.roll_active": "a planned same-host restart runs; null without a source; bit 2 of the second flags byte, known by bit 6",
     "entries.publication_due": "the tenure owes a checkpoint publication that no publish has settled: its suffix asks for one, or its suffix reservation was refused and its log stays closed until one commits, or it opened cold, over a record that names no checkpoint, and owes its first publication from that open; null without a source; bit 3 of the second flags byte, known by bit 7",
     "entries.times.loaded_us": "microseconds on the owner's turn clock, from the first tick of the tenure's attach; the time is the turn-clock value of the owner's last turn when the recovery recorder recorded the milestone, so an observation between turns, a replay step or a close, carries the last turn's time: the first recorded state other than detached and loading, whether the load completed, withheld or closed",
