@@ -530,8 +530,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 failures = failures.saturating_add(1);
             }
         }
-        // A failed sample falls back to the wake's, so a retry time set below lies one flush interval past a read time.
-        let now = self.storage.platform.now_ticks().or(woken_at);
+        // The sample that woke the stage serves it: nothing but the capture mutex's try lies between. A stage woken by a delta result takes its own.
+        let now = woken_at.or_else(|| self.storage.platform.now_ticks());
         let mut retry = match now {
             Some(now) => {
                 log.flush_due(now);

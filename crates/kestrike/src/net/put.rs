@@ -850,6 +850,8 @@ pub(super) struct PutCore<'m> {
     turn: WorkBudget,
     /// The number of turns begun, so a PUT tells the turn of its PREPARE apart from later turns at the same `now_us`.
     turn_number: u64,
+    /// [`sample_of_turn`] keeps the turn's first successful clock read here.
+    turn_ticks: Option<u64>,
     copy: WorkBudget,
     deadlines: Deadlines,
     released: bool,
@@ -1042,6 +1044,7 @@ impl<'m> PutCore<'m> {
             next_rank: 0,
             turn: WorkBudget::new(0),
             turn_number: 0,
+            turn_ticks: None,
             copy: WorkBudget::new(0),
             lending: true,
             short: false,
@@ -1291,6 +1294,7 @@ impl<'m> PutCore<'m> {
     /// Starts a turn with the write-command, command-byte and copy-byte budgets of [`PutConfig`]. Setting `short` disables lending for the next turn only.
     pub(super) fn begin_turn(&mut self) {
         self.turn_number += 1;
+        self.turn_ticks = None;
         self.awaits_command = false;
         self.lending = !std::mem::take(&mut self.short);
         self.turn = WorkBudget::with_io(0, self.config.commands, self.config.command_bytes);
@@ -2054,7 +2058,8 @@ impl<'m> PutCore<'m> {
         self.report.begin_to_prepare_us += now_us.saturating_sub(put.begun_us);
         put.prepared_turn = self.turn_number;
         let queued = behind || (1..self.config.run_waiters).contains(&self.report.run_waiters);
-        match reserve(put, volume, shape, (tries, work), (queued, asking), room) {
+        let clocked = (room, &mut self.turn_ticks);
+        match reserve(put, volume, shape, (tries, work), (queued, asking), clocked) {
             Ok(()) => {
                 if let Some(class) = put.class {
                     self.classed[class as usize] += 1;
@@ -4159,9 +4164,10 @@ impl<'m> PutCore<'m> {
             return;
         }
         let mut kept = Kept::Nothing;
+        let turn = sample_of_turn(&mut self.turn_ticks, volume.storage());
         let published = fill.publish_keeping(
             volume,
-            expires_at,
+            (expires_at, turn),
             tries,
             &mut WorkBudget::new(work),
             &mut kept,
@@ -4451,13 +4457,23 @@ pub(super) fn next_set(words: &[u64], from: u32) -> Option<u32> {
     Some((start + 1 + n) as u32 * 64 + word.trailing_zeros())
 }
 
+fn sample_of_turn<P: Platform>(
+    kept: &mut Option<u64>,
+    storage: &crate::storage::Storage<P>,
+) -> Option<u64> {
+    if kept.is_none() {
+        *kept = storage.clock_ticks();
+    }
+    *kept
+}
+
 fn reserve<'s, 'a, P: Platform, D: Disk>(
     put: &mut Put<'s, 'a, P>,
     volume: &Volume<'s, 'a, P, D>,
     shape: Shape,
     (tries, work): (usize, usize),
     (queued, asking): (bool, u32),
-    room: Option<[bool; 2]>,
+    (room, turn_ticks): (Option<[bool; 2]>, &mut Option<u64>),
 ) -> Result<(), ReserveRefusal> {
     let storage = volume.storage();
     let lengths = (
@@ -4487,14 +4503,21 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
         }
         None => PutClass::Large,
     };
-    let ticks = storage
-        .clock_ticks()
-        .ok_or(before(Status::ClockUnavailable))?;
-    let expires_s = ticks
-        .checked_add(u64::from(shape.ttl_ms) * 1_000_000)
-        .and_then(|deadline| u32::try_from(deadline / NANOS).ok())
-        .filter(|&seconds| seconds < u32::MAX)
-        .ok_or(before(Status::InvalidRequest))?;
+    let end = |ticks: Option<u64>| {
+        let ticks = ticks.ok_or(before(Status::ClockUnavailable))?;
+        ticks
+            .checked_add(u64::from(shape.ttl_ms) * 1_000_000)
+            .and_then(|deadline| u32::try_from(deadline / NANOS).ok())
+            .filter(|&seconds| seconds < u32::MAX)
+            .map(|seconds| (ticks, seconds))
+            .ok_or(before(Status::InvalidRequest))
+    };
+    let cached = turn_ticks.is_some();
+    let (mut ticks, mut expires_s) = end(sample_of_turn(turn_ticks, storage))?;
+    // A deadline derived from the cached turn sample may already have passed.
+    if cached && expired(ticks.saturating_add(NANOS), expires_s) {
+        (ticks, expires_s) = end(storage.clock_ticks())?;
+    }
     // The end rounds down to a whole second, so a life under one second can end at a second this sample has already reached. The publication judges the same predicate on the same end, so no sample at or above this one passes its expiry check and the put could never be published: the PREPARE ends here, ahead of any claim on the storage, and the client uploads nothing.
     if expired(ticks, expires_s) {
         return Err(before(Status::Expired));
