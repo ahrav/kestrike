@@ -711,39 +711,78 @@ fn a_refused_start_under_the_mark_names_the_directory_the_files_and_their_bytes_
     assert_eq!(names(&dead), ["arena", "library-0"], "the files stand");
 }
 
+fn lifted_with(words: &str) -> String {
+    LIFTED.replace("; the next start", &format!("{words}; the next start"))
+}
+
+fn count(dir: &Path) -> usize {
+    fs::read_dir(dir).map_or(0, Iterator::count)
+}
+
 #[test]
-fn a_proven_lift_and_the_start_behind_it_leave_the_files_of_the_start_that_was_killed() {
+fn a_proven_lift_gives_back_the_files_of_each_earlier_start_and_leaves_another_owner_s() {
     let place = Place::new("0000:c9:11.0");
     let lock = &place.rig.setup.lock;
     place.killed();
-    let dead = place.held(3, 4096);
-    let double = Double::over(Scene::killed());
-    let first = read(&place, &double, place.shown(), Place::bound());
-    assert_eq!(
-        first.marked.as_deref(),
-        Some(LIFTED),
-        "the proof lifts the mark"
-    );
-    assert_eq!(place.standing(), None);
-    let standing = lock.held_standing(&place.pool()).unwrap();
-    assert_eq!((standing.held.files, standing.held.bytes), (3, 12288));
+    let (first, second) = (place.held(3, 4096), place.held(2, 8192));
+    assert_ne!(first, second, "two starts, a directory each");
+    let other = place.pool().join("kestrike-held-1-2");
+    fs::create_dir_all(other.join("0")).unwrap();
+    fs::write(other.join("0/arena"), [0; 64]).unwrap();
 
-    // The next start takes a directory of its own: the native library's sweep of its hugepage directory
-    // reaches no entry of the killed start's.
+    let double = Double::over(Scene::killed());
+    let lifted = read(&place, &double, place.shown(), Place::bound());
+    let words =
+        "; 5 files of 28672 bytes in length of this owner's earlier starts went back to the pool";
+    assert_eq!(lifted.marked, Some(lifted_with(words)));
+    assert_eq!(place.standing(), None, "the mark is removed");
+    assert!(!first.exists() && !second.exists(), "both starts' files go");
+    assert_eq!(count(&other.join("0")), 1, "another owner's file stays");
+
     let next = lock.held_memory(&place.pool()).unwrap();
-    assert_ne!(next.path(), dead);
-    assert_eq!(next.path().parent(), dead.parent());
     next.mapped("arena", 4096, |_| Ok(())).unwrap();
-    assert_eq!(next.clear_released().unwrap().files, 1);
-    assert!(
-        !next.path().exists(),
-        "a clean end removes its own directory"
-    );
-    assert_eq!(
-        fs::read_dir(&dead).unwrap().count(),
-        3,
-        "and no entry of another start's"
-    );
+    assert_eq!(count(next.path()), 1, "the next start holds its own");
+}
+
+#[test]
+fn a_refused_proof_gives_back_no_file_of_an_earlier_start() {
+    let place = Place::new("0000:c9:1f.0");
+    place.killed();
+    wired(&place);
+    let dead = place.held(2, 4096);
+    let mut controller = Scene::killed();
+    controller.unopened = Some(|| Unopened::Busy);
+    let left = refused_pair(&place, controller, port::Scene::killed());
+    assert!(left.refused.mark_kept, "the controller is refused");
+    assert_eq!(count(&dead), 2, "the controller is refused");
+
+    let mut function = port::Scene::killed();
+    function.ends = None;
+    let left = refused_pair(&place, Scene::killed(), function);
+    assert!(left.refused.mark_kept, "the network function is refused");
+    assert_eq!(count(&dead), 2, "behind one certificate of two");
+}
+
+#[test]
+fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_all_the_same() {
+    let place = Place::new("0000:c8:1e.0");
+    place.killed();
+    let dead = [(); 4].map(|()| place.held(1, 4096));
+    let starts = dead[0].parent().unwrap();
+    let mut listed = fs::read_dir(starts).unwrap();
+    let stuck = listed.next().unwrap().unwrap().path();
+    fs::create_dir(stuck.join("no-file")).unwrap();
+
+    let double = Double::over(Scene::killed());
+    let left = read(&place, &double, place.shown(), Place::bound());
+    let line = left.marked.expect("the start ends with the lift's line");
+    let gone = "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files \
+                of this owner's earlier starts under ";
+    assert!(line.contains(gone) && line.contains(" stay: "), "{line}");
+    assert!(line.ends_with("; the next start goes on"), "{line}");
+    assert_eq!(place.standing(), None, "the mark is removed");
+    let stand: Vec<&PathBuf> = dead.iter().filter(|start| start.exists()).collect();
+    assert_eq!(stand, [&stuck], "the others go");
 }
 
 const ENI: &str = "0000:00:06.0";
