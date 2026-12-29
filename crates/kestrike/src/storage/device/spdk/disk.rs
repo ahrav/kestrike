@@ -1470,6 +1470,19 @@ pub(super) fn restart_authority(
     Ok(authority)
 }
 
+pub(super) fn single_entry(
+    mapped: &NvmeBinding,
+    reach: crate::failover::records::Reach,
+) -> Result<(), SpdkAttachError> {
+    let single = reach != crate::failover::records::Reach::Shared
+        && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
+        && crate::storage::device::serves_kind(mapped.kind, mapped.pci);
+    if !single {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
+}
+
 pub(super) fn single_authority(
     host: &Host,
     lock: &OwnerLock,
@@ -1502,19 +1515,6 @@ pub(super) fn unattached(
         Some(entry) if entry != mapped => Err(SpdkAttachError::Authority(AdmissionError::Binding)),
         _ => Ok(()),
     }
-}
-
-pub(super) fn single_entry(
-    mapped: &NvmeBinding,
-    reach: crate::failover::records::Reach,
-) -> Result<(), SpdkAttachError> {
-    let single = reach != crate::failover::records::Reach::Shared
-        && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
-        && crate::storage::device::serves_kind(mapped.kind, mapped.pci);
-    if !single {
-        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-    }
-    recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
 /// The rule [`served`] applies to a single-reach entry.
