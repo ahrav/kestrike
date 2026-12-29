@@ -2329,6 +2329,13 @@ impl Mappings {
     /// fields must be. `read` rejects files larger than `MAPPINGS_BYTES`
     /// before parsing.
     ///
+    /// The read judges neither the file's owner nor its mode and takes no
+    /// lock: outside tests only the hardware cell's commands and a lab
+    /// build's owner call it, on a state directory their own run bound or
+    /// was configured with. The tool's reads at a bind and a release stand
+    /// under `Trusted::ruled` in `binder.rs`, and a client's start judges
+    /// the record it reads through the owner lock by the same rule.
+    ///
     /// # Errors
     ///
     /// `Io` for an unreadable file or one larger than `MAPPINGS_BYTES`;
@@ -2345,13 +2352,16 @@ impl Mappings {
         Self::read_regular(path)
     }
 
+    /// [`read`](Self::read) under the name the crate's own callers use: it judges neither the file's owner nor
+    /// its mode, and outside tests the hardware cell's commands call it, on the record their own bind wrote.
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {
         Self::read_digested(path).map(|(record, _)| record)
     }
 
     /// [`read`](Self::read) with the SHA-256 of the bytes that read decoded, as [`decoded`](Self::decoded)
     /// returns it: a caller that takes a device from the record holds the digest of the bytes it took the
-    /// device from.
+    /// device from. It judges neither the file's owner nor its mode, and its callers are those of
+    /// [`read`](Self::read), which reads through it.
     ///
     /// # Errors
     ///
