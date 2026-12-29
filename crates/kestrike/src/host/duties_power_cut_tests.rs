@@ -2949,7 +2949,7 @@ fn a_cut_at_every_round_taken_over_by_the_standby_serves_a_durable_prefix_of_the
         takeover: true,
         ..PLAIN
     };
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("takeover", &swept(seed, prior, 4, shape, Base::Warm));
     }
 }
@@ -2960,7 +2960,7 @@ fn a_cut_at_every_round_under_store_faults_restarts_on_a_durable_prefix_of_the_l
         faults: Some(7),
         ..PLAIN
     };
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("store faults", &swept(seed, prior, 4, shape, Base::Warm));
     }
 }
@@ -3446,7 +3446,7 @@ fn displaced(seed: u64, prior: usize) -> Swept {
 
 #[test]
 fn a_displaced_owner_s_restart_behind_a_takeover_behind_each_cut_ends_deposed_and_writes_nothing() {
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("returned", &displaced(seed, prior));
     }
 }
@@ -3610,7 +3610,7 @@ fn older_image(seed: u64, prior: usize) -> Swept {
 fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold()
  {
     let mut floors = 0;
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         let swept = older_image(seed, prior);
         unmarked("older image", &swept);
         let (dropped, opened): (Vec<&Row>, Vec<&Row>) =
@@ -3628,7 +3628,9 @@ fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_
     }
     assert!(
         floors > 0,
-        "no warm open over a certified prefix above zero"
+        "no warm open over a certified prefix above zero: behind three prior tenures the record's certified end \
+         stands above zero at six cuts that open warm; behind none and behind one a publication comes ahead \
+         of the step that certifies"
     );
 }
 
@@ -4002,7 +4004,7 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
 #[test]
 fn control_a_replay_that_excludes_nothing_fails_the_prefix_of_the_attached_reach_sweep() {
     let plant = Planted::Replay(ReplayPlant::NoExclusion);
-    let unexcluded = planted(plant, || swept(1, 1, 4, PLAIN, Base::Single(ATTACHED)));
+    let unexcluded = planted(plant, || swept(1, 2, 4, PLAIN, Base::Single(ATTACHED)));
     let failure = failure_of("plain", &unexcluded);
     assert!(
         failure.contains("PREFIX: the served set equals no prefix"),
