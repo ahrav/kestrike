@@ -129,6 +129,32 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
 }
 
 #[test]
+fn a_file_whose_owner_window_reaches_its_settle_time_is_refused_and_one_microsecond_less_loads() {
+    let scratch = Scratch::new("window-settle");
+    let given = |window: u64| {
+        scratch.config(|config| {
+            config["owner"]["window"] = json!(window);
+            config["detach_settle_us"] = json!(306_500_000);
+        })
+    };
+    let service = load(&given(193_499_999)).unwrap();
+    assert_eq!(service.bounds.config().owner.window, 193_499_999);
+    let error = load(&given(193_500_000))
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        error.as_deref(),
+        Some(
+            "zone configuration refused: WindowSettle { window: 193500000, detach_settle_us: 306500000 }: \
+             `owner.window`, 193500000, times 1226000 must be below `detach_settle_us`, 306500000, times 774000: \
+             raise `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+        ),
+        "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
+         237,231,000,000,000 each"
+    );
+}
+
+#[test]
 fn an_unknown_configuration_field_is_refused_by_name() {
     let scratch = Scratch::new("unknown-config");
     let error = refusal(&scratch, |config| config["tick_seconds"] = json!(10));
