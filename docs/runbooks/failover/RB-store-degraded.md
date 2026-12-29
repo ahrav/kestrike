@@ -124,14 +124,14 @@
   whose answer waits for room in the reply ring, and a committed pair whose acknowledgment was dropped.
 - A page write carries every entry held on its page when it starts, up to the first one behind 64 whose key the
   write already carries (`REPEATED_KEYS` in `net/held.rs`), and one store call carries the writes of at most 16
-  pages (`AT_ONCE` in `storage/store/contract.rs`). While the store throttles no page write, a shard of `P` pages therefore takes up to `P / 16` store calls, rounded
-  up, to write each page that holds an entry once; behind throttled writes a call carries down to one page, and
+  pages (`AT_ONCE` in `storage/store/contract.rs`). While the store throttles no page write, a shard of `P` pages
+  therefore takes up to `P / 16` store calls, rounded up, to write each page that holds an entry once; behind throttled writes a call carries down to one page, and
   the round takes up to `P` calls and the waits between them. An entry waits for its page's next write.
   Behind the commit the owner answers at most 256 pairs a turn (`ANSWERS_A_TURN` in `net/owner.rs`), and each
   pair keeps its place in the gauge until its answer. A write that commits its page saturated answers every pair
   held on that page (`Owner::cover_commit`). A change costs its page's size in kilobytes, rounded up, in write
-  units, shared among the entries that its write carries: one entry on a page of 100 KB costs 100 units, and each of 64 entries on that
-  page under 2. The provider's public figures bound those writes at 1,000 write units a second for the
+  units, shared among the entries that its write carries: one entry on a page of 100 KB costs 100 units, and each
+  of 64 entries on that page under 2. The provider's public figures bound those writes at 1,000 write units a second for the
   partition that holds a page and, as the default quota of a table in on-demand mode, at 40,000 a second for
   the table's pages together; a write above either is throttled: the owner writes that page again a
   thirty-second of the view period later, and its other pages' writes go on (`Done::Page` in `host/duties.rs`).
