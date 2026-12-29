@@ -572,6 +572,25 @@ impl<S: PolicySlot> Queue<'_, S> {
     pub(crate) fn is_member(&self, slot: usize) -> bool {
         member(self.bits(slot))
     }
+
+    /// Moves `slot` to the head as the newest member and preserves the member count.
+    ///
+    /// # Panics
+    ///
+    /// If `slot`'s word has a reserved bit set or its policy bits are other than [`LINKED`].
+    #[inline(always)]
+    pub(crate) fn renew(&mut self, slot: usize) {
+        assert!(self.bits(slot) == LINKED, "a slot renewed outside the list");
+        let head = self.domain.head;
+        if head == slot as u32 {
+            return;
+        }
+        self.unlink(slot);
+        self.slots[head as usize].set_prev(slot as u32);
+        self.next[slot] = head;
+        self.domain.head = slot as u32;
+        self.domain.members += 1;
+    }
 }
 
 /// Checks every structural invariant of one domain over `nodes`, one per
@@ -667,6 +686,38 @@ mod tests {
         check_domain(&queue.nodes(), &domain, |_| true);
         assert_eq!((domain.head, domain.tail, domain.members), (1, 1, 1));
         assert_eq!(domain.detached, 3);
+    }
+
+    #[test]
+    fn renew_moves_a_member_from_the_middle_the_tail_and_the_head_to_the_head_and_keeps_the_count()
+    {
+        let (records, mut next, mut domain) = fresh(4);
+        let mut queue = Queue::new(&records, &mut next, &mut domain);
+        for slot in 0..4 {
+            queue.link(slot);
+        }
+        queue.set_hand(1);
+        for (slot, members) in [(1, [1, 3, 2, 0]), (0, [0, 1, 3, 2]), (0, [0, 1, 3, 2])] {
+            queue.renew(slot);
+            assert_eq!(queue.members(), members, "slot {slot} renewed");
+            check_domain(&queue.nodes(), queue.domain(), |_| true);
+        }
+        assert_eq!(
+            (domain.head, domain.tail, domain.members, domain.hand),
+            (0, 2, 4, 2),
+            "the hand left slot 1 for its head-side neighbour, slot 2, when slot 1 moved"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a slot renewed outside the list")]
+    fn renew_panics_on_a_detached_slot() {
+        let (records, mut next, mut domain) = fresh(2);
+        let mut queue = Queue::new(&records, &mut next, &mut domain);
+        queue.link(0);
+        queue.link(1);
+        assert!(queue.detach(0));
+        queue.renew(0);
     }
 
     #[test]

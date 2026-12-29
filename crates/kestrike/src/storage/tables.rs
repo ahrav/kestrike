@@ -77,7 +77,7 @@ use super::word;
 
 mod lanes;
 pub use super::word::SlotState;
-pub(crate) use lanes::{Folded, Lane, lane_len};
+pub(crate) use lanes::{Folded, Lane, Ordered, Walk, lane_len};
 
 /// Panic message for a sequence block that refuses its slot's own
 /// incarnation, which only a corrupt record produces: the block's owner is
