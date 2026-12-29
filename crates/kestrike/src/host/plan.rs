@@ -326,6 +326,10 @@ const CHUNK: u32 = 8192;
 /// The plan's own bound on the writes that stand open at once, which it hands the rule: none, so the rule's
 /// count stands.
 const OPEN_WRITES: Option<u32> = None;
+/// The payload commands and bytes of one owner turn. Where a large record leaves in several commands, the turn
+/// takes the commands of `COMMAND_BYTES` bytes.
+const COMMANDS: usize = 8;
+const COMMAND_BYTES: usize = 1 << 20;
 /// The keys a shape's refusal names: the two rates stated of the volume, and the Report deadline the bound on
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
@@ -733,6 +737,8 @@ struct Requests {
     /// PUTs of one client.
     peer_puts: u32,
     peer_small_puts: u32,
+    /// Payload commands of one turn.
+    commands: usize,
 }
 
 impl Requests {
@@ -746,6 +752,10 @@ impl Requests {
             session_gets: gets / 2,
             peer_puts: large / 2 + small / 2,
             peer_small_puts: small / 2,
+            commands: match shaped.read_buffer_bytes < shaped.shape.buffer_bytes {
+                true => COMMANDS.max(COMMAND_BYTES / shaped.read_buffer_bytes.max(1) as usize),
+                false => COMMANDS,
+            },
         }
     }
 
@@ -781,6 +791,7 @@ impl Requests {
                 small_puts: self.small_puts,
                 peer_small_puts: self.peer_small_puts,
                 run_waiters: self.puts,
+                commands: self.commands,
                 ..config.put
             },
             follow: FollowConfig {
@@ -829,8 +840,8 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             run_waiters: 0,
             run_wait_us: u64::from(UPLOAD_ATTEMPTS) * UPLOAD_RETRY_US,
             get_backlog: u32::MAX,
-            commands: 8,
-            command_bytes: 1 << 20,
+            commands: 0,
+            command_bytes: COMMAND_BYTES,
             window: WINDOW,
             copy_bytes: ((batch + 1) * FRAGMENT_LEN) as usize,
             publish_tries: 4,
@@ -1320,6 +1331,7 @@ impl Plan {
             read_ahead: shape.read_ahead,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
+            write_cut: shaped.read_buffer_bytes,
             payload_parts,
             best_fit: AttachShape::facts(kind).best_fit,
             hold_full: AttachShape::facts(kind).hold_full,

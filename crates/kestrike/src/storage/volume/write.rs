@@ -295,6 +295,39 @@ impl SavedRefusal {
     }
 }
 
+/// The bytes one write command of a record carries, by the record's length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WriteCut {
+    join: u32,
+    lends_large: bool,
+    part: u32,
+    max: u32,
+}
+
+impl WriteCut {
+    fn lists(self, units: u32) -> bool {
+        match self.join {
+            0 => true,
+            join => self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(join / 2),
+        }
+    }
+
+    /// `whole` states whether the extent of `units` units is its object's only one.
+    pub(crate) fn command_len(self, units: u32, whole: bool) -> u32 {
+        match whole && self.lists(units) {
+            true => self.part,
+            false => self.max,
+        }
+    }
+
+    fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
+        let max = self.command_len(record.extent_units, record.writes_one_extent_object()) as usize;
+        let at = offset_units as usize * IO_UNIT;
+        let remaining = record.extent_units as usize * IO_UNIT - at;
+        remaining.min(max - at % max) as u32
+    }
+}
+
 /// One member of a joined write command: the set its segment belongs to, the allocation incarnation that set writes,
 /// the number of units in its segment and the segment's first device byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -559,10 +592,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Two records of more than `write_join / 2` bytes each exceed one joined command, so on a volume with `lends_large` set a record of that length leaves as a list of device references.
     pub(crate) fn lists(&self, units: u32) -> bool {
-        match self.write_join {
-            0 => true,
-            join => self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(join / 2),
-        }
+        self.cut().lists(units)
     }
 
     pub(crate) fn takes_pieces(&self, units: u32) -> bool {
@@ -600,6 +630,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Bytes one write command carries at most: `min(receive-write buffer length, max_transfer)`.
     pub(crate) fn segment_len(&self) -> usize {
         self.write_max as usize
+    }
+
+    pub(crate) fn cut(&self) -> WriteCut {
+        WriteCut {
+            join: self.write_join,
+            lends_large: self.lends_large,
+            part: self.write_part,
+            max: self.write_max,
+        }
     }
 
     /// A receive-write buffer for a fill to copy into.
@@ -831,6 +870,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             0
         };
+        let cut = self.cut();
         // At `write_join` 0 this is the write's one lookup of its set: the record serves its checks, its range and its counts through the submit. A set that is gone holds no serving token, and a fill without one is refused `Closed`.
         let Some(mut record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
@@ -858,11 +898,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, refusal));
         }
         if self.write_join > 0 {
-            let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+            let len = cut.segment(&record, offset_units);
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
             let joins = ordered && listed.is_none();
-            if joins && remaining.min(self.write_max as usize) <= self.write_join as usize {
+            if joins && len <= self.write_join {
                 return self.join_at(set, buffer, offset_units);
             }
             if ordered && !self.open_runs.is_empty() {
@@ -922,10 +962,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 },
             ));
         }
-        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-        let max = self.write_max as usize;
-        let room = max - (offset_units as usize * IO_UNIT) % max;
-        let len = remaining.min(room) as u32;
+        let len = cut.segment(&record, offset_units);
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,
@@ -1018,12 +1055,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::DeviceLost));
         }
         let room = self.write_room();
-        let small_join = self.class_join(true);
+        let (small_join, cut) = (self.class_join(true), self.cut());
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
         };
-        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-        let len = remaining.min(self.write_max as usize) as u32;
+        let len = cut.segment(record, offset_units);
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,
