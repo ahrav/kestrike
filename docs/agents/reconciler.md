@@ -442,19 +442,27 @@ configuration, and no command ends by that signal.
   Under `--uncompared` both commands compare what the failing file lets
   them read. Where its format, its shape and its values read, as in a file
   whose listing fails a check, a file of another zone and a file that
-  lists `disks` under format 2, they hold the candidate to its hosts.
+  lists `disks` under format 2, they hold the candidate to its hosts, its
+  shards, its `zone_hold` and its `host_roles_max`.
   Every host that the failing file lists stays listed, a host that it
   lists twice among them. Every listed host but the one that the file's
   error names keeps its row, which is its instance, zone, partition, color
   and state, and keeps its report key and its request key. The candidate
   lists no host beside those, apart from the host that the error names.
-  The refusal names each host with what changed:
-  ``refused: under `--uncompared` a candidate keeps every host that directory file <path> lists, with its row and its keys, and changes only the host that the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a lower-numbered host``,
+  Every shard that the failing file lists stays listed, one that it lists
+  twice among them, every shard but the one that the error names keeps its
+  layout, and the candidate lists no further shard. `zone_hold` stays as it
+  is, and so does `host_roles_max` where the error does not name it.
+  The refusal names each host, shard and value with what changed:
+  ``refused: under `--uncompared` a candidate keeps every host and every shard that directory file <path> lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only what the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a lower-numbered host``,
   with `it leaves out host 13` for a host whose row is gone and
-  `it adds host 14` for a further one. So the instance that the error's
-  host shares goes to no other host, and no host leaves the listing. An
-  error that names a shard or no entry names no host, and every host then
-  keeps its row. A failing file whose format, shape or values do not read, and one
+  `it adds host 14` for a further one, `it leaves out shard 2`,
+  `it changes the units of shard 1` and `it changes zone_hold`. So the
+  instance that the error's host shares goes to no other host, and no host
+  and no shard leaves the listing: the loop gives a shard that its
+  directory leaves out no row, no takeover and no alarm. The rows of
+  `disks` are compared with nothing here, so hold them to the file as
+  found by the printed listing. A failing file whose format, shape or values do not read, and one
   that fails a check of the file itself, is compared with nothing.
 
   A repair's `version` lies above the `version` of the file at the
