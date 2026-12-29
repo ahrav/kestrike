@@ -767,6 +767,11 @@ fn given(offset_us: u64, op: Op, key: u64, version: u64) -> Row {
 fn a_given_phase_sends_its_rows_at_their_own_instants() {
     let mut load = load(4, Compare::Whole);
     let mut peer = Scripted::new(|_, index, send: &Planned| match index {
+        1 if send.op == Op::Get => Answer {
+            end_kind: End::Miss,
+            ..answered(send, 0, 40_000)
+        },
+        2 if send.behind => answered(send, 40_000, 40_000),
         3 => answered(send, 2_000, 40_000),
         _ => answered(send, 0, 40_000),
     });
@@ -803,11 +808,12 @@ fn a_given_phase_sends_its_rows_at_their_own_instants() {
         (steady.name, steady.pace),
         ("steady", Pace::Given { flood: false })
     );
-    assert_eq!((steady.offered, steady.ended, steady.late), (4, 4, 1));
     assert_eq!(
         steady.failed.as_deref(),
         Some("1 of 4 sends began more than 1000 ns behind their planned instants")
     );
+    let counts = (steady.offered, steady.ended, steady.missed, steady.late);
+    assert_eq!(counts, (4, 3, 1, 1));
     assert_eq!(steady.gets[0].quantile(1_000), Some(42_000));
     assert!(!load.evicting());
     let refused = [
@@ -1142,6 +1148,59 @@ fn the_gets_ask_the_youngest_keys_alone_and_a_phase_s_name_holds_its_letters() {
 }
 
 #[test]
+fn a_fill_behind_a_get_is_late_from_the_get_s_miss_and_stays_unsent_where_the_get_did_not_miss() {
+    let rows = [given(0, Op::Get, 9, 1), given(0, Op::Fill, 9, 1)];
+    let steady = Ask::Given {
+        name: "steady",
+        sends: &rows,
+        flood: false,
+    };
+    let run = |get: End, fill: &dyn Fn(&Planned) -> Answer| {
+        let mut peer = Scripted::new(|round, index, send: &Planned| match (round, index) {
+            (1, 0) => Answer {
+                end_kind: get,
+                ..answered(send, 0, 2_000_000)
+            },
+            (1, _) => fill(send),
+            _ => answered(send, 0, 40_000),
+        });
+        let mut load = load(4, Compare::Whole);
+        let (mut tenure, ..) = ran(&mut load, &[Ask::Standing, steady], &mut peer);
+        assert!(peer.offered[1][1].behind && !peer.offered[1][0].behind);
+        (tenure.cut, tenure.phases.remove(1))
+    };
+    let unsent = |send: &Planned| Answer {
+        sent: 0,
+        first_data: 0,
+        end: 0,
+        end_kind: End::Unsent,
+        ..answered(send, 0, 0)
+    };
+    for miss in [End::Miss, End::Refused(MISSING)] {
+        let (cut, mut timely) = run(miss, &|send| answered(send, 2_001_000, 40_000));
+        assert_eq!((cut, timely.late, timely.missed), (None, 0, 1));
+        assert_eq!((timely.offered, timely.fills_offered), (2, 1));
+        assert_eq!(timely.fills[1].quantile(1_000), Some(2_041_000));
+    }
+    let (cut, late) = run(End::Miss, &|send| answered(send, 2_001_001, 40_000));
+    let failed = "1 of 2 sends began more than 1000 ns behind their planned instants";
+    assert_eq!(
+        (cut, late.late, late.failed.as_deref()),
+        (None, 1, Some(failed))
+    );
+    let contradicts = "steady: the peer's answer to send 1 contradicts the send";
+    let (cut, _) = run(End::Miss, &|send| answered(send, 1_999_999, 40_000));
+    assert_eq!(cut.as_deref(), Some(contradicts));
+    let (cut, _) = run(End::Hit, &|send| answered(send, 2_001_000, 40_000));
+    assert_eq!(cut.as_deref(), Some(contradicts));
+
+    let (cut, hit) = run(End::Hit, &unsent);
+    assert_eq!((cut, hit.offered, hit.fills_offered), (None, 1, 0));
+    let (cut, _) = run(End::Miss, &unsent);
+    assert_eq!(cut.as_deref(), Some("steady: the peer left send 1 out"));
+}
+
+#[test]
 fn a_flood_fails_below_99_late_gets_in_100_behind_its_head_and_a_tape_s_sections_run_with_no_refill_between()
  {
     let rows: Vec<Row> = (0..1_001)
@@ -1215,7 +1274,6 @@ fn a_fill_behind_a_miss_is_late_from_the_miss_s_answer_and_no_refill_follows_a_g
     assert_eq!(run(End::Miss, 1_000), (0, Some(131_000)));
     assert_eq!(run(End::Refused(MISSING), 1_000), (0, Some(131_000)));
     assert_eq!(run(End::Miss, 1_001), (1, Some(131_001)));
-    assert_eq!(run(End::Hit, 1_000), (1, Some(131_000)));
 }
 
 #[test]

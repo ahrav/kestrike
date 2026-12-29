@@ -1443,6 +1443,7 @@ fn a_run_of_the_shipped_owner_ends_by_its_lives_words_and_the_old_cell_takes_no_
         );
         assert_eq!(record["owner_record"], "cell-shipped");
         assert_eq!(record["late_ns"], 1_000_000);
+        assert_eq!(record.get("gets_left_out"), None);
     }
     let apart = [
         life(peer(), "segment", &open),

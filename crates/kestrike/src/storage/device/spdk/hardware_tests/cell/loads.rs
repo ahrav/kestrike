@@ -43,6 +43,7 @@ pub(super) struct Planned {
     pub(super) body: (u64, u32),
     /// The peer uses [`alike`] to check a get's reply against the expected bytes according to `compare`.
     pub(super) compare: Compare,
+    pub(super) behind: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,17 @@ pub(super) enum End {
     Refused(u8),
     Unanswered,
     Unlike,
+    Unsent,
+}
+
+impl End {
+    pub(super) fn missed(self) -> bool {
+        match self {
+            Self::Miss => true,
+            Self::Refused(code) => matches!(status(code), Some(Status::Missing | Status::Expired)),
+            _ => false,
+        }
+    }
 }
 
 /// Each instant is a reading of [`clock`]. The value 0 means that the event did not occur.
@@ -356,6 +368,7 @@ impl Load {
                 (class.metadata + class.body) as u32,
             ),
             compare,
+            behind: false,
         }
     }
 
@@ -460,7 +473,10 @@ impl Load {
                     "the load: send {index} of {name} has no new key left, or is a given row outside the classes, an invalidation, or a fill of a standing key or of another version than 1"
                 )
             };
-            sends.push(send.ok_or_else(unplanned)?);
+            let mut send = send.ok_or_else(unplanned)?;
+            let asked = |get: &Planned| get.op == Op::Get && (get.at, get.key) == (at, send.key);
+            send.behind = send.op == Op::Fill && sends.last().is_some_and(asked);
+            sends.push(send);
         }
         Ok(Phase {
             name,
@@ -473,10 +489,6 @@ impl Load {
 
 fn status(code: u8) -> Option<Status> {
     Status::from_wire(u16::from(code))
-}
-
-fn gone(code: u8) -> bool {
-    matches!(status(code), Some(Status::Missing | Status::Expired))
 }
 
 fn fails(code: u8) -> bool {
@@ -619,10 +631,14 @@ pub(super) struct Stated {
 
 pub(super) const ROW: usize = 48;
 
-fn flood_head(sends: &[Planned]) -> u64 {
+fn flood_head(sends: &[Planned], answers: &[Answer]) -> u64 {
     let tenth = sends.last().map_or(0, |last| last.at / 10);
-    let fills = sends.iter().filter(|send| send.op == Op::Fill).count();
-    match fills >= sends.len() - fills {
+    let sent = |op: Op| {
+        let ran =
+            |(send, answer): &(&Planned, &Answer)| send.op == op && answer.end_kind != End::Unsent;
+        sends.iter().zip(answers).filter(ran).count()
+    };
+    match sent(Op::Fill) >= sent(Op::Get) {
         true => tenth.max(FLOOD_HEAD_NS),
         false => tenth,
     }
@@ -636,6 +652,7 @@ fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
         End::Refused(code) => (3, code),
         End::Unanswered => (4, 0),
         End::Unlike => (5, 0),
+        End::Unsent => (6, 0),
     };
     let key = send.key.last_chunk::<8>();
     let key = key.map_or(0, |bytes| u64::from_be_bytes(*bytes));
@@ -721,7 +738,7 @@ impl Stated {
             return;
         }
         let paced = self.pace != Pace::Closed;
-        let head = flood_head(sends);
+        let head = flood_head(sends, answers);
         self.lead = (self.lead).saturating_add(lead.min(sends.len()) as u64);
         self.begin.get_or_insert(begin);
         self.end = self.end.max(answers.iter().map(|answer| answer.end).max());
@@ -730,7 +747,8 @@ impl Stated {
                 self.fail(|| "no memory for the answers' rows".to_owned());
                 return;
             }
-            for (send, answer) in sends.iter().zip(answers) {
+            let sent = |(_, answer): &(_, &Answer)| answer.end_kind != End::Unsent;
+            for (send, answer) in sends.iter().zip(answers).filter(sent) {
                 self.rows.extend_from_slice(&row(begin, send, answer));
             }
         }
@@ -738,13 +756,27 @@ impl Stated {
             let class = usize::from(send.class);
             let (fill, began) = (send.op == Op::Fill, answer.sent != 0);
             let due = begin.checked_add(send.at);
+            let asked = (index.checked_sub(1)).filter(|_| send.behind);
+            let asked = asked.map(|get| answers[get]);
+            if answer.end_kind == End::Unsent {
+                if began || asked.is_none_or(|get| get.end_kind.missed()) {
+                    self.fail(|| format!("the peer left send {index} out"));
+                }
+                continue;
+            }
+            let release = match asked {
+                Some(get) => get.end_kind.missed().then_some(get.end),
+                None => due,
+            };
             let said = match answer.end_kind {
                 End::Unanswered | End::Refused(_) => true,
                 End::Hit | End::Miss | End::Unlike => !fill,
                 End::Stored => fill && (answer.sent..=answer.end).contains(&answer.first_data),
+                End::Unsent => false,
             };
             let timely = answer.end_kind == End::Unanswered || began && answer.end >= answer.sent;
-            let ahead = paced && began && due.is_none_or(|due| answer.sent < due);
+            let bound = paced || send.behind;
+            let ahead = bound && began && release.is_none_or(|release| answer.sent < release);
             let known = class < self.gets.len() && send.op != Op::Invalidate;
             if !said || !timely || ahead || !known {
                 self.fail(|| format!("the peer's answer to send {index} contradicts the send"));
@@ -773,20 +805,11 @@ impl Stated {
             self.fills_offered += u64::from(fill);
             self.begun += u64::from(began);
             self.copied += u64::from(fill && answer.copied);
-            let missed = |answer: &Answer| match answer.end_kind {
-                End::Miss => true,
-                End::Refused(code) => gone(code),
-                _ => false,
-            };
-            let ahead = index.checked_sub(1).map(|at| (&sends[at], &answers[at]));
-            let behind = ahead.filter(|(get, answer)| {
-                fill && get.op == Op::Get && get.key == send.key && missed(answer)
-            });
-            let ready = behind.map_or(from, |(_, answer)| from.max(answer.end));
-            self.late += u64::from(began && answer.sent.saturating_sub(ready) > self.late_ns);
+            let ready = if paced { release.unwrap_or(from) } else { from };
+            self.late += u64::from(began && answer.sent - ready > self.late_ns);
             if self.pace == (Pace::Given { flood: true }) && began && send.at > head {
                 let (late, judged) = &mut self.flood[usize::from(fill)];
-                *late += u64::from(answer.sent.saturating_sub(ready) >= self.late_ns);
+                *late += u64::from(answer.sent - ready >= self.late_ns);
                 *judged += 1;
             }
             let sent_data = fill && answer.first_data != 0;
@@ -802,9 +825,7 @@ impl Stated {
                     kept &= self.fills_from_data[class].take(answer.end - answer.first_data);
                 }
                 End::Miss => self.missed += 1,
-                End::Refused(code) if !fill && gone(code) => {
-                    self.missed += 1;
-                }
+                ended if !fill && ended.missed() => self.missed += 1,
                 End::Refused(code) => {
                     *self.refused.entry(code).or_default() += 1;
                     if !again {
@@ -819,6 +840,7 @@ impl Stated {
                 }
                 End::Unanswered => self.unanswered += 1,
                 End::Unlike => self.unlike += 1,
+                End::Unsent => {}
             }
             if !kept {
                 self.fail(|| "no memory for the phase's times".to_owned());

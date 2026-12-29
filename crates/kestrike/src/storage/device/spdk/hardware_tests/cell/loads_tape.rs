@@ -8,7 +8,6 @@ use super::ops::{Class, Op, Outcome, Request, key_bytes};
 use super::samples::Samples;
 use super::tape::{Header, Tape};
 use super::timed::{Row, Sample};
-use crate::net::Status;
 
 /// When the tape has saturation rows and `seconds > 0`, [`Sections::of`] rounds `ceiling * seconds * OVER_PERCENT / 100` up and rejects overflow or a zero count.
 pub(super) const OVER_PERCENT: u64 = 115;
@@ -43,6 +42,7 @@ pub(super) struct Sections {
     steady: Vec<Row>,
     saturation: u64,
     flood: bool,
+    left_out: u64,
 }
 
 impl Sections {
@@ -55,8 +55,12 @@ impl Sections {
         let rows = rows.ok_or("the tape's sections: the open rows pass usize")?;
         steady.try_reserve_exact(rows).map_err(short)?;
         let mut filled = BTreeSet::new();
+        let (mut left_out, asks_laid) = (0, tape.open().iter().any(|row| row.request.key < laid));
         for row in tape.open() {
-            steady.push(*row);
+            match asks_laid {
+                true => steady.push(*row),
+                false => left_out += 1,
+            }
             let Request { op, key, class, .. } = row.request;
             if op == Op::Get && key >= laid && filled.insert(key) {
                 let request = Request {
@@ -87,7 +91,12 @@ impl Sections {
             steady,
             saturation,
             flood,
+            left_out,
         })
+    }
+
+    pub(super) fn left_out(&self) -> u64 {
+        self.left_out
     }
 
     pub(super) fn asks(&self) -> Vec<(&'static str, Ask<'_>)> {
@@ -221,17 +230,9 @@ pub(super) fn right(writes: &[Write], body: (u64, u32), (began, end): (u64, u64)
     let held = |write: &&Write| match write.ended {
         End::Stored => write.began <= end && !over(write),
         End::Unanswered => write.began <= end,
-        End::Hit | End::Miss | End::Refused(_) | End::Unlike => false,
+        End::Hit | End::Miss | End::Refused(_) | End::Unlike | End::Unsent => false,
     };
     writes.is_empty() || (writes.iter().filter(held)).any(|write| write.body == body)
-}
-
-fn missing(ended: End) -> bool {
-    let End::Refused(code) = ended else {
-        return ended == End::Miss;
-    };
-    let status = Status::from_wire(u16::from(code));
-    matches!(status, Some(Status::Missing | Status::Expired))
 }
 
 fn numbered(key: &[u8; 32]) -> Result<u64, String> {
@@ -249,7 +250,7 @@ fn written(rounds: &[Round]) -> Result<Writes, String> {
     let mut writes = Writes::new();
     for round in rounds {
         for (send, answer) in round.sends.iter().zip(&round.answers) {
-            if send.op != Op::Fill {
+            if send.op != Op::Fill || answer.end_kind == End::Unsent {
                 continue;
             }
             let short = |_| "the tape's rounds: no memory for the writes".to_owned();
@@ -293,8 +294,8 @@ impl Round {
             End::Unlike => Outcome::Mismatched,
             End::Stored => Outcome::Acked,
             End::Unanswered => Outcome::Error,
-            ended if send.op == Op::Get && missing(ended) => Outcome::Miss,
-            End::Miss | End::Refused(_) => Outcome::Refused,
+            ended if send.op == Op::Get && ended.missed() => Outcome::Miss,
+            End::Miss | End::Refused(_) | End::Unsent => Outcome::Refused,
         };
         Ok(Sample {
             intended_us: intended / 1_000,
@@ -328,7 +329,8 @@ pub(super) fn samples(
         for round in &ran {
             let short = |_| format!("the tape's rounds: no memory for the rows of {name}");
             rows.try_reserve(round.answers.len()).map_err(short)?;
-            for at in 0..round.answers.len().min(round.sends.len()) {
+            let sent = |at: &usize| round.answers[*at].end_kind != End::Unsent;
+            for at in (0..round.answers.len().min(round.sends.len())).filter(sent) {
                 rows.push(round.sampled(at, due, classes, &writes)?);
             }
         }

@@ -390,6 +390,7 @@ struct Lives {
     lived: Vec<(Tenure<Report>, bool)>,
     asked: usize,
     samples: Option<Samples>,
+    left_out: Option<u64>,
 }
 
 type Asked<'g> = (&'g Phases, &'g Tape, Option<&'g mut Step>);
@@ -560,6 +561,7 @@ fn turn(
         lived: lives,
         asked,
         samples: sampled,
+        left_out: sections.as_ref().map(Sections::left_out),
     })
 }
 
@@ -586,7 +588,7 @@ pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
 /// The record of one life. A life with no report, or with one that the record refuses, states why.
 pub(super) fn said(
     turned: &Turned,
-    life: usize,
+    (life, left_out): (usize, Option<u64>),
     tenure: Tenure<Report>,
 ) -> (bool, serde_json::Value) {
     let Tenure {
@@ -602,7 +604,10 @@ pub(super) fn said(
         ("zeroed_prefix_bytes", zeroed),
     ];
     let base = base.map(|(name, value): (_, serde_json::Value)| (name.to_owned(), value));
-    let base = serde_json::Map::from_iter(base);
+    let mut base = serde_json::Map::from_iter(base);
+    if let Some(gets) = left_out {
+        base.insert("gets_left_out".to_owned(), gets.into());
+    }
     let made = report.and_then(|report| {
         let owner = serde_json::to_value(report).map_err(|error| error.to_string())?;
         loads::record(base, &turned.said, &owner, &mut phases, cut.as_deref())
@@ -632,9 +637,10 @@ pub(crate) fn ran(
     let cut = match lived {
         Ok((turned, lives)) => {
             sampled = lives.samples;
+            let left_out = lives.left_out;
             let mut whole = lives.lived.len() == lives.asked;
             for (at, (tenure, clean)) in lives.lived.into_iter().enumerate() {
-                let (passed, stated) = said(&turned, at + 1, tenure);
+                let (passed, stated) = said(&turned, (at + 1, left_out), tenure);
                 whole &= clean && passed;
                 let line = stated.to_string();
                 let _ = super::measure::tagged(&mut super::tools::Printed, SHIPPED, &line);

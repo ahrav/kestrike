@@ -886,6 +886,11 @@ impl<'e> Ahead<'e> {
 
     /// Lays one fragment of the next fill of `phase` that stands on no buffers yet.
     pub(super) fn ahead(&mut self, phase: &Phase, mine: impl Fn(usize) -> bool) -> bool {
+        // A fill that stays unsent never takes its body, so its buffers go back.
+        while let Some(at) = self.laid.iter().position(|laid| phase.left_out(laid.send)) {
+            let parts = self.laid.remove(at).into_iter().flat_map(|laid| laid.parts);
+            self.spare.extend(parts.map(|part| part.posted));
+        }
         let whole = |laid: &Laid, planned: &Planned| {
             let count = FragmentGeometry::cut_fragments(laid.cut, u64::from(planned.body.1));
             laid.parts.len() as u64 >= count
@@ -900,7 +905,9 @@ impl<'e> Ahead<'e> {
                 return false;
             }
             while self.laying < phase.len()
-                && !(phase.send(self.laying).op == Op::Fill && mine(self.laying))
+                && !(phase.send(self.laying).op == Op::Fill
+                    && mine(self.laying)
+                    && !phase.left_out(self.laying))
             {
                 self.laying += 1;
             }

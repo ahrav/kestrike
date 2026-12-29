@@ -338,7 +338,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.journal,
         ];
         assert_eq!(phased.map(Vec::len), [asks.len(); 4], "{report:?}");
-        let (passed, record) = said(&turned, incarnation as usize, tenure);
+        let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
         assert!(passed, "{record}");
         records.push(record);
     }
@@ -378,6 +378,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         ("owner_code", "of the product".into()),
         ("owner_record", "cell-shipped".into()),
         ("late_ns", 1_000.into()),
+        ("gets_left_out", 7.into()),
     ];
     for (name, word) in words {
         assert_eq!(of(name), Some(word), "{name}");
@@ -475,7 +476,7 @@ fn the_record_of_each_life_names_its_build_its_commit_and_both_switches() {
         phases: Vec::new(),
         cut: None,
     };
-    let (passed, record) = said(&turned, 1, unmade);
+    let (passed, record) = said(&turned, (1, None), unmade);
     let build = record["build"].as_object().expect("the build is an object");
     let of = |name: &str| build.get(name).cloned().unwrap_or_default();
     assert_eq!(of("executable"), "test");

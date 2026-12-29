@@ -131,6 +131,7 @@ fn send(op: Op, key: u8, class: u8) -> Planned {
         key: bytes,
         body: [(0, LARGE), (u64::from(LARGE), SMALL)][usize::from(class)],
         compare: Compare::Whole,
+        behind: false,
     }
 }
 
@@ -306,6 +307,42 @@ fn frames_under_another_key_are_refused_as_unauthenticated_and_open_no_session()
 }
 
 #[test]
+fn a_fill_behind_a_get_begins_behind_the_get_s_miss_and_is_left_out_behind_a_hit() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        let laid: Vec<_> = (1..=16).map(|key| send(Op::Fill, key, 0)).collect();
+        scene.answered(&laid);
+        for at in [0, 1] {
+            let gets = (1..=16).map(|key| Planned {
+                at,
+                ..send(Op::Get, key, 0)
+            });
+            let asked = |key| {
+                let get = send(Op::Get, key, 1);
+                let fill = Planned {
+                    at,
+                    behind: true,
+                    ..send(Op::Fill, key, 1)
+                };
+                [Planned { at, ..get }, fill]
+            };
+            let new = 60 + at as u8;
+            let sends: Vec<_> = gets.chain(asked(new)).collect();
+            let answers = scene.answered(&sends);
+            let [get, fill] = [answers[16], answers[17]];
+            assert_eq!((get.end_kind, fill.end_kind), (End::Miss, End::Stored));
+            let ahead = answers[..16].iter().map(|hit| hit.end).min();
+            assert!(ahead < Some(get.sent), "the get waited for a place");
+            assert!(fill.sent >= get.end, "{fill:?} ahead of {get:?}");
+
+            let again = scene.answered(&asked(new));
+            assert_eq!(again[0].end_kind, End::Hit);
+            assert_eq!((again[1].end_kind, again[1].sent), (End::Unsent, 0));
+        }
+    });
+}
+
+#[test]
 fn an_owner_stopped_under_way_gets_its_buffers_back_and_each_send_an_answer() {
     each(PLAIN, |mut scene| {
         ready(&mut scene);
@@ -415,6 +452,7 @@ fn a_fill_behind_a_get_of_its_own_key_waits_for_the_miss() {
             let sends: Vec<_> = (0..8)
                 .map(|at| Planned {
                     at: if paced { 1 + at / 2 * 100_000 } else { 0 },
+                    behind: at % 2 == 1,
                     ..send(
                         if at % 2 == 0 { Op::Get } else { Op::Fill },
                         10 * (1 + u8::from(paced)) + at as u8 / 2,

@@ -49,6 +49,7 @@ pub(crate) struct Shipped {
     journal: Value,
     store: Value,
     late_ns: Value,
+    gets_left_out: Value,
 }
 
 impl Shipped {
@@ -87,6 +88,7 @@ impl Shipped {
             journal,
             store: (lives.last()).map_or(Value::Null, |life| life["store"].clone()),
             late_ns: late.cloned().unwrap_or_default(),
+            gets_left_out: agreed("gets_left_out"),
         }
     }
 }
@@ -531,6 +533,9 @@ fn ended_with(
         record["journal"] = shipped.journal;
         record["store"] = shipped.store;
         record["late_ns"] = shipped.late_ns;
+        if !shipped.gets_left_out.is_null() {
+            record["gets_left_out"] = shipped.gets_left_out;
+        }
     }
     let (word, laid) = &attached.bodies;
     let (bodies, fragments) = laid.clone().unzip();

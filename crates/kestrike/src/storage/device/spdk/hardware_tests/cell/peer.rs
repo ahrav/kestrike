@@ -289,12 +289,8 @@ impl Shared {
             return;
         };
         let unsent = Answer {
-            sent: 0,
-            first_data: 0,
-            end: 0,
-            own: 0,
-            copied: false,
             end_kind: End::Unanswered,
+            ..UNSENT
         };
         let rest = phase.answers.into_iter().skip(phase.published);
         mail.answers
@@ -435,11 +431,20 @@ impl Phase {
         Ok(now)
     }
 
-    /// Whether send `at` is a fill directly behind a get of its key that has no answer yet: the get's miss is what the fill answers.
-    fn awaits(&self, at: usize) -> bool {
-        at.checked_sub(1).is_some_and(|before| {
-            self.answers[before].is_none() && follows(&self.send(before), &self.send(at))
-        })
+    /// A fill behind a get of its key starts behind the get's miss, waits while the get has no answer, and stays unsent behind any other answer.
+    fn stand(&self, at: usize) -> Stand {
+        if !self.send(at).behind {
+            return Stand::Start;
+        }
+        match at.checked_sub(1).and_then(|get| self.answers[get]) {
+            None => Stand::Wait,
+            Some(get) if get.end_kind.missed() => Stand::Start,
+            Some(_) => Stand::Leave,
+        }
+    }
+
+    pub(super) fn left_out(&self, at: usize) -> bool {
+        self.answers[at].is_some_and(|answer| answer.end_kind == End::Unsent)
     }
 
     /// Starts each send that is due at `now` and finds a place. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
@@ -453,27 +458,27 @@ impl Phase {
         while self.next_due() <= now {
             let (at, planned) = (self.next, self.send(self.next));
             let kind = kind_of(&planned)?;
-            if !self.closed {
-                self.waiting[kind].push_back(at);
-            } else if !self.awaits(at) && start(at, planned, kind) {
-                admitted = true;
-            } else {
-                break;
+            match self.stand(at) {
+                _ if !self.closed => self.waiting[kind].push_back(at),
+                Stand::Start if start(at, planned, kind) => admitted = true,
+                Stand::Leave => self.answers[at] = Some(UNSENT),
+                Stand::Start | Stand::Wait => break,
             }
             self.next += 1;
         }
         for kind in [GETS, LARGE, SMALL] {
             let mut place = 0;
             while let Some(&at) = self.waiting[kind].get(place) {
-                if self.awaits(at) {
-                    place += 1;
-                    continue;
-                }
-                if !start(at, self.send(at), kind) {
-                    break;
+                match self.stand(at) {
+                    Stand::Wait => {
+                        place += 1;
+                        continue;
+                    }
+                    Stand::Leave => self.answers[at] = Some(UNSENT),
+                    Stand::Start if start(at, self.send(at), kind) => admitted = true,
+                    Stand::Start => break,
                 }
                 self.waiting[kind].remove(place);
-                admitted = true;
             }
         }
         Ok(admitted)
@@ -501,9 +506,20 @@ impl Phase {
     }
 }
 
-fn follows(before: &Planned, send: &Planned) -> bool {
-    before.op == Op::Get && send.op == Op::Fill && before.key == send.key
+enum Stand {
+    Start,
+    Wait,
+    Leave,
 }
+
+const UNSENT: Answer = Answer {
+    sent: 0,
+    first_data: 0,
+    end: 0,
+    own: 0,
+    copied: false,
+    end_kind: End::Unsent,
+};
 
 pub(super) fn seat(cpu: Option<usize>) -> Result<(), String> {
     let Some(cpu) = cpu else {
@@ -1043,13 +1059,12 @@ impl loads::Peer for Peer<'_> {
             return Err("the phase before has sends with no answer taken".to_owned());
         }
         let mut mine = vec![Vec::new(); self.threads.len()];
-        let (mut next, mut before) = (0, None::<&Planned>);
+        let mut next = 0;
         self.threads_of.clear();
         for (at, send) in sends.iter().enumerate() {
-            if !before.is_some_and(|before| follows(before, send)) {
+            if !send.behind {
                 next = (next + 1) % mine.len();
             }
-            before = Some(send);
             mine[next].push(u32::try_from(at).map_err(|_| "a phase of 2^32 sends")?);
             self.threads_of.push(next as u8);
         }

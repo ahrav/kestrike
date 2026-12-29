@@ -87,7 +87,7 @@ fn steady(index: usize, send: &Planned) -> Answer {
             end_kind: End::Miss,
             ..answered(send, 0, 30_000)
         },
-        2 => answered(send, 0, 100_000),
+        2 => answered(send, 30_500, 100_000),
         4 => Answer {
             end_kind: End::Refused(STORAGE_PRESSURE),
             ..answered(send, 0, 40_000)
@@ -108,7 +108,7 @@ const STEADY: &str = "\
 {\"phase\":\"steady\",\"begin_us\":5000}
 [5000,5000,5040,\"get\",1,8192,\"hit\"]
 [6000,6000,6030,\"get\",3,936,\"miss\"]
-[6000,6000,6100,\"fill\",3,936,\"acked\"]
+[6000,6030,6130,\"fill\",3,936,\"acked\"]
 [7000,7000,7040,\"get\",3,936,\"hit\"]
 [8000,8000,8040,\"get\",0,936,\"refused\"]
 {\"phase\":\"steady\",\"end_us\":8040}
@@ -139,7 +139,7 @@ fn a_hit_on_the_bytes_of_a_refused_fill_is_mismatched() {
     let (cut, text, _) = played(scripted(|index, send| match index {
         2 => Answer {
             end_kind: End::Refused(STORAGE_PRESSURE),
-            ..answered(send, 0, 100_000)
+            ..answered(send, 30_500, 100_000)
         },
         _ => steady(index, send),
     }));
@@ -283,5 +283,66 @@ fn the_word_that_plays_a_tape_reads_strictly() {
         "steady:6",
     ] {
         assert_eq!(Plays::worded(word), None, "{word}");
+    }
+}
+
+const NEW: u64 = 64;
+
+/// A tape of three laid keys whose open section asks each of 64 new keys once, with a get of key 0 ahead of them where
+/// `laid` is set.
+fn new_keys(laid: bool) -> Tape {
+    let head = HEAD.replace(",\"run\":\"one\"", "");
+    let load: String = (0..3)
+        .map(|key| format!("[null,\"fill\",{key},0,1]\n"))
+        .collect();
+    let first = laid.then_some(0);
+    let asked = first.into_iter().chain(3..3 + NEW).enumerate();
+    let open: String = asked
+        .map(|(at, key)| format!("[{},\"get\",{key},0,1]\n", at * 1_000))
+        .collect();
+    let rows = NEW + u64::from(laid);
+    let text = format!(
+        "{head}{{\"section\":\"load\",\"rows\":3}}\n{load}{{\"section\":\"open\",\"rows\":{rows},\"rate\":1000}}\n{open}{{\"section\":\"saturation\",\"rows\":3}}\n{}",
+        "[null,\"get\",0,0,1]\n".repeat(3)
+    );
+    Tape::parse(&text).expect("the tape")
+}
+
+#[test]
+fn a_tape_that_asks_no_laid_key_plays_its_fills_alone_and_a_mix_plays_each_behind_its_get() {
+    let sends = |laid: bool| {
+        let tape = new_keys(laid);
+        let sections = Sections::of(&tape, 0, plays(2, false)).expect("the sections");
+        let (mut load, asks) = (load(&tape), sections.asks());
+        load.phase(asks[0].1).expect("the lay");
+        let sends = load.phase(asks[1].1).expect("the open section").sends;
+        let counted = |op: Op| sends.iter().filter(|send| send.op == op).count() as u64;
+        let counts = (counted(Op::Fill), counted(Op::Get), sections.left_out());
+        (counts, sends)
+    };
+    let (alone, fills) = sends(false);
+    assert_eq!(alone, (NEW, 0, NEW));
+    assert!(fills.iter().all(|fill| !fill.behind));
+    let due = |at: usize| at as u64 * 1_000_000;
+    assert!(
+        fills
+            .iter()
+            .enumerate()
+            .all(|(at, fill)| fill.at == due(at))
+    );
+
+    let (mix, sends) = sends(true);
+    assert_eq!(mix, (NEW, NEW + 1, 0));
+    assert!(!sends[0].behind && sends[0].op == Op::Get);
+    for (at, pair) in sends[1..].as_chunks::<2>().0.iter().enumerate() {
+        let [get, fill] = pair;
+        assert_eq!(
+            (get.op, fill.op, get.behind, fill.behind),
+            (Op::Get, Op::Fill, false, true)
+        );
+        assert_eq!(
+            (get.key, get.at, fill.at),
+            (fill.key, due(at + 1), due(at + 1))
+        );
     }
 }
