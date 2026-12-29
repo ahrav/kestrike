@@ -1,6 +1,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -353,6 +353,7 @@ fn ran_naming<'t>(
         stop: &stage.stop,
         now_us: &mut now_us,
         park: &mut park,
+        rings: Ok(()),
     };
     let ran = run(owners, body).unwrap();
     (ran.over, ran.held)
@@ -737,4 +738,62 @@ fn a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_t
             ),
         }
     }
+}
+
+#[test]
+fn several_owners_over_a_driver_without_the_mark_start_none_and_one_owner_starts() {
+    let older = || crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
+    let started = |owners: usize, rings: Result<(), String>| {
+        let stage = Stage::default();
+        let ranges: Vec<Owned<'_>> = (0..owners)
+            .map(|owner| Owned {
+                stop: &stage.words[owner],
+                cell: &stage.cells[owner],
+            })
+            .collect();
+        let began = AtomicU32::new(0);
+        let body = |start: Start<'_, Seat<'_>, u64>| {
+            began.fetch_add(1, Ordering::AcqRel);
+            stage.stop.store(true, Ordering::Release);
+            Ending {
+                label: Some(Ended::Stopped),
+                planned: false,
+                unpublished: None,
+                entry: start.entry,
+                last: false,
+                held: false,
+                lost: false,
+            }
+        };
+        let mut now_us = || stage.now();
+        let mut park = || stage.park();
+        let holder = Held {
+            stage: &stage,
+            owners,
+            dies: false,
+        };
+        let owners = Owners {
+            holder,
+            ranges: &ranges,
+            policy: policy(),
+            time: &Source::INITIAL,
+            stop: &stage.stop,
+            now_us: &mut now_us,
+            park: &mut park,
+            rings,
+        };
+        let refused = run(owners, &body).err().map(|refused| refused.to_string());
+        (refused, began.load(Ordering::Acquire))
+    };
+    let (refused, began) = started(2, older());
+    let refused = refused.expect("a driver that frees a ring its card addresses");
+    let named = "the linked ENA driver lacks ena_start_and_stop_keep_held_queues: ";
+    assert!(refused.contains(named), "{refused}");
+    assert_eq!(
+        began, 0,
+        "the refusal stands ahead of the first owner's start"
+    );
+    assert_eq!(started(1, older()), (None, 1));
+    let (refused, began) = started(2, Ok(()));
+    assert!(refused.is_none() && began > 0, "{refused:?} {began}");
 }

@@ -727,7 +727,7 @@ fn a_start_s_line_names_the_start_s_mark_only_over_a_driver_without_it() {
     assert_eq!(
         unkept(false, "the_mark").as_deref(),
         Some(
-            "the linked ENA driver lacks the_mark: it predates the repair of its start, which on a failure may free queue memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+            "the linked ENA driver lacks the_mark: it predates the repair of its start and its stop, which may free queue memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
         )
     );
     assert_eq!(unkept(true, "the_mark"), None);

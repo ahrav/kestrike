@@ -21,14 +21,25 @@ fn printed(word: &str) -> String {
 
 #[test]
 fn a_stop_and_a_close_leave_the_device_the_addresses_of_freed_queues() {
-    let lines = "start: 0\nstop: 0\nrings-behind-the-stop: 0\nevent-queue-ahead-of-the-close: 1\n\
+    let lines = "start: 0\nstop: 0\nrings-behind-the-stop: 0\nrings-freed-behind-the-stop: 0\nrings-given-to-a-neighbour: 0\n\
+                 event-queue-ahead-of-the-close: 1\n\
                  close: 0\nheld-behind-the-close: 5\nfreed-behind-the-close: 5\n";
     assert_eq!(printed("start-stop-close"), lines);
 }
 
 #[test]
 fn a_reset_through_the_port_s_registers_ends_every_address_ahead_of_the_close() {
-    let lines = "start: 0\nstop: 0\nrings-behind-the-stop: 0\nevent-queue-ahead-of-the-close: 0\n\
+    let lines = "start: 0\nstop: 0\nrings-behind-the-stop: 0\nrings-freed-behind-the-stop: 0\nrings-given-to-a-neighbour: 0\n\
+                 event-queue-ahead-of-the-close: 0\n\
                  close: 0\nheld-behind-the-close: 0\nfreed-behind-the-close: 0\n";
     assert_eq!(printed("start-stop-reset-close"), lines);
+}
+
+#[cfg(spdk_sys_ena_start_marked)]
+#[test]
+fn a_stop_whose_deletes_the_device_refused_keeps_each_ring_until_the_close() {
+    let lines = "start: 0\nstop: 0\nrings-behind-the-stop: 4\nrings-freed-behind-the-stop: 0\nrings-given-to-a-neighbour: 0\n\
+                 event-queue-ahead-of-the-close: 0\n\
+                 close: 0\nheld-behind-the-close: 0\nfreed-behind-the-close: 0\n";
+    assert_eq!(printed("start-stop-refused-deletes"), lines);
 }

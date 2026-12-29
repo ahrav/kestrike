@@ -289,9 +289,10 @@ pub(crate) use dma::NativeDma;
 pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, OpenRoads};
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
+    rings_kept,
 };
 #[cfg(test)]
-pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
+pub(crate) use ena::{CAUSE_TURNS, rx_ring_for, unkept};
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
 pub use env::{

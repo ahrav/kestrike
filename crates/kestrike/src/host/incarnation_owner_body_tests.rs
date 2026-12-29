@@ -669,6 +669,7 @@ fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
         stop: &sim.stop,
         now_us: &mut now_us,
         park: &mut park,
+        rings: Ok(()),
     };
     let ran = owners::run(owners, &body).expect("a time namespace the cores admit");
     (ran.over, ran.held)

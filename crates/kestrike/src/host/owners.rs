@@ -18,6 +18,7 @@
 //! - HEAD-WAIT: while [`Holding::waits`] returns `true` for an owner's range and the first owner's core is
 //!   active, the loop withholds that owner's ticks, preventing its incarnation starts and ends.
 
+use std::fmt;
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -124,6 +125,26 @@ pub struct Owners<'o, H> {
     pub now_us: &'o mut dyn FnMut() -> u64,
     /// The wait between two turns of the loop.
     pub park: &'o mut dyn FnMut(),
+    pub rings: Result<(), String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unstarted {
+    Time(Refused),
+    Rings(String),
+}
+
+impl fmt::Display for Unstarted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Time(refused) => refused.fmt(f),
+            Self::Rings(lacks) => write!(
+                f,
+                "a process of several owners starts none: {}",
+                lacks.trim_end()
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +215,7 @@ impl Drop for StopsAll<'_> {
 pub fn run<H: Holding, E: Send>(
     owners: Owners<'_, H>,
     body: &Body<'_, H::Seat, E>,
-) -> Result<Ran<H>, Refused> {
+) -> Result<Ran<H>, Unstarted> {
     let Owners {
         holder,
         ranges,
@@ -203,12 +224,16 @@ pub fn run<H: Holding, E: Send>(
         stop,
         now_us,
         park,
+        rings,
     } = owners;
+    if ranges.len() > 1 {
+        rings.map_err(Unstarted::Rings)?;
+    }
     let pulses: Vec<Pulse> = ranges.iter().map(|_| Pulse::default()).collect();
     let mut owners = Vec::with_capacity(ranges.len());
     for _ in ranges {
         owners.push(Owner {
-            core: Core::new(policy, None, time)?,
+            core: Core::new(policy, None, time).map_err(Unstarted::Time)?,
             keeper: Unpublished::new(),
             wake: None,
             running: None,

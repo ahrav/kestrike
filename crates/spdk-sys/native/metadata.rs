@@ -410,7 +410,7 @@ pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
 pub const ENA_PROBE_MARK: &str = "ena_probe_reset_before_free";
 
 /// A patch in `native/patches` defines this symbol in the ENA driver object.
-pub const ENA_START_MARK: &str = "ena_start_keeps_held_queues";
+pub const ENA_START_MARK: &str = "ena_start_and_stop_keep_held_queues";
 
 /// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds
 /// a record that defines `mark`, one of the three marks above: the name alone in the first field,
