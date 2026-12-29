@@ -7572,9 +7572,10 @@ the printed one already holds the weakened state.
 
 A change that ignores an existing test or changes the condition of its
 conditional ignore (`ignore-existing`), lowers a declared test budget
-(`budget-lowered`), or removes a case of the tools crate (`case-removed`),
-fails the push and the CI step until a commit in
-the scanned range carries this line, with the `CLASS:PATH` key the report
+(`budget-lowered`), removes a case of the tools crate (`case-removed`), or
+leaves a standing test case without its `#[test]` (`attribute-lost`),
+fails the push, and the CI step where `agent-checks` is enabled, until a commit
+in the scanned range carries this line, with the `CLASS:PATH` key the report
 prints and a nonempty reason:
 
 ```text
@@ -7629,8 +7630,39 @@ key names the base entry's path, such as
 `src/` are not cases.
 
 One line clears every finding of that class in that file. The scanner's other
-findings print and never block. A pushed ref with no comparison base prints
-that its scan was skipped; CI still scans the pull request.
+findings print and never block.
+
+`attribute-lost` reads `#[test]` among the outer attributes of each function of
+a changed file, with comments and literals blanked, and takes blanks, comments
+and `r#` inside the attribute as the compiler does. No Rust file of the tree
+declares a case by another attribute. A case that changes to one, such as
+`#[tokio::test]` or the attribute's full path, is reported although it may
+still run, and a reason clears it. A case that a target with its own harness
+lists in a table, and a doctest, carry no attribute and are outside the class.
+
+The scan compares the merge base with the head by the function's name in its
+file. The name holds the inline modules around the function, and `{}` for each
+other block. A name is reported where its declarations with the attribute fell
+in number while those without it rose, over the whole name or over the
+declarations that carry the same written `cfg`. A case that is removed, renamed
+or moved to another module or file is therefore no finding, unless a function
+without the attribute takes its old name in that file. The scan evaluates no
+`cfg` and does not read one that stands on an enclosing module. A function in a
+macro's input counts as declared. A macro template's function is compared under
+its written name, such as `$name`, in the file that holds the template, and no
+call of the macro is followed.
+
+A loss is seen only where the merge base that the scan compares holds the case.
+The hook compares with the old remote tip, or with the merge base with
+`origin/main` for a new ref or a tip that this clone lacks. So a merge can
+bring a case from another branch, drop its attribute, and pass the hook. After
+such a merge, scan against the branch that held the case:
+`bash scripts/tool.sh scan-weakened-tests --base origin/main` where that branch
+is `main`. The CI step scans a pull request from its base branch, for a branch
+of this repository and only while `agent-checks` is enabled.
+
+A pushed ref with no comparison base prints that its scan was skipped. The CI
+step still scans its pull request under the same two conditions.
 
 ### The landed format table
 
