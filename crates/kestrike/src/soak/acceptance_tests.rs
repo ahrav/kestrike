@@ -4980,15 +4980,19 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 ///
 /// The case holds the process's one environment start across the mode, so no initialization can be entered: a
 /// mode that went on to its environment would end with that stage's refusal. The mode's arena has no stand-in.
-/// The returned line separates the two orders only where the arena was asked ahead of the check and failed, at
-/// its map, as on a host with no hugepages, or at a step behind the map; on a host whose arena stands the case
-/// does not separate a check placed behind the arena.
+/// The returned line separates the two orders only where the arena was asked ahead of the check and failed, as
+/// it does on a host with no hugepages; on a host whose arena stands the case does not separate a check placed
+/// behind the arena.
+///
+/// A premise stands ahead of the rows: the child's thread may use a CPU below the native environment's limit on a
+/// core's number. The mode asks for such a CPU behind its claim and ahead of its check, and a thread with none
+/// ends there in every row, with no read of the posture, which the case does not take for an end of a row.
 ///
 /// In the third row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
 /// that allows such a host. The mode goes on past its check, behind one read. It ends at its arena on a host
-/// whose arena fails, at its map or at a step behind it, and at its environment, whose one start the case holds,
-/// on a host whose arena stands. The row shows that the mode went on past the check and no more: the stages
-/// behind the check have no stand-in.
+/// whose arena fails, as on one with no hugepages, and at its environment, whose one start the case holds, on a
+/// host whose arena stands. The row shows that the mode went on past the check and no more: the stages behind
+/// the check have no stand-in.
 ///
 /// In the fourth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
 /// page. The mode ends at its check on the registration's own line for such a host, behind the same one read:
@@ -5015,6 +5019,14 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
             };
             let device = Named::of(&nvme).unwrap().marked(mark);
             let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            let allowed = crate::storage::CpuSet::current()
+                .expect("premise: the child's affinity mask reads");
+            let limit = spdk_sys::RTE_MAX_LCORE as usize;
+            assert!(
+                allowed.cpus().any(|cpu| cpu < limit),
+                "premise: the child's thread may use a CPU below {limit}, the native environment's limit on a \
+                 core's number: the mode asks for one ahead of its check, and ends there without one"
+            );
             let physical = DmaObserved {
                 guest_iommu: Some(false),
                 vfio_no_iommu: Some(true),

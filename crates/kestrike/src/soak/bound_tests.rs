@@ -4824,17 +4824,19 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
     }
     // Each start asks behind its claim of the device under the record's mark. On a shared reach the run takes
     // that claim in this function, so the order decides which refusal an operator reads: the claim's, of a device
-    // that took the recorded address, stands ahead of the posture's.
+    // that took the recorded address, stands ahead of the posture's. Each row holds the claim as a statement of
+    // the start's own body, with what binds it and what follows it: the rows hold the order of the body's
+    // statements as written, and run no start.
     let claims = [
         (
             include_str!("bound.rs"),
             "\npub(super) fn bound_run<",
-            "claimed(&Host::system(),&nvme,host.mark,claim)?;",
+            ";letclaim=claimed(&Host::system(),&nvme,host.mark,claim)?;letlimits=reserved(reach,reservations);",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub(super) fn opened(",
-            "claimed(host,provenance,device,out)",
+            "{letclaim=matchclaimed(host,provenance,device,out){Ok(claim)=>claim,Err(ended)=>returnended,};",
         ),
     ];
     for (source, head, claim) in claims {
@@ -4860,21 +4862,23 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
     );
     // A start's file refers to it once outside its definition, in the entry the program calls, which hands it
     // the native reading: a call, a call that names its types and the function handed on as a value all count.
-    // The file names the native port twice, in its import and in that one read, so no second read of the host
-    // stands beside the check's.
+    // The handing is held from the opening of the closure that makes it, so no statement stands between that
+    // opening and the reader. The file reads the posture directly once, through whichever port, and names the
+    // native port twice, in its import and in that one read. The counts cover the direct call sites of the
+    // start's own file: a read behind an alias or a helper, or in another file, stands outside them.
     let callers = [
         (
             include_str!("bound.rs"),
             "\npub fn soak_bound(",
             "bound_run",
-            "bound_run(&lock,config,(&bound,||DmaObserved::read(&NativeDma)),",
+            "|guard,receipt|{bound_run(&lock,config,(&bound,||DmaObserved::read(&NativeDma)),",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub fn device_acceptance(",
             "opened",
-            "letobserved=||DmaObserved::read(&NativeDma);\
-             opened(&host,lock,provenance,device,allow_no_iommu.value,observed,out,)",
+            "|lock,provenance,device,out|{letobserved=||DmaObserved::read(&NativeDma);\
+             opened(&host,lock,provenance,device,allow_no_iommu.value,observed,out,)}",
         ),
     ];
     for (source, head, start, handed) in callers {
@@ -4886,6 +4890,14 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
             references.count(),
             1,
             "{start}: the references to the start in its file"
+        );
+        let reads = words
+            .windows(3)
+            .filter(|read| **read == ["DmaObserved", "::", "read"]);
+        assert_eq!(
+            reads.count(),
+            1,
+            "{start}: the direct reads of the posture in the start's file"
         );
         let native = words.iter().filter(|word| **word == "NativeDma");
         assert_eq!(
@@ -5960,6 +5972,10 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// `metadata units: past the volume`, on a host with hugepages and on one with none, where its thread may use
 /// two CPUs.
 ///
+/// A premise stands ahead of the rows: the child's thread may use a CPU below the native environment's limit on a
+/// core's number. The run asks for such a CPU ahead of its admission and of its check, and a thread with none
+/// ends there in every row, with no read of the posture, which the case does not take for an end of a row.
+///
 /// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
 /// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
 /// admission would end on the posture's line, behind one read.
@@ -6031,6 +6047,13 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 "premise: the run's admission passes a volume of no bytes"
             );
             let allowed = CpuSet::current().expect("premise: the child's affinity mask reads");
+            let limit = spdk_sys::RTE_MAX_LCORE as usize;
+            assert!(
+                allowed.cpus().any(|cpu| cpu < limit),
+                "premise: the child's thread may use a CPU below {limit}, the native environment's limit on a \
+                 core's number: the run asks for one ahead of its admission and of its check, and ends there \
+                 without one"
+            );
             let past_the_check = match (allowed.len(), allowed.cpus().next()) {
                 (1, Some(owner)) => {
                     format!("recovery CPUs: none apart from the owner's CPU {owner}")
@@ -6163,8 +6186,10 @@ pub(super) fn refusal_of(line: &str, allow_no_iommu: bool) -> String {
 
 /// A posture for which the registration's rule admits no address mode ends the check of the two starts on its
 /// own line, the policy and the reading, with the cause and the remedy that the registration's mode refusal
-/// gives under the same policy behind it, under each of the two policies. The first reading decides the pin: an
-/// IOMMU class that cannot be read beside VFIO in IOMMU mode. The three behind it leave the pin undecided, a
+/// gives under the same policy behind it, under each of the two policies. Three readings decide that the host
+/// pins nothing: an IOMMU class that cannot be read beside VFIO in IOMMU mode, and a guest IOMMU beside VFIO in
+/// no-IOMMU mode or beside no reading of that mode. The last two hold that the check admits no host for its guest
+/// IOMMU alone, and that the line prints the guest IOMMU it was shown. The three others leave the pin undecided, a
 /// reading that would decide it being missing: the environment's initialization would refuse each of them behind
 /// what a start builds, so a check that left them to that stage would pass them here.
 #[test]
@@ -6196,6 +6221,16 @@ fn the_starts_check_refuses_with_the_cause_and_the_remedy_of_the_registration_s_
             reading(Some(false), None),
             None,
             "DmaObserved { guest_iommu: Some(false), vfio_no_iommu: None, movable: None }",
+        ),
+        (
+            reading(Some(true), Some(true)),
+            Some(false),
+            "DmaObserved { guest_iommu: Some(true), vfio_no_iommu: Some(true), movable: None }",
+        ),
+        (
+            reading(Some(true), None),
+            Some(false),
+            "DmaObserved { guest_iommu: Some(true), vfio_no_iommu: None, movable: None }",
         ),
     ];
     for (observed, pin, shown) in readings {
