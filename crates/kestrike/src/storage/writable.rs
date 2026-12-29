@@ -2092,6 +2092,14 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
         0,
         budget,
     );
+    // Prefetch hints at submission can overlap cache-line fetches with the device write.
+    if submitted.is_ok()
+        && let Some(pool) = volume.storage().live_pool()
+    {
+        let slot = reservation.id().slot().0;
+        pool.prefetch_retirement(slot);
+        pool.prefetch_slot(slot);
+    }
     if sent || (submitted.is_ok() && layout.record_len() > cut.bound(0)) {
         let _ = volume.ring();
     }

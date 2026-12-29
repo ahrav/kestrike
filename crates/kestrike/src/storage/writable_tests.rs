@@ -31,6 +31,7 @@ use super::ledger::SlotPartition;
 use super::lookup_tests::lookup;
 use super::owner::{Pool, Storage};
 use super::owner_fixture::write_tokens;
+use super::placed_claim_hint_tests::{Hinted, logged};
 use super::prefetch::{RMW_WAITS_FOR_HINTS, WRITE_HINTS};
 use super::probe;
 use super::publish_tests::{
@@ -1348,6 +1349,61 @@ fn the_take_observer_equals_quarantine_delta_plus_the_issued_slot_at_every_budge
     // The two refusals before any take left their planted slot exhausted
     // and free; the three funded claims quarantined one slot each.
     assert_eq!(partition(&storage).1.quarantined, 2 + 3);
+}
+
+#[test]
+fn the_submit_of_a_fill_s_first_segment_requests_the_lines_its_publication_stores() {
+    let storage = ready(2);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let mut fill = reserve(&storage, &key(1), 4, 20).unwrap();
+    let slot = fill.id().slot_index();
+    let pool = storage.live_pool().unwrap();
+    let ((), mut expected) = logged(|| {
+        pool.prefetch_retirement(slot);
+        pool.prefetch_slot(slot);
+    });
+    expected.sort_unstable();
+    expected.dedup();
+    assert_eq!(
+        expected.len(),
+        10,
+        "premise: a publication requests eight naming lines, the record and the policy link of its slot"
+    );
+    let of_the_slot = |hinted: &[Hinted]| {
+        let mut lines: Vec<_> = (hinted.iter().copied())
+            .filter(|hint| expected.contains(hint))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    };
+    let (received, early) = logged(|| fill.receive(&mut dev.volume, &[7; 20], &mut ample_io()));
+    assert_eq!(received, Ok(20));
+    assert_eq!(
+        fill.progress(&dev.volume).submitted_units,
+        0,
+        "premise: a record short of its last bytes has submitted no unit"
+    );
+    assert_eq!(
+        of_the_slot(&early),
+        Vec::new(),
+        "a receive that submits no command requests none of the slot's lines"
+    );
+    let (received, hinted) = logged(|| fill.receive(&mut dev.volume, &[7; 4], &mut ample_io()));
+    assert_eq!(received, Ok(4));
+    let progress = fill.progress(&dev.volume);
+    assert_eq!(
+        progress.submitted_units, progress.len_units,
+        "premise: the record's last bytes submit its first segment, and every unit is out"
+    );
+    assert_eq!(
+        of_the_slot(&hinted),
+        expected,
+        "the submit of a fill's first segment requests the ten lines its publication stores, a device \
+         write ahead of the bind; the wrong form leaves them to the publication's own start"
+    );
+    fill.abort();
 }
 
 #[test]
