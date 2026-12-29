@@ -916,7 +916,6 @@ impl Stages<TestPlatform> for Scripted {
             instance: mappings.instance.clone(),
             eni: eni.id.clone(),
             bdf: eni.bdf.clone(),
-            allowances: None,
             configuration: None,
         })
     }
