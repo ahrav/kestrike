@@ -604,8 +604,10 @@ mod allocation;
 mod anchor_certificate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod anchor_grace_ledger_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod area_listing;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod area_listing_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod arena_owner_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1153,6 +1155,8 @@ pub use row::FillFailure;
 pub use admission::{Admitted, Decision, Ineligible};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use allocation::{AllocationId, ExtentReservation, Retained, RetireOutcome};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use area_listing::{HugeShare, PagesUnread};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use attempt::{
     BeginError, CacheVersion, FILL_SERVICE_PER_RECORD, FillAttempt, FillServiceError,
