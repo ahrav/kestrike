@@ -460,7 +460,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
     pub(super) idle_runs: Vec<u32>,
-    pub(super) tails: super::tail::Tails,
+    pub(super) tails: super::tail::Tails<'s, P>,
     /// Indexed by a token's table-slot bits; holds the full token, compared on every terminal.
     pub(super) tokens: Box<[Option<Mapped>]>,
     /// Terminals taken from the table and not yet applied, at most `terminal_burst`.
@@ -1081,7 +1081,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     + runs.members * size_of::<super::write::Member>()
                     + 2 * size_of::<u32>(),
             ),
-            super::tail::Tails::bytes(runs.pages),
+            super::tail::Tails::<P>::bytes(runs.pages),
             usize::from(depth) * size_of::<Option<Mapped>>(),
             (tick.terminal_burst as usize).saturating_mul(size_of::<Terminal<'a>>()),
             clock.bytes,

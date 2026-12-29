@@ -371,6 +371,35 @@ impl Pool {
         self.suffix_wake(suffix);
         Ok(())
     }
+    /// Appends the INSERT of `id`, an object answered ahead of its tail page, and admits it to the membership. An
+    /// object that left ahead of this call gets neither, and the call returns `Ok(false)`.
+    ///
+    /// # Errors
+    ///
+    /// The suffix's refusal or a failed copy of the entry; the object stays pending.
+    pub(super) fn record_pending(
+        &self,
+        capture: &mut MutexGuard<'_, Capture>,
+        access: &mut super::tables::PoolAccess<'_>,
+        (id, now): (AllocationId, u64),
+    ) -> Result<bool, SuffixRefusal> {
+        let (slot, places) = (id.slot_index(), self.tail_places());
+        let stands = access.tables().owner(slot) == id && places.is_pending(slot);
+        if !stands {
+            return Ok(false);
+        }
+        let recording = capture.suffix.required();
+        if recording {
+            self.capture_entry_into(&mut access.tables(), slot, &mut capture.scratch)
+                .map_err(|_| SuffixRefusal::Body)?;
+            let frame = self.capture_frame(capture, None)?;
+            self.capture_record(capture, now, None, Some(frame))?;
+        }
+        places.unpend(slot);
+        self.capture_insert(capture, slot);
+        capture.joined(recording);
+        Ok(true)
+    }
     fn place_named(&self, entry: &CaptureEntry) -> Option<u64> {
         super::tail_page::tail_len(entry.tail)?;
         let slot = AllocationId::of_record_tag(entry.allocation).slot_index();

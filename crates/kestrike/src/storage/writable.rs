@@ -974,6 +974,23 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.stated == self.checked && !self.refuted && self.progress(volume).is_ready()
     }
 
+    /// Whether the fill is answered ahead of its tail page: its own units are on the device, its lent pieces are
+    /// checked, and a hit finds the record's last bytes in memory. The row then leaves the fill's write set.
+    pub(super) fn answers<D: Disk>(&self, volume: &mut Volume<'s, 'a, P, D>) -> bool {
+        let Some(staging) = self
+            .staging
+            .as_ref()
+            .filter(|_| volume.serves(self.storage))
+        else {
+            return false;
+        };
+        let slot = self.reservation.id().slot_index();
+        let kept = self.kept.bytes().is_some()
+            && (self.storage.live_pool()).is_some_and(|pool| pool.kept().has_place(slot));
+        let checked = self.stated == self.checked && !self.refuted;
+        kept && checked && staging.tail == Tail::Joined && volume.answer_row(staging.set)
+    }
+
     /// Copies the next `input` bytes of the payload into staged buffers and submits every segment that became full, each extent's header segment last, once that extent's payload arrived; returns the bytes taken.
     ///
     /// A buffer the volume refused earlier is submitted first. Copying stops at a segment whose buffer cannot be acquired or whose submit is refused, at an extent boundary whose next locator waits for a busy pool gate, and ahead of each further segment once the volume reads its device's loss; a staged submit stays for the next call, so a call with an empty input retries it. Fewer bytes than `input` holds are taken only at such a stop.

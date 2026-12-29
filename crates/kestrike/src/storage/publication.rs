@@ -343,7 +343,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if !self.authority_current(volume) {
             return Err(self.refuse(FillPublishError::Closed));
         }
-        if !self.is_ready(volume) {
+        if !self.is_ready(volume) && !self.answers(volume) {
             if self.bound != 0 {
                 return self.publish_bound(volume, tries, budget, kept);
             }
@@ -619,6 +619,7 @@ fn install<'s, P: Platform>(
         interpose(storage.closed());
     }
     // Membership changes serialize against capture start and progress on this mutex. The hold starts after the index walk and lasts through the commit, so a pass cuts at one publication step while the walk leaves the pool-wide mutex free. The mutex and the pool gate get the same `tries` paid attempts as the shard gate.
+    let pending = pool.tail_places().is_answering(id.slot_index());
     let mut capture_membership = || {
         let capture = (attempts(|| pool.capture_membership_guard(), tries, budget).0)
             .map_err(lock_refusal)?;
@@ -629,7 +630,8 @@ fn install<'s, P: Platform>(
         let incumbent = placement.incumbent;
         let saving = (incumbent.map(|id| id.slot_index()))
             .filter(|&slot| capture.needs_save(pool.capture_step(&capture, slot), slot));
-        let recording = capture.suffix.required();
+        let removes = |old: AllocationId| !pool.tail_places().is_pending(old.slot_index());
+        let recording = capture.suffix.required() && (!pending || incumbent.is_some_and(removes));
         if saving.is_none() && !recording {
             return Ok((capture, None, None));
         }
@@ -672,7 +674,8 @@ fn install<'s, P: Platform>(
         let replaced = if recording {
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
-            copied.map(|_| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
+            let old = incumbent.filter(|&old| removes(old));
+            copied.map(|_| Some(old.map(|old| pool.capture_identity(&tables, old))))
         } else {
             Ok(None)
         };
@@ -681,7 +684,9 @@ fn install<'s, P: Platform>(
         let replaced = replaced.map_err(|_| Some(FillPublishError::History))?;
         let change = match replaced {
             Some(replaced) => {
-                let frame = (pool.capture_frame(&mut capture, evicting(&replaced)))
+                let frame = (!pending)
+                    .then(|| pool.capture_frame(&mut capture, evicting(&replaced)))
+                    .transpose()
                     .map_err(|_| Some(FillPublishError::History))?;
                 Some((replaced, frame))
             }
@@ -733,7 +738,7 @@ fn install<'s, P: Platform>(
             let recorded = change.is_some();
             if let Some((replaced, frame)) = change {
                 let now = sample.ok_or(FillPublishError::ClockUnavailable)?;
-                (pool.capture_record(&mut capture, now, evicting(&replaced), Some(frame)))
+                (pool.capture_record(&mut capture, now, evicting(&replaced), frame))
                     .map_err(|_| FillPublishError::History)?;
             }
             Ok((capture, saved, recorded))
@@ -746,10 +751,15 @@ fn install<'s, P: Platform>(
                 None => {}
             }
             if let Some(incumbent) = placement.incumbent {
-                pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded);
+                let left = pool.tail_places().unpend(incumbent.slot_index());
+                pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded || left);
             }
-            pool.capture_insert(&capture, id.slot_index());
-            capture.joined(recorded);
+            if pending {
+                pool.tail_places().pend(id.slot_index());
+            } else {
+                pool.capture_insert(&capture, id.slot_index());
+                capture.joined(recorded);
+            }
             store(&tables.hold, &route, id, &placement);
             custody.advance(phase::STORED);
             cut(Cut::MidStores);

@@ -68,6 +68,8 @@ impl TailPlace {
 }
 
 const SET: u64 = 1 << 40;
+const PENDING: u64 = 1 << 41;
+const ANSWERS: u64 = 1 << 42;
 const _: () = assert!(LOCATOR_START_LIMIT <= SET);
 
 /// One word a slot, which names the tail unit the slot's object joined.
@@ -79,7 +81,7 @@ impl TailPlaces<'_> {
     #[inline(always)]
     pub(crate) fn get(&self, slot: usize) -> Option<TailPlace> {
         let word = self.0.get(slot)?.load(Ordering::Relaxed);
-        (word & SET != 0).then_some(TailPlace(word & !SET))
+        (word & SET != 0).then_some(TailPlace(word & (SET - 1)))
     }
 
     /// The caller owns `id`'s filling slot, or installs the slot under the pool gate.
@@ -95,6 +97,36 @@ impl TailPlaces<'_> {
             "a slot joins one tail page"
         );
         word.store(SET | place.0, Ordering::Relaxed);
+    }
+
+    /// The caller owns the slot's fill, whose row left its write set.
+    pub(super) fn answer(&self, slot: usize) {
+        self.0[slot].fetch_or(ANSWERS, Ordering::Relaxed);
+    }
+
+    /// The page's end came ahead of the fill's publication, which then records its INSERT itself.
+    pub(super) fn unanswer(&self, slot: usize) {
+        self.0[slot].fetch_and(!ANSWERS, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_answering(&self, slot: usize) -> bool {
+        (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & ANSWERS != 0)
+    }
+
+    /// The caller holds the capture mutex.
+    pub(super) fn pend(&self, slot: usize) {
+        let word = self.0[slot].load(Ordering::Relaxed);
+        self.0[slot].store(word & !ANSWERS | PENDING, Ordering::Relaxed);
+    }
+
+    /// The caller holds the capture mutex.
+    pub(super) fn is_pending(&self, slot: usize) -> bool {
+        (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & PENDING != 0)
+    }
+
+    /// The caller holds the capture mutex. Returns whether the slot's object was pending.
+    pub(super) fn unpend(&self, slot: usize) -> bool {
+        self.is_pending(slot) && self.0[slot].fetch_and(!PENDING, Ordering::Relaxed) != 0
     }
 
     /// The caller holds the pool gate and returns the slot's extent in the same hold.

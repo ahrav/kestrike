@@ -932,3 +932,175 @@ fn a_header_of_version_4_stands_on_members_alone() {
         assert_eq!(publish(&mut dev, fill), Ok(()), "{len} bytes");
     }
 }
+
+fn answering(kept: usize) -> Storage<TestPlatform> {
+    storage_changed(|config| {
+        config.body_cap = 5 * IO_UNIT;
+        config.volume.shared_tails = true;
+        config.volume.kept_tails = kept;
+    })
+}
+
+/// Sends a fill of `key(n)`, ends its first page alone and publishes it, as the owner's PUT does.
+fn answered<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    n: u8,
+) -> Result<AllocationId, FillPublishError> {
+    dev.control.clear_capture();
+    let fill = sent(storage, dev, n);
+    let id = fill.id();
+    let first = writes(&dev.control)[0].0;
+    end(dev, first);
+    let lease = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())?;
+    dev.volume.keep_pending(lease);
+    Ok(id)
+}
+
+fn end_pages(dev: &mut Device<'_, '_>) {
+    dev.volume.end_page_waits();
+    poll(dev);
+    drive(&mut dev.volume, &dev.control);
+    poll(dev);
+}
+
+fn is_member(storage: &Storage<TestPlatform>, id: AllocationId) -> bool {
+    let pool = storage.pool();
+    let capture = pool.capture_membership_guard().unwrap();
+    pool.capture_step(&capture, id.slot_index()) != 0
+}
+
+fn found(storage: &Storage<TestPlatform>, n: u8) -> Option<AllocationId> {
+    let mut reader = storage.register().unwrap();
+    lookup(&mut reader, &key(n), 4).ok().map(|lease| lease.id())
+}
+
+#[test]
+fn a_fill_is_answered_ahead_of_its_page_and_recorded_behind_it() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let (whole, before) = (free(&storage), records(&storage));
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    assert_eq!(found(&storage, 1), Some(id), "a hit finds it");
+    assert_eq!(
+        (records(&storage), is_member(&storage, id)),
+        (before, false)
+    );
+    end_pages(&mut dev);
+    assert_eq!(
+        (records(&storage), is_member(&storage, id)),
+        (before + 1, true)
+    );
+    assert!(!dev.volume.pages_stand());
+    let named = (1, id, dev.volume.session());
+    assert_eq!(
+        stored(&storage, &dev.control, named),
+        built(&storage, named, &body(1))
+    );
+    assert_eq!(judged(&storage), Ok(()));
+    emptied(&storage, &mut dev, &[1]);
+    assert_eq!(free(&storage), whole);
+}
+
+#[test]
+fn a_member_with_no_kept_place_is_answered_behind_its_page() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(0), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let refused = answered(&storage, &mut dev, 1);
+    assert_eq!(refused, Err(FillPublishError::Incomplete));
+}
+
+#[test]
+fn an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let (whole, before) = (free(&storage), records(&storage));
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    assert!(invalidate(&storage, 1));
+    serve(&storage);
+    assert_eq!((records(&storage), found(&storage, 1)), (before, None));
+    assert!(
+        storage.identity_is_current(id),
+        "the slot waits for the page"
+    );
+    end_pages(&mut dev);
+    assert_eq!(records(&storage), before, "the dropped INSERT stays out");
+    serve(&storage);
+    assert_eq!(
+        (storage.identity_is_current(id), free(&storage)),
+        (false, whole)
+    );
+}
+
+/// Three versions of one key: the first recorded, the second pending on one page and the third over it.
+#[test]
+fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let whole = free(&storage);
+    let first = answered(&storage, &mut dev, 1).unwrap();
+    for _ in 0..3 {
+        dev.volume.tails_at(1_000);
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+    }
+    dev.volume.tails_at(1_000);
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    assert!(is_member(&storage, first), "premise: the first is recorded");
+    let before = records(&storage);
+    let second = answered(&storage, &mut dev, 1).unwrap();
+    assert_eq!(records(&storage), before + 1, "the REMOVE of the first");
+    let third = answered(&storage, &mut dev, 1).unwrap();
+    assert_eq!(
+        records(&storage),
+        before + 1,
+        "nothing for a pending version"
+    );
+    end_pages(&mut dev);
+    assert_eq!(
+        records(&storage),
+        before + 2,
+        "the INSERT of the third alone"
+    );
+    let members = [first, second, third].map(|id| is_member(&storage, id));
+    assert_eq!(
+        (members, found(&storage, 1)),
+        ([false, false, true], Some(third))
+    );
+    emptied(&storage, &mut dev, &[1]);
+    assert_eq!(free(&storage), whole);
+}
+
+#[test]
+fn a_failed_page_takes_its_answered_objects_out_of_the_index() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let before = records(&storage);
+    let ids = [1, 2].map(|n| answered(&storage, &mut dev, n).unwrap());
+    let page = storage
+        .pool()
+        .tail_places()
+        .get(ids[0].slot_index())
+        .unwrap();
+    dev.control.clear_capture();
+    dev.volume.end_page_waits();
+    dev.volume.flush_writes();
+    fault(
+        &dev,
+        page_byte(&storage, page),
+        Fault::Status(DeviceStatus::Kernel(-5)),
+    );
+    drive(&mut dev.volume, &dev.control);
+    for _ in 0..3 {
+        poll(&mut dev);
+    }
+    assert_eq!([1, 2].map(|n| found(&storage, n)), [None, None]);
+    assert_eq!(records(&storage), before, "neither object is recorded");
+    assert!(!dev.volume.pages_stand());
+}
