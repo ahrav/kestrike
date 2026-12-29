@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::capture::CaptureEntry;
+use super::checkpoint::{Checkpoint, Counted, encode_counted};
 use super::delta::*;
 use super::delta_replay::*;
 use super::delta_tests::{
@@ -20,6 +21,7 @@ use super::load_guard::{LoadCause, LoadLimits};
 use super::unwritten_tests::{armed, hole as unwritten_hole, led_unit, seed};
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::{Crc32c, HeaderMismatch};
 use crate::storage::seeded::SplitMix64;
@@ -5510,5 +5512,34 @@ fn a_block_of_a_later_header_version_at_or_above_the_certified_end_is_the_tail_a
             assert!(load.entries.contains(&gone), "the removed entry is back");
             assert_eq!(load.report.tails.len(), 1);
         }
+    }
+}
+
+#[test]
+fn a_journal_block_and_a_checkpoint_unit_state_record_header_version_3_in_both_encodings() {
+    let crc = Crc32c::detect();
+    let entry = wide(0, 0, 1);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 1,
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let mut packer = Packer::under(write);
+        let (kind, body) = Record::Insert(entry.clone()).body().unwrap();
+        push(&mut packer, 0, (kind, &body));
+        packer.seal();
+        let mut journal = Box::new([0; UNIT_LEN]);
+        let payload = packer.sealed.pop_front().unwrap();
+        seal_under(crc, write, block(0), &payload, &mut journal);
+        let members = std::slice::from_ref(&entry);
+        let counted = (members, Counted::of(members));
+        let mut units =
+            encode_counted((crc, write), checkpoint, counted, 2, &mut Vec::new()).unwrap();
+        units.push(journal);
+        let versions: Vec<[u8; 4]> = (units.iter())
+            .map(|unit| unit[8..12].try_into().unwrap())
+            .collect();
+        assert_eq!(versions, [[3, 0, 0, 0]; 3], "{write:?}");
     }
 }
