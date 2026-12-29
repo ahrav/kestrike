@@ -90,13 +90,13 @@ const SLOW: Table = Table {
 };
 
 const HUGE: Table = Table {
-    keys_max: 4_400_000,
+    keys_max: 3_000_000,
     stated: None,
     volume_bytes: 4 << 30,
     engine_bytes: 4 * ENGINE_BYTES,
-    slots: 4_407_080,
-    units: 107_491,
-    members: 4_400_000,
+    slots: 3_007_080,
+    units: 73_345,
+    members: 3_000_000,
     walk_slots: Some(410),
     unit_us: Some(2_200),
     stall_us: None,
@@ -462,12 +462,12 @@ fn an_owner_of_1_532_000_objects_starts_five_passes_in_a_minute_at_1_000_journal
 }
 
 #[test]
-fn an_owner_of_4_400_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no_fill_at_1_400_journal_blocks_a_second()
+fn an_owner_of_3_000_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no_fill_at_2_000_journal_blocks_a_second()
  {
-    const RATE: u64 = 1_400;
+    const RATE: u64 = 2_000;
     let run = turned(&HUGE, &[(0, 20_000)], &[(0, RATE)]);
     assert!(run.passes >= 9, "premise: {run:?}");
-    whole((&HUGE, 107_319), &run, "1,400 blocks a second");
+    whole((&HUGE, 73_172), &run, "2,000 blocks a second");
     assert_eq!(
         (run.exit, run.taken, run.capacity, run.other),
         (
@@ -477,7 +477,7 @@ fn an_owner_of_4_400_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
             0
         ),
         "the fills of a minute, and those refused for the journal's room or otherwise. One command at a time, a \
-         pass takes over 8 s, and the region of 16,387 blocks carries under 1,000 a second"
+         pass takes over 5 s, and the region of 16,387 blocks carries under 1,300 a second"
     );
 }
 
