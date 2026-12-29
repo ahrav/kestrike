@@ -1480,8 +1480,8 @@ fn process<'a>(permitted: &'a [u32]) -> Seating<'a> {
 fn unseated_process(owner: u8, owners: u8, permitted: usize, free: usize, held: &str) -> String {
     let limit = spdk_sys::RTE_MAX_LCORE;
     format!(
-        "owner {owner} of this start's {owners} owners takes 4 processors of its share, for its thread, its \
-         recovery helpers and its 2 checking threads; the host's running owners leave {free} of the share's \
+        "owner {owner} of this start's {owners} owners takes 5 processors of its share, for its thread, its \
+         recovery helpers and its 3 checking threads; the host's running owners leave {free} of the share's \
          {permitted} permitted processors free, {free} of them below {limit}, the native environment's limit \
          on a core's number, below which the owner's thread takes its own;{held} no owner of this start has \
          started"
@@ -1489,7 +1489,7 @@ fn unseated_process(owner: u8, owners: u8, permitted: usize, free: usize, held: 
 }
 
 #[test]
-fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_four_free_processors_a_share()
+fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_five_free_processors_a_share()
  {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
@@ -1514,17 +1514,17 @@ fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_four_free
     assert_eq!(names(&locks), [TABLE_LOCK], "the judgment makes no entry");
     OwnerBudgets::admits(host, &locks, 1, 1, &two)
         .expect("one owner on two processors runs no checking thread, as its own start does");
-    let twelve: Vec<u32> = (0..12).collect();
-    let eleven = OwnerBudgets::admits(host, &locks, 3, 1, &process(&twelve[..11]));
-    let eleven = eleven.expect_err("the third share holds three");
-    assert_eq!(eleven.to_string(), unseated_process(2, 3, 3, 3, ""));
-    let whole = process(&twelve);
-    OwnerBudgets::admits(host, &locks, 3, 1, &whole).expect("three shares of four");
-    let _a = seated(host, &locks, A, &twelve, None).expect("a running owner");
+    let fifteen: Vec<u32> = (0..15).collect();
+    let fourteen = OwnerBudgets::admits(host, &locks, 3, 1, &process(&fifteen[..14]));
+    let fourteen = fourteen.expect_err("the third share holds four");
+    assert_eq!(fourteen.to_string(), unseated_process(2, 3, 4, 4, ""));
+    let whole = process(&fifteen);
+    OwnerBudgets::admits(host, &locks, 3, 1, &whole).expect("three shares of five");
+    let _a = seated(host, &locks, A, &fifteen, None).expect("a running owner");
     let beside =
-        OwnerBudgets::admits(host, &locks, 3, 1, &whole).expect_err("eleven are left free");
-    let held = format!(" {A} holds processor 11,");
-    assert_eq!(beside.to_string(), unseated_process(2, 3, 4, 3, &held));
+        OwnerBudgets::admits(host, &locks, 3, 1, &whole).expect_err("fourteen are left free");
+    let held = format!(" {A} holds processor 14,");
+    assert_eq!(beside.to_string(), unseated_process(2, 3, 5, 4, &held));
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
     let entered = [B, C].map(|owner| seated(host, &locks, owner, &[0, 1], None));
     let [second, third] = entered.map(|entered| entered.map(drop).map_err(kind));
@@ -1547,22 +1547,22 @@ fn polled(of: impl Fn(u8) -> Vec<u32>) -> Vec<u32> {
     }
     let taken = entries.iter().flat_map(|entry| {
         let recovery = entry.seat().recovery();
-        let checks = recovery[recovery.len() - 2..].iter().copied();
+        let checks = recovery[recovery.len() - 3..].iter().copied();
         checks.chain([entry.seat().processor()])
     });
     taken.collect()
 }
 
 #[test]
-fn three_owners_of_one_process_poll_on_nine_processors_of_twelve_where_one_set_gives_them_five() {
-    let twelve: Vec<u32> = (0..12).collect();
+fn three_owners_of_one_process_poll_on_twelve_processors_of_fifteen_where_one_set_gives_them_six() {
+    let fifteen: Vec<u32> = (0..15).collect();
     let apart = |taken: Vec<u32>| taken.into_iter().collect::<BTreeSet<u32>>().len();
     assert_eq!(
-        apart(polled(|_| twelve.clone())),
-        5,
+        apart(polled(|_| fifteen.clone())),
+        6,
         "premise: under one permitted set an owner's thread stands on another's checking processor"
     );
-    assert_eq!(apart(polled(|index| share(&twelve, 3, index))), 9);
+    assert_eq!(apart(polled(|index| share(&fifteen, 3, index))), 12);
 }
 
 #[test]
@@ -1598,8 +1598,8 @@ fn a_process_is_judged_on_the_bytes_of_all_its_owners_beside_the_running_ones() 
     let host = &fixture.host;
     pages(host, 0, "9");
     let _a = enter(host, &locks, A, 2_000).expect("a running owner");
-    let sixteen: Vec<u32> = (0..16).collect();
-    let every = process(&sixteen);
+    let twenty: Vec<u32> = (0..20).collect();
+    let every = process(&twenty);
     OwnerBudgets::admits(host, &locks, 3, 2_064, &every)
         .expect("2,000 and 3 times 2,064 are 8,192");
     let over = OwnerBudgets::admits(host, &locks, 3, 2_065, &every).expect_err("three bytes above");
@@ -1630,11 +1630,11 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
  {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
-    let sixteen: Vec<u32> = (0..16).collect();
-    topology(host, &[(0, &sixteen[..8]), (1, &sixteen[8..])]);
+    let twenty: Vec<u32> = (0..20).collect();
+    topology(host, &[(0, &twenty[..10]), (1, &twenty[10..])]);
     pages(host, 0, "6");
     pages(host, 1, "3");
-    let every = process(&sixteen);
+    let every = process(&twenty);
     OwnerBudgets::admits(host, &locks, 3, 1, &every)
         .expect("one arena on node 1 and two on node 0");
     let four = OwnerBudgets::admits(host, &locks, 4, 1, &every).expect_err("a fourth arena");
@@ -1648,7 +1648,7 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
     let mut nodes = Vec::new();
     let mut entries = Vec::new();
     for (index, (owner, left)) in (0..).zip([(A, (1, "0")), (B, (0, "3")), (C, (0, "0"))]) {
-        let own = share(&sixteen, 3, index);
+        let own = share(&twenty, 3, index);
         let entry = seated(host, &locks, owner, &own, None).unwrap();
         nodes.push(entry.seat().node());
         pages(host, left.0, left.1);
