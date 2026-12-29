@@ -3164,8 +3164,10 @@ fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
                     "{bdf}: at the step's one print, (the device lock is held, the record refuses the serial)"
                 );
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
-                assert!(
-                    device_acquired_once_free(&locks, bdf).is_ok(),
+                let released = device_acquired_once_free(&locks, bdf);
+                assert_eq!(
+                    released.map(drop).map_err(|error| error.kind()),
+                    Ok(()),
                     "{bdf}: the step released the lock"
                 );
             }
@@ -3298,8 +3300,10 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                 }
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{how}");
                 assert!(!scripted_attached(bdf), "{how}: no address is attached");
-                assert!(
-                    device_acquired_once_free(&locks, bdf).is_ok(),
+                let free = device_acquired_once_free(&locks, bdf);
+                assert_eq!(
+                    free.map(drop).map_err(|error| error.kind()),
+                    Ok(()),
                     "{how}: the device lock is free for a second acquisition"
                 );
                 assert!(!attaching.is_finished(), "{how}: the owner stays parked");
@@ -4635,9 +4639,12 @@ fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thre
             );
             assert_eq!(outcome, Ok(Ok(Judged::Accepted)));
             assert_eq!(calls().last(), Some(&Call::Detach));
-            assert!(
-                !scripted_attached(BDF) && device_acquired_once_free(&locks, BDF).is_ok(),
-                "the step detached its driver and released the lock"
+            assert!(!scripted_attached(BDF), "the step detached its driver");
+            let released = device_acquired_once_free(&locks, BDF);
+            assert_eq!(
+                released.map(drop).map_err(|error| error.kind()),
+                Ok(()),
+                "the step released the lock"
             );
             assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
         },
