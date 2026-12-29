@@ -5036,7 +5036,9 @@ directory that an earlier attempt filled a failing run leaves neither that
 attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
 other fuzz logs stay. The lane's start empties `seeds/` and `artifacts/` of
 the evidence, so a second run there loads the tracked seeds alone and counts
-no crash input of the first. A fuzz lane's receipt binds no digest of
+no crash input of the first. Where a mount stands at or below a directory that
+a fuzz lane or the ThreadSanitizer lane removes from the evidence, the lane
+fails ahead of the removal. A fuzz lane's receipt binds no digest of
 `doctests.txt`, and the step credits no obligation record. The step's
 6-minute deadline holds four times its longest cold run on an aarch64 host,
 and the comment at the step states the figures. The x86-64 runner classes
