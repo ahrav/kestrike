@@ -133,7 +133,8 @@ pub enum Unkilled {
     Record(io::Error),
     /// The record holds no child, its newest child has ended, or its last `start` line reads as no child.
     /// It speaks for the record's last 16 MiB, which the reader takes: a child whose `start` line stands
-    /// ahead of them is not given.
+    /// ahead of them is not given, and neither is one whose `start` line is the first line of those
+    /// bytes in a longer record, which the reader passes over.
     NoChild,
     /// The newest child's `start` line holds no start tick, so the record names no process to hold.
     Unnamed,

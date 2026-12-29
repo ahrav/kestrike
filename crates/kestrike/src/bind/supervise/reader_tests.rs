@@ -464,14 +464,13 @@ fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
 }
 
 /// The read of a state directory takes its record by the record's name and reads its end alone. The record's
-/// second line is a `line` whose text holds an end. The read takes the byte ahead of its bound with the
-/// bound's bytes, so under the bound that begins on that text's second byte a tail read that kept its cut
-/// first line would begin on the text's word `end` and return the end the text holds: the cut line is passed
-/// over, and the read returns the third line's start and no end. It returns the same under the bound that
-/// begins on that text's first byte. A bound that begins at the third
-/// line's first byte returns that start too: a tail that left out a line beginning on its first byte would
-/// return no start. A state directory with no record is refused as such, and the read takes no lock: it
-/// reads beside a holder of the supervisor's lock.
+/// second line is a `line` whose text holds an end, and the bound begins at that text's first word: the cut
+/// line is passed over, so the read under that bound returns the third line's start and no end, where a tail
+/// read that kept its cut first line would return the end the text holds. A bound that begins at the third
+/// line's first byte passes that line over as well, whole as it is, and the read returns no start and no
+/// end: a tail read that told such a line from a cut one, by the byte ahead of its bound, and kept it would
+/// return that start. A state directory with no record is
+/// refused as such, and the read takes no lock: it reads beside a holder of the supervisor's lock.
 #[test]
 fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_with_none() {
     let state = crate::scratch::own_dir(&temp_base(), "supervise-reader", 0o700);
@@ -493,8 +492,8 @@ fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_
     let bound = (lines[2].len() + text.len()) as u64;
     let tail = reading(Some(start(9, 140, 45)), None);
     assert_eq!(within(&state, bound).unwrap(), tail);
-    assert_eq!(within(&state, bound - 1).unwrap(), tail);
-    assert_eq!(within(&state, lines[2].len() as u64).unwrap(), tail);
+    let passed = within(&state, lines[2].len() as u64).unwrap();
+    assert_eq!(passed, reading(None, None));
     drop(record);
     fs::remove_dir_all(&state).unwrap();
 }

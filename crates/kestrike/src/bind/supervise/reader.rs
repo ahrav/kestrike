@@ -519,10 +519,9 @@ impl fmt::Display for Reading {
 
 /// Reads the supervisor's record of the state directory `state` ([`read`]). It
 /// takes no lock, so it reads beside a running supervisor, and follows no link at the record's name. It
-/// takes the record's last [`TAIL_BYTES`] at the most, from the first line that begins inside them, one
-/// that begins at their first byte among them: a tail that begins inside a line passes that line over.
-/// Its read of a longer record is of those bytes and of the one byte ahead of them, which shows whether
-/// a line begins at their first byte.
+/// reads the record's last [`TAIL_BYTES`] at the most. A tail that begins behind the record's first byte
+/// is examined from behind its first line feed: its first line is passed over, a whole line among them
+/// where the tail begins at a line's first byte, and a tail that holds no line feed gives no line.
 ///
 /// # Errors
 ///
@@ -534,7 +533,9 @@ pub fn newest(state: &Path) -> io::Result<Reading> {
 
 /// Reads the supervisor's record of the state directory `state` for its children ([`runs`]), as [`newest`]
 /// reads it: with no lock, no link followed, and the record's last [`TAIL_BYTES`] at the most. It speaks
-/// for those bytes alone: a child whose `start` line stands ahead of them is not given. Its caller runs
+/// for those bytes alone: a child whose `start` line stands ahead of them is not given, and neither is one
+/// whose `start` line is the first line of a tail that begins behind the record's first byte, which is
+/// passed over whole or cut. Its caller runs
 /// no reset of the state directory beside it.
 ///
 /// # Errors
@@ -554,7 +555,8 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
 /// such a line are older than the process it started, and none of them is the newest. The record is the
 /// directory's entry of the record's name, whatever the directory's path names by then, opened and read
 /// as [`recorded`] opens and reads it: with no lock, no link followed at the name, and the record's last
-/// [`TAIL_BYTES`] at the most.
+/// [`TAIL_BYTES`] at the most, from behind the first line of a tail that begins behind the record's first
+/// byte.
 ///
 /// # Errors
 ///
@@ -565,9 +567,9 @@ pub(super) fn newest_run(state: &HeldDirectory) -> io::Result<Option<Run>> {
     Ok(runs.pop().filter(|_| newest))
 }
 
-/// The record's last `bound` bytes at the most, from the first line that begins inside them, one that
-/// begins at their first byte among them: a tail that begins inside a line leaves that line out. The
-/// read of a longer record takes those bytes and the one byte ahead of them.
+/// The record's last `bound` bytes at the most. A tail that begins behind the record's first byte is given
+/// from behind its first line feed: its first line is left out, a whole line among them where the tail
+/// begins at a line's first byte, and a tail that holds no line feed gives nothing.
 fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
     last(
         HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?,
@@ -575,16 +577,13 @@ fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
     )
 }
 
-/// [`tail`] over the opened `record`: one read of its last `bound` bytes and, where the record is longer,
-/// of the one byte ahead of them.
+/// [`tail`] over the opened `record`: one read of its last `bound` bytes and of no byte ahead of them, so
+/// the read does not tell a first line that is whole from one that is cut.
 fn last(mut record: File, bound: u64) -> io::Result<Vec<u8>> {
     let from = record.metadata()?.len().saturating_sub(bound);
-    // The byte ahead of the window is read with it: a line feed there shows a line that begins on the
-    // window's first byte, and the drain then takes that byte alone.
-    let ahead = u64::from(from > 0);
-    record.seek(SeekFrom::Start(from - ahead))?;
+    record.seek(SeekFrom::Start(from))?;
     let mut tail = Vec::new();
-    record.take(bound + ahead).read_to_end(&mut tail)?;
+    record.take(bound).read_to_end(&mut tail)?;
     if from > 0 {
         let first = tail.iter().position(|byte| *byte == b'\n');
         tail.drain(..first.map_or(tail.len(), |feed| feed + 1));
