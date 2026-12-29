@@ -159,6 +159,19 @@ impl Window {
     }
 }
 
+/// The span of a window that makes a kept run of `wide` units beside the free run of `run` units at `at`: its first unit and its length. `low..high` is the part that holds the run and at least `wide` units. The span holds every position of `wide` units that takes a unit of the run's first `wide` units and lies inside the part, so the run the window makes joins no unit across a part's edge.
+pub(super) fn span_around(at: u64, run: u64, wide: u64, (low, high): (u64, u64)) -> (u64, u32) {
+    let run = run.min(wide);
+    let start = (at + run).saturating_sub(wide).max(low);
+    let last = at.min(high - wide);
+    (start, (last + wide - start) as u32)
+}
+
+/// The first unit of the rotor's next span of `wide` units: `rotor`, or `high`, the end of the rotor's part and the first unit of the next, where the span at `rotor` would cross it.
+pub(super) fn rotor_span(rotor: u64, wide: u64, high: u64) -> u64 {
+    if rotor + wide > high { high } else { rotor }
+}
+
 impl Window {
     fn span(&mut self, start: u64, len: u32) {
         (self.start, self.len) = (start, len);
@@ -185,12 +198,10 @@ impl Window {
             return;
         }
         let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
-        let run = run.min(wide);
-        let start = (at + run).saturating_sub(wide);
-        let last = at.min(payload - wide);
-        self.span(start, (last + wide - start) as u32);
+        let (start, len) = span_around(at, run, wide, extents.part_of(at));
+        self.span(start, len);
         let low = (at - start) as u32;
-        self.origin = (low, low + run as u32);
+        self.origin = (low, low + run.min(wide) as u32);
     }
 
     fn pass_over(&mut self, tables: &mut Tables<'_>, slots: usize) {
@@ -208,7 +219,8 @@ impl Window {
         if self.rotor.saturating_add(wide) > self.payload {
             self.rotor = 0;
         }
-        let start = self.rotor;
+        let high = tables.extents().part_of(self.rotor).1;
+        let start = rotor_span(self.rotor, wide, high);
         self.rotor = start + wide;
         self.span(start, self.units);
     }
@@ -496,7 +508,12 @@ impl Window {
                     if self.in_flight(live) || scanned == steps {
                         return (Stepped::Waiting, scanned, None);
                     }
+                    // A position that names no holder is free already: its window has no victim and no return to wait for, so the step ends with the window. The index of a volume of several parts can have dropped such a run.
+                    let free = self.chosen == 0;
                     self.end();
+                    if free {
+                        return (Stepped::Waiting, scanned, None);
+                    }
                 }
                 Phase::Rest => {
                     self.rest = self.rest.saturating_sub(1);

@@ -9885,3 +9885,20 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
         caps.maintain_work
     );
 }
+
+#[test]
+fn the_plan_asks_eight_payload_parts_for_nvme_and_one_for_each_other_kind_and_for_no_mapped_device()
+{
+    let parts = |entry: Option<&NvmeBinding>| {
+        let plan = Plan::of(&configured(), cpus(), entry).expect("the configuration plans");
+        plan.storage.volume().payload_parts
+    };
+    for (kind, asked) in [
+        (DeviceKind::Nvme, 8),
+        (DeviceKind::Ebs, 1),
+        (DeviceKind::Hdd, 1),
+    ] {
+        assert_eq!(parts(Some(&mapped(kind))), asked, "{kind}");
+    }
+    assert_eq!(parts(None), 1);
+}

@@ -330,8 +330,8 @@ pub struct DomainReport {
     pub free_units: u64,
     /// Free units in whole charges of the largest admitted object's first
     /// extent (63 units when that object spans several extents), read in the
-    /// hold that reads `free_units`: each maximal free run counts its largest
-    /// multiple of that charge, so this is at most `free_units`, and a run
+    /// hold that reads `free_units`: each maximal free run of a part counts its
+    /// largest multiple of that charge, so this is at most `free_units`, and a run
     /// shorter than the charge counts zero.
     pub placeable_units: u64,
     /// Units of the largest admitted object's first extent, the charge `placeable_units` counts in.
@@ -371,7 +371,7 @@ pub struct DomainReport {
     pub apart_units: u64,
     pub apart_limit: u64,
     pub read_limit: u64,
-    /// The longest run of free units.
+    /// The longest run of free units. On a volume of several parts, the longest indexed run inside one part, at most `2^24 - 1` units.
     pub longest_run: u64,
     /// KEPT-RUN's threshold in units.
     pub kept_run: u64,
@@ -1389,7 +1389,7 @@ impl<P: Platform> Storage<P> {
             apart_units: domain.apart_units,
             apart_limit: marks.apart_units,
             read_limit: marks.read_units,
-            longest_run: tables.longest_free_run(),
+            longest_run: tables.longest_part_run(),
             kept_run: self.pool.telemetry().kept_run(),
             sweep_step: sweep.start,
             sweep_taken: sweep.victims,
