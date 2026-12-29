@@ -1791,7 +1791,8 @@ fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
 
 /// The files a guard of the production sources reads beside the `src` trees
 /// are the ones the walk reaches under none of them: the file a binary root
-/// takes from a `benches` by a followed attribute. The file that one takes
+/// takes from a `benches` by a followed attribute, and a root that a
+/// `[[bin]]` table names there with the file it takes. The file that one takes
 /// in turn from another package's `src` stands in the trees such a guard
 /// reads, and a file of the `benches` that no root reaches is compiled by
 /// no binary. A reader that kept every reached file would hand such a guard
@@ -1811,6 +1812,28 @@ fn the_files_reached_outside_src_are_the_walks_files_under_no_src_tree() {
     assert_eq!(
         reached_outside(&tree),
         [(REACHED.to_owned(), entry.to_owned())]
+    );
+    // A root that a `[[bin]]` table names under the package's `benches` is a reached file
+    // itself, beside the file it takes by the followed form. A reader whose roots stand under
+    // the `src` trees alone hands a guard of the production sources neither.
+    let root = "crates/kestrike/benches/planted/root.rs";
+    let takes = "#[path = \"entry.rs\"]\nmod entry;\nfn main() {}";
+    let table = "[package]\nname = \"kestrike\"\n\n[[bin]]\nname = \"planted\"\npath = \"benches/planted/root.rs\"\n";
+    let tabled = planted(
+        Files::new(),
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("crates/kestrike/Cargo.toml", table),
+            (root, takes),
+            (REACHED, ""),
+        ],
+    );
+    assert_eq!(
+        reached_outside(&tabled),
+        [
+            (REACHED.to_owned(), String::new()),
+            (root.to_owned(), takes.to_owned())
+        ]
     );
 }
 

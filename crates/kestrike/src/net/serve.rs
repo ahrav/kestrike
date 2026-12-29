@@ -201,6 +201,7 @@ pub(super) struct PutReply {
     pub(super) status: u16,
     pub(super) index: u32,
     pub(super) offset: u64,
+    pub(super) flags: u8,
 }
 
 /// A GET's retained outcome: the fingerprint a duplicate must repeat and the terminal it replays.
@@ -3601,6 +3602,7 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
                     ..header(Kind::Error, reply.request, reply.key)
                 },
                 Terminal::Put(put) => Header {
+                    flags: put.flags,
                     count: put.count,
                     grant: put.grant,
                     status: put.status,
