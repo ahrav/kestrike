@@ -3032,6 +3032,34 @@ fn a_pause_that_would_reach_a_throttled_ask_s_deadline_is_refused_with_no_sleep(
 }
 
 #[test]
+fn a_pause_shorter_than_the_deadline_is_refused_where_it_would_cross_it() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(200);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    assert!(
+        table.pause(120_000).is_some(),
+        "a pause that ends 120 ms behind the first ask's start is taken"
+    );
+    let refused = Instant::now();
+    assert_eq!(
+        table.pause(120_000),
+        None,
+        "the wrong form counts the deadline from the pause's start and sleeps to 240 ms"
+    );
+    assert!(refused.elapsed() < Duration::from_millis(60));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    assert_eq!(limits.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn a_pause_behind_a_committed_ask_is_taken_whole_and_a_zero_pause_reads_the_clock() {
     use kestrike::storage::store::Ask;
     let short = Duration::from_millis(40);
