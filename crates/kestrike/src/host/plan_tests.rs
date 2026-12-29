@@ -4613,6 +4613,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 
 #[test]
 fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_builds_its_side_list() {
+    let _alone = alone_at_a_gigabyte();
     let most = Config {
         keys_max: 1_834_944,
         ..configured()
@@ -4626,6 +4627,7 @@ fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_build
 
 #[test]
 fn a_tenure_publishes_ahead_of_its_journals_bound_and_its_restart_takes_a_put_at_once() {
+    let _alone = alone_at_a_gigabyte();
     for keys_max in [4_096, 1_834_944] {
         at_its_journals_bound(keys_max, false);
     }
@@ -4842,6 +4844,7 @@ fn turning_key(index: u32) -> [u8; 32] {
 
 #[test]
 fn an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys() {
+    let _alone = alone_at_a_gigabyte();
     const POPULAR: u32 = 4_096;
     const TENURES: (usize, usize) = (4, 13);
     let config = Config {
@@ -5119,6 +5122,7 @@ fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_
 
 #[test]
 fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set() {
+    let _alone = alone_at_a_gigabyte();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5259,6 +5263,7 @@ fn popular_reads_keyed(cell: &Popular) -> (u64, u64, (u64, u64)) {
 #[test]
 fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2()
  {
+    let _alone = alone_at_a_gigabyte();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5278,6 +5283,7 @@ fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing
 #[test]
 fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missing_than_a_writer_that_sets_no_mark()
  {
+    let _alone = alone_at_a_gigabyte();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5297,6 +5303,7 @@ fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missi
 #[test]
 fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred()
  {
+    let _alone = alone_at_a_gigabyte();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5318,6 +5325,7 @@ fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_mi
 #[test]
 fn an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_the_hot_keys_a_writer_of_no_mark_does()
  {
+    let _alone = alone_at_a_gigabyte();
     let cell = Popular {
         popular: 410,
         every: 24,
@@ -5660,6 +5668,7 @@ fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_86_in_100_of_its_units_o
 #[test]
 fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_86_in_100_of_its_units_over_1_200_000_reads()
  {
+    let _alone = alone_at_a_gigabyte();
     holds_86_in_100_of_its_units(&one_key_in_a_thousand_at_the_cap(1_200_000));
 }
 
@@ -7106,6 +7115,7 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
 
 #[test]
 fn no_fill_of_the_nvme_plan_over_a_replaced_objects_units_waits_for_its_check() {
+    let _alone = alone_at_a_gigabyte();
     let stream = puts_keyed(DeviceKind::Nvme, 16_384, 20_000, 2_000);
     let (lends, checked) = stream.lent;
     assert!(
@@ -10780,6 +10790,7 @@ pub(super) fn cold_start_charge(config: &Config, kind: Option<DeviceKind>) -> us
 #[test]
 fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_start_s_other_charges()
  {
+    let _alone = alone_at_a_gigabyte();
     let bytes = 64_u64 << 30;
     let rows = [
         (None, 100_000_u64, 1_u64 << 30, false),
@@ -11007,7 +11018,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
     );
 }
 
-/// One case that holds 850 MiB or more runs at a time: the workspace lane bounds the peak of this test process.
+/// One case that holds 400 MiB or more runs at a time: the workspace lane bounds the peak of this test process.
 fn alone_at_a_gigabyte() -> std::sync::MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
     ONE.lock()
@@ -13088,6 +13099,7 @@ fn placed_writes(supply: u32) -> Placed {
 
 #[test]
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
+    let _alone = alone_at_a_gigabyte();
     for supply in [1, 4] {
         let placed = placed_writes(supply);
         assert!(
