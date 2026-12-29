@@ -4125,7 +4125,14 @@ The files:
   - `hold_alarm`: true once the installed wave took no step for the gate's
     hold-alarm bound, or `Held` stood on every tick that long. The sealed status holds the same reading as
     `zones.gate.hold_alarm`, label `raised` or `clear`, which the alarm
-    row `wave-held` reads and `part.gate.hold_alarm` prints.
+    row `wave-held` reads and `part.gate.hold_alarm` prints. Where the
+    owners of a build roll by themselves again and again, some pair of each
+    restarted host is dark on every tick: the wave reaches every owner,
+    never reads `Done` and raises this alarm, so compare each owner's count
+    of rolls with its count under the earlier build before you wait for
+    such a wave. In one run of another session on the gate's double, a zone
+    whose restarted owners rolled each 70 s and were dark 5 s read `Done`
+    for its first color at tick 37 and for its second at no tick of 1,200.
   - `unreleased`: the count of the gate's unreleased actions.
   - `transfers`: the count of unreleased transfers among them. The
     others are restarts.
