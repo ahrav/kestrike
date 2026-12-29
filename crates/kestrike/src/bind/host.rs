@@ -63,8 +63,12 @@ pub trait Kernel {
     /// The kernel's refusal.
     fn write(&self, path: &Path, value: &str) -> io::Result<()>;
 
-    /// Starts `program` with `args`; the program waits on its standard
-    /// input until [`Started::feed`] gives it that input.
+    /// Starts `program` with `args`. An implementation that starts a
+    /// process starts it at once, with a pipe as its standard input that
+    /// holds no input yet: the program runs from its start, and only what
+    /// it does with its standard input waits for [`Started::feed`], which
+    /// gives it that input, so a program that acts by its arguments acts
+    /// ahead of the feed.
     ///
     /// # Errors
     ///
@@ -243,8 +247,9 @@ pub trait Kernel {
     /// whose state changes between two runs costs one more run. Against a
     /// run before those two a link is held by its `ifindex`: the later
     /// run holds the link's element where it holds an element with the
-    /// same `ifindex`, so a link that leaves while the read runs fails
-    /// the read, as a route that leaves does. An element of a link
+    /// same `ifindex`, so a link that a run before those two listed and
+    /// that left ahead of them fails the read, as such a route does. An
+    /// element of a link
     /// listing that holds no member `ifindex` that is a number is held
     /// whole.
     ///
@@ -296,16 +301,25 @@ pub trait Kernel {
     /// census of the IPv6 route tables: the kernel begins a listing of
     /// those tables again at the root once the tree changed between two
     /// replies and passes over as many of the tree's nodes that hold routes
-    /// as it had finished, so a route that
-    /// stood throughout is lost only where a node ahead of it left the
+    /// as it had finished, so that restart loses a route that
+    /// stood throughout only where a node ahead of it left the
     /// tree meanwhile, which takes a route's deletion, and the kernel's
-    /// route delete raises a count of that census that never falls. Two
+    /// route delete raises a count of that census, a count of 32 bits
+    /// that no deletion lowers and that wraps. Two
     /// equal readings show equal counts and no more: other changes between
     /// them can cancel, as the siblings a replaced multipath route takes
     /// with it, which lower the count of routes with no deletion counted,
     /// and a route added behind them. The kernel also keeps its counts apart from the
     /// trees a listing walks, so a run under a still census can still
-    /// have lost a route. The census counts the routes of the IPv6 tables
+    /// have lost a route. A run can also lack a route with no change on
+    /// the host at all: the kernel prints the routes of one prefix and
+    /// metric that are siblings of one multipath route as one record and
+    /// goes on behind the last of them, so a route of that prefix and
+    /// metric that stands between two of the siblings in the node's
+    /// chain, as a route with no gateway that was appended between two
+    /// routes through gateways does, is in no run. Every run lacks such a route alike, so
+    /// the runs agree without it, and the census, which counts changes,
+    /// shows nothing of it. The census counts the routes of the IPv6 tables
     /// and no link or rule, so it shows no lost link or rule; it still decides whether a
     /// run of the IPv6 program counts, with that program's listings of links and of rules.
     /// The IPv4 program's listings are settled by the agreement alone.
@@ -477,7 +491,10 @@ pub trait Kernel {
     fn sync_device(&self, device: &File) -> io::Result<()>;
 }
 
-/// A program [`Kernel::start`] started, waiting on its standard input.
+/// A program [`Kernel::start`] started. Where the implementation started a
+/// process, the program runs from its start, and its standard input holds
+/// no input until [`feed`](Self::feed) gives it one: only what the program
+/// does with that input waits for the feed.
 pub trait Started {
     /// Gives the program `input` as its whole standard input. The program
     /// acts on the input from this call on, beside whatever the caller does

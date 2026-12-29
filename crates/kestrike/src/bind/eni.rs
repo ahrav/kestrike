@@ -154,8 +154,10 @@
 //! until two runs in a row agree and hold each line or element of the runs before
 //! them, six runs at the most that share the first run's deadline for
 //! their input, output and exit waits, and refuses with `"ip"` where
-//! none do, as it does for a route that leaves a table while the capture
-//! reads it. No one change of a table hides a route from both of those
+//! none do, as it does for a route that one run printed and the two that
+//! agree lack, which a route that leaves a table between two runs of the
+//! capture is; a route that left ahead of every run's listing of it
+//! stands in no run and refuses nothing. No one change of a table hides a route from both of those
 //! runs, and two listings that agree are no snapshot of a table
 //! (`HostRoutes` states what they can still leave
 //! out). On a host with IPv6 the capture also holds the runs of its IPv6
@@ -334,7 +336,8 @@ const NAME_PASSES: u32 = 8;
 
 /// The seven counts of `proc/thread-self/net/rt6_stats`, as the kernel prints them, the IPv6 tables' nodes and
 /// routes among them. A route's deletion moves
-/// `fib_rt_entries` and `fib_discarded_routes`, which never falls, and a change to the tables' shape moves
+/// `fib_rt_entries` and `fib_discarded_routes`, a count of 32 bits that each deletion raises and that wraps, and a
+/// change to the tables' shape moves
 /// `fib_nodes`. The third count, `fib_rt_alloc`, the fifth, `fib_rt_cache`, and the sixth, the destination entries
 /// that live, move with traffic while no route is added or deleted: the kernel allocates a destination entry for
 /// each neighbor-discovery message it sends, which a peer on the link can ask of it at will, and for each cached
@@ -467,9 +470,11 @@ const READS: [Duration; 4] = [
 /// rules whose table changed between two of its replies, so each of the
 /// two programs
 /// is run again until two runs in a row agree and hold each line or element of the
-/// runs before them: a route that leaves a table while its program runs
-/// is a line the later runs lack, and the read refuses with `"ip"` for
-/// it. A run of the IPv6 program counts toward that agreement only under
+/// runs before them: a route that one run printed and the two runs that
+/// agree lack, as a route that leaves a table between two runs of its
+/// program is, refuses the read with `"ip"`, and a route that left
+/// ahead of every run's listing of it stands in no run and refuses
+/// nothing. A run of the IPv6 program counts toward that agreement only under
 /// a still census of the IPv6 route tables ([`Host::shown_census`]), which the
 /// read takes ahead of the first run and behind each run, as it takes
 /// one of all seven counts around each listing of the address table: two runs that each lost
@@ -1448,8 +1453,11 @@ impl Host {
     /// the kernel's dump of the route tables, which begins again with the
     /// count of the nodes it had finished and takes the node it stood in
     /// again from that node's first route: a route can print twice, and
-    /// none is lost unless a node ahead of it left the tree, which takes
-    /// a route's deletion, and each deletion raises the seventh count.
+    /// that restart loses none unless a node ahead of it left the tree,
+    /// which takes a route's deletion, and each deletion raises the
+    /// seventh count, a count of 32 bits that wraps. The reading shows
+    /// nothing of a route that every run lacks with no change on the
+    /// host, as [`Kernel::start_settled_listing`] names one.
     /// The three counts left out move with traffic while no route
     /// is deleted, at a destination entry the kernel allocates and at a
     /// cached exception's insert or removal ([`route_census`]), so a
@@ -2186,7 +2194,11 @@ impl Host {
 /// proxy entry of the namespace, of whatever device, that one run of the
 /// read prints and the two runs that agree lack refuses the read, one
 /// that an earlier run lacked and those two print is read with them, and
-/// two runs that each lost the same entry agree. The ordinary
+/// two runs that each lost the same entry agree. Proxy entries that leave
+/// in another network namespace can make two runs lose the same entry
+/// with no trace in either: the kernel counts the entries of every
+/// namespace of a bucket toward the index it resumes a listing by and
+/// prints those of the caller's namespace alone. The ordinary
 /// listing is
 /// a plain listing run right behind it ([`Kernel::list_at`], whose
 /// instant `at` has passed by then): no wait stands between the two

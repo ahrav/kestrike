@@ -1994,8 +1994,11 @@ impl<K: Kernel> Binder<K> {
     /// agree and hold each line of the runs before them
     /// ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
-    /// both, and a route that leaves the table during the read refuses the
-    /// bind with `"ip"`: a route that every run of the read leaves out, and a route
+    /// both, and a route that one run of the read printed and the runs that
+    /// agree lack, as a route that leaves the table between two runs is,
+    /// refuses the bind with `"ip"`: a route that every run of the read
+    /// leaves out, one that left ahead of every run's listing of it among
+    /// them, and a route
     /// that another program writes, pass the capture. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`

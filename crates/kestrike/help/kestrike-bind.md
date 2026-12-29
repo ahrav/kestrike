@@ -302,16 +302,22 @@ seconds of an expiry and a route's words `linkdown`
 and `dead` apart, and hold each line or element a run
 before them printed. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
-`network` step with the mappings file kept. A route that leaves a table
-while the read runs is a line the later runs lack, so it fails that
-read; the next reads a table without it. On a host with IPv6 a capture
+`network` step with the mappings file kept. A route that one run of a
+read printed and the two runs that agree lack fails that read, as a
+route does that leaves its table between two of the runs; the next
+read finds a table without it. A route that left ahead of every run's
+listing of it stands in no run and fails no read. On a host with IPv6 a capture
 also reads the kernel's counts of the IPv6 route tables,
 `/proc/net/rt6_stats`, ahead of the first run of its IPv6 program and
 behind each run, and takes a run of that program only where the counts
 stood still across it: a run they moved across is made again, inside
 the six, and a reading of the counts that fails around those runs
-refuses with `ip` as well; a host whose counts cannot be read at all is
-refused ahead of them, with `ipv6_route` or `addresses`. Of the file's
+fails the capture with `ip` as well. A bind checks the interface's
+IPv6 routes behind its capture and reports that check first, so it
+refuses with `ipv6_route` in the place of `ip` where the counts still
+cannot be read at that check, as under a mount that came to cover them
+during the capture and stays; a host whose counts cannot be read at all is
+refused ahead of those runs, with `ipv6_route` or `addresses`. Of the file's
 seven counts the capture compares four around those runs: the third,
 the fifth and the sixth move with traffic while no route is deleted
 and are left out there. The reads of the kernel's own listings of the
@@ -325,7 +331,11 @@ in which one run lists a proxy entry that the two runs that agree
 lack refuses the bind with `neighbors`, a run that lacks an entry
 those two list costs a further run, and a proxy entry added behind
 the last of those runs is
-not seen by that read. A release reads the host's links as the JSON
+not seen by that read. Two runs that each lack the same entry agree,
+and proxy entries that leave in another network namespace can make
+them lack it with no trace in either run: the kernel counts the
+entries of every namespace toward the place it resumes a listing at
+and prints those of the bind's own alone. A release reads the host's links as the JSON
 `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
@@ -804,8 +814,10 @@ names under the ENI and the first does not hold in the same words, apart
 from the kernel's own entries of the ENI's addresses. It runs that `ip`
 again until two runs in a row print the same listings and hold each
 line a run before them printed, so a route
-added while it reads makes it read again, a route that leaves while it
-reads refuses the bind with `ip`, and a route that the two
+added while it reads makes it read again, a route that one run printed
+and the two runs that agree lack, as a route that leaves between two
+runs is, refuses the bind with `ip`, a route that left ahead of every
+run's listing of it refuses nothing, and a route that the two
 runs that agree show in the second listing and not in the first
 refuses the bind with `routes`; a bind started again reads both
 afresh. A bind reads the IPv6 routes in one listing of every table,
@@ -818,8 +830,8 @@ and `dead` of a route and of its next hops, and in the digits of a
 number with a sign, a fraction or an exponent, or one past 64 bits, as a
 bridge's timers are, and in nothing else. A link
 whose state changes while the bind reads, as a carrier that arrives
-does, makes it read once more; a link that leaves while it reads, like
-a route or a rule that leaves, refuses the bind with `ip`. A
+does, makes it read once more; a link that one run listed and the two
+runs that agree lack, like such a route or rule, refuses the bind with `ip`. A
 route of either family added behind the listings leaves with the device, and a
 release does not restore it. Where the ENI carries a
 main-table IPv4 route to the destination 0.0.0.0, as its default route
