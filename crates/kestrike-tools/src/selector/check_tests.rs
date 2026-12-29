@@ -125,6 +125,15 @@ fn git_in(top: &Path, args: &[&str]) {
     assert!(status.success(), "{args:?}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_below_another_repository_lists_no_tracked_file() {
+    let repository = Scratch::new("selector-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    assert_eq!(super::tracked(&repository.0).unwrap().len(), 1);
+    assert!(super::tracked(&copy).is_err());
+}
+
 const GAP: &str = "select-tests: policy gap: ";
 
 fn written(err: &str) -> (Vec<&str>, Vec<&str>) {

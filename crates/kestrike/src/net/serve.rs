@@ -17,7 +17,7 @@
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for waits as the next item states or is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
 //! - When [`ServeCore::release_drained`] releases a draining GET record, the admission conditions in effect at release govern whether a waiting GET can proceed. If the client repeats the GET while it waits, the owner refuses the repeat with `RequestPressure`.
-//! - Unsent sum: before manifest binding, each unended request contributes its admitted bound to `unsent`. After binding, it contributes the DATA-frame wire bytes awaiting first send, starting at `next`. With shaped egress, [`ServeCore::admit_bytes`] admits a read only if the shaper can send `unsent` plus the read's bound by the request's deadline. A deadline ends a request at [`ServeCore::tick`], so a request whose deadline passed since the last tick is unended and contributes to `unsent` at an admission ahead of the next tick.
+//! - Unsent sum: each unended request contributes its admitted wire-byte bound to `unsent` until manifest binding. Binding replaces the bound with the DATA wire bytes awaiting first send from `next`. Before binding, `unsent_short` includes the contribution when the bound is at most `FULL_FRAME`. After binding, `unsent_short` includes the contribution if the manifest counts at most one fragment. A request admitted with a two-fragment bound therefore enters `unsent_short` at binding if its manifest counts one fragment. Staging a first send deducts its wire bytes from the applicable sums; settling an unsent frame restores them. Ending a request removes its remaining contribution. For shaped egress, [`ServeCore::admit_bytes`] requires the new bound and the backlog ahead of it to drain by the deadline. For bounds at or below `FULL_FRAME`, admission counts `unsent_short` plus at most `FULL_FRAME` of longer-read backlog because one longer frame can stage between short passes. For larger bounds, admission counts all of `unsent`. While DATA awaits a client grant, its wire bytes count toward the applicable sums, so a request whose client grants no fragment keeps its share of them until the request ends, at the latest at its deadline. Admission counts expired requests until [`ServeCore::tick`] ends them.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: the final ACK of a completed request's manifest and key counts as a replay alone, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
@@ -55,8 +55,10 @@ pub const DATA_BURST: usize = 8;
 
 pub const SHORT_AHEAD: u8 = 8;
 
+const FULL_FRAME: u64 = (FRAME_OVERHEAD + HEADER_LEN + FRAGMENT_LEN as usize) as u64;
+
 const _: () = {
-    let bytes = SHORT_AHEAD as u64 * (FRAME_OVERHEAD + HEADER_LEN + FRAGMENT_LEN as usize) as u64;
+    let bytes = SHORT_AHEAD as u64 * FULL_FRAME;
     assert!(bytes == 67_408 && bytes.div_ceil(Shaper::FLOOR / 1_000_000) == 135);
 };
 
@@ -95,9 +97,9 @@ pub struct ServeConfig {
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
-    /// request, of which one peer may hold `FollowConfig::peer_followers`. Of that relation start checks one part: with
-    /// joins on it refuses `replies` below `FollowConfig::peer_followers`, a ring that the answers of that many parked
-    /// requests alone overfill. The caller must account for PUT replies, refusals, replays, and entries still queued when a receive step starts.
+    /// request, of which one peer may hold `FollowConfig::peer_followers`. With joins on, start refuses `replies` below
+    /// `FollowConfig::peer_followers`, a ring that the answers of that many parked
+    /// requests alone overfill.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
@@ -556,6 +558,17 @@ impl<C> Serve<C> {
             None => self.charged,
         }
     }
+
+    fn short(&self) -> bool {
+        match self.manifest {
+            Some(manifest) => manifest.count() <= 1,
+            None => self.charged <= FULL_FRAME,
+        }
+    }
+
+    fn unsent_short(&self) -> u64 {
+        if self.short() { self.unsent() } else { 0 }
+    }
 }
 
 /// Counters over the core's life.
@@ -731,6 +744,8 @@ pub struct ServeCore {
     woken: Box<[u64]>,
     /// `unsent` counts DATA wire bytes awaiting first transmission across unended requests. Each request contributes its admitted bound until its manifest binds, then the wire bytes from fragment `next` onward.
     unsent: u64,
+    /// `unsent_short` sums `unsent()` across unended requests for which `short()` is true.
+    unsent_short: u64,
     /// The checksum mechanism DATA fragments' body crcs come from.
     crc: Crc32c,
     /// Table slot `s` owns rows `s * rows` up to `(s + 1) * rows` of each of the three tables below. A chunk keeps one of its slot's rows from delivery until it is dropped.
@@ -908,6 +923,7 @@ impl ServeCore {
             waiters: 0,
             woken: vec![0; words].into_boxed_slice(),
             unsent: 0,
+            unsent_short: 0,
             crc: Crc32c::detect(),
             rows: slot_rows,
             window_crcs,
@@ -1599,13 +1615,13 @@ impl ServeCore {
         }
     }
 
-    /// `admit_bytes` checks the shaped backlog using the DATA wire size of `payload` capped at `metadata_cap + body_cap`, and adds that size to `unsent` when it admits the read. It returns `false` if the serve record is missing or the backlog would drain after the deadline. Both refusals preserve `unsent`; only the deadline refusal increments `refused_deadline`.
+    /// `admit_bytes` passes the egress shaping flag to `payload` and computes the DATA wire bound from the returned byte count capped at `metadata_cap + body_cap`. For shaped egress, admission requires the bound and the backlog ahead of it to drain by the deadline. A bound at or below `FULL_FRAME` counts `unsent_short` plus at most `FULL_FRAME` of longer-read backlog; a larger bound counts all of `unsent`. Admission adds the bound to `unsent` and, for a bound at or below `FULL_FRAME`, to `unsent_short`. A missing serve record or a missed drain deadline returns `false` and preserves both sums. Only a deadline refusal increments `refused_deadline`.
     #[inline]
     pub(super) fn admit_bytes<C, F>(
         &mut self,
         requests: &mut Requests<C, F>,
         id: RequestId,
-        payload: u64,
+        payload: impl FnOnce(bool) -> u64,
         now_us: u64,
     ) -> bool {
         let Some(serve) = requests.serve_mut(id) else {
@@ -1613,10 +1629,18 @@ impl ServeCore {
         };
         let caps = serve.fingerprint;
         let served = u64::from(caps.metadata_cap) + u64::from(caps.body_cap);
-        let bytes = unsent_bytes(payload.min(served), 0);
         let rate = self.shaper.rate();
-        if rate != Shaper::UNSHAPED {
-            let owed = u128::from(self.unsent.saturating_add(bytes)) * 1_000_000;
+        let shaped = rate != Shaper::UNSHAPED;
+        let bytes = unsent_bytes(payload(shaped).min(served), 0);
+        let short = bytes <= FULL_FRAME;
+        if shaped {
+            let ahead = if short {
+                let longer = self.unsent.saturating_sub(self.unsent_short);
+                (self.unsent_short).saturating_add(longer.min(FULL_FRAME))
+            } else {
+                self.unsent
+            };
+            let owed = u128::from(ahead.saturating_add(bytes)) * 1_000_000;
             let left_us = serve.deadline_us.saturating_sub(now_us);
             if owed > u128::from(rate) * u128::from(left_us) {
                 self.report.refused_deadline += 1;
@@ -1625,6 +1649,9 @@ impl ServeCore {
         }
         serve.charged = bytes;
         self.unsent = self.unsent.saturating_add(bytes);
+        if short {
+            self.unsent_short = self.unsent_short.saturating_add(bytes);
+        }
         true
     }
 
@@ -1765,11 +1792,15 @@ impl ServeCore {
                     self.end(requests, id, Some(Status::TooLarge), now_us);
                     return false;
                 }
+                let charged_short = serve.unsent_short();
                 serve.manifest = Some(manifest);
                 if !serve.ended {
                     // The manifest's exact frames replace the bound the read was admitted with.
                     let exact = unsent_bytes(manifest.total(), 0);
                     self.unsent = (self.unsent.saturating_sub(serve.charged)).saturating_add(exact);
+                    let exact_short = if manifest.count() <= 1 { exact } else { 0 };
+                    self.unsent_short = (self.unsent_short.saturating_sub(charged_short))
+                        .saturating_add(exact_short);
                 }
                 if manifest.count() > 1 {
                     let slot = usize::from(id.slot());
@@ -2195,6 +2226,7 @@ impl ServeCore {
         };
         self.ended_since_scan = true;
         self.unsent = self.unsent.saturating_sub(serve.unsent());
+        self.unsent_short = self.unsent_short.saturating_sub(serve.unsent_short());
         serve.ended = true;
         // Ending clears `disarmed`. Nothing reads the flag of an ended request: a manifest bound after the end sets it again and arms nothing, so the due time stays at `u64::MAX`.
         serve.disarmed = false;
@@ -2730,6 +2762,10 @@ impl ServeCore {
                             serve.resend = prior_resend;
                             if index == prior_next {
                                 self.unsent = self.unsent.saturating_add(frame.bytes);
+                                if serve.short() {
+                                    self.unsent_short =
+                                        self.unsent_short.saturating_add(frame.bytes);
+                                }
                             }
                         }
                     }
@@ -2888,6 +2924,9 @@ impl ServeCore {
                     serve.next += 1;
                     serve.resend = serve.next;
                     self.unsent = self.unsent.saturating_sub(bytes);
+                    if serve.short() {
+                        self.unsent_short = self.unsent_short.saturating_sub(bytes);
+                    }
                 } else {
                     serve.resend = index + 1;
                 }
@@ -3020,6 +3059,7 @@ impl Clone for ServeCore {
             body_crcs_held,
             long,
             ahead,
+            unsent_short,
         } = self;
         let mut copy = Vec::with_capacity(staged.capacity());
         copy.extend_from_slice(staged);
@@ -3061,6 +3101,7 @@ impl Clone for ServeCore {
             waiters: *waiters,
             woken: woken.clone(),
             unsent: *unsent,
+            unsent_short: *unsent_short,
             crc: *crc,
             rows: *rows,
             window_crcs: window_crcs.clone(),
@@ -3124,6 +3165,7 @@ impl std::fmt::Debug for ServeCore {
             body_crcs_held,
             long,
             ahead,
+            unsent_short,
         } = self;
         f.debug_struct("ServeCore")
             .field("config", config)
@@ -3163,6 +3205,7 @@ impl std::fmt::Debug for ServeCore {
             .field("waiters", waiters)
             .field("woken", woken)
             .field("unsent", unsent)
+            .field("unsent_short", unsent_short)
             .field("crc", crc)
             .field("rows", rows)
             .field("window_crcs", window_crcs)
@@ -3228,6 +3271,7 @@ impl ServeCore {
         let bit = |words: &[u64], slot: usize| words[slot / 64] & (1 << (slot % 64)) != 0;
         let mut gets = 0u32;
         let mut unsent = 0u64;
+        let mut unsent_short = 0u64;
         let mut peer_gets = vec![0u32; self.peer_gets.len()];
         for slot in 0..requests.table().slots() as usize {
             let (ready, ended, due) = (
@@ -3250,6 +3294,7 @@ impl ServeCore {
             gets += 1;
             if !serve.ended {
                 unsent += serve.unsent();
+                unsent_short += serve.unsent_short();
             }
             assert_eq!(
                 bit(&self.long, slot),
@@ -3354,6 +3399,10 @@ impl ServeCore {
         assert_eq!(
             self.unsent, unsent,
             "the unsent sum matches the unended requests' frames"
+        );
+        assert_eq!(
+            self.unsent_short, unsent_short,
+            "the short sum matches the frames of the unended requests the short-request pass takes"
         );
     }
 }

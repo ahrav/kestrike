@@ -365,6 +365,8 @@ mod fake_links;
 #[cfg(test)]
 mod fake_neighbors;
 #[cfg(test)]
+mod fake_routes;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
@@ -423,6 +425,8 @@ mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+#[cfg(test)]
+mod marked_directory_tests;
 mod metadata;
 #[cfg(test)]
 mod metadata_tests;
@@ -495,6 +499,8 @@ mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
 #[cfg(test)]
+mod route_listing_tests;
+#[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
 mod shown_ids_tests;
@@ -558,7 +564,7 @@ pub use binder::SESSION_SPAN;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
     OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
     VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path, prepare_state_dir,
     private_state_dir, shell_word,

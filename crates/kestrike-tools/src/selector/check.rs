@@ -1002,6 +1002,7 @@ fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
         "ls-files".as_ref(),
         "-z".as_ref(),
     ];
+    let environ = crate::tools::record_places::top::bounded(top, &environ).map_err(fault)?;
     let output = crate::git::output(&environ, &args)
         .map_err(|error| fault(format!("git ls-files: {error}")))?;
     if !output.status.success() {
