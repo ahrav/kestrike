@@ -1663,12 +1663,13 @@ fn an_exclusion_by_an_unknown_outcome_is_inconclusive() {
 /// inconclusive with the fact behind the activation or on another label,
 /// with both facts, and with a binding beside another unanswered effect that
 /// may have removed the entry; a further invalidation that cannot cover the
-/// entry leaves the binding to decide. The history with no fact row is the timed-out
-/// arm of [`an_exclusion_by_an_unknown_outcome_is_inconclusive`]. Another
-/// entry is captured ahead in every case, under a cancelled invalidation. An
-/// exclusion takes it out beside a timed-out publication of another label,
-/// so a judgment of the first such entry alone fails the bound case. In the
-/// revived case it is bound and unserved, so the restore fails ahead of it.
+/// entry leaves the binding to decide. Another entry is captured ahead in
+/// every case, under a cancelled invalidation. An exclusion takes it out
+/// beside a timed-out publication of another label, so a judgment of the
+/// first such entry alone fails the bound case. In the revived case it is
+/// bound and unserved, so the restore fails ahead of it. The bound case less
+/// its fact row and the rows of its other entry is the timed-out arm of
+/// [`an_exclusion_by_an_unknown_outcome_is_inconclusive`].
 #[test]
 fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     use super::preservation::preserved;
@@ -1717,10 +1718,18 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         (Edit::InvalidatedElsewhere, Err(Some(unserved))),
     ];
     for (edit, expected) in cases {
+        // A further invalidation names the entry's version, or another one alone.
+        let further = match edit {
+            Edit::InvalidatedAgain => Some(3),
+            Edit::InvalidatedElsewhere => Some(7),
+            _ => None,
+        };
         let mut s = Script::new();
         s.publish(J, C, BODY);
         let mut publication = s.begin_publish(K, A, BODY, None);
-        publication.set_version(3);
+        if further.is_some() {
+            publication.set_version(3);
+        }
         s.close(publication, Some(ACK));
         s.captured(RECOVERED, (J, C), cut, (0, 2));
         let captured = s.captured(RECOVERED, (K, A), cut, (0, 1));
@@ -1752,9 +1761,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             Edit::Behind => {}
             _ => s.fact(RECOVERED, K, A, bound),
         }
-        if matches!(edit, Edit::InvalidatedAgain | Edit::InvalidatedElsewhere) {
-            // The entry stands at version 3, which the second one covers or does not.
-            let version = if edit == Edit::InvalidatedAgain { 3 } else { 7 };
+        if let Some(version) = further {
             let mut open = s.begin_invalidate(K);
             open.set_covers(Cover::Range {
                 lo: version,
