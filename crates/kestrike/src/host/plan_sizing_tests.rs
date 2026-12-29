@@ -524,23 +524,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(room / 2)
     ));
     // The model assumes a 23.44 s pass at 300 blocks per second.
-    let (half, margin) = (room / 2, SUFFIX.margin);
-    let lets = 23_440 * 300 / 1_000;
-    let reach = 2 * half - lets - margin;
+    let large = configured(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys configure");
+    let (half, margin) = (room / 2, planned(&large).suffix.margin);
+    let lets = |changes: u64| 23_440 * changes / 1_000;
+    let reach = |changes: u64| 2 * half - lets(changes) - margin;
     page.states(&format!(
-        "twice the half, {} blocks, less the blocks that one pass lets in at the tenure's pace and the margin of \
-         {margin}, and never less than the half.",
-        grouped(2 * half)
+        "twice the half, {} blocks, less the blocks that one pass lets in at the tenure's pace and the log's \
+         margin, {} in a region of 8,192 blocks or more, and never less than the half.",
+        grouped(2 * half),
+        grouped(margin)
     ));
     page.states(
         "at seven instants of an owner of 7,142,858 objects of 2,048 bytes on the plan's simulated EBS volume, \
          under 300 changes a second, with every request reading the half.",
     );
     let met = [8_400_u64, 9_000, 9_600, 10_200];
-    assert_eq!(
-        met.map(|above| above > half && above <= reach),
-        [true, true, false, false]
-    );
+    assert!(met.iter().all(|above| *above > reach(300)));
     page.states(&format!(
         "the head stood about {}, {}, {} and {} blocks above the cut.",
         grouped(met[0]),
@@ -549,21 +548,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(met[3])
     ));
     page.states(&format!(
-        "A pass of that owner lets in {} blocks at 300 a second, so its wider reach is {} blocks",
-        grouped(lets),
-        grouped(reach)
+        "A pass of that owner lets in {} blocks at 300 a second, so its wider reach is {} blocks where the \
+         tenure's projection counts that pace and that pass, {} above the half. By that figure none of the four \
+         stands inside it",
+        grouped(lets(300)),
+        grouped(reach(300)),
+        reach(300) - half
     ));
-    let higher = 2 * half - lets * 104 / 100 - margin;
-    assert!((200..300).contains(&(reach - met[1])) && higher < met[1]);
-    page.states(
-        "the second of the four stands about 200 blocks inside, which a pace 4 in 100 higher takes away.",
-    );
-    let reads = |blocks: u64| blocks.div_ceil(64);
+    assert_eq!([reach(300), reach(200)], [8_330, 10_674]);
     page.states(&format!(
-        "the next start reads {} and {} commands of 262,144 bytes above the cut, where a full region takes {}.",
-        reads(met[0]),
-        reads(met[1]),
-        reads(room)
+        "at 200 changes a second such a pass lets in {} blocks and the reach is {}.",
+        grouped(lets(200)),
+        grouped(reach(200))
     ));
     let (paced, pressed) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
     let (paced, pressed) = (super::super::unit_ns(paced), super::super::unit_ns(pressed));

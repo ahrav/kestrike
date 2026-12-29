@@ -402,8 +402,9 @@ gives the time a request needs).
 A restart request that the owner receives inside 60 seconds of a restart's
 `resumed-deadline` reads a wider reach (`Duties::stands_apart` in
 `crates/kestrike/src/host/duties_roll.rs`): twice the half, 16,386 blocks,
-less the blocks that one pass lets in at the tenure's pace and the margin of
-128, and never less than the half. Over a checkpoint of the tenure inside
+less the blocks that one pass lets in at the tenure's pace and the log's
+margin, 1,024 in a region of 8,192 blocks or more, and never less than the
+half. Over a checkpoint of the tenure inside
 that reach it drops a pass whose Publish is unsent and runs none, as the
 list's second entry states for the half; with no pass under way it runs
 none. The start behind it reads the blocks above that cut again. The next
@@ -423,17 +424,15 @@ apart. At four instants both requests ended `resumed-deadline`: the second
 met the next pass with 14 to 20 s left, and by that session's arithmetic
 the head stood about 8,400, 9,000, 9,600 and 10,200 blocks above the cut.
 A pass of that owner lets in 7,032 blocks at 300 a second, so its wider
-reach is 9,226 blocks where the tenure's projection counts that pace and
-that pass. By that figure the first two of the four stand inside it: the
-second request ends there at once, and the next start reads 132 and 141
-commands of 262,144 bytes above the cut, where a full region takes 257. The
-last two stand past it and resume again, so the instants at which both
-requests resume fall from 33 to 19 in 100. A third request sent at the
+reach is 8,330 blocks where the tenure's projection counts that pace and
+that pass, 137 above the half. By that figure none of the four stands inside
+it, and the second request ends `resumed-deadline` at each of them under the
+wider reach as well. A slower pace widens it: at 200 changes a second such a
+pass lets in 4,688 blocks and the reach is 10,674. A third request sent at the
 second resume meets the same pass with at most 7.3 s left and ends behind
 its Publish. The projection reads the fastest of the tenure's last windows
-and its last pass's measured time, so it can count more than that figure
-and leave a narrower reach: the second of the four stands about 200 blocks
-inside, which a pace 4 in 100 higher takes away. These figures are
+and its last pass's measured time, so it can count more than those figures
+and leave a narrower reach. These figures are
 arithmetic over that session's rows: no run of the wider reach on an owner
 of that size stands behind them.
 
