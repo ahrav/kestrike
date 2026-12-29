@@ -15,10 +15,10 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use super::binder::mappings_path;
+use super::binder::{Left, Released, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
 use super::expected_identity_tests::recorded_on_vfio;
-use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
 use super::identity::ControllerIdentity;
 use super::names;
 
@@ -384,6 +384,57 @@ fn a_release_judges_the_names_files_ahead_of_its_device_checks() {
         .expect("premise: the vendor attribute");
     let answer = binder.release(&[]).map_err(|error| error.to_string());
     assert_eq!(answer, Err(TABLE_ALL.1.to_owned()));
+}
+
+#[test]
+fn a_release_whose_interface_left_restores_its_controller_beside_names_files_the_check_refuses() {
+    for (files, refusal) in [NUMBERS, TABLE_0, TABLE_ALL] {
+        for gone in [true, false] {
+            let fixture = Fixture::new(4096);
+            let binder = new_binder(&fixture);
+            bind_eni(&binder, Some(VOLUME), &FakeMetadata::new())
+                .expect("premise: the bind of a volume and an interface");
+            let record = mappings_path(&fixture.state_dir());
+            let written = fs::read(&record).expect("premise: the bind wrote its record");
+            assert!(written.starts_with(b"format=5\n"), "premise: format 5");
+            let on = |bdf: &str| fixture.host.driver(bdf);
+            let moved = Some("vfio-pci".to_owned());
+            assert_eq!((on(BDF), on(ENI_BDF)), (moved.clone(), moved.clone()));
+            for (file, text) in files {
+                fixture.file(file, text);
+            }
+            if gone {
+                fs::remove_dir_all(fixture.host.pci(ENI_BDF)).expect("premise: the interface");
+            }
+            binder.kernel.runs.borrow_mut().clear();
+            binder.kernel.processes.borrow_mut().clear();
+            binder.kernel.writes.borrow_mut().clear();
+            let answer = (binder.release_kept(&[]).0).map_err(|error| error.to_string());
+            let (commands, processes, _) = noted(&binder.kernel);
+            let writes = binder.kernel.writes.borrow().clone();
+            let what = format!("beside {files:?}, the interface gone: {gone}");
+            if !gone {
+                assert_eq!(answer, Err(refusal.to_owned()), "{what}");
+                assert_eq!((commands, processes, writes), (Vec::new(), 0, Vec::new()));
+                assert_eq!((on(BDF), on(ENI_BDF)), (moved.clone(), moved), "{what}");
+                assert_eq!(fs::read(&record).ok(), Some(written), "{what}");
+                continue;
+            }
+            let left = vec![Left {
+                bdf: ENI_BDF.to_owned(),
+                eni: true,
+                taken: false,
+            }];
+            assert_eq!(answer, Ok(Released::Skipped { left }), "{what}");
+            assert_eq!((commands, processes), (Vec::new(), 0), "{what}");
+            let on_interface =
+                |(path, value): &(String, String)| path.contains(ENI_BDF) || value == ENI_BDF;
+            assert!(!writes.iter().any(on_interface), "{what}: {writes:?}");
+            assert_eq!(on(BDF).as_deref(), Some("nvme"), "{what}");
+            let found = fs::symlink_metadata(&record).map_err(|error| error.kind());
+            assert_eq!(found.err(), Some(std::io::ErrorKind::NotFound), "{what}");
+        }
+    }
 }
 
 /// A record that holds no interface hands `ip` no word, so its release reads no names file: it restores the

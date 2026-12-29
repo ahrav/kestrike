@@ -274,6 +274,8 @@
 {"family": "tenure", "name": "tenure-run-settleRefusesBesideAPausedTwin", "after": "tenure-run-settleRefusesBehindTheLateCopy"},
 {"family": "overlap", "name": "overlap-U-mutant-answerTime-end", "after": "overlap-U-mutant-answerTime-H1"},
 {"family": "overlap", "name": "overlap-U-mutant-lateEnd-end", "after": "overlap-D-mutant-lateEnd-H2"},
+{"family": "tenure", "name": "tenure-run-settleEndsForTheResumeOfALandedBump", "after": "tenure-run-settleRefusesBesideAPausedTwin"},
+{"family": "tenure", "name": "tenure-run-settleRefusesBehindASecondHostsBoundary", "after": "tenure-run-settleEndsForTheResumeOfALandedBump"},
 {"family": "overlap", "name": "overlap-W-H3", "after": "overlap-U-bound"},
 {"family": "overlap", "name": "overlap-W-H4", "after": "overlap-W-H3"},
 {"family": "overlap", "name": "overlap-W-end", "after": "overlap-W-H4"},
@@ -333,6 +335,6 @@
 {"family": "suffix", "name": "suffix-run-handoffSealed-reached", "after": "suffix-run-handoffSealed"},
 {"family": "suffix", "name": "suffix-run-appenderWrap", "after": "suffix-run-damagedTail-reached"},
 {"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"},
-{"family": "tenure", "name": "tenure-handoff-replay", "after": "tenure-run-settleRefusesBesideAPausedTwin"}
+{"family": "tenure", "name": "tenure-handoff-replay", "after": "tenure-run-settleRefusesBehindASecondHostsBoundary"}
 ]
 }

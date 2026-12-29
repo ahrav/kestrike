@@ -43,10 +43,8 @@
 //! the configuration that line names, that configuration's key file and the values its start is planned from,
 //! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
-//! the incarnation function, behind the bound claim of the mapped device entry. The mappings file's format
-//! holds no mark of the instance a bind bound, so that claim is refused for an entry read from the file: no
-//! `run` passes it on any host, and one that reaches it ends behind its gates and ahead of the dataplane's
-//! first acquisition.
+//! the incarnation function, behind the bound claim of the mapped device entry. The bound claim requires the
+//! instance mark recorded at bind time and rejects every format 4 entry before dataplane acquisition.
 //! The last three words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
 //! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
