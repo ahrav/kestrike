@@ -287,8 +287,8 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
 /// INVALIDATE of its object, as the cycles' background workload does in a span that fills, and the fleet steps on
 /// for twice the rounds the run had run by then, past twice the time of the tenure's open. Under the standing
 /// policy, which [`Fleet::duties_of`] gives such a tenure, the record names that one capture and no second, and
-/// the tenure serves on, by the fleet's own reading of a serving tenure (`serves`) and with its duties' open
-/// ended `Opened`, with that pass the last its storage started. A pass by time would name capture 2, as
+/// the tenure serves on, by the fleet's own reading of a cell that serves ([`Fleet::serves`]) and with its duties'
+/// open ended `Opened`, with that pass the last its storage started. A pass by time would name capture 2, as
 /// under a policy whose time ceiling is the time of the tenure's open, where the product's rule
 /// `CeilingNeedsChange` lets that ceiling start a pass; where another zone's outage covers such a pass, its
 /// Publish commits the shard record of a healthy zone inside the outage, which the zone check fails.
@@ -334,9 +334,8 @@ fn a_cold_tenure_of_the_drawn_cycles_names_one_checkpoint_and_takes_no_pass_by_t
         }
         let serving = live[at].as_ref().expect("the cold tenure serves on");
         assert_eq!(serving.tenure, tenure, "the tenure the restart started");
-        let cell = &fleet.cells[at];
         assert!(
-            serves(cell, serving, &cell.record_read()),
+            fleet.serves(live, at),
             "the tenure serves its shard behind its last turn"
         );
         // An idle capture side is the policy's only where the duties stand and their open did not stop.
