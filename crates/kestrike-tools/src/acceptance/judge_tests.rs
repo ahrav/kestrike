@@ -2223,3 +2223,79 @@ fn a_judges_read_that_finds_no_room_is_written_as_a_fault_and_the_judgment_goes_
     );
     assert_eq!(package(None), "refused: Fault: no campaign");
 }
+
+/// The evidence of a judge that ended in the marked fault is built by requests that can fail.
+/// Under a limit one byte below each request that is larger than every request ahead of it,
+/// `judged` returns the marked fault behind that one refused request: the key, the words, the words
+/// again as the kind joins them, and the room of the entry's member. With no limit the evidence
+/// reads as before.
+#[test]
+fn the_evidence_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
+    let rows = [
+        ("the key", 8),
+        ("the words", 9),
+        ("the words with their kind", 18),
+        ("the entry's room", 4 * size_of::<(Text, Value)>()),
+    ];
+    assert!(rows.windows(2).all(|pair| pair[0].1 < pair[1].1));
+    for (name, request) in rows {
+        let (evidence, refused) = limited(request - 1, || {
+            crate::heap::refusals(|| super::judged(Err(Refusal::unfit())))
+        });
+        assert!(evidence.is_err_and(|fault| fault.is_unfit()), "{name}");
+        assert_eq!(refused, 1, "{name}: refused requests");
+    }
+    let evidence = super::judged(Err(Refusal::unfit())).expect("the evidence fits");
+    assert_eq!(json::line(&evidence), r#"{"missing": "refused: Fault: "}"#);
+}
+
+/// `Handing` is a stand-in of the judges whose one comparison hands over a value made ahead of
+/// the case's limit, which asks nothing of the allocator.
+struct Handing(Option<Value>);
+
+impl Judges for Handing {
+    fn lane(&mut self, _: &Text, _: Option<&Text>, _: &Text, _: &Text) -> Result<Value, Refusal> {
+        unreachable!("the case names no lane")
+    }
+
+    fn package(&mut self, _: &Text) -> Result<Value, Refusal> {
+        unreachable!("the case names no package")
+    }
+
+    fn comparison(&mut self, _: &Text) -> Result<Value, Refusal> {
+        Ok(self.0.take().expect("one comparison is judged once"))
+    }
+
+    fn sizing(&mut self, _: &Text) -> Result<Value, Refusal> {
+        unreachable!("the case names no sizing file")
+    }
+}
+
+/// Two classes that name one comparison file share its judgment, and each takes a copy by
+/// requests that can fail. The shared value here is a text of 1,000 bytes that no fault made:
+/// under a limit of 999 bytes its first copy finds no room, and `evidence` returns the marked
+/// fault behind that one refused request. With no limit both classes hold the value.
+#[test]
+fn a_shared_comparison_whose_copy_finds_no_room_is_the_marked_fault() {
+    let (revision, path) = (Text::from("revision"), Text::from("campaign.json"));
+    let (first, second) = (Text::from("first"), Text::from("second"));
+    let checked = Checked {
+        revision: &revision,
+        lanes: Vec::new(),
+        packages: Vec::new(),
+        comparisons: vec![(&first, &path), (&second, &path)],
+        sizing: None,
+        classes: Vec::new(),
+    };
+    let shared = Value::String(Text::from("x".repeat(1_000)));
+    let mut judges = Handing(Some(shared.clone()));
+    let (found, refused) = limited(999, || {
+        crate::heap::refusals(|| evidence(&checked, &mut judges))
+    });
+    assert!(found.is_err_and(|fault| fault.is_unfit()));
+    assert_eq!(refused, 1, "refused requests");
+    let mut judges = Handing(Some(shared.clone()));
+    let found = evidence(&checked, &mut judges).expect("the copies fit");
+    assert_eq!(found.comparisons.get("first"), Some(&shared));
+    assert_eq!(found.comparisons.get("second"), Some(&shared));
+}

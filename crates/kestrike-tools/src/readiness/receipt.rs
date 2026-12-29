@@ -16,7 +16,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::{Sources, canonical};
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 use crate::tools::gameday_judge;
 
 /// The receipt's `envelope` member, `{"version": 1, "section": "readiness"}`.
@@ -115,27 +115,40 @@ fn mapped<'a>(inputs: &'a Object, key: &str) -> Result<Vec<&'a (Text, Value)>, R
 /// Every call of a judge whose error is evidence goes through `called`, so [`Judges::forget`] runs
 /// ahead of each call and the `read` of a failed call holds the digests of that call's reads alone.
 /// The rehearsal judge's error is a refusal of [`supplied`], which calls [`Judges::forget`] itself.
+///
+/// # Errors
+///
+/// For [`Refusal::unfit`] the evidence and its copy of the digests read are built by requests that
+/// can fail, and one that finds no room returns the marked fault in the evidence's place.
 fn called(
     judges: &mut dyn Judges,
     call: impl FnOnce(&mut dyn Judges) -> Result<Value, Refusal>,
-) -> Value {
+) -> Result<Value, Refusal> {
     judges.forget();
-    match call(&mut *judges) {
-        Ok(value) => value,
-        Err(refusal) => {
-            let kind = match refusal.kind() {
-                Kind::Refused => "Refusal",
-                Kind::Fault => "Fault",
-            };
-            let mut missing = Object::new();
-            missing.insert(
-                "missing",
-                Value::String(text!("refused: ", kind, ": ", refusal.sentence())),
-            );
-            missing.insert("read", Value::Object(judges.seen().clone()));
-            Value::Object(missing)
-        }
+    let refusal = match call(&mut *judges) {
+        Ok(value) => return Ok(value),
+        Err(refusal) => refusal,
+    };
+    let kind = match refusal.kind() {
+        Kind::Refused => "Refusal",
+        Kind::Fault => "Fault",
+    };
+    let mut missing = Object::new();
+    if refusal.is_unfit() {
+        let unfit = |_| Refusal::unfit();
+        let key = try_text!("missing").map_err(unfit)?;
+        let words = try_text!("refused: ", kind, ": ").map_err(unfit)?;
+        missing.try_insert(key, Value::String(words))?;
+        let key = try_text!("read").map_err(unfit)?;
+        missing.try_insert(key, Value::Object(judges.seen().try_clone()?))?;
+    } else {
+        missing.insert(
+            "missing",
+            Value::String(text!("refused: ", kind, ": ", refusal.sentence())),
+        );
+        missing.insert("read", Value::Object(judges.seen().clone()));
     }
+    Ok(Value::Object(missing))
 }
 
 /// `evidence_identity` gives null for evidence that Python reads as false, and `refused` and
@@ -243,7 +256,7 @@ fn path_or_value(
         return Ok(value.clone());
     }
     let path = word(value, key)?;
-    Ok(called(judges, |judges| call(judges, path)))
+    called(judges, |judges| call(judges, path))
 }
 
 /// `same_map` compares the two reads as two dicts of decoded JSON compare. A name is a text, and
@@ -383,7 +396,7 @@ fn lanes(inputs: &Object, revision: &Text, judges: &mut dyn Judges) -> Result<Ve
         };
         let value = called(judges, |judges| {
             judges.lane(job_text, module_text, evidence, revision)
-        });
+        })?;
         let mut entry = Object::new();
         entry.insert("job", job.clone());
         entry.insert("module", module.clone());
@@ -401,7 +414,7 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
             subscript(entry, "record", "a game-day entry")?,
             "a record path",
         )?;
-        let result = called(judges, |judges| judges.gameday(path));
+        let result = called(judges, |judges| judges.gameday(path))?;
         let Value::Object(result) = result else {
             return Err(fault(text!(
                 "the game-day judge's result for ",
@@ -419,7 +432,7 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
                 Value::Null => None,
                 other => Some(word(other, "an evidence directory")?),
             };
-            value.insert("rerun", called(judges, |judges| judges.rerun(evidence)));
+            value.insert("rerun", called(judges, |judges| judges.rerun(evidence))?);
         }
         judged.insert(id.clone(), Value::Object(value));
     }
@@ -461,7 +474,9 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// # Errors
 ///
 /// `judge` propagates the errors of the checks, the graders and `caller.again`, and records the
-/// error of each judge other than the rehearsal judge as evidence. It returns a fault where a package of `caller.confirms` is absent
+/// error of each judge other than the rehearsal judge as evidence. For the fault of
+/// [`Refusal::unfit`] it returns that fault where the evidence, or its copy of the digests read,
+/// finds no room. It returns a fault where a package of `caller.confirms` is absent
 /// from `caller.owners`; `caller.owners` may include packages without confirming functions.
 /// `judge` returns a refusal where the two reads of the owning judges' digests differ as maps. The
 /// refusal names, sorted, each name of `caller.owning` whose two digests are unequal by
@@ -504,7 +519,7 @@ pub fn judge(
     })?;
     let mut fis = Object::new();
     for (profile, files) in mapped(inputs, "fis")? {
-        let value = called(judges, |judges| judges.fis(profile, files, revision));
+        let value = called(judges, |judges| judges.fis(profile, files, revision))?;
         fis.insert(profile.clone(), value);
     }
     let gamedays = gamedays(inputs, judges)?;

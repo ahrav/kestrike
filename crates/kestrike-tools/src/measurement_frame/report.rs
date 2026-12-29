@@ -22,7 +22,7 @@ use super::vocabulary::{
     CLASSES, DERIVED, ENVELOPE, FAMILY, HEADER, IDENTITY, KINDS, LAST_TARGETLESS, NO_PATCH,
     RECORDS_PATH, REGRESSION, SIZING,
 };
-use crate::hit_gate::judgment::reason;
+use crate::hit_gate::judgment::{reason, unfit_reason};
 use crate::hit_gate::{Lane, ObligationIds, Refusal, parse, worst};
 use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, repr, str_of, truthy};
@@ -153,7 +153,9 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it
 /// admits a gate cell's scheduled runs, checks them against one another and judges the cell, a
 /// fault of `lane` among them, becomes that gate cell's reason in
-/// `hit_gate.gate.cells`. Among the callees' faults is that of [`campaign_id`] for a target's key
+/// `hit_gate.gate.cells`. The fault of [`Refusal::unfit`] becomes such a reason only where the
+/// reason's entry, and each copy of it into and out of the cache of samples, finds room;
+/// otherwise `report` returns that fault as it came. Among the callees' faults is that of [`campaign_id`] for a target's key
 /// that names a term and whose field or stratum holds a lone surrogate, under a policy pin above
 /// `LAST_TARGETLESS`. Among them too is the [`Refusal::unfit`] of [`identity_values`], where the
 /// decode of a cell key fails a reservation: the marked fault with an empty sentence that the parse
@@ -846,7 +848,9 @@ impl Samples<'_> {
     /// miss, `workload` must be a text, and `summarized` caches the reader's result: each field's
     /// summary paired with that field's reasons, with an empty list of reasons, or, where the reader
     /// refuses or faults, no summary and that refusal's reason. `summarized` faults where
-    /// [`evidence_problem`] faults and, on a miss, where `workload` is no text.
+    /// [`evidence_problem`] faults and, on a miss, where `workload` is no text. It returns
+    /// [`Refusal::unfit`] where the result of a reader's marked fault, or the copy of a result
+    /// into or out of the cache, finds no room.
     fn summarized(&mut self, reference: &Value, workload: &Value) -> Result<Summarized, Refusal> {
         let data = match evidence_problem(reference, &Text::from("cell samples"))? {
             Ok(data) => data,
@@ -857,7 +861,7 @@ impl Samples<'_> {
             "samples' sha256",
         )?;
         if let Some(kept) = self.cache.get(digest) {
-            return Ok(kept.clone());
+            return copied(kept);
         }
         let workload = word(workload, "bound run's workload")?;
         let found = match (self.reader)(&data, workload, self.policy, self.qualification, self.z) {
@@ -871,14 +875,52 @@ impl Samples<'_> {
                 }
                 (Some(pairs), Vec::new())
             }
-            Err(refusal) => match reason(&refusal) {
-                Value::String(sentence) => (None, vec![sentence]),
-                _ => unreachable!("a refusal's reason is a text"),
-            },
+            Err(refusal) => unsummarized(&refusal)?,
         };
-        self.cache.insert(digest.clone(), found.clone());
+        self.cache.insert(digest.clone(), copied(&found)?);
         Ok(found)
     }
+}
+
+/// `unsummarized` is the result of samples whose reader ended in `refusal`: no summary and the
+/// refusal's [`reason`].
+///
+/// # Errors
+///
+/// For [`Refusal::unfit`] the reason and its list are built by requests that can fail, and one
+/// that finds no room returns the marked fault in the result's place.
+fn unsummarized(refusal: &Refusal) -> Result<Summarized, Refusal> {
+    if !refusal.is_unfit() {
+        return match reason(refusal) {
+            Value::String(sentence) => Ok((None, vec![sentence])),
+            _ => unreachable!("a refusal's reason is a text"),
+        };
+    }
+    let words = unfit_reason()?;
+    let mut reasons = Vec::new();
+    reasons.try_reserve_exact(1).map_err(|_| Refusal::unfit())?;
+    reasons.push(words);
+    Ok((None, reasons))
+}
+
+/// `copied` is a copy of a result of [`Samples::summarized`], made by the requests its `clone`
+/// makes, in the same order.
+///
+/// # Errors
+///
+/// `copied` returns [`Refusal::unfit`] where a request of the copy finds no room.
+fn copied((summary, reasons): &Summarized) -> Result<Summarized, Refusal> {
+    let unfit = |_| Refusal::unfit();
+    let summary = match summary {
+        Some(summary) => Some(summary.try_clone()?),
+        None => None,
+    };
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(reasons.len()).map_err(unfit)?;
+    for reason in reasons {
+        copy.push(reason.try_clone().map_err(unfit)?);
+    }
+    Ok((summary, copy))
 }
 
 /// `report_by` is [`report`] with the held read, the binding and the samples reader its caller

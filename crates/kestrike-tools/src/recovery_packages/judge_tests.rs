@@ -8,9 +8,9 @@
 
 use super::{campaign_id, worst};
 use crate::heap::limited;
-use crate::hit_gate::Kind;
 use crate::hit_gate::statistics::GRANTS;
 use crate::hit_gate::test_support::{DIGEST, UNFIT_LIMIT, padded};
+use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Value};
 use crate::recovery_packages::KINDS;
 use crate::recovery_packages::campaign_support::{
@@ -2860,4 +2860,39 @@ fn a_receipt_whose_value_finds_no_room_makes_its_repeat_missing_and_the_next_is_
         json::line(at(&unfit, "repeats.1")),
         json::line(at(&control, "repeats.1"))
     );
+}
+
+/// The `missing` member of a repeat whose admission ended in the marked fault is built by requests
+/// that can fail. Under a limit one byte below the key and below the reason, `unadmitted` returns
+/// the marked fault behind that one refused request and leaves the entry without the member. The
+/// insert asks nothing: the entry holds `repeat` and `run` in its room of four. With no limit the
+/// member reads as before, and so does the member of a fault that is not marked.
+#[test]
+fn a_missing_member_of_a_marked_fault_passes_the_mark_on_where_it_finds_no_room() {
+    let entry = || {
+        let mut entry = json::Object::new();
+        entry.insert("repeat", Value::Integer(json::Integer::from(1_u64)));
+        entry.insert("run", Value::String(Text::from("c-p-r1")));
+        entry
+    };
+    for (name, request) in [("the key", 8), ("the reason", 13)] {
+        let mut held = entry();
+        let (outcome, refused) = limited(request - 1, || {
+            crate::heap::refusals(|| super::unadmitted(&mut held, &Refusal::unfit()))
+        });
+        assert!(outcome.is_err_and(|fault| fault.is_unfit()), "{name}");
+        assert_eq!(refused, 1, "{name}: refused requests");
+        assert_eq!(held, entry(), "{name}: the entry");
+    }
+    for (refusal, missing) in [
+        (Refusal::unfit(), "MemoryError: "),
+        (Refusal::fault(Text::from("no receipt")), "no receipt"),
+    ] {
+        let mut held = entry();
+        super::unadmitted(&mut held, &refusal).expect("the member fits");
+        assert_eq!(
+            json::line(&Value::Object(held)),
+            format!(r#"{{"repeat": 1, "run": "c-p-r1", "missing": "{missing}"}}"#)
+        );
+    }
 }

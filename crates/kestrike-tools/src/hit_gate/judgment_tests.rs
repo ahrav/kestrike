@@ -3351,3 +3351,38 @@ fn a_set_of_run_ids_that_finds_no_room_is_the_marked_fault_behind_one_request() 
     assert!(outcome.is_err_and(|refusal| refusal.is_unfit()));
     assert_eq!(refused, 1, "refused requests");
 }
+
+/// The entry of a cell whose judgment ended in the marked fault is built by requests that can
+/// fail. Under a limit one byte below each request that is larger than every request ahead of it,
+/// `unjudged_of` returns the marked fault behind that one refused request: a key, the verdict, the
+/// reason, the list of one reason and the room of the entry's members. The second key asks as much
+/// as the first, and the second insert asks nothing. With no limit the entry reads as before, and
+/// so does the entry of a fault that is not marked.
+#[test]
+fn the_entry_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
+    let rows = [
+        ("a key", 8),
+        ("the verdict", 12),
+        ("the reason", 13),
+        ("the list of one reason", size_of::<Value>()),
+        ("the entry's room", 4 * size_of::<(Text, Value)>()),
+    ];
+    assert!(rows.windows(2).all(|pair| pair[0].1 < pair[1].1));
+    for (name, request) in rows {
+        let (entry, refused) = limited(request - 1, || {
+            crate::heap::refusals(|| super::unjudged_of(&Refusal::unfit()))
+        });
+        assert!(entry.is_err_and(|fault| fault.is_unfit()), "{name}");
+        assert_eq!(refused, 1, "{name}: refused requests");
+    }
+    let entry = super::unjudged_of(&Refusal::unfit()).expect("the entry fits");
+    assert_eq!(
+        json::line(&Value::Object(entry)),
+        r#"{"verdict": "inconclusive", "reasons": ["MemoryError: "]}"#
+    );
+    let worded = super::unjudged_of(&Refusal::fault(Text::from("the campaign names no run")));
+    assert_eq!(
+        json::line(&Value::Object(worded.expect("the entry fits"))),
+        r#"{"verdict": "inconclusive", "reasons": ["the campaign names no run"]}"#
+    );
+}

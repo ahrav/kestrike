@@ -3526,3 +3526,57 @@ fn an_unreadable_control_evidence_or_samples_file_is_named_ahead_of_the_systems_
     assert!(entry[2].starts_with(&unreadable), "{entry:?}");
     assert!(members(only(&receipt)).get("summary").is_none());
 }
+
+/// The result of samples whose reader ended in the marked fault is built by requests that can
+/// fail: under a limit one byte below the reason and below its list of one, `unsummarized` returns
+/// the marked fault behind that one refused request. With no limit the result reads as before,
+/// and so does the result of a fault that is not marked.
+#[test]
+fn the_result_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
+    use crate::heap::{limited, refusals};
+    for (name, request) in [
+        ("the reason", 13),
+        ("the list of one reason", size_of::<Text>()),
+    ] {
+        let (found, refused) = limited(request - 1, || {
+            refusals(|| super::unsummarized(&Refusal::unfit()))
+        });
+        assert!(found.is_err_and(|fault| fault.is_unfit()), "{name}");
+        assert_eq!(refused, 1, "{name}: refused requests");
+    }
+    assert_eq!(
+        super::unsummarized(&Refusal::unfit()),
+        Ok((None, vec![Text::from("MemoryError: ")]))
+    );
+    assert_eq!(
+        super::unsummarized(&Refusal::refused(Text::from("no samples"))),
+        Ok((None, vec![Text::from("Refusal: no samples")]))
+    );
+}
+
+/// A copy of a cached result is made by requests that can fail, for a result that no fault made
+/// as for the result of the marked fault. Under a limit one byte below the list of the marked
+/// result, and below the room of a summary's one member, `copied` returns the marked fault behind
+/// that one refused request; the reason's text asks less than the list ahead of it. With no limit
+/// each copy equals its result.
+#[test]
+fn a_copy_of_a_cached_result_that_finds_no_room_is_the_marked_fault() {
+    use crate::heap::{limited, refusals};
+    let marked = (None, vec![Text::from("MemoryError: ")]);
+    let mut summary = Object::new();
+    summary.insert("h", Value::Null);
+    let summarized = (Some(summary), Vec::new());
+    for (name, result, request) in [
+        ("the marked result's list", &marked, size_of::<Text>()),
+        (
+            "a summary's room",
+            &summarized,
+            4 * size_of::<(Text, Value)>(),
+        ),
+    ] {
+        let (copy, refused) = limited(request - 1, || refusals(|| super::copied(result)));
+        assert!(copy.is_err_and(|fault| fault.is_unfit()), "{name}");
+        assert_eq!(refused, 1, "{name}: refused requests");
+        assert_eq!(super::copied(result).as_ref(), Ok(result), "{name}");
+    }
+}

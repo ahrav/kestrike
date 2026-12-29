@@ -14,7 +14,7 @@ use super::{
 };
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 
 type Cell = (Text, Text, u64);
 
@@ -258,15 +258,54 @@ fn unjudged(reasons: Vec<Value>) -> Object {
     result
 }
 
+/// The words a receipt holds for [`Refusal::unfit`].
+const UNFIT_REASON: &str = "MemoryError: ";
+
 /// For [`Kind::Refused`], the receipt uses `Refusal: ` followed by the sentence. It uses
 /// `MemoryError: ` for [`Refusal::unfit`], which `room` and `grow` return for a reservation the
-/// allocator refuses, and the sentence alone for every other fault.
+/// allocator refuses, and the sentence alone for every other fault. A catch that writes the marked
+/// fault into a receipt takes these words from [`unfit_reason`], whose request can fail.
 pub(crate) fn reason(refusal: &Refusal) -> Value {
     Value::String(match refusal.kind() {
         Kind::Refused => text!("Refusal: ", refusal.sentence()),
-        Kind::Fault if refusal.is_unfit() => Text::from("MemoryError: "),
+        Kind::Fault if refusal.is_unfit() => Text::from(UNFIT_REASON),
         Kind::Fault => refusal.sentence().clone(),
     })
+}
+
+/// `unfit_reason` is the text that [`reason`] gives for [`Refusal::unfit`], built by a request
+/// that can fail.
+///
+/// # Errors
+///
+/// `unfit_reason` returns [`Refusal::unfit`] where the text finds no room.
+pub(crate) fn unfit_reason() -> Result<Text, Refusal> {
+    try_text!(UNFIT_REASON).map_err(|_| Refusal::unfit())
+}
+
+/// `unjudged_of` is the entry of a cell whose judgment ended in `refusal`: an `inconclusive`
+/// verdict with the refusal's [`reason`] as its one reason.
+///
+/// # Errors
+///
+/// For [`Refusal::unfit`] the entry is built by requests that can fail, and one that finds no room
+/// returns the marked fault in the entry's place.
+fn unjudged_of(refusal: &Refusal) -> Result<Object, Refusal> {
+    if !refusal.is_unfit() {
+        return Ok(unjudged(vec![reason(refusal)]));
+    }
+    let unfit = |_| Refusal::unfit();
+    let verdict = try_text!("verdict").map_err(unfit)?;
+    let reasons = try_text!("reasons").map_err(unfit)?;
+    let inconclusive = try_text!("inconclusive").map_err(unfit)?;
+    let words = unfit_reason()?;
+    let mut list = Vec::new();
+    list.try_reserve_exact(1).map_err(unfit)?;
+    list.push(Value::String(words));
+    let mut result = Object::new();
+    result.try_insert(verdict, Value::String(inconclusive))?;
+    result.try_insert(reasons, Value::Array(list))?;
+    Ok(result)
 }
 
 fn cell_key(workload: &Text, phase: &Text, share: u64) -> Text {
@@ -762,6 +801,14 @@ fn unscheduled() -> Value {
     )]))
 }
 
+/// `judge_runs` judges one cell over the runs the campaign gives it. A refusal or a fault that
+/// the admission of the scheduled runs and the judgment behind it return becomes the cell's
+/// `inconclusive` entry, with that refusal's reason.
+///
+/// # Errors
+///
+/// `judge_runs` returns the faults of the manifest's qualification and of its own lists, and
+/// [`Refusal::unfit`] where the entry of a marked fault finds no room.
 fn judge_runs(
     lane: &Lane<'_>,
     document: &Value,
@@ -828,7 +875,7 @@ fn judge_runs(
             result.insert("identity", admitted.identity);
             result
         }
-        Err(refusal) => unjudged(vec![reason(&refusal)]),
+        Err(refusal) => unjudged_of(&refusal)?,
     };
     result.insert(
         "bound",

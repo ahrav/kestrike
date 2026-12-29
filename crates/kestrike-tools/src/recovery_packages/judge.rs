@@ -11,13 +11,13 @@ use std::sync::LazyLock;
 use super::packages::{HIGHEST, MANIFEST, ONE, PACKAGES, keyed_object, only, string};
 use super::{KINDS, MAX_REPEATS, Refusal, Repeat, admit, check, credit, gaps};
 use crate::hit_gate::binding::{got, member, object};
-use crate::hit_gate::judgment::reason;
+use crate::hit_gate::judgment::{reason, unfit_reason};
 use crate::hit_gate::statistics::fault;
 use crate::hit_gate::{Lane, campaign_seed, integer, safety_gaps};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::COMMIT;
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 
 /// The `envelope` member of every receipt [`judge`] returns: version 1 of the section
 /// `recovery-packages`.
@@ -368,6 +368,22 @@ fn campaign_reasons(
     Ok(reasons)
 }
 
+/// `unadmitted` writes the [`reason`] of `refusal` as the member `missing` of a repeat's entry.
+///
+/// # Errors
+///
+/// For [`Refusal::unfit`] the member is built by requests that can fail, and one that finds no
+/// room returns the marked fault and leaves `entry` without the member.
+fn unadmitted(entry: &mut Object, refusal: &Refusal) -> Result<(), Refusal> {
+    if !refusal.is_unfit() {
+        entry.insert("missing", reason(refusal));
+        return Ok(());
+    }
+    let key = try_text!("missing").map_err(|_| Refusal::unfit())?;
+    entry.try_insert(key, Value::String(unfit_reason()?))?;
+    Ok(())
+}
+
 /// `judge` returns the receipt of `campaign` under the manifest `document` whose bytes have SHA-256
 /// `digest`, as a decoded object with `envelope` first and `verdict` last. It writes `digest`,
 /// `campaign_sha256` (`null` where it is `None`) and `judge_sha256` into the receipt as given. `judge`
@@ -375,6 +391,12 @@ fn campaign_reasons(
 /// `document` and `campaign` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 /// [`admit`] opens each run's receipt and its two raw artifacts by name and follows a link at each
 /// name, so the caller must trust every directory those paths lead through.
+///
+/// # Errors
+///
+/// `judge` returns the faults of the manifest's and the campaign's shape. A refusal or a fault of
+/// [`admit`] is that repeat's `missing`; for the fault of [`Refusal::unfit`], `judge` returns that
+/// fault where the `missing` member finds no room.
 pub fn judge(
     document: &Value,
     digest: &Text,
@@ -437,7 +459,7 @@ pub fn judge(
         );
         match admitted {
             Err(refusal) => {
-                entry.insert("missing", reason(&refusal));
+                unadmitted(&mut entry, &refusal)?;
                 tally.missing(run.repeat, campaign.stopped.as_ref());
             }
             Ok(repeat) => {

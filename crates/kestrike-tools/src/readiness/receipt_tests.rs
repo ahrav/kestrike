@@ -3134,13 +3134,13 @@ fn a_read_that_finds_no_room_inside_a_judge_is_worded_fault_with_an_empty_senten
         })
     };
     let mut judges = StandIn::new(Object::new());
-    let missing = called(&mut judges, |_| read(2 << 20));
+    let missing = called(&mut judges, |_| read(2 << 20)).expect("the evidence fits");
     assert_eq!(
         json::line(&missing),
         r#"{"missing": "refused: Fault: ", "read": {}}"#
     );
     let value = called(&mut judges, |_| read(usize::MAX));
-    assert_eq!(Ok(value), read(usize::MAX));
+    assert_eq!(value, read(usize::MAX));
 }
 
 /// The recorded row lifts the `runbooks` gate over a pinned catalog whose one paging row names
@@ -3284,9 +3284,116 @@ fn a_judges_read_that_finds_no_room_is_evidence_of_a_fault_with_an_empty_sentenc
             crate::hit_gate::read_open(opened, &path, crate::hit_gate::Form::Text, &what, None)
         })
         .map(|_| Value::Null)
-    });
+    })
+    .expect("the evidence fits");
     assert_eq!(
         json::line(&missing),
         r#"{"missing": "refused: Fault: ", "read": {}}"#
     );
+}
+
+/// `Moving` stands in for the judges in the rows of [`called`]: its `forget` empties `seen`, and
+/// each of its judges moves the digests made ahead of the case's limit into `seen` and returns the
+/// marked fault. A move asks nothing of the allocator, so every request under a row's limit is one
+/// that `called` makes for the evidence.
+struct Moving {
+    seen: Object,
+    read: Option<Object>,
+}
+
+impl Moving {
+    fn failed(&mut self) -> Result<Value, Refusal> {
+        self.seen = self.read.take().expect("one call is made");
+        Err(Refusal::unfit())
+    }
+}
+
+impl Judges for Moving {
+    fn lane(&mut self, _: &Text, _: Option<&Text>, _: &Text, _: &Text) -> Result<Value, Refusal> {
+        self.failed()
+    }
+
+    fn acceptance(&mut self, _: &Text) -> Result<Value, Refusal> {
+        self.failed()
+    }
+
+    fn hit_gate(&mut self, _: &Text) -> Result<Value, Refusal> {
+        self.failed()
+    }
+
+    fn fis(&mut self, _: &Text, _: &Value, _: &Text) -> Result<Value, Refusal> {
+        self.failed()
+    }
+
+    fn gameday(&mut self, _: &Text) -> Result<Value, Refusal> {
+        self.failed()
+    }
+
+    fn rerun(&mut self, _: Option<&Text>) -> Result<Value, Refusal> {
+        self.failed()
+    }
+
+    fn rehearsal(&mut self, _: &Text) -> Result<Value, Refusal> {
+        self.failed()
+    }
+
+    fn forget(&mut self) {
+        self.seen = Object::new();
+    }
+
+    fn seen(&self) -> &Object {
+        &self.seen
+    }
+}
+
+/// The evidence of a judge that ended in the marked fault, and its copy of the digests that the
+/// call read, are built by requests that can fail. The failing call reads five files, the first
+/// under a path of 300 bytes. Under a limit one byte below each request that is larger than every
+/// request ahead of it, `called` returns the marked fault behind that one refused request: the key
+/// `missing`, the words, the words again as the kind joins them, the room of the evidence's two
+/// members, the room of the five digests and the first path. The key `read`, the other paths and
+/// the digests ask no more than a request ahead of them. With no limit the evidence reads as
+/// before, with the digests of that call alone.
+#[test]
+fn the_evidence_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
+    use crate::heap::{limited, refusals};
+    let long = "p".repeat(300);
+    let read = || {
+        let mut read = Object::new();
+        for path in [long.as_str(), "b", "c", "d", "e"] {
+            read.insert(path, Value::String(Text::from("0".repeat(64))));
+        }
+        read
+    };
+    let judges = || {
+        let mut stale = Object::new();
+        stale.insert("an earlier call's file", Value::Null);
+        Moving {
+            seen: stale,
+            read: Some(read()),
+        }
+    };
+    let member = size_of::<(Text, Value)>();
+    let rows = [
+        ("the key", 8),
+        ("the words", 9),
+        ("the words with their kind", 18),
+        ("the evidence's room", 4 * member),
+        ("the room of the digests read", 5 * member),
+        ("the first path read", 300),
+    ];
+    assert!(rows.windows(2).all(|pair| pair[0].1 < pair[1].1));
+    for (name, request) in rows {
+        let mut judges = judges();
+        let (evidence, refused) = limited(request - 1, || {
+            refusals(|| called(&mut judges, |judges| judges.rerun(None)))
+        });
+        assert!(evidence.is_err_and(|fault| fault.is_unfit()), "{name}");
+        assert_eq!(refused, 1, "{name}: refused requests");
+    }
+    let evidence = called(&mut judges(), |judges| judges.rerun(None)).expect("it fits");
+    let mut wanted = Object::new();
+    wanted.insert("missing", Value::String(Text::from("refused: Fault: ")));
+    wanted.insert("read", Value::Object(read()));
+    assert_eq!(json::line(&evidence), json::line(&Value::Object(wanted)));
 }

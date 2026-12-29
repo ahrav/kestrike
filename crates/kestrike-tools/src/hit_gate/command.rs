@@ -202,7 +202,8 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
 /// fails while the manifest, the catalog or the campaign is read or parsed, or while the text of
 /// `check` or `judge` is written, returns [`Refusal::unfit`], so the refusal line reads
 /// `hit-gate: refused: `. One that fails inside a cell's judgment, a lane receipt's or a samples
-/// file's read among them, is that cell's reason `MemoryError: `.
+/// file's read among them, is that cell's reason `MemoryError: ` where the cell's entry for it
+/// finds room, and [`Refusal::unfit`] with the same line where it does not.
 fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
     let manifest =
         argument_path(values.get("--manifest"), "manifest")?.unwrap_or_else(|| top.join(MANIFEST));

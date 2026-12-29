@@ -12,6 +12,7 @@
 //! missing or of the wrong kind gives one of kind [`Kind::Fault`](crate::hit_gate::Kind::Fault).
 
 use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
@@ -21,7 +22,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::{COMMIT, RecordKind, canonical, text as nonempty};
 use crate::python::{iterated, less, repr, same, truthy};
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 
 /// The receipt's `envelope` member, `{"version": 1, "section": "acceptance"}`.
 pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
@@ -38,7 +39,9 @@ const INPUTS: &str = "inputs file";
 
 /// The judges that derive each piece of evidence an inputs file names. [`judge`] writes a
 /// method's `Err` of either kind as that evidence's `missing` reason, with the refusal's sentence
-/// in the receipt, and goes on to the next call. It reads an `Ok` value as the judged entry. A
+/// in the receipt, and goes on to the next call. The fault of [`Refusal::unfit`] is such a reason
+/// only where the reason finds room, and ends [`judge`] where it does not. It reads an `Ok` value
+/// as the judged entry. A
 /// lane, package or comparison entry that holds a `missing` member of any value reads as refused
 /// evidence in each citation of it, with that value as the one reason; [`identities`] names the
 /// entry by a truthy `missing` value and by its own members otherwise, and a `missing` value that
@@ -477,57 +480,76 @@ fn digests(campaign: &Value, receipt: &Value) -> Value {
 }
 
 /// `judged` writes a judge's refusal as the evidence `{"missing": ...}`, naming its kind.
-fn judged(result: Result<Value, Refusal>) -> Value {
-    match result {
-        Ok(value) => value,
-        Err(refusal) => {
-            let kind = match refusal.kind() {
-                Kind::Refused => "Refusal",
-                Kind::Fault => "Fault",
-            };
-            let mut entry = Object::new();
-            entry.insert(
-                "missing",
-                Value::String(text!("refused: ", kind, ": ", refusal.sentence())),
-            );
-            Value::Object(entry)
-        }
+///
+/// # Errors
+///
+/// For [`Refusal::unfit`] the entry is built by requests that can fail, and one that finds no room
+/// returns the marked fault in the entry's place.
+fn judged(result: Result<Value, Refusal>) -> Result<Value, Refusal> {
+    let refusal = match result {
+        Ok(value) => return Ok(value),
+        Err(refusal) => refusal,
+    };
+    let kind = match refusal.kind() {
+        Kind::Refused => "Refusal",
+        Kind::Fault => "Fault",
+    };
+    let mut entry = Object::new();
+    if refusal.is_unfit() {
+        let unfit = |_| Refusal::unfit();
+        let key = try_text!("missing").map_err(unfit)?;
+        let words = try_text!("refused: ", kind, ": ").map_err(unfit)?;
+        entry.try_insert(key, Value::String(words))?;
+    } else {
+        entry.insert(
+            "missing",
+            Value::String(text!("refused: ", kind, ": ", refusal.sentence())),
+        );
     }
+    Ok(Value::Object(entry))
 }
 
 /// `evidence` calls the judges in order: `lane` for each lane, `package` for each package, then
 /// `comparison` once for each distinct path at its first place among the comparisons, whose result
 /// every class naming that path shares, and `sizing` where the inputs file names a sizing file.
-fn evidence(checked: &Checked<'_>, judges: &mut dyn Judges) -> Evidence {
+///
+/// # Errors
+///
+/// `evidence` returns [`Refusal::unfit`] where [`judged`] returns it, and where the copy that a
+/// class takes of a shared comparison finds no room.
+fn evidence(checked: &Checked<'_>, judges: &mut dyn Judges) -> Result<Evidence, Refusal> {
     let revision = checked.revision;
-    let lanes = checked
-        .lanes
-        .iter()
-        .map(|lane| LaneEntry {
+    let mut lanes = Vec::with_capacity(checked.lanes.len());
+    for lane in &checked.lanes {
+        lanes.push(LaneEntry {
             job: lane.job.clone(),
             module: lane.module.cloned(),
-            entry: judged(judges.lane(lane.job, lane.module, lane.evidence, revision)),
-        })
-        .collect();
+            entry: judged(judges.lane(lane.job, lane.module, lane.evidence, revision))?,
+        });
+    }
     let mut packages = Object::new();
     for &(name, path) in &checked.packages {
-        packages.insert(name.clone(), judged(judges.package(path)));
+        packages.insert(name.clone(), judged(judges.package(path))?);
     }
     let mut files: BTreeMap<&Text, Value> = BTreeMap::new();
     let mut comparisons = Object::new();
     for &(name, path) in &checked.comparisons {
-        let shared = files
-            .entry(path)
-            .or_insert_with(|| judged(judges.comparison(path)));
-        comparisons.insert(name.clone(), shared.clone());
+        let shared = match files.entry(path) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(free) => free.insert(judged(judges.comparison(path))?),
+        };
+        comparisons.insert(name.clone(), shared.try_clone()?);
     }
-    let sizing = checked.sizing.map(|path| judged(judges.sizing(path)));
-    Evidence {
+    let sizing = checked
+        .sizing
+        .map(|path| judged(judges.sizing(path)))
+        .transpose()?;
+    Ok(Evidence {
         lanes,
         packages,
         comparisons,
         sizing,
-    }
+    })
 }
 
 fn required_id(id: &Value) -> Result<&Text, Refusal> {
@@ -622,7 +644,9 @@ fn closed(reopen: &Object, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<
 ///
 /// The refusal or fault of [`check`], [`check_inputs`], [`lane_verdict`] in the reopen claim,
 /// [`identities`] or [`judge_class`] propagates unchanged. `judge` returns a fault when a member the
-/// receipt reads is absent or of another kind, or a reason the reopen claim joins is no text.
+/// receipt reads is absent or of another kind, or a reason the reopen claim joins is no text. It
+/// returns [`Refusal::unfit`] where the `missing` reason of a judge's marked fault, or the copy a
+/// class takes of a shared comparison, finds no room.
 pub fn judge(
     record: &Value,
     inputs: &Value,
@@ -682,7 +706,7 @@ fn receipt(
         _ => return Err(fault("the record")),
     };
     let inputs = checked(inputs, record_object)?;
-    let evidence = evidence(&inputs, judges);
+    let evidence = evidence(&inputs, judges)?;
     let frame = ctx.records.get(RecordKind::Frame).document();
     let statistics = ctx.records.get(RecordKind::Statistics).document();
     let qualification = at(&ctx.document, "qualification", "the manifest")?;
