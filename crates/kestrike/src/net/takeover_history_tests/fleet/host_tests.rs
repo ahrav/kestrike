@@ -18219,6 +18219,42 @@ fn a_tenure_with_no_answered_read_is_asked_each_object_once_and_loses_its_volume
     ran.expect("a run inside the limits");
 }
 
+#[test]
+fn a_sweep_takes_a_turn_ahead_of_asking_again_for_an_object_whose_get_the_client_refused() {
+    use super::super::{Answer, Event};
+    use crate::failover::route::{FrameKind, HighWater, HolderFrame};
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    let ran = settled_fleet(&config, |fleet, live, slots| {
+        let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+        assert!(!read_by(fleet, AT, tenure).contains(&fill));
+        let world = &fleet.cells[AT].world;
+        let Some(HighWater::Bound(bound)) = world.routes.route(world.shard) else {
+            panic!("premise: the route binds the tenure");
+        };
+        let unbound = HolderFrame {
+            tenure: bound,
+            kind: FrameKind::Invalid,
+        };
+        let route = world.routes.observe(world.shard, unbound);
+        assert_eq!(route, Some(HighWater::Candidate(bound)));
+        let events = world.events.len();
+        fleet.unsessioned = Some((AT, fleet.round - fleet.host_start));
+        assert_eq!(lose_volume_at(fleet, live, slots, AT), Ok(()));
+        let reads = fleet.cells[AT].world.events[events..].iter();
+        let reads: Vec<(u8, bool)> = reads
+            .filter_map(|event| match event {
+                Event::Read { n, answer, .. } => Some((*n, matches!(answer, Answer::Hit(..)))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reads, [(fill, true)], "the client refused every other GET");
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of
 /// delayed rounds for each delay drawn, each at least `LINK_ROUNDS` and together the run's delayed rounds, and one
 /// message at least; a run that drew none delayed neither a round nor a message. Equal totals do not pass for a
