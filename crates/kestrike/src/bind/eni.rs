@@ -2463,7 +2463,8 @@ pub(super) fn without_proxy(
     let answer = ask(&asked);
     let told = match &answer {
         Ok(_) => String::new(),
-        // The runner answers a run that ended with a failure with its whole standard error.
+        // The runner answers a listing run that ended with a failure, behind an input it wrote
+        // whole, with the run's standard error read to its end.
         Err(error) if error.kind() == io::ErrorKind::Other => error.to_string(),
         Err(_) => return Err(unreadable()),
     };

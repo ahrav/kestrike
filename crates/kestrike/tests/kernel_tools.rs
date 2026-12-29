@@ -228,6 +228,67 @@ fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listin
     assert_eq!(children(), before, "each tool is reaped");
 }
 
+/// A caller may read the standard error of a failed listing run as the
+/// run's answer to its whole input, as a neighbor read's keyed lookups
+/// are read, so that text stands only behind an input written whole. The
+/// tool closes its standard input with most of 1 MiB of input unread,
+/// prints the two lines `ip` prints for one absent proxy entry and exits
+/// with a failure. Each of the four listing forms answers with the
+/// write's error, and none with `Other`: a runner that answered a failed
+/// listing run with its text ahead of the short input would hand a caller
+/// the answer to an input the tool never read. Each form for every other
+/// run answers `Other` with the text, as it did. The control reads its
+/// whole input and fails the same way: each listing form answers `Other`
+/// with the whole text.
+#[test]
+fn a_failed_listing_run_whose_input_was_left_short_answers_with_the_write_s_error() {
+    const SAID: &str = "Error: Proxy neighbour entry not found.\nCommand failed -:1\n";
+    let said = "printf '%s\n' 'Error: Proxy neighbour entry not found.' 'Command failed -:1' >&2";
+    let short = format!("exec 0<&-; {said}; exit 1");
+    let whole = format!("cat > /dev/null; {said}; exit 1");
+    let input = "neigh get proxy 10.0.1.9 dev ens6\n".repeat(1 << 15);
+    let kernel = SysfsKernel;
+    let before = children();
+    let answers = |script: &str| {
+        let args = ["-c", script];
+        let now = Instant::now();
+        let end = |run: io::Result<String>| {
+            let error = run.expect_err("the tool exits with a failure");
+            match error.kind() {
+                io::ErrorKind::BrokenPipe | io::ErrorKind::WriteZero => "short".to_owned(),
+                io::ErrorKind::Other => error.to_string(),
+                other => format!("{other:?}"),
+            }
+        };
+        let listings = [
+            kernel.list("sh", &args, &input),
+            kernel.list_within("sh", &args, &input, 1 << 20),
+            kernel.list_at("sh", &args, &input, now),
+            (kernel.start_listing("sh", &args, None)).and_then(|run| run.feed(&input).finish()),
+        ];
+        let others = [
+            kernel.run("sh", &args, &input),
+            kernel.run_within("sh", &args, &input, 1 << 20),
+            kernel.run_at("sh", &args, &input, now),
+            (kernel.start("sh", &args)).and_then(|run| run.feed(&input).finish()),
+        ];
+        (listings.map(end), others.map(end))
+    };
+    assert_eq!(
+        [answers(&short), answers(&whole)],
+        [
+            (
+                ["short"; 4].map(str::to_owned),
+                [SAID; 4].map(str::to_owned)
+            ),
+            ([SAID; 4].map(str::to_owned), [SAID; 4].map(str::to_owned)),
+        ],
+        "(the four listing forms, the four forms for every other run) for a tool that leaves its \
+         input unread and for one that reads it whole"
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+}
+
 /// The listing form with a bound of its own and the listing form with an
 /// instant each keep what the form adds, through the real runner, and
 /// each is a listing run still. The form with a bound returns a listing

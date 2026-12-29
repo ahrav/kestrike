@@ -523,17 +523,25 @@ impl Running {
     /// child it started holds an output pipe open runs to the deadline.
     ///
     /// A nonzero exit takes precedence over an error writing the input,
-    /// and so does a listing run's failure on its standard error.
+    /// and so does the failure of a listing run with status 0 on its
+    /// standard error. A listing run with a nonzero exit is the exception
+    /// to the first: a caller may read its standard error as the run's
+    /// answer to its whole input, so a failed read of that stream and an
+    /// input left short come ahead of the text.
     ///
     /// # Errors
     ///
-    /// `Other` with the captured standard error for a nonzero exit, the
+    /// `Other` with the captured standard error for a nonzero exit, which
+    /// for a [listing](Self::listing) run is that stream read to its end
+    /// behind an input written whole; the
     /// error of a write that left the input short, `TimedOut` with a
     /// [`Stopped`] at the deadline, `FileTooLarge` with a [`Stopped`] for
     /// an output past its bound, or a [`pidfd`], `poll`, `fcntl`, output
-    /// read, wait or signal error. For a [listing](Self::listing) run that
-    /// ends with status 0, the error of a failed read of its standard
-    /// error, `InvalidData` with the first [`SHOWN`] bytes of its standard
+    /// read, wait or signal error. For a [listing](Self::listing) run, the
+    /// error of a failed read of its standard error, whatever its exit,
+    /// and for one that ends with a nonzero exit the error of a write that
+    /// left its input short, ahead of that `Other`. For one that
+    /// ends with status 0, `InvalidData` with the first [`SHOWN`] bytes of its standard
     /// error where it captured any byte there, and `InvalidData` where
     /// its standard output is no valid UTF-8. Every other run returns such
     /// an output with the replacement character in the place of each byte
@@ -569,6 +577,13 @@ impl Running {
             return Err(self.stop(Bound::Deadline));
         };
         if !status.success() {
+            if self.listing {
+                // A caller may take this text for the run's answer to its whole input.
+                if let Some(error) = unread {
+                    return Err(error);
+                }
+                self.input.written()?;
+            }
             return Err(io::Error::other(
                 String::from_utf8_lossy(&stderr).into_owned(),
             ));
@@ -1002,7 +1017,8 @@ fn capture(
 /// standard-error pipe at a read error as well, which it keeps in
 /// [`Pipe::unread`]: the run's answer rests on the tool's exit and its
 /// standard output, and standard error is the text of a failure, and what
-/// judges a listing run beside its exit.
+/// judges a listing run beside its exit, which [`Running::run`] answers
+/// with that read's error.
 ///
 /// # Errors
 ///

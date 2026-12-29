@@ -570,7 +570,8 @@ pub trait Fed {
     /// # Errors
     ///
     /// `Other` for a nonzero exit, the error of a write that left the
-    /// input short, the implementation's refusal of a run past its
+    /// input short, which for a program started as a listing run comes
+    /// ahead of that `Other`, the implementation's refusal of a run past its
     /// bounds, after which the program's effect on the host is unknown,
     /// or its refusal of a listing beside which `ip` wrote to its standard
     /// error, for a program started as
