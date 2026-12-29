@@ -1840,7 +1840,7 @@
   {"case": "a_committed_activation_holds_the_evaluator_to_the_rows_that_state_again",
    "document": "crates/kestrike/src/failover/report/alarms.json",
    "region": [{"member": ["rows", {"id": "shard-blocked"}, "guard"]}],
-   "equals": [{"field": "zones.flags.store", "in": [false]}]},
+   "equals": [{"field": "zones.flags.store", "in": [false]}, {"field": "zones.flags.volumes", "in": [false]}]},
   {"case": "a_committed_activation_holds_the_evaluator_to_the_rows_that_state_again",
    "document": "crates/kestrike/src/failover/report/alarms.json",
    "region": [{"member": ["rows", {"id": "volume-lost"}, "again"]}],
