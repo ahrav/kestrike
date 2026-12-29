@@ -10776,6 +10776,10 @@ fn a_wrapped_declaration_excludes_its_file_as_the_plain_one_does() {
             }
         }
     }
+    for declared in ["mod r#held;", "test_module! { mod r#held; }"] {
+        let raw = format!("#[cfg(test)]\n{declared}\n");
+        assert_eq!(wrapping(WRAPPER, &raw, ""), excluded, "{raw}");
+    }
     let nested = "crates/kestrike/src/sub/inner/held.rs";
     let excluded = (vec![], vec![nested.to_owned()], vec![], None);
     let production = (vec![nested.to_owned()], vec![], vec![], None);
@@ -10805,6 +10809,7 @@ fn a_wrap_outside_the_form_the_scope_rule_holds_stops_the_classification() {
     let wider_cfg = WRAPPER.replace("cfg(test)", "cfg(any(test, feature = \"measure\"))");
     let twice = format!("{WRAPPER}{WRAPPER}");
     let stacked = format!("#[allow(unused_macros)]\n{WRAPPER}");
+    let gated = format!("#![cfg(test)]\n{WRAPPER}");
     let definitions = [
         ("", "", "sub/mod.rs:4"),
         ("", WRAPPER, "sub/mod.rs:4"),
@@ -10814,6 +10819,7 @@ fn a_wrap_outside_the_form_the_scope_rule_holds_stops_the_classification() {
         (&no_cfg, "", "mod.rs:1"),
         (&wider_cfg, "", "mod.rs:2"),
         (&stacked, "", "mod.rs:3"),
+        (&gated, "", "mod.rs:3"),
     ];
     let calls = [
         "test_module! { mod probe; }\n",
@@ -11065,6 +11071,37 @@ fn a_source_that_gives_no_tokens_leaves_a_wrap_no_file_where_it_can_load_another
             let found = super::module_file("sub::held::t", &root, &read).expect(load);
             assert_eq!(found.is_some(), holds, "{head:?}: {load}");
         }
+    }
+}
+
+/// A directory that the survey cannot list or cannot search may hold a second definition of the wrapping
+/// macro, so beside it a wrap gives the lookup no file. With the directory open the wrap has its file. Under
+/// a user whom the mode bits do not stop, the case returns early and asserts nothing.
+#[test]
+fn a_directory_that_the_survey_cannot_read_leaves_a_wrap_no_file() {
+    use std::os::unix::fs::PermissionsExt;
+    for (mode, holds) in [(0o311, false), (0o444, false), (0o755, true)] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-verdict-directory");
+        let files = [
+            ("mod.rs", &*format!("{WRAPPER}mod sub;\n")),
+            ("sub/mod.rs", "#[cfg(test)]\ntest_module! { mod held; }\n"),
+            ("sub/held.rs", ""),
+            ("other/shadow.rs", ""),
+        ];
+        written(&crate_dir, &files);
+        let other = Listable(crate_dir.join("other"));
+        fs::set_permissions(&other.0, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        let listed = fs::read_dir(&other.0).is_ok();
+        let searched = fs::symlink_metadata(other.0.join("shadow.rs")).is_ok();
+        if !holds && listed && searched {
+            eprintln!("skipped: this user reads a directory of mode {mode:o}");
+            return;
+        }
+        let read = |path: &str| read_decoded(&root, path);
+        let found = super::module_file("sub::held::t", &root, &read);
+        drop(other);
+        let found = found.expect("no path leaves the checkout");
+        assert_eq!(found.is_some(), holds, "mode {mode:o}");
     }
 }
 
