@@ -106,7 +106,7 @@ pub(crate) use store::{
 pub(crate) use store::{
     Draw, Records, RecordsRefused, Tenancy, bounded_limits, draw, draw_bounded,
 };
-pub use store::{Locked, STORE_DIR};
+pub use store::{Locked, STORE_DIR, recorded_layout};
 
 use std::io::Write;
 use std::num::NonZeroU8;
@@ -935,6 +935,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 | FillReserveError::Contended
                 | FillReserveError::Superseded
                 | FillReserveError::Corrupt
+                | FillReserveError::WritesFailed
                 | FillReserveError::HistoryUnready
                 | FillReserveError::HistoryFull,
             ) => {

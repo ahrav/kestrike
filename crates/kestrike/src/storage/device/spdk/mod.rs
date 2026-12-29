@@ -11,7 +11,8 @@
 //!   I/O boundary that is no power of two, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
 //! - A submit is refused before SPDK sees it at the admission depth, for a
-//!   range past the capacity or the transfer limit, once the driver is
+//!   range past the capacity, a read past the transfer limit or a write
+//!   larger than both the driver's `long_write()` and the transfer limit, once the driver is
 //!   gone or stopping, and `NotVerified` while no verified arena range is
 //!   installed or a failed check left the registration unverified, while an attach authority withholds reads and writes until
 //!   a gate pass for the own pair, and for a reservation command naming a key or
@@ -105,6 +106,8 @@ mod inline_refusal_tests;
 mod limits;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod long_write_tests;
 #[cfg(any(test, kestrike_lab))]
 mod marked_start;
 mod native;
@@ -112,6 +115,8 @@ mod native;
 mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
+#[cfg(test)]
+mod page_list_tests;
 #[cfg(test)]
 mod pairs_tests;
 mod place;
@@ -125,6 +130,8 @@ mod record_tests;
 mod report_share_tests;
 #[cfg(test)]
 mod reservation_tests;
+#[cfg(test)]
+mod ring_tests;
 #[cfg(test)]
 mod rollback_tests;
 mod staging;

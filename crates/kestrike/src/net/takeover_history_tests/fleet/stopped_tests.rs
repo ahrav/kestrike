@@ -420,7 +420,7 @@ fn a_loss_s_watch_leaves_out_the_shards_of_a_host_that_pauses_behind_it() {
     assert!(taken(&sound).contains(&(1, 1004)), "{:?}", taken(&sound));
     let report = ran(Some(Episode {
         scope: Vec::new(),
-        ..hit(208, 0, Action::DeviceError(0), Some(2))
+        ..hit(188, 0, Action::DeviceError(0), Some(2))
     }));
     let failed = report.verdicts.untouched.rule();
     assert_eq!(failed, Some(oracles::REFUSED), "{}", report.summary());
@@ -689,7 +689,7 @@ fn a_resumed_owner_whose_attach_the_loop_ended_answers_no_request_of_the_round_i
             hidden,
             ..Asks::default()
         };
-        let script = crash_then((3, 0), (57, Action::Pause, Some(50)));
+        let script = crash_then((3, 0), (58, Action::Pause, Some(50)));
         let ran = played(&Config::impaired_reread(1), script, |fleet| {
             fleet.asks = Some(asks)
         });
@@ -792,4 +792,214 @@ fn a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names() 
     });
     drop(ran);
     assert!(read, "the fleet ran");
+}
+
+/// Standbys take over H0's shards 1, 2 and 3 during its pause, and H4 crashes one round after H0 resumes. The
+/// crash's watch of each taken shard holds one record view of the shard's deposed tenure on H0: one volume-record
+/// read and two shard-record reads, the second behind the volume-record version the takeover wrote. The watch counts
+/// that view apart from the serving tenure's views and passes; the same reads summed with the serving tenure's fail
+/// the reads rule.
+#[test]
+fn a_deposed_owner_s_last_record_view_counts_apart_in_the_watch_of_its_successor() {
+    let script = vec![
+        hit(31, 0, Action::Pause, Some(40)),
+        hit(72, 4, Action::Crash, None),
+    ];
+    let ran = played(&Config::owner_pause(1), script, |_| {});
+    let report = ran.expect("a run inside the limits").0;
+    assert_eq!(report.failures().next(), None, "{}", report.summary());
+    assert_eq!(report.verdicts.untouched, Verdict::Pass);
+    let once = oracles::DeposedViews {
+        tenures: 1,
+        volume: 1,
+        shard: 2,
+        other: 0,
+        writes: 0,
+        moved: 1,
+    };
+    for shard in [1, 2, 3] {
+        let of_shard = |watch: &&oracles::Watched| watch.shard.get() == shard;
+        let watches: Vec<_> = report.evidence.watched.iter().filter(of_shard).collect();
+        let [watch] = watches[..] else {
+            panic!("one watch of shard {shard}: {watches:?}");
+        };
+        let views = watch.views;
+        assert_eq!(views.deposed, once, "shard {shard}");
+        assert_eq!((views.shard, views.moved), (views.volume, 0), "{views:?}");
+        let summed = oracles::Watched {
+            views: oracles::Views {
+                volume: views.volume + once.volume,
+                shard: views.shard + once.shard,
+                deposed: oracles::DeposedViews::default(),
+                ..views
+            },
+            ..*watch
+        };
+        let judged = oracles::untouched(&[summed], &[(watch.shard, true)], 1);
+        assert_eq!(judged.rule(), Some(oracles::VIEW_READS), "{views:?}");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum More {
+    Nothing,
+    ServingShardRead,
+    ServingDrop,
+    DeposedView,
+    DeposedOtherRecord,
+    DeposedDrop,
+}
+
+fn watched_beside_a_deposed_view(more: More) -> oracles::Watched {
+    use crate::failover::records::EventKind;
+    use crate::storage::store::sim::MemLog;
+    use crate::storage::store::{Client, Key, Outcome, Store, Write};
+    let config = Config::owner_pause(1);
+    let (mut fleet, _draws) = hosted_unstarted(&config);
+    let at = 0;
+    let placement = fleet.cells[at].placement;
+    let (volume, shard) = (placement.volume, placement.shard);
+    let holder = fleet.cells[at].holder;
+    let members = &fleet.topology.members;
+    let hosts = (
+        members[holder].host,
+        members[(holder + 1) % members.len()].host,
+    );
+    let store_of = |fleet: &Fleet<'_>, host| DutyCounted {
+        host: Some(host),
+        cell: Some(at),
+        ..fleet.duty_store()
+    };
+    let client_of = |fleet: &Fleet<'_>, host| {
+        Client::open(store_of(fleet, host), MemLog::default()).expect("a duty's store client")
+    };
+    let (mut serving, mut deposed) = (client_of(&fleet, hosts.0), client_of(&fleet, hosts.1));
+    let view = |client: &mut Client<DutyCounted, MemLog>| {
+        let (volume, shard) = client.read_view(volume, shard, 0);
+        volume.expect("the volume record");
+        shard.expect("the shard record");
+    };
+    let key = Key::Volume(volume);
+    let replaced = |fleet: &Fleet<'_>, edit: &dyn Fn(&mut VolumeRecord)| {
+        let held = fleet.store.0.borrow().current(&key).cloned();
+        let held = held.expect("the volume record");
+        let mut record = VolumeRecord::decode(&held.value).expect("a stored volume record");
+        edit(&mut record);
+        Write::Exact {
+            expect: held.version,
+            value: record.encode(),
+        }
+    };
+    let end = replaced(&fleet, &|record| {
+        let last = record.pairs.last().expect("a seeded pair").attach;
+        let entry = (record.events.iter_mut()).find(|event| event.seq == last);
+        entry.expect("the pinned attach").kind = EventKind::Ended;
+    });
+    let written = Store::write(&mut fleet.store.clone(), &key, &end);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let drop = replaced(&fleet, &|record| {
+        record.pairs.pop();
+    });
+    let dropped = Store::write(&mut store_of(&fleet, hosts.1), &key, &drop);
+    assert!(matches!(dropped, Outcome::Committed(_)), "{dropped:?}");
+    view(&mut deposed);
+    view(&mut serving);
+    let write = replaced(&fleet, &|_| {});
+    let written = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    view(&mut serving);
+    fleet.round = fleet.host_start + 50;
+    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
+    let mut sampled = fleet.sample(&live, at);
+    sampled.deposed = 1;
+    let episode = super::Episode {
+        dropped: false,
+        before: vec![sampled],
+        due: Vec::new(),
+    };
+    for _ in 0..3 {
+        view(&mut serving);
+    }
+    view(&mut deposed);
+    let read = |fleet: &Fleet<'_>, host, key: Key| {
+        let read = Store::read(&mut store_of(fleet, host), &key);
+        assert!(read.is_ok(), "{key:?}: {read:?}");
+    };
+    match more {
+        More::Nothing => {}
+        More::ServingShardRead => read(&fleet, hosts.0, Key::Shard(shard)),
+        More::ServingDrop => {
+            Store::write(&mut store_of(&fleet, hosts.0), &key, &drop);
+        }
+        More::DeposedView => view(&mut deposed),
+        More::DeposedOtherRecord => read(&fleet, hosts.1, Key::Replacement(shard)),
+        More::DeposedDrop => {
+            Store::write(&mut store_of(&fleet, hosts.1), &key, &drop);
+        }
+    }
+    fleet.round += 9;
+    fleet.watch(&live, &episode);
+    let [(watch, _)] = fleet.watched[..] else {
+        panic!("one watch: {:?}", fleet.watched);
+    };
+    assert!(!watch.requested, "{watch:?}");
+    watch
+}
+
+/// The serving tenure's three views and the deposed tenure's one view pass. An extra shard read by the serving
+/// tenure triggers `VIEW_READS`; a drop of an ended pair by the serving tenure passes. A second view, a read of
+/// another record or a drop of an ended pair by the deposed tenure triggers `DEPOSED_VIEWS`.
+#[test]
+fn control_one_request_more_beside_a_deposed_owner_s_last_view_fails_the_part_that_sent_it() {
+    let judged = |watch: oracles::Watched| {
+        let judged = oracles::Watched {
+            moved: false,
+            waits: None,
+            ..watch
+        };
+        oracles::untouched(&[judged], &[(watch.shard, true)], 1)
+    };
+    let once = oracles::DeposedViews {
+        tenures: 1,
+        volume: 1,
+        shard: 2,
+        other: 0,
+        writes: 0,
+        moved: 1,
+    };
+    let watch = watched_beside_a_deposed_view(More::Nothing);
+    let views = watch.views;
+    let serving = (views.volume, views.shard, views.other, views.moved);
+    assert_eq!((serving, views.rounds), ((3, 3, 0, 0), 9), "{views:?}");
+    assert_eq!(views.deposed, once);
+    assert_eq!(judged(watch), Verdict::Pass);
+
+    let watch = watched_beside_a_deposed_view(More::ServingDrop);
+    let views = watch.views;
+    assert_eq!((views.drops, views.writes, views.deposed), (1, 0, once));
+    assert_eq!(judged(watch), Verdict::Pass);
+
+    let watch = watched_beside_a_deposed_view(More::ServingShardRead);
+    assert_eq!((watch.views.shard, watch.views.deposed), (4, once));
+    assert_eq!(judged(watch).rule(), Some(oracles::VIEW_READS));
+
+    let apart = "an untouched shard's deposed tenures made requests other than one record view each at most: one volume-record and one shard-record read, and one shard-record read more behind a version of the volume record new to the tenure";
+    let watch = watched_beside_a_deposed_view(More::DeposedView);
+    let twice = oracles::DeposedViews {
+        volume: 2,
+        shard: 3,
+        ..once
+    };
+    assert_eq!((watch.views.shard, watch.views.deposed), (3, twice));
+    assert_eq!(judged(watch).rule(), Some(apart));
+
+    let watch = watched_beside_a_deposed_view(More::DeposedOtherRecord);
+    let other = oracles::DeposedViews { other: 1, ..once };
+    assert_eq!((watch.views.other, watch.views.deposed), (0, other));
+    assert_eq!(judged(watch).rule(), Some(apart));
+
+    let watch = watched_beside_a_deposed_view(More::DeposedDrop);
+    let wrote = oracles::DeposedViews { writes: 1, ..once };
+    assert_eq!((watch.views.drops, watch.views.deposed), (0, wrote));
+    assert_eq!(judged(watch).rule(), Some(apart));
 }

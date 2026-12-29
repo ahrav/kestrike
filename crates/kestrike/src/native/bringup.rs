@@ -70,8 +70,8 @@
 //!   function by a port of the environment's ENA driver at its recorded
 //!   address, the volume's controller by the caller's stage, which says
 //!   that it holds its device claim of it ([`CallerStage::holds`]). Such a
-//!   function is cleared, and the clear's read-back is the proof once the
-//!   function shows no request pending behind it. A
+//!   function is cleared, and the network function is then reset through that
+//!   port. A
 //!   function with no control shown takes no write and counts as stopped
 //!   only where its bus mastering reads off and it then shows no request
 //!   pending. The
@@ -216,8 +216,11 @@ use super::dataplane::{
     start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
-use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified, unmarked, unreset};
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo};
+use super::ena::{
+    EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked, unreset,
+    unstopped,
+};
+use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo, probed};
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
@@ -321,9 +324,8 @@ pub enum ReleaseStage {
     /// environment's stage with no port attached, stops here each function
     /// the environment was
     /// allowed that stands on `vfio-pci` or on no driver: it
-    /// clears the bus mastering of each that the start is shown to control,
-    /// and each clear's read-back is that function's proof once the function
-    /// shows no request pending behind it; one with no
+    /// clears the bus mastering of each that the start is shown to control and
+    /// resets the network function through the port that holds it; one with no
     /// control shown takes no write and passes only where its bus mastering
     /// reads off and it then shows no request pending. A function on a UIO
     /// driver makes the stop unproven, with
@@ -934,8 +936,8 @@ pub(crate) trait Stages<P: Platform> {
     /// The stop of a start that claimed no function and attached no port:
     /// shows stopped each function the environment was
     /// allowed from `mappings` that stands on `vfio-pci` or on no driver.
-    /// It clears one the start is shown to control, with the clear's
-    /// read-back, and reads one it is not, writing nothing. The network
+    /// It clears one the start is shown to control, resets the network function through its port,
+    /// and reads one it is not shown to control, writing nothing. The network
     /// function's control is a port of the ENA driver that `env` holds at
     /// the recorded address, read here; the controller's is `controller`,
     /// the caller's stage's word that it holds its device claim of it. A
@@ -951,7 +953,7 @@ pub(crate) trait Stages<P: Platform> {
         env: &Environment,
         mappings: &Mappings,
         controller: bool,
-    ) -> Result<(), Unproven>;
+    ) -> Result<(), String>;
     /// Whether the stages hold a claim of the network function
     /// ([`claim`](Self::claim)). The start's caller then claimed that
     /// function, as a hosted start does: its
@@ -992,7 +994,7 @@ pub(crate) trait Stages<P: Platform> {
     fn pin(&mut self, arena: &BufferArena<P>) -> Result<bool, PinError>;
     /// Ends the ring with every pin when `ring`; otherwise ends the arena's pin alone.
     fn unpin(&mut self, arena: &BufferArena<P>, ring: bool);
-    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The claim is of the network function alone: it refuses an inventory that records a storage controller beside it. A caller that claims over the network function's record alone and starts over an inventory that records a controller leaves that controller to its caller's stage: under the claim the release makes no stop of it. The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
+    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The claim is of the network function alone: it refuses an inventory that records a storage controller beside it. A caller that claims over the network function's record alone and starts over an inventory that records a controller leaves that controller to its caller's stage: under the claim the release makes no stop of it. The hardware runner alone claims the network function beside a recorded controller (`stopped_or_held` of `net/ena_hardware_tests.rs`): its cases hold the pages until the network function's stop has answered, and the controller's stop is its stage's own, which a start refused ahead of that stage's attach does not ask. The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
     ///
     /// # Errors
     ///
@@ -1261,6 +1263,7 @@ impl<P: Platform> Stages<P> for Native {
         let lacks = [
             unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK),
             unreset(sys::ENA_PROBE_MARKED, sys::ENA_PROBE_MARK),
+            unkept(sys::ENA_START_MARKED, sys::ENA_START_MARK),
         ];
         for line in lacks.iter().flatten() {
             self.note(line, echo);
@@ -1373,9 +1376,18 @@ impl<P: Platform> Stages<P> for Native {
         env: &Environment,
         mappings: &Mappings,
         controller: bool,
-    ) -> Result<(), Unproven> {
+    ) -> Result<(), String> {
         let port = |bdf: &str| EnaPort::read(env, bdf);
-        stop_allowed(&Host::system(), mappings, port, controller, Command::open)
+        let host = Host::system();
+        stop_allowed(
+            &host,
+            mappings,
+            port,
+            controller,
+            Command::open,
+            registers_at,
+            |bdf| probed(env.probe_log(), bdf),
+        )
     }
 
     fn claims(&self) -> bool {
@@ -1545,13 +1557,7 @@ impl<P: Platform> Stages<P> for Native {
 ///
 /// THE DIRECT CALLER'S RULE: a caller of this function lets its process
 /// end only with the network function shown stopped, or on a
-/// host whose IOMMU contains the function. Shown stopped is bus mastering
-/// shown off by one of two
-/// readings, a clear with its read-back, where a port of the start's own
-/// environment shows the start to control the function, and one read of
-/// the command register that finds bus mastering off, with nothing
-/// written, where none does, and, read behind either, the function
-/// showing no request of its own pending. The rule binds a
+/// host whose IOMMU contains the function. The rule binds a
 /// start that entered its environment's native initialization: the probe
 /// there turns the function's bus mastering on, and the release clears it
 /// through an attached port's stop, or, for a start that is refused
@@ -2298,7 +2304,11 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         } else {
             let nvme = self.mappings.nvme.as_ref();
             let controller = nvme.is_some_and(|nvme| caller.holds(&nvme.bdf));
-            (self.stages.stop_allowed(env, self.mappings, controller)).is_ok()
+            let stopped = self.stages.stop_allowed(env, self.mappings, controller);
+            if let (Err(why), Some(lines)) = (&stopped, self.lines) {
+                unstopped(lines, why);
+            }
+            stopped.is_ok()
         };
         if !shown {
             return Err((stage, Cause::Unproven));

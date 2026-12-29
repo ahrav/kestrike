@@ -24,6 +24,7 @@ use super::super::hosted_tests::{
     LIVE, QUIET, WRITE_SIGNALS, private_scratch, write_signals_masked,
 };
 use super::super::mempool::{MempoolError, PacketMempool, mbuf_room};
+use super::super::pin_tests::Made;
 use super::super::watchdog::Supervisor;
 use super::UNBLOCKED;
 use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
@@ -468,10 +469,7 @@ impl Gate {
         let Some((withholds, reply)) = cut.withholds.zip(reply) else {
             return true;
         };
-        let judged = matches!(
-            reply.kind,
-            Kind::Start | Kind::Data | Kind::Complete | Kind::Error
-        );
+        let judged = matches!(reply.kind, Kind::Data | Kind::Error);
         if !judged {
             return true;
         }
@@ -557,6 +555,8 @@ struct Scripted {
     unwritable: bool,
     /// The supervisor each start's rig gives the start, where a case sets one; else the bring-up's recording supervisor.
     supervisor: Option<Arc<dyn Supervisor>>,
+    /// The made kernel and library each start's pin runs over, where a case sets them: the scripted host then stands in the physical-address posture, with no guest IOMMU.
+    made: Option<Made>,
 }
 
 impl Scripted {
@@ -573,6 +573,7 @@ impl Scripted {
             staged: None,
             unwritable: false,
             supervisor: None,
+            made: None,
         }
     }
 
@@ -623,7 +624,7 @@ impl Scripted {
         let function = self.function;
         let (driver, unopenable) = (self.driver, self.unopenable);
         let (staged, unwritable) = (self.staged, self.unwritable);
-        let supervisor = self.supervisor.clone();
+        let (supervisor, made) = (self.supervisor.clone(), self.made.clone());
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
@@ -639,6 +640,8 @@ impl Scripted {
             script.unwritable.set(unwritable);
             script.sized.set(Some(sized));
             script.supervisor.replace(supervisor);
+            script.physical.set(made.is_some());
+            script.made.replace(made);
             PLANT.set(plant);
             on_polling_thread();
             Box::new(move |_| gate.pass())
@@ -657,6 +660,20 @@ fn done(taken: Taken) -> Completion {
         Taken::Done(completion) => completion,
         other => panic!("the request has its completion: {other:?}"),
     }
+}
+
+/// Waits for the return of the stop that the thread `stopper` runs, by a call of [`Runtime::stop`] or by the drop of the runtime, and gives what the thread returned. The wait stands within [`PROMPT`] of the gate's opening, which is the caller's line above the call. A stop still out at that bound fails the case with the count of the sends the driver's transport failed, so a stop that does not return fails its case where a bare join would hang it.
+fn stop_returned<T>(gate: &Gate, stopper: thread::JoinHandle<T>) -> T {
+    let began = Instant::now();
+    while !stopper.is_finished() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the stop returns inside the prompt time: the driver's transport has failed {} sends",
+            gate.failed_sends.load(Ordering::SeqCst)
+        );
+        thread::sleep(Duration::from_micros(200));
+    }
+    stopper.join().expect("the stop returns")
 }
 
 /// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and each instant is a reading of the clock and not the deadline copied, so each stands before that deadline.
@@ -2078,7 +2095,7 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
         "the release is not through"
     );
     scene.gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&scene.gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(
         report
@@ -2138,7 +2155,7 @@ fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped
         "the release is not through"
     );
     scene.gate.open();
-    dropper.join().expect("the drop returns behind the release");
+    stop_returned(&scene.gate, dropper);
     let completion = done(handle.take(pending));
     assert_eq!(completion.outcome(), Outcome::Stopped);
     assert_eq!(completion.decided_us(), completion.end_us());
@@ -2229,7 +2246,7 @@ fn a_stop_with_no_proven_port_stop_contains_the_runtime_and_ends_its_request_con
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     let unproven = StopReport {
         outcome: Outcome::Contained,
         release: Some(Ok(ReleaseReport::default())),
@@ -2284,7 +2301,7 @@ fn stopped_over(fault: bringup_tests::Plant) -> (StopReport, Outcome) {
         thread::yield_now();
     }
     scene.gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&scene.gate, stopper);
     (report, done(handle.take(ticket)).outcome())
 }
 
@@ -3107,7 +3124,7 @@ fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage(
         )
     };
     assert!(room(refused(sized(receive, 8))), "8 KiB holds no frame");
-    let stated = mbuf_room(8 << 10).expect("8 KiB has a room an mbuf states");
+    let stated = mbuf_room(receive, 8 << 10).expect("8 KiB has a room an mbuf states");
     assert!(!holds_frame(stated), "the port's predicate refuses it too");
     assert_eq!(
         refused(sized(receive, 128)),
@@ -3115,7 +3132,7 @@ fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage(
     );
     assert_eq!(refused(sized(header, 128)), ConfigError::PacketRoom(header));
     for kib in [16, 32, 64] {
-        let stated = mbuf_room((kib as usize) << 10);
+        let stated = mbuf_room(receive, (kib as usize) << 10);
         assert!(stated.is_some_and(holds_frame), "{kib} KiB");
         let taken = sized(receive, kib).validate();
         assert!(taken.is_ok(), "{kib} KiB: {:?}", taken.err());
@@ -3177,7 +3194,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     let mut held = 4;
     assert_eq!(
@@ -3227,7 +3244,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     assert_eq!(handle.counters().entries_in_use, 1);
     let completion = done(handle.take(queued));
@@ -3242,26 +3259,42 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     );
 }
 
-/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The owner takes no turn once the session is up, so nothing settles the put. Behind the stop the link has taken no PUT CANCEL and no CANCEL from the driver's sends over the runtime's life. The read counts those two kinds with no get pending, where the engine's close has no CANCEL to drain and makes no send: it rejects a stop that sends one of the two for the put it ends, and it is no witness of what the close leaves of an upload's due frame, which is the engine's close of every upload as it stands. Under `Custody::Unproven` the stop's release shows no proven stop, and the stop contains the runtime.
+/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The gate is shut ahead of the submit and the owner is silent from there on, so the put stays unsettled. The polling thread is stepped until the link has taken a request datagram behind the submit: every earlier get was read to its terminal, so the put is the one request the driver still sends for, and that datagram carries the put's BEGIN. The ticket reads `Pending` while the thread waits at the gate, a second thread calls the stop, and the gate opens once the stop has closed admission. The thread's next turn is then the one that finds admission closed: the engine spends the BEGIN's resend budget in turns of the driver, so the put stays pending from that read to the stop however long the case's own thread takes between the two. Behind the stop the link has taken no PUT CANCEL and no CANCEL from the driver's sends over the runtime's life. The read counts those two kinds with no get pending, where the engine's close has no CANCEL to drain and makes no send: it rejects a stop that sends one of the two for the put it ends, and it is no witness of what the close leaves of an upload's due frame, which is the engine's close of every upload as it stands. Under `Custody::Unproven` the stop's release shows no proven stop, and the stop contains the runtime.
 fn stopped_put(plant: Option<Plant>, custody: Custody) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, custody);
     let handle = runtime.handle();
     assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    let _shut = gate.stall();
     gate.silent.store(true, Ordering::SeqCst);
+    let requests = || gate.requests.load(Ordering::SeqCst);
+    let asked = requests();
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"unsettled"));
     let deadline_us = handle.now_us() + FAR_US;
     let submitted = lent.put(KEY, 1, 0, 9, 60_000, 0, deadline_us);
     let ticket = submitted.expect("the table takes the put").ticket;
-    // The turn behind the submit offers the put to the engine, whose BEGIN leaves in that turn's poll or the next.
-    gate.passed(4);
+    // Each step is one poll of the driver. The turn behind the submit offers the put to the engine, whose BEGIN leaves in that turn's poll or the next.
+    let mut steps = 0;
+    while requests() == asked {
+        assert!(steps < 8, "the link takes the put's BEGIN");
+        gate.step();
+        steps += 1;
+    }
     assert!(matches!(handle.take(ticket), Taken::Pending));
     let ended = match custody {
         Custody::Unproven => Outcome::Contained,
         _ => Outcome::Stopped,
     };
-    assert_eq!(runtime.stop().outcome, ended);
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stop_returned(&gate, stopper);
+    assert_eq!(report.outcome, ended);
     let closing = [&gate.cancels, &gate.put_cancels].map(|count| count.load(Ordering::SeqCst));
     assert_eq!(
         closing,
@@ -3419,7 +3452,7 @@ fn stopped_upload(granted: bool) -> (Outcome, bool, u64) {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     let completion = done(handle.take(ticket));
     let admitted = completion.admitted_us().is_some();
@@ -3446,9 +3479,7 @@ fn an_admitted_stopped_put_does_not_witness_a_payload_send() {
 
 /// The fragments of the object a stopped get's history asks for, and the owner's replies to that get by kind and index.
 const FRAGMENTS: u32 = 3;
-const START: (Kind, u32) = (Kind::Start, 0);
 const DATA: [(Kind, u32); FRAGMENTS as usize] = [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)];
-const COMPLETE: (Kind, u32) = (Kind::Complete, FRAGMENTS);
 
 /// One history of a get the stop finds pending: the replies its cut withholds, the replies that must have crossed and been withheld for the cut to count as made, and the received fragments the engine then holds.
 struct History {
@@ -3461,12 +3492,12 @@ struct History {
 /// The history of a get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, which holds its one data lease.
 const MIDDLE_GAP: History = History {
     withholds: |kind, index| kind == Kind::Data && index == 1,
-    crossed: &[START, DATA[0], DATA[2]],
+    crossed: &[DATA[0], DATA[2]],
     withheld: &[DATA[1]],
     held: 1,
 };
 
-/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box. Last, the stop's close: the body closed its driver once, behind its last turn and ahead of its return, which stands ahead of every release stage, so the link took one CANCEL frame from the driver's sends over the runtime's life. The scene holds one get, so that frame is read as the pending get's; the read is a count by kind, and the request, the key and the status a CANCEL carries are the engine's own and no part of it. Where `fails`, the driver's transport fails each call from the last finished turn on: the link took no CANCEL, and the transport failed one send, the close's, and no receive.
+/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. The stop's return is waited for within [`PROMPT`] of the gate's opening, and a stop still out at that bound fails the case with the count of the sends the driver's transport failed. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease, which is asserted first and under a message of its own, and the release board, read through a fetch core, counts no reserved box. Last, the stop's close: the body closed its driver once, behind its last turn and ahead of its return, which stands ahead of every release stage, so the link took one CANCEL frame from the driver's sends over the runtime's life. The scene holds one get, so that frame is read as the pending get's; the read is a count by kind, and the request, the key and the status a CANCEL carries are the engine's own and no part of it. Where `fails`, the driver's transport fails each call from the last finished turn on: the link took no CANCEL, and the transport failed one send, the close's, and no receive.
 fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
@@ -3508,7 +3539,7 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(
         handle.leases_held(),
         history.held,
@@ -3524,14 +3555,16 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
         completion.allocation(),
     );
     assert_eq!(object, (0, 0, 0, None), "a stopped get carries no object");
-    let none = LeftBehind {
-        data_leases: 0,
-        reserved: Some(0),
-    };
+    let left = (handle.left_behind()).expect("the body returned and noted what it left behind");
+    // The data leases stand first and alone: a body that keeps its driver keeps the release board with it, which then reads as absent, so a check of the two counts together fails on the board whatever the view counts.
     assert_eq!(
-        handle.left_behind(),
-        Some(none),
-        "all counts are zero after body return before pool release"
+        left.data_leases, 0,
+        "the receive view counts no data lease after body return before pool release"
+    );
+    assert_eq!(
+        left.reserved,
+        Some(0),
+        "the release board is read and counts no reserved box after body return before pool release"
     );
     let closing = (
         gate.cancels.load(Ordering::SeqCst),
@@ -3545,23 +3578,6 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
     );
 }
 
-/// A get whose object was copied whole, stopped with its COMPLETE withheld: the driver copied all three fragments and returned their leases, so the receive view holds no data lease at the last finished turn. The ticket reads `Stopped` with no object, and nothing is left behind the body's return.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_stopped_get_whose_object_was_copied_whole_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
- {
-    let history = History {
-        withholds: |kind, _| kind == Kind::Complete,
-        crossed: &[START, DATA[0], DATA[1], DATA[2]],
-        withheld: &[COMPLETE],
-        held: 0,
-    };
-    stopped_get(&history, None, false);
-}
-
 /// A get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, and the receive view holds one data lease at the last finished turn. The stop's close of the driver returns it: nothing is left behind the body's return.
 #[cfg_attr(
     miri,
@@ -3572,19 +3588,36 @@ fn a_stopped_get_in_a_middle_gap_holds_one_data_lease_and_leaves_none_behind_the
     stopped_get(&MIDDLE_GAP, None, false);
 }
 
-/// A get stopped with its DATA ahead of its START: the START is withheld, so the engine holds all three fragments unbound, and the receive view holds three data leases at the last finished turn. The stop's close of the driver returns them: nothing is left behind the body's return.
+/// Withholding DATA[0] keeps DATA[1] and DATA[2] buffered in the engine. The receive view holds their two leases at the last completed turn; the stop's close of the driver returns both before the body returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stopped_get_with_data_ahead_of_its_start_holds_three_data_leases_and_leaves_none_behind_the_body_s_return()
+fn a_stopped_get_behind_a_gap_at_its_first_fragment_holds_two_data_leases_and_leaves_none_behind_the_body_s_return()
  {
     let history = History {
-        withholds: |kind, _| kind == Kind::Start,
-        crossed: &DATA,
-        withheld: &[START],
-        held: 3,
+        withholds: |kind, index| kind == Kind::Data && index == 0,
+        crossed: &[DATA[1], DATA[2]],
+        withheld: &[DATA[0]],
+        held: 2,
+    };
+    stopped_get(&history, None, false);
+}
+
+/// With DATA[2] withheld, the receive view holds zero data leases at the last completed turn and when the body returns.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_get_whose_last_fragment_is_withheld_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
+ {
+    let history = History {
+        withholds: |kind, index| kind == Kind::Data && index == 2,
+        crossed: &[DATA[0], DATA[1]],
+        withheld: &[DATA[2]],
+        held: 0,
     };
     stopped_get(&history, None, false);
 }
@@ -3600,19 +3633,21 @@ fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behin
     let history = History {
         withholds: |_, _| true,
         crossed: &[],
-        withheld: &[START, DATA[0], DATA[1], DATA[2]],
+        withheld: &DATA,
         held: 0,
     };
     stopped_get(&history, None, false);
 }
 
-/// The control of the return check: the middle gap's history under a body that returns without running its driver's destructor. The fragment the engine held stays out, and the check behind the body's return fails by itself, on its own message.
+/// The control of the return check: the middle gap's history under a body that returns without running its driver's destructor. The fragment the engine held stays out, and the check of the data leases behind the body's return fails by itself, on its own message.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-#[should_panic(expected = "all counts are zero after body return before pool release")]
+#[should_panic(
+    expected = "the receive view counts no data lease after body return before pool release"
+)]
 fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_return() {
     stopped_get(&MIDDLE_GAP, Some(Plant::DriverKept), false);
 }
@@ -4353,7 +4388,7 @@ fn a_turn_s_retirements_free_their_entries_in_entry_order_whatever_the_order_of_
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with the contended status, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
+/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with status 30, `Covered`, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4377,7 +4412,7 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
         assert_eq!(refused.outcome(), Outcome::Failed, "version {fenced}");
         assert_eq!(
             refused.status(),
-            Some(Status::Contended as u16),
+            Some(Status::Covered as u16),
             "version {fenced}"
         );
         assert_eq!(
@@ -4476,7 +4511,7 @@ fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the client takes a get's COMPLETE in the turn whose reclaim then holds the polling thread for two seconds, and the get's caller, whose wait is one second, reads `Complete` with the object's bytes inside that second, published ahead of the pause. No result is counted late.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the get's caller, whose wait is one second, reads `Complete` with the object's bytes inside that second, published ahead of the pause. No result is counted late.
 ///
 /// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim that holds the table's lock when the caller's wait takes it as well, as the put's case does.
 #[cfg_attr(
@@ -4491,7 +4526,7 @@ fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_w
     let stored = put(&handle, KEY, 1, b"answered", 0);
     assert_eq!(stored.outcome(), Outcome::Published);
     drop(stored);
-    let told = gate.recovers(Kind::Complete, &handle);
+    let told = gate.recovers(Kind::Data, &handle);
     let deadline_us = handle.now_us() + WAIT_US;
     let submitted = handle.get(KEY, 0, deadline_us);
     let submitted = submitted.expect("the table takes the get");

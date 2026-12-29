@@ -152,9 +152,9 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the forty-seven cases that mount, `MOUNT_CASE`
+   own user namespace, so the forty-nine cases that mount, `MOUNT_CASE`
    in `scripts/rust-lane.sh`, each take their
-   `not run` path held and pass without their bodies: twenty-six of the
+   `not run` path held and pass without their bodies: twenty-eight of the
    kernel crate's suite, ten of the reconciler's library, four of the
    campaign supervisor's library and seven of
    `crates/kept-threads/src/descriptor_tests.rs`,
@@ -211,14 +211,17 @@ Pull requests and pushes to `main` run, in dependency order:
    four start `mount` and `umount` by name, for a bind mount and a tmpfs
    mount in that namespace; the seven of `kept-threads` make tmpfs
    mounts and bind mounts there, and one remounts `/proc` read-only.
-   Four of the listed cases, those of `bind::fuse_base_tests`, mount a
+   Five of the listed cases, the four of `bind::fuse_base_tests` and
+   `a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name`
+   of `bind::equated_names_tests`, mount a
    FUSE file system that a thread of the case's forked copy serves. For them the
    lane's host needs a user and mount namespace that the lane's user can
-   make, and in it a tmpfs mount, a recursive bind of `/proc` and
-   `chroot`; a `/dev/fuse` that the lane's user opens for reading and
+   make; a `/dev/fuse` that the lane's user opens for reading and
    writing; and a kernel that mounts FUSE for the root of a user
-   namespace, as Linux does from 4.18 on. On a host that lacks one of
-   these, each of the four takes
+   namespace, as Linux does from 4.18 on. The four need in that
+   namespace a tmpfs mount, a recursive bind of `/proc` and `chroot` as
+   well. On a host that lacks one of
+   these, each case that needs it takes
    its `not run` path, which fails the case under
    `KESTRIKE_REQUIRE_BODY` with the premise it names, and the lane fails.
    Its headline names the first listed case, in the list's order, that
@@ -424,7 +427,7 @@ Pull requests and pushes to `main` run, in dependency order:
    that holds 1.8 times the step's build in the record of 2026-12-28
    below; the lane's
    deadlines stand
-   58 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   85 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -586,9 +589,9 @@ Pull requests and pushes to `main` run, in dependency order:
    three times its run, and that of clippy, 36 minutes, is the least whole minute that
    holds twice its run. With them and with the deadlines of the steps
    behind the suite, which the end of this item states, the lane's
-   deadlines stand 58 minutes
+   deadlines stand 85 minutes
    above the workflow's step of 303, as the paragraph on
-   the sum below states, and the suite's watchdog keeps its minutes.
+   the sum below states.
    Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -649,7 +652,7 @@ Pull requests and pushes to `main` run, in dependency order:
    has 1 minute for the same check and the start of
    `classify-atomics --help`; it gave the step `campaign-perf` 2 of the 3
    minutes it had.
-   The suite runs under a watchdog of 123 minutes. In a run on
+   The suite runs under a watchdog of 150 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
    four test threads and from built test binaries, the suite took
@@ -658,21 +661,10 @@ Pull requests and pushes to `main` run, in dependency order:
    the supervisor library's 376, `net_unit` 339, the simulation worker
    197 and the simulation host's `host` executable 189. The `tools`
    executable alone took 1,595, 1,607 and 1,633 seconds in three runs
-   there. The watchdog holds 1.84 times the suite's 3,990 seconds, where
-   it held 140 minutes and twice them: when it was cut to 123, the
-   workflow's step held 303
-   minutes, its file changed by the chaos contract's route alone, the
-   lab steps behind `lab-doc` took 6 of those minutes, the step
-   `measure` 1, and the step
-   `build-cell` and the build steps at 1.8 times their builds took 13
-   more. The watchdog had every minute the listings, `clippy` and the
-   build steps left of the 298 minutes that the lane's deadlines summed
-   to until 2026-12-26, and it keeps its 123 minutes where the deadlines
-   of that day take the sum above the workflow's step. On 2026-12-19, on such a host
+   there. On 2026-12-19, on such a host
    and in such a cgroup, on four test threads and from the built test
    binaries of the first of the two runs of that day, the lane's suite
-   command took 5,453 seconds outside the lane, and the watchdog holds
-   1.35 times that run. On 2026-12-28, at `main`'s commit `499f1ac11c`,
+   command took 5,453 seconds outside the lane. On 2026-12-28, at `main`'s commit `499f1ac11c`,
    on an aarch64 host of 64 CPUs with other work beside it, in the
    frame of 18 GiB and on four test threads, it took 6,625 seconds,
    `net_unit` 1,115 of them. One case there builds the tools twice from
@@ -680,14 +672,26 @@ Pull requests and pushes to `main` run, in dependency order:
    level 2 each build takes about 330 seconds at two Cargo jobs. The
    two builds ran one behind the other; they now run beside each other, and
    `net_unit` took 791 seconds in that frame, whose processes held
-   11,587 MiB of anonymous memory at the most. In the frame of
+   11,587 MiB of anonymous memory at the most. On 2026-12-29, over the
+   train that brought that change to `main` as `d22a50472d`, the suite
+   took 6,864 seconds in that frame, where the watchdog then held 7,380. It
+   holds 9,000 since, 1.31 times that run: it bounds a hang, and it was
+   raised once and does not follow the suite's growth. Where the suite
+   reads above 7,500 seconds, cut the cost of its cases. In that run the `tools`
+   executable took 2,191 seconds on four test threads and used about two
+   of the four CPUs, since its cases wait on children and clocks. On
+   eight test threads it took 1,641 seconds in the same frame, with every
+   case passed, so the lane names `tools=8` in `PEAK_RSS_THREADS` and the
+   runner starts that one program so. Every other program keeps the four
+   of the workflow's `RUST_TEST_THREADS`, among them the five test
+   processes whose peaks the lane bounds. In the frame of
    2026-12-19 a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 361 minutes, 58 minutes above the
+   `same_features` among them, sum to 388 minutes, 85 minutes above the
    workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
    to 60 seconds, stand outside that sum. The job holds
    323. The workflow's file stays as it is while the workflow is switched
@@ -712,7 +716,7 @@ Pull requests and pushes to `main` run, in dependency order:
    so does a workflow step that moves without it. Until 2026-12-26 the
    case also held five minutes of margin between the sum and the step;
    it holds none now. When the workflow is switched on again, its step
-   takes the 58 minutes that the sentence states, and five more where
+   takes the 85 minutes that the sentence states, and five more where
    the margin is kept, and the job's `timeout-minutes` moves with the
    step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
    holds the job ten minutes above the budgets of its steps. The row
@@ -769,12 +773,12 @@ Pull requests and pushes to `main` run, in dependency order:
    a job's log holds of a step's time on the runner that ran it. In
    this lane `step` writes the line, and the build of the census tool
    ahead of `clippy` writes its own. The suite runs from `judge`
-   under its 123-minute watchdog, and `judge` writes the suite's line
-   behind it, as `suite took 3990 s of its 123m watchdog`, in this lane
+   under its 150-minute watchdog, and `judge` writes the suite's line
+   behind it, as `suite took 3990 s of its 150m watchdog`, in this lane
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 361 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 388 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -951,7 +955,7 @@ Pull requests and pushes to `main` run, in dependency order:
    measured. The `took` lines of the first `workspace` job on each
    class are the figures these five deadlines are judged by: a step
    whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 361 minutes of deadlines.
+   to hold is rebalanced inside the lane's 388 minutes of deadlines.
 
    The steps behind the suite have a record in the lane's present
    frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
@@ -2366,15 +2370,15 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,463 cases comes to 36,412 case-seconds in shard 0, with
-  1,725 cases, and to 31,747 in shard 1, with 1,738, at eight workers on a
-  32-vCPU Graviton4 host beside other runs. 2,476 of the cases ran there. The
-  other 987 are reckoned, at 12,792 seconds in all, by the medians of 6.8
+  The registry of 3,592 cases comes to 37,777 case-seconds in shard 0, with
+  1,789 cases, and to 33,456 in shard 1, with 1,803, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,605 of the cases ran there. The
+  other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
   seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
-  `b047608e677d` come to 27,239 and 24,877 by the same seconds, so a minute there
-  stands for 0.83 on the 16-core host, and the shards come to about 506 and 441
-  minutes on it. The longer one ends at 84 percent of the deadline. No shard of
-  this registry has run on that host.
+  `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
+  of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
+  shards come to about 525 and 465 minutes on it. The longer one ends at 87.5
+  percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -2540,6 +2544,8 @@ when the step's test selection or the nightly pin changes.
   seconds for 54,914,131 distinct states and `displaced-bad-end` 179 for
   3,980,354 on shard 0, `displaced-bad-end-no-end` 325 for 10,935,008 and
   `displaced-attempts-no-end` 225 for 5,177,059 on shard 1,
+  the five cases of that family's replay, which took 112 seconds at eight workers,
+  one case at a time, on such a host after the build,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,
@@ -2547,10 +2553,15 @@ when the step's test selection or the nightly pin changes.
   614 case-seconds at eight workers one case at a time on that host under the
   same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
   distinct states,
-  the 100 payload cases, which took 1,793 case-seconds at eight workers one case
-  at a time on a 32-vCPU share of a Graviton4 host under the same versions,
-  `payload-safety` 416 seconds for 9,039,731 distinct states and
-  `payload-beside-safety` 314 for 6,917,100,
+  the 112 payload cases, which took 2,727 case-seconds at eight workers, three
+  cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
+  same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
+  `payload-beside-safety` 520 for 10,684,597,
+  the 74 rewrite cases, which took 1,513 case-seconds at eight workers on eight
+  CPUs, one case at a time beside three such runs on the other CPUs of a 32-vCPU
+  share of a Graviton4 host under the same versions,
+  `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
+  and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of

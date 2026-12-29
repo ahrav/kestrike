@@ -937,11 +937,16 @@ fn suffix_floor(record: &ShardRecord) -> u64 {
 /// such a record can rebuild entries that the membership of the tenure of `session` does not count: those the
 /// conversion of that tenure's warm load omitted, those of a checkpoint unit that failed its checks at that load,
 /// and those of a suffix block that load took for the unflushed tail.
-fn inherited(record: &ShardRecord, session: u64) -> bool {
+pub(crate) fn inherited(record: &ShardRecord, session: u64) -> bool {
     record
         .checkpoint
         .is_some_and(|named| named.session != session)
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
+}
+
+pub(crate) fn certain_end(record: &ShardRecord, session: u64) -> u64 {
+    let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
+    own.map_or(record.cut, |own| own.certified.max(record.cut))
 }
 
 fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
@@ -1556,7 +1561,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     if suffix.session == 0 {
         return (Ok(read), signals);
     }
-    let step = || -> Result<Read<ShardRecord>, WriteRefused> {
+    let step = |client: &mut Client<S, L>| -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
         let ancestry = read.value().ancestry;
         if !(ancestry.as_slice().iter()).any(|kept| kept.session == suffix.session) {
@@ -1611,7 +1616,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), signals)
+    (client.asking(step), signals)
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling

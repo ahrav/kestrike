@@ -6,15 +6,18 @@
 //! - BLOCK-IDENTITY: block `L` of session `s` is a one-extent record header with key [`key`]`(shard)`, allocation
 //!   and version `L`, session `s` and one chunk crc, so a block of another LSN, session or shard fails as `Header`.
 //! - Payload: `0..8` the first part's sequence, `8` the part count, `9` the block's distance from the first LSN of
-//!   its write command, 0 to 63, the parts, then zeros. A part is `kind u8,
+//!   its write command, 0 to 255, the parts, then zeros. A part is `kind u8,
 //!   zero u8, len u16, seq u64, index u16, count u16` and `len` body bytes; a record is its `count` parts in index
 //!   order, and a part ends short of its block only when its record ends, so a record spans consecutive blocks.
+//! - PAD: A zero-part block qualifies as a pad only if payload bytes `0..8` equal [`PAD_MARK`] and every byte after
+//!   the distance byte is zero. [`Assembler::admit`] accepts a pad exactly when `self.open` is `None`.
 //! - BLOCK-NAMES-COMMAND: a block names its command by the command's first LSN, its own LSN less the distance in
 //!   payload byte 9, which lies under the chunk crc ([`command`]). The writer sends one command at a time and starts
 //!   it at its durable end, so a block that names the first LSN `S` proves a completed write of every block below
 //!   `S`. A block at distance 0 is the first block of its command, so a log whose every block states 0 holds
-//!   commands of one block. A decode refuses as `Content` a distance of [`COMMAND_BLOCKS`] or more and one above
-//!   the block's LSN.
+//!   commands of one block. A writer states a distance below [`COMMAND_BLOCKS`]. A reader admits a distance below
+//!   [`COMMAND_BLOCKS_READ`] on every device kind. `decode` returns `Content` if the distance exceeds the block's
+//!   LSN.
 //! - A body is an INSERT (key, allocation, session, version, deadline, lifetime, tail, extent count and locators), a
 //!   REMOVE (the identity and a cause byte) or a REPLACE (a REMOVE body then an INSERT body) in one record.
 //!   RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
@@ -53,9 +56,15 @@ const COUNT_AT: usize = 8;
 /// The payload byte that holds the block's distance from the first LSN of its write command.
 const COMMAND_AT: usize = 9;
 
-/// The most blocks one write command of a suffix log carries: a block's distance from its command's first LSN is
-/// below it.
-pub const COMMAND_BLOCKS: u64 = 64;
+/// The most blocks one write command of a suffix log carries. A writer states a distance below it.
+pub const COMMAND_BLOCKS: u64 = 256;
+
+/// The most blocks of one write command that a reader admits on every device kind. The distance byte holds each
+/// distance below it.
+pub const COMMAND_BLOCKS_READ: u64 = 256;
+
+/// A pad stores this marker in payload bytes `0..8`.
+pub const PAD_MARK: [u8; 8] = *b"IMGCKPAD";
 
 const KEY_PREFIX: [u8; 8] = *b"IMGCKDL1";
 const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKDS1";
@@ -382,7 +391,8 @@ const _: () = assert!(header_bytes(ROOM as u64, UNIT_LEN as u64) as usize + ROOM
 // count fits in `COUNT_AT`. `COMMAND_AT` stores the distance.
 const _: () = assert!((ROOM - PARTS_AT) / (PART_HEADER + 1) <= u8::MAX as usize);
 const _: () = assert!(COMMAND_AT == COUNT_AT + 1 && PARTS_AT == COMMAND_AT + 1);
-const _: () = assert!(COMMAND_BLOCKS <= u8::MAX as u64 + 1);
+const _: () = assert!(COMMAND_BLOCKS <= COMMAND_BLOCKS_READ);
+const _: () = assert!(COMMAND_BLOCKS_READ <= u8::MAX as u64 + 1);
 
 const SECTORED_ROOM: usize = sector::room(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize);
 
@@ -546,6 +556,20 @@ pub fn name(payload: &mut [u8], distance: u64) {
     payload[COMMAND_AT] = distance as u8;
 }
 
+/// Writes into `payload` a `distance` that a decode admitted, at the byte [`name`] writes.
+///
+/// # Panics
+///
+/// `restate` panics if `distance >= COMMAND_BLOCKS_READ` or `payload.len() <= COMMAND_AT`.
+#[cfg(any(test, fuzzing))]
+pub fn restate(payload: &mut [u8], distance: u64) {
+    assert!(
+        distance < COMMAND_BLOCKS_READ,
+        "a decode admits the distance"
+    );
+    payload[COMMAND_AT] = distance as u8;
+}
+
 // The unit header and `COMMAND_AT` place the distance byte in the first sector.
 const _: () =
     assert!(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize + COMMAND_AT < sector::SECTOR);
@@ -647,7 +671,10 @@ pub type Decoded<'a> = Vec<Part<'a>>;
 /// `Unread` for bytes of another length, `Header` for a failed identity, then `Chunk`, then `Content` unless at
 /// least one part lies inside the payload, each is well formed and continues the one before it or opens the next
 /// sequence, an unfinished last part reaches the payload's end, and the bytes after the last part are zero.
-/// `decode` also returns `Content` if the stored distance is at least [`COMMAND_BLOCKS`] or exceeds the block's LSN.
+/// `decode` also returns `Content` if the stored distance is at least [`COMMAND_BLOCKS_READ`] or exceeds the block's
+/// LSN.
+///
+/// A pad decodes to an empty part list.
 pub fn decode<'a>(
     crc: Crc32c,
     expected: Block,
@@ -776,10 +803,15 @@ fn parts_of<'a>(
 ) -> Result<Decoded<'a>, BlockHole> {
     let total = usize::from(payload[COUNT_AT]);
     let distance = u64::from(payload[COMMAND_AT]);
-    if distance >= COMMAND_BLOCKS || distance > lsn {
+    if distance >= COMMAND_BLOCKS_READ || distance > lsn {
         return Err(BlockHole::Content);
     }
     parts.clear();
+    if total == 0 {
+        let marked = payload[..COUNT_AT] == PAD_MARK;
+        let empty = payload[PARTS_AT..].iter().all(|&byte| byte == 0);
+        return (marked && empty).then_some(parts).ok_or(BlockHole::Content);
+    }
     let mut at = PARTS_AT;
     let mut open = false;
     let slice = |from: usize, len: usize| payload.get(from..from + len).ok_or(BlockHole::Content);
@@ -830,9 +862,14 @@ impl Assembler {
     ///
     /// # Errors
     ///
-    /// `Content` when it does not or the block holds no part.
+    /// `Content` when the first part conflicts with the record or sequence established by preceding blocks, or
+    /// when a pad meets an open record.
     pub fn admit(&self, block: &Decoded) -> Result<(), BlockHole> {
-        let (first, _) = block.first().ok_or(BlockHole::Content)?;
+        let Some((first, _)) = block.first() else {
+            return (self.open.is_none())
+                .then_some(())
+                .ok_or(BlockHole::Content);
+        };
         let continues = match (&self.open, self.last) {
             (Some((open, _)), _) => {
                 (open.kind, open.seq, open.index + 1, open.count)

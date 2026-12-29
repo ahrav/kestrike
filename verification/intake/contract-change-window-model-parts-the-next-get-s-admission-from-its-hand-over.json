@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-window-model-parts-the-next-get-s-admission-from-its-hand-over",
+  "kind": "contract-change",
+  "changed": "The model quint/window.qnt on the record that the client keeps of an ended request. The action open admits the slot's next request and leaves the kept record standing, where it dropped the record; the poll that hands the next GET to the transport drops it, whether or not the link then holds that GET back. So a final ACK that comes due between the two goes out ahead of the next GET. ClosedOwesOneAck states that the record stands until that hand-over, where it stated until the next request begins, and its control leaves the record standing at the hand-over. AckNamesItsGet compares the request that an ACK names with the request whose record it reached, both recorded where the ACK is routed, where it read a flag that its control set; the control now breaks the routing alone. The family gains the run window-run-ackBetween with its reached twin, two reach cases take the name of the hand-over, and window-safety holds over 6,820,044 distinct states at BOUND 16.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/window.qnt",
+    "reference": "safety",
+    "reason": "Wires::hold in crates/kestrike/src/net/client_namespace.rs keeps the receipt across the admission, and FetchCore::poll in crates/kestrike/src/net/fetch.rs drops it through ClientNamespace::succeed once the request's first GET was handed over; UploadCore::handed does so for a PUT BEGIN. The owner takes the ACK that goes out between the two: its slot still binds the ended request, so ServeCore::ack ends that request, and an ACK that the link delivers behind the next GET names an older generation and is dropped. The rule on the ACK's request holds in both orders. No trace of the model is replayed against the fetch core, so the model and the code are held together by reading."
+  }
+}

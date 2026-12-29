@@ -726,6 +726,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("device_tests.rs".to_owned(), 1),
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
+        ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
@@ -1361,6 +1362,64 @@ fn the_native_library_s_patch_sets_are_named_in_the_binding_file_alone() {
     } else {
         assert!(digest(committed), "{committed}");
         assert!(installed.is_none_or(digest), "{installed:?}");
+    }
+}
+
+/// `binding.rs` is the one file of the executor that names the binder's rule of the staging names its owner lock's acquisition sweeps. Each form defines `swept` once: the head form hands the name to that rule, and the start form answers `false` for every name, since the start commit's acquisition sweeps nothing. A file of the executor that named the rule outside the binding file would stop the start form's build, whose bind module holds no such item.
+#[test]
+fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
+    let rule = concat!("swept", "_name");
+    let names = |text: &str| text.contains(rule);
+    assert!(names(&format!("    bind::{rule}(name)")));
+    assert!(!names("        binding::swept(spelled)"));
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["binding_start.rs", "measure.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        assert_eq!(text.matches("fn swept(").count(), 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `swept` | ").count(), 1);
+    assert_eq!(names(head), head != start, "binding.rs");
+    let stated = "pub(crate) fn swept(_name: &[u8]) -> bool {\n    false\n}\n";
+    assert_eq!(start.matches(stated).count(), 1, "binding_start.rs");
+    let digest = "0123456789abcdef".repeat(4);
+    let refused = format!("authority-refused-{digest}.tmp");
+    let unconfirmed = format!("authority-unconfirmed-{digest}.tmp");
+    let taken = [
+        "mappings.tmp",
+        "authority.tmp",
+        refused.as_str(),
+        unconfirmed.as_str(),
+    ];
+    for name in taken {
+        let held = super::binding::swept(name.as_bytes());
+        assert_eq!(held, head != start, "{name}");
+    }
+    let short = format!("authority-refused-{}.tmp", "0".repeat(63));
+    let upper = format!("authority-refused-{}.tmp", digest.to_uppercase());
+    let free = [
+        "notes.tmp",
+        "authority",
+        "authority.TMP",
+        short.as_str(),
+        "Authority.tmp",
+        upper.as_str(),
+        "authority.tmp.tmp",
+    ];
+    for name in free {
+        assert!(!super::binding::swept(name.as_bytes()), "{name}");
     }
 }
 
@@ -2405,6 +2464,11 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "    bind::staged_record(name)\n",
             "}\n",
             "\n",
+            "pub(crate) fn swept(name: &[u8]) -> bool {\n",
+            "    bind::swept",
+            "_name(name)\n",
+            "}\n",
+            "\n",
             "pub(crate) fn install_refused(error: &io::Error) -> bool {\n",
             "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
             "}\n",
@@ -2486,6 +2550,10 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "\n",
             "pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {\n",
             "    name.strip_suffix(b\".tmp\")\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn swept(_name: &[u8]) -> bool {\n",
+            "    false\n",
             "}\n",
             "\n",
             "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
@@ -3269,6 +3337,14 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "    Ok(Some(planned(kind, rated)?.shaped().puts))\n",
             "}\n",
             "\n",
+            "/// `keeps` reports whether the plan configures kept tails, regardless of the place count.\n",
+            "pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(false);\n",
+            "    };\n",
+            "    Ok(planned(kind, rated)?.kept_tails().is_some())\n",
+            "}\n",
+            "\n",
             "/// # Errors\n",
             "///\n",
             "/// The refusal of [`planned`].\n",
@@ -3524,6 +3600,10 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "\n",
             "pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
             "    Ok(None)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn keeps(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
+            "    Ok(false)\n",
             "}\n",
             "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",
@@ -4898,12 +4978,13 @@ fn tick_uses(warm: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_five_uses_alone() {
+fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
     let named = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "pub(super) const ORDER_RUN: usize = match INSTALL_RUN {",
         "let run = |at: usize| (entries - at).min(INSTALL_RUN);",
         "let mut left = INSTALL_RUN;",
         "let run = (extents(lane) - marks.marked).min(INSTALL_RUN);",

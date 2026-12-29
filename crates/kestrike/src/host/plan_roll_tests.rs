@@ -73,6 +73,7 @@ struct Left {
     cut: Option<Volume>,
     under_the_bound_at_the_open: Option<u64>,
     above_the_cut_at_each_start: Vec<u64>,
+    members: u64,
 }
 
 fn stream(
@@ -95,6 +96,8 @@ struct Offer {
     put_us: u64,
     fast_from: u64,
     rest_us: u64,
+    reads: bool,
+    keys: u64,
 }
 
 const OFFER: Offer = Offer {
@@ -103,6 +106,8 @@ const OFFER: Offer = Offer {
     put_us: 0,
     fast_from: 0,
     rest_us: 0,
+    reads: false,
+    keys: KEYS,
 };
 
 fn stream_over(
@@ -129,7 +134,7 @@ fn stream_over(
         tenure_under(plan, bytes, at, (1, Some(stepping)), once).0
     };
     let held = (cut, device_rounds_to_first_publication);
-    stream_of(KEYS, at.1, paced, held, offer, run)
+    stream_of(offer.keys, at.1, paced, held, offer, run)
 }
 
 fn stream_of(
@@ -143,6 +148,7 @@ fn stream_of(
     roll_tests::reset();
     let mut named = volume.shard().checkpoint;
     let (mut upload, mut sent, mut published) = (None, 0_u64, BTreeMap::new());
+    let mut members = 0_u64;
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
     let mut first_start_us = None::<u64>;
@@ -152,6 +158,11 @@ fn stream_of(
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut_volume.is_some() {
             return;
+        }
+        if offer.reads
+            && let Some(domain) = round.storage.domain_report()
+        {
+            members = domain.members as u64;
         }
         let now = volume.shard().checkpoint;
         if now != named {
@@ -240,6 +251,7 @@ fn stream_of(
         cut: cut_volume,
         under_the_bound_at_the_open: under,
         above_the_cut_at_each_start: above,
+        members,
     }
 }
 
@@ -269,10 +281,22 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
     ] {
         let (plan, bytes, volume) = standby_named();
         let cut = (Cut::Never, by_margin.0);
-        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), cut);
+        let offer = Offer {
+            keys: 1_040,
+            ..OFFER
+        };
+        let first = stream_over(&plan, bytes, (Role::Fresh, &volume), (0, 1), cut, 1, offer);
         assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{by_margin:?}");
         let cut = (Cut::Never, by_margin.1);
-        let second = stream(&plan, bytes, (Role::Restart, &volume), (1_000, 1), cut);
+        let second = stream_over(
+            &plan,
+            bytes,
+            (Role::Restart, &volume),
+            (1_000, 1),
+            cut,
+            1,
+            offer,
+        );
         assert_eq!(second.exit, Exit::Rerun(Rerun::Planned), "{by_margin:?}");
         let started = [first.started.as_slice(), second.started.as_slice()];
         assert_eq!(started, [&kinds[..1], &kinds[1..]], "{by_margin:?}");
@@ -288,9 +312,12 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
-                Some(MARGIN + 2 * 5),
-                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 5 that a \
-                 pass of the lab's pool lets in, 39 rounds at a block each 8 to 9 rounds; the second tenure \
+                Some(MARGIN + 2 * 15),
+                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 15 that a \
+                 pass of the lab's pool lets in once the table holds more than twice the one unit of the \
+                 open's pass and the pool has evicted behind that pass, as it does from the 1,025th of the \
+                 1,040 keys on, 16 more than the lab's table rests: one and a half times twice that \
+                 pass's 39 rounds, 117 rounds at a block each 8 to 9 rounds; the second tenure \
                  opens more than the margin under its bound, so it publishes at its \
                  open and once more ahead of its bound"
             );
@@ -394,6 +421,54 @@ fn the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_ch
         restart,
         (1_000, 1),
         (Cut::Published(900), false),
+    );
+    assert_eq!(second.exit, Exit::Stopped);
+    assert_eq!(second.last_published_version.len(), 900);
+}
+
+#[test]
+fn the_plan_s_owner_on_a_driver_that_keeps_48_of_192_commands_rolls_and_restarts_on_48() {
+    use super::{LIMITS, QUEUE};
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        volume_iops: Some(4_000_000),
+        ..configured()
+    };
+    let plan = planned(&config).expect("the stated rate plans");
+    let bursts = (plan.tick().submit_burst, plan.tick().terminal_burst);
+    assert_eq!((plan.depth(), bursts), (192, (192, 192)));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let room = Cell::new(None);
+    let tenure = |role: Role, paced: (u64, u64), cut: Cut| {
+        let stepping = Stepping { close: true, ..LAB };
+        let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+            let noting = &mut |round: &mut Round<'_, '_>| {
+                room.set(Some(round.write_room));
+                round.write_journal_once();
+                script(round);
+            };
+            let at = (role, &volume);
+            tenure_under(&plan, config.volume_bytes, at, (1, Some(stepping)), noting).0
+        };
+        let left = stream_of(KEYS, &volume, paced, (cut, 1), OFFER, run);
+        (left, room.take(), REFUSED.get())
+    };
+    LIMITS.set(Some(config.limits));
+    QUEUE.set(Some(48));
+    let (first, first_room, refused) = tenure(Role::Fresh, (0, 1), Cut::Never);
+    let (second, second_room, _) = tenure(Role::Restart, (1_000, 1), Cut::Published(900));
+    QUEUE.set(None);
+    LIMITS.set(None);
+    assert_eq!(
+        (first_room, second_room),
+        (Some(11), Some(11)),
+        "each tenure holds the write commands of a table of 48: 45 / 4"
+    );
+    assert_eq!((first.exit, refused), (Exit::Rerun(Rerun::Planned), None));
+    let started = first.first_start_us.expect("the roll started");
+    assert!(
+        (LEAST_US..LEAST_US + 2_000_000).contains(&started),
+        "the roll starts a least period behind the open, and within two seconds of it: {started}"
     );
     assert_eq!(second.exit, Exit::Stopped);
     assert_eq!(second.last_published_version.len(), 900);
@@ -1384,6 +1459,8 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
             put_us: 10_000,
             fast_from: UNDER,
             rest_us: 3 * view_us,
+            reads: false,
+            keys: KEYS,
         };
         let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, offer);
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{view_us}");
@@ -1812,28 +1889,39 @@ fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_nex
         ("a standby named", standby_named()),
     ] {
         let held = (Cut::Never, false);
-        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), held);
+        let offer = Offer {
+            reads: true,
+            ..OFFER
+        };
+        let at = (Role::Fresh, &volume);
+        let first = stream_over(&plan, bytes, at, (0, 1), held, 1, offer);
         assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{name}");
-        let wanted = &first.last_published_version;
+        let published = &first.last_published_version;
         assert!(
-            wanted.len() > 100 && first.refused > 0,
+            published.len() > 100 && first.refused > 0,
             "premise: {name}: the stream offered PUTs until the exit refused one: {} keys, {} refused",
-            wanted.len(),
+            published.len(),
             first.refused
         );
-        let (exit, installed, read) = served_behind(&plan, bytes, &volume, wanted);
-        assert_eq!(exit, Exit::Stopped, "{name}");
-        assert_eq!(
-            installed,
-            wanted.len() as u64,
-            "{name}: the restart loads warm"
-        );
-        let expected: Vec<(Fetched, Vec<u8>)> = (wanted.iter())
-            .map(|(&n, &version)| (Fetched::Complete, object(n, version)))
-            .collect();
+        let members = first.members;
         assert!(
-            read == expected,
-            "{name}: a published version is not served"
+            members + 1 >= published.len() as u64 && members <= published.len() as u64,
+            "premise: {name}: at its last round the owner holds {members} objects of the {} keys published, \
+             one key at the most evicted ahead of its refused refill",
+            published.len()
+        );
+        let (exit, installed, read) = served_behind(&plan, bytes, &volume, published);
+        assert_eq!(exit, Exit::Stopped, "{name}");
+        assert_eq!(installed, members, "{name}: the restart loads warm");
+        let served = (published.iter().zip(&read))
+            .filter(|((n, version), got)| **got == (Fetched::Complete, object(**n, **version)))
+            .count();
+        let missing = read.iter().filter(|got| got.0 == Fetched::Missing).count();
+        assert_eq!(
+            (served as u64, served + missing),
+            (members, published.len()),
+            "{name}: the next start serves as many keys as the first owner held, each at its last published \
+             version, and answers every other key missing"
         );
     }
 }
