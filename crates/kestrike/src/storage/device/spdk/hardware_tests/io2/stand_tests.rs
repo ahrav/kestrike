@@ -1017,17 +1017,15 @@ fn no_member_of_the_stand_is_open_beyond_the_module() {
     assert!(body.lines().all(own), "{body}");
 }
 
-/// `Taken`, the values that both forms build a rig and a bench of, keeps a member to the stand's own file, so no other file of the module makes one and builds either past the stop state. The case reads the source, since a second maker is a file that this build does not hold.
+/// `Taken`, the values that both forms build a rig and a bench of, is made in the stand's own file alone: one member is private to that file, and so is the one function that returns a `Taken`. Another file of the module that held one could build a rig ahead of the stand's refusal behind an unproven stop, or a bench that starts from another stop state than the stand's. The case reads the source, since such a file is one that this build does not hold.
 #[test]
 fn the_stand_s_file_alone_can_make_the_values_that_a_rig_is_built_of() {
-    let source = syn::parse_file(include_str!("stand.rs")).expect("the stand parses");
-    let members = source.items.iter().find_map(|item| match item {
-        syn::Item::Struct(made) if made.ident == "Taken" => Some(&made.fields),
-        _ => None,
-    });
-    let members = members.expect("the values");
-    let own = |member: &syn::Field| matches!(member.vis, syn::Visibility::Inherited);
-    assert!(members.iter().any(own), "every member is open");
+    let source = include_str!("stand.rs");
+    let stated = |line: &str| source.matches(line).count();
+    assert_eq!(stated("\n    _made: (),\n}\n"), 1, "the private member");
+    let maker = "\n    fn taken(&mut self) -> Taken<'a> {\n";
+    assert_eq!(stated(maker), 1, "the private maker");
+    assert_eq!(stated("-> Taken<"), 1, "no second maker");
 }
 
 /// The frame that runs the stand holds one abort guard, with a deferral scope of the cell's lines directly behind it that is dropped between the stand and the guard, so a panic inside the run reaches the scope's drop ahead of the guard's abort: where the cell's scope writes its queue as it drops in an unwind, the queue is drained, the lines a caller's scope queued among them, ahead of the abort. The case holds the frame by the stand's source, since the frame runs behind a tenure's bind and its arena, where no case of the module reaches it.
