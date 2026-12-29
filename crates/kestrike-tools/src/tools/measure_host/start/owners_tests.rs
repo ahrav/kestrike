@@ -6,12 +6,13 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::gate::{Heard, WORDS};
+use super::super::gate::{Act, Gate, Heard, WORDS};
 use super::{Asked, Owner, Ran, Started, first_line, heard, mask};
 use crate::hardware_host::{Clocks, System};
 use crate::paths::tests::Scratch;
@@ -47,7 +48,10 @@ for word in load steady saturation; do
   if ! eval "read -r held <&$go"; then echo "closed at $word"; exit 4; fi
   echo "$own $held" >> "$LOG"
 done
-if [ "$FAULT" = "$own lingers" ]; then (sleep 3; eval "echo refill >&$ready") & fi
+if [ "$FAULT" = "$own lingers" ]; then
+  (until_file "$LOG.let-go"; eval "echo refill >&$ready") &
+  until_file "$LOG.ended.B"; until_file "$LOG.ended.C"
+fi
 eval "exec $ready>&-"
 if eval "read -r held <&$go"; then echo "a word behind the last: $held"; exit 7; fi
 : > "$LOG.ended.$own"
@@ -497,10 +501,84 @@ fn an_owner_that_exits_0_and_leaves_its_gate_open_in_a_helper_is_a_fault() {
     let scratch = Scratch::new("measure-host-start");
     let asked = asked(&scratch.0, "A lingers");
     let ran = self::ran(&asked).expect("the owners run");
+    fs::write(scratch.0.join("log.let-go"), "").expect("the helper is let go");
     assert_eq!(exits(&ran), [(Some(0), None); 3]);
     assert_eq!(ran.released_us.len(), 3);
     let why = ran.refusal.as_deref();
     assert_eq!(why, Some("owner 0 exited and left its gate open"));
+}
+
+fn child(program: &str) -> Started {
+    let mut command = Command::new(program);
+    let child = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn();
+    let (child, go) = (child.expect("a child"), None);
+    Started { child, go }
+}
+
+#[test]
+fn an_exited_owner_s_gate_has_one_deadline_whatever_the_others_say_meanwhile() {
+    let scratch = Scratch::new("measure-host-start");
+    let asked = asked(&scratch.0, "");
+    let mut gate = Gate::new(1, asked.words, 0);
+    let mut started = [child("/bin/true")];
+    started[0].child.wait().expect("the owner exits");
+    let ((said, hears), looks) = (mpsc::channel(), AtomicUsize::new(0));
+    let looked = |_: &mut Gate| {
+        looks.fetch_add(1, Ordering::SeqCst);
+        0
+    };
+    let behind = || looks.load(Ordering::SeqCst) > 1;
+    let (why, freed) = thread::scope(|scope| {
+        let others = scope.spawn(|| {
+            (0..2_000).any(|_| {
+                said.send((0, Heard::Took)).expect("the starter hears");
+                thread::sleep(Duration::from_millis(10));
+                behind()
+            })
+        });
+        let why = asked.stepped(&mut gate, &mut started, &looked, (&hears, 0));
+        (why, others.join().expect("the others end"))
+    });
+    assert_eq!(
+        why.as_deref(),
+        Some("owner 0 exited and left its gate open")
+    );
+    assert!(freed, "the wait ended while the others still spoke");
+}
+
+#[test]
+fn a_signal_that_arrives_in_the_wait_for_an_exited_owner_s_gate_sends_no_word_behind_it() {
+    let scratch = Scratch::new("measure-host-start");
+    let mut asked = asked(&scratch.0, "");
+    asked.words = &WORDS[..1];
+    let mut gate = Gate::new(2, asked.words, 0);
+    for at in [0, 1] {
+        gate.heard(at, Heard::Word("load".to_owned()));
+    }
+    assert_eq!(gate.act(0), Act::Send(0, "load"));
+    gate.heard(0, Heard::Took);
+    let (go, words) = mpsc::channel();
+    let mut started = [child("/bin/true"), child("/bin/cat")];
+    started[0].child.wait().expect("the first owner exits");
+    started[1].go = Some(go);
+    let ((said, hears), looks) = (mpsc::channel(), Cell::new(0));
+    let looked = |gate: &mut Gate| {
+        looks.set(looks.get() + 1);
+        match looks.get() {
+            1 => said.send((0, Heard::End)).expect("the first gate's end"),
+            2 => gate.close("signal 15 arrived".to_owned()),
+            _ => {
+                gate.heard(1, Heard::Took);
+                gate.heard(1, Heard::End);
+            }
+        }
+        0
+    };
+    let why = asked.stepped(&mut gate, &mut started, &looked, (&hears, 60_000_000));
+    drop(started[1].child.stdin.take());
+    started[1].child.wait().expect("the second owner exits");
+    assert_eq!(why.as_deref(), Some("signal 15 arrived"));
+    assert!(words.try_recv().is_err(), "the second owner got no word");
 }
 
 #[test]

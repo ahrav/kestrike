@@ -10,7 +10,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::gate::{Act, Gate, Heard};
 use crate::environ::{self, Environ};
@@ -343,11 +343,13 @@ impl Asked {
     ) -> Option<String> {
         let mut refusal = None;
         loop {
-            let now = look(gate);
+            let mut now = look(gate);
             for (at, owner) in started.iter_mut().enumerate() {
                 let exited = !gate.ended(at) && matches!(owner.child.try_wait(), Ok(Some(_)));
+                let seen = Instant::now();
                 while exited && !gate.ended(at) {
-                    match hears.recv_timeout(GATE_ENDS_WITHIN) {
+                    let left = GATE_ENDS_WITHIN.saturating_sub(seen.elapsed());
+                    match hears.recv_timeout(left) {
                         Ok((at, heard)) => gate.heard(at, heard),
                         Err(_) => {
                             let open = "exited and left its gate open".to_owned();
@@ -355,6 +357,9 @@ impl Asked {
                             gate.heard(at, Heard::End);
                         }
                     }
+                }
+                if exited {
+                    now = look(gate);
                 }
             }
             match gate.act(now) {
