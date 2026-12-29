@@ -88,6 +88,12 @@ pub(crate) const SEQUENCE_REFUSED: &str =
 pub(crate) const EXTENT_REFUSED: &str =
     "a slot's extent or its ledger phase does not match its record";
 
+/// A record's length modulo [`IO_UNIT`] takes these bits of its slot's
+/// `tails` entry.
+pub(crate) const TAIL_BITS: u16 = IO_UNIT as u16 - 1;
+
+const _: () = assert!(IO_UNIT == 4096);
+
 /// Returns the extent `locator` names, whose `payload` bytes sit in `phase`,
 /// to the free set.
 #[inline(always)]
@@ -464,7 +470,7 @@ pub(crate) struct Tables<'a> {
     /// Every slot's record, shared: the policy reads and writes its `prev`
     /// link and bits under this hold.
     records: &'a [Record],
-    /// One record tail per slot: `record_len % IO_UNIT` of the extent it holds.
+    /// One entry per slot: `record_len % IO_UNIT` of the extent it holds, in the bits of [`TAIL_BITS`].
     pub tails: &'a mut [u16],
     /// The free-slot set's words.
     free_slots: &'a mut [u64],
@@ -700,6 +706,12 @@ impl Tables<'_> {
             Some(held) => held,
             None => panic!("a slot's locator names neither an extent nor a sequence"),
         }
+    }
+
+    /// Returns the length of `slot`'s held record modulo [`IO_UNIT`].
+    #[inline(always)]
+    pub(crate) fn tail(&self, slot: usize) -> u16 {
+        self.tails[slot] & TAIL_BITS
     }
 
     /// The identity of `slot`'s current incarnation, which owns its

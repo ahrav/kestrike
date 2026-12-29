@@ -297,7 +297,7 @@ impl Pool {
         (entry.session, entry.version) = (session, version);
         entry.deadline_ns = expiry.deadline_ns;
         entry.lifetime_ms = expiry.lifetime_ms;
-        entry.tail = tables.tails[slot];
+        entry.tail = tables.tail(slot);
         Ok(ident & word::VISITED != 0)
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
@@ -711,7 +711,7 @@ impl<P: Platform> Storage<P> {
             let Some(Held::Direct(locator)) = Held::decode(tables.held_locator(slot)) else {
                 return Err(MembersUnread::Ended);
             };
-            sink(locator, tables.tails[slot]);
+            sink(locator, tables.tail(slot));
         }
         Ok(MembersVisited {
             stamp: (pool.epoch().0, pool.insert_step.load(Ordering::Relaxed)),

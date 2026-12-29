@@ -1033,7 +1033,7 @@ impl Pool {
     /// incarnation.
     #[inline(always)]
     pub(super) fn held_charge(&self, tables: &mut Tables<'_>, slot: usize) -> (usize, u32) {
-        let tail = tables.tails[slot];
+        let tail = tables.tail(slot);
         match tables.held(slot) {
             Held::Direct(locator) => (
                 self.extent_payload(locator, Some(tail)),
@@ -1162,7 +1162,7 @@ impl Pool {
         let mut access = self.try_lock_quiet().ok()?;
         let mut tables = access.tables();
         let slot = id.slot().0;
-        let tail = tables.tails[slot];
+        let tail = tables.tail(slot);
         let last = match Held::decode(tables.held_locator(slot)) {
             Some(Held::Direct(extent)) => Some(extent),
             Some(Held::Sequence { block, count }) => {
