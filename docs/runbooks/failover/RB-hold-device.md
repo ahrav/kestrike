@@ -442,15 +442,16 @@ refusal itself, the entry with check `host-id`. The five times of `entries.times
 the volume's attach, which stands behind the connect, and the row `first-hit-slow` reads
 `entries.times.first_hit_us` above 30 s from that same tick.
 
-An operator who reads a line above 2 s ends the row of restarts: no further stop and no kill of that volume's
-owner is ordered while the line stands there, since each one with writes open can double the wait. Where the
-record names a standby on another host, the standby takes over with no wait, and no act on the volume is owed.
-Where it names none and the line stands above 15 s, the act ahead of the next start is the detach of the
-volume from every host it is attached to, with the owner stopped, and its attach again. The command and the
-approver of that detach: `TBD - BLOCKS EXECUTION`.
+A line above 2 s says that this volume's next starts will wait longer, and that a start is refused once the wait
+passes 30 s. The act is to end what makes the wait grow: no kill of this owner, no restart that is not needed and
+no roll of this host's build until a later start's line reads under 2 s. A planned stop with no write open does
+not raise the wait. Where the shard has a standby on another host that reads ready, the planned handoff of
+[RB-handoff](RB-handoff.md) is the road off this attachment, under that runbook's own gates: the second host's
+attaches above met no wait. Where it has none, the enrollment of a standby is the preparation, and the wait itself
+asks for no act while it stays under 30 s. A refusal goes to steps H1 and H2.
 
 The detach is a reading of the wait alone: no start was read to serve behind it, and no step of this section
-runs one. On the cache's own driver the detach of a volume's last attachment was read, in one run of a forced
+orders one. On the cache's own driver the detach of a volume's last attachment was read, in one run of a forced
 detach, to end the holder's registration and the reservation it held
 ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The owner's attachment is the
 volume's last one wherever no other host is attached, as on a shard with no standby. The start behind such a
