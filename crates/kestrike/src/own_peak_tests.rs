@@ -19,6 +19,7 @@ const CHILD: &str = "own_peak_tests::only_a_child_of_the_named_runner_writes_its
 const DEADLINE: Duration = Duration::from_secs(60);
 const HELD: usize = 64 << 20;
 const REPORT: &str = "high water ";
+const EARLIER: &str = "earlier peak ";
 const OWN: &str = "own peak ";
 const LIMITED: &str = "KESTRIKE_OWN_PEAK_FILE_SIZE_LIMIT";
 const LARGER: &str = "KESTRIKE_OWN_PEAK_LARGER_CHILD";
@@ -150,9 +151,12 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
         exact_child::report(&entered(CHILD));
         let held = vec![1u8; HELD];
         exact_child::report(&format!("{REPORT}{}", high_water_kib()));
+        exact_child::report(&format!("{EARLIER}{}", own_kib()));
+        drop(std::hint::black_box(held));
+        let later = vec![1u8; HELD + (WINDOW << 11) as usize];
         let own = own_kib();
         exact_child::report(&format!("{OWN}{own}"));
-        drop(std::hint::black_box(held));
+        drop(std::hint::black_box(later));
         let on = |mode: &str| std::env::var_os(mode).is_some_and(|value| value == "1");
         if on(LARGER) {
             hold_in_a_child(own + 2 * WINDOW);
@@ -196,7 +200,7 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
                 .parse()
                 .expect("a count of KiB")
         };
-        let (sampled, own) = (stated(REPORT), stated(OWN));
+        let (sampled, earlier, own) = (stated(REPORT), stated(EARLIER), stated(OWN));
         let text = fs::read_to_string(&place).expect("the file reads");
         if writes {
             let peak: u64 = text
@@ -205,7 +209,8 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
                 .parse()
                 .expect("a count of KiB");
             assert!(sampled >= (HELD >> 10) as u64, "{sampled}");
-            assert!(own < sampled + WINDOW, "{own} against {sampled}");
+            assert!(earlier < sampled + WINDOW, "{earlier} against {sampled}");
+            assert!(own >= earlier + WINDOW, "{own} against {earlier}");
             assert!(peak >= own && peak - own < WINDOW, "{peak} against {own}");
             let waited = stated(WAITED);
             assert!(waited >= own + WINDOW, "{waited} against {own}");
