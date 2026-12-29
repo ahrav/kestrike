@@ -2194,7 +2194,7 @@ What the read does not see:
   - `kestrike-bind: Untrusted { path: "<path>", fault: <check> }`: the entry at `<path>` failed the state
     directory's rule where the tool would read a mappings record, and the tool refused before any device write.
     The rule's walk judges the owner, the mode and the file system type of a directory and of each entry on the
-    way to it (`Trusted::canonical` in `bind/binder.rs`), and the rule judges the owner and the mode of a
+    way to it (`Trusted::walked` in `bind/binder.rs`), and the rule judges the owner and the mode of a
     mappings record on the file the read opened (`Trusted::admits_entry`). For a bind,
     `<path>` is an `--other-state-dir`, an entry on the way to it, or the mappings record in it; a release holds
     the record of `{bind_state_dir}` to the rule as well. `<check>` is `Owner(<uid>)` or `Overflow(<uid>)` for an

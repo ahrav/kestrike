@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::binder::{BindError, Binder, PathFault, Trusted, Untrusted, mappings_path};
+use super::binder::{BindError, Binder, OPENED, PathFault, Trusted, Untrusted, mappings_path};
 use super::binder_tests::{
     bind_beside, bind_eni, kernel_logs, new_binder, observed, private_base, stale_gateway,
     without_effects,
@@ -17,6 +17,7 @@ use super::fixture::{
     ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, euid, not_run, owner_dir,
 };
 use super::lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
+use super::mappings::MappingsError;
 use super::mappings_tests::sample;
 use super::replay_control;
 
@@ -105,37 +106,57 @@ fn locks_free(fixture: &Fixture) -> bool {
         && OwnerLock::acquire(&fixture.state_dir()).is_ok()
 }
 
-/// A bind of the ENI by `binder`, which has bound nothing, beside `others`: the consult's refusal, with
+/// A bind of the ENI by `binder`, which has bound nothing, beside `others`: the bind's answer, with
 /// whether the bind left no record, wrote no driver file, changed no neighbor entry, left the ENI on
 /// `ena` and freed its locks.
+fn tried_bind(
+    fixture: &Fixture,
+    binder: &Binder<FakeKernel>,
+    others: &[PathBuf],
+) -> (Result<(), BindError>, bool) {
+    let tried = bind_beside(binder, (false, true), others).map(drop);
+    let nothing = without_effects(binder)
+        && observed(fixture, ENI_BDF).0.as_deref() == Some("ena")
+        && locks_free(fixture);
+    (tried, nothing)
+}
+
+/// [`tried_bind`] with the consult's refusal for its answer.
 fn refused_bind(
     fixture: &Fixture,
     binder: &Binder<FakeKernel>,
     others: &[PathBuf],
 ) -> (Option<Untrusted>, bool) {
-    let refused = refusal(bind_beside(binder, (false, true), others));
-    let nothing = without_effects(binder)
-        && observed(fixture, ENI_BDF).0.as_deref() == Some("ena")
-        && locks_free(fixture);
-    (refused, nothing)
+    let (tried, nothing) = tried_bind(fixture, binder, others);
+    (refusal(tried), nothing)
 }
 
-/// A release beside `others` by `binder`, which bound the ENI: the refusal, with whether the release
-/// kept its record byte for byte, reached the kernel with no write, command, solicitation or group open,
-/// left the ENI on `vfio-pci` and freed its locks.
+/// A release beside `others` by `binder`, which bound the ENI: the release's answer, with whether the
+/// release kept its record byte for byte, reached the kernel with no write, command, solicitation or
+/// group open, left the ENI on `vfio-pci` and freed its locks.
+fn tried_release(
+    fixture: &Fixture,
+    binder: &Binder<FakeKernel>,
+    others: &[PathBuf],
+) -> (Result<(), BindError>, bool) {
+    let own = mappings_path(&binder.state_dir);
+    let (record, logs) = (fs::read(&own).unwrap(), kernel_logs(binder));
+    let tried = binder.release(others).map(drop);
+    let nothing = fs::read(&own).ok().as_deref() == Some(record.as_slice())
+        && kernel_logs(binder) == logs
+        && observed(fixture, ENI_BDF).0.as_deref() == Some("vfio-pci")
+        && locks_free(fixture);
+    (tried, nothing)
+}
+
+/// [`tried_release`] with the refusal for its answer.
 fn refused_release(
     fixture: &Fixture,
     binder: &Binder<FakeKernel>,
     others: &[PathBuf],
 ) -> (Option<Untrusted>, bool) {
-    let own = mappings_path(&binder.state_dir);
-    let (record, logs) = (fs::read(&own).unwrap(), kernel_logs(binder));
-    let refused = refusal(binder.release(others));
-    let nothing = fs::read(&own).ok().as_deref() == Some(record.as_slice())
-        && kernel_logs(binder) == logs
-        && observed(fixture, ENI_BDF).0.as_deref() == Some("vfio-pci")
-        && locks_free(fixture);
-    (refused, nothing)
+    let (tried, nothing) = tried_release(fixture, binder, others);
+    (refusal(tried), nothing)
 }
 
 /// A release decides which devices to restore, with which addresses and routes, from its mappings file.
@@ -228,6 +249,69 @@ fn a_bind_and_a_release_refuse_beside_a_directory_on_a_listed_path_that_its_grou
         let (refused, nothing) = refused_release(&fixture, &binder, &others);
         assert_eq!(refused, expected, "a release beside {row}");
         assert!(nothing, "{row}: the release wrote or moved");
+    }
+}
+
+/// The consult skips or reads the directory its walk judged, and no other resolution of the listed
+/// path. A listed link leads to the binder's own directory when the consult opens it, and to another
+/// owner's directory, whose inventory records the ENI, when the walk reaches it. A consult that judged
+/// one resolution of the path and skipped by the other would pass over that owner's record and go on.
+/// The consult refuses the path as one that names another directory, for a bind and for a release.
+#[test]
+fn a_consult_refuses_a_listed_path_that_its_walk_resolved_to_another_directory() {
+    for (call, phase) in [
+        ("a bind", "consultRecords"),
+        ("a release", "releaseConsult"),
+    ] {
+        let fixture = fixture();
+        let first = bound(&fixture);
+        let record = fs::read(mappings_path(&fixture.state_dir())).unwrap();
+        let (peer, links) = (fixture.root.join("owner-2"), fixture.root.join("links"));
+        owner_dir(&peer, Some(&record));
+        for dir in [&links, &fixture.state_dir()] {
+            owner_dir(dir, None);
+        }
+        let (listed, next) = (links.join("listed"), links.join("next"));
+        symlink(fixture.state_dir(), &listed).unwrap();
+        symlink(&peer, &next).unwrap();
+        let binder = match call {
+            "a bind" => {
+                first.release(&[]).expect("premise: the ENI back on ena");
+                binder(&fixture)
+            }
+            _ => first,
+        };
+        let retargeted = listed.clone();
+        let ahead = replay_control::ahead_of(phase, move || {
+            let mut entries = Some((next, retargeted));
+            OPENED.set(Some(Box::new(move |_: &Path| {
+                if let Some((next, listed)) = entries.take() {
+                    fs::rename(next, listed).unwrap();
+                }
+            })));
+        });
+        let others = [listed.clone()];
+        let (tried, nothing) = match call {
+            "a bind" => tried_bind(&fixture, &binder, &others),
+            _ => tried_release(&fixture, &binder, &others),
+        };
+        drop(ahead);
+        OPENED.set(None);
+        assert_eq!(
+            fs::read_link(&listed).unwrap(),
+            peer,
+            "premise, {call}: the walk met the link at the other owner's directory"
+        );
+        assert!(
+            matches!(
+                tried,
+                Err(BindError::Mappings(MappingsError::Format(
+                    "state directory"
+                )))
+            ),
+            "{call}: {tried:?}"
+        );
+        assert!(nothing, "{call} recorded, wrote or moved");
     }
 }
 

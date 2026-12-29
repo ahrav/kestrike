@@ -52,7 +52,9 @@ use super::eni::{
     NetState, Sighting, link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
-use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
+use super::held_directory::{
+    Alias, HeldDirectory, entry_of, link_target, opened_path, parent_of,
+};
 use super::host::{Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
@@ -510,10 +512,15 @@ impl Trusted {
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
     pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
+        self.walked(state_dir).map(|(path, _)| path)
+    }
+
+    /// The walk of [`canonical`](Self::canonical) with the descriptor its resolution ends at: the directory
+    /// this walk judged, whatever directory `state_dir` names by then.
+    pub(crate) fn walked(self, state_dir: &Path) -> Result<(PathBuf, File), Untrusted> {
         canonical_where(state_dir, |component, opened| {
             self.private(component, opened)
         })
-        .map(|(path, _)| path)
     }
 
     /// [`canonical`](Self::canonical), refusing each path the walk reads at
@@ -1806,10 +1813,12 @@ impl<K: Kernel> Binder<K> {
     ///
     /// ONE RULE OF OWNER AND MODE: ahead of that skip and of every lookup of the record, each directory of
     /// `others` passes the walk of `trusted`, which judges the directory and every entry on the way to it, so a
-    /// path that another user can redirect names no directory to skip. The record is then read on the held
-    /// directory under `trusted`'s rule on the file the read opened. The check refuses with `Untrusted` and the
-    /// entry the walk refused, or the directory's path as given joined with the record's name for a file the
-    /// rule refused.
+    /// path that another user can redirect names no directory to skip. The directory the consult opened must be
+    /// the one that walk ended at, or the check refuses with `Mappings(Format("state directory"))`: the directory
+    /// skipped or read is the directory the walk judged, whatever the path named between the two. The record is
+    /// then read on the held directory under `trusted`'s rule on the file the read opened. The check refuses with
+    /// `Untrusted` and the entry the walk refused, or the directory's path as given joined with the record's name
+    /// for a file the rule refused.
     ///
     /// `check_unrecorded` looks up and reads each record through one directory descriptor, and refuses with
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
@@ -1836,7 +1845,10 @@ impl<K: Kernel> Binder<K> {
                     Ok(_) if error.kind() == io::ErrorKind::NotADirectory => replaced(),
                     _ => io(error),
                 })?;
-            trusted.canonical(state_dir).map_err(BindError::Untrusted)?;
+            let (_, judged) = trusted.walked(state_dir).map_err(BindError::Untrusted)?;
+            if held.alias(&judged).map_err(io)? != Alias::Same {
+                return Err(replaced());
+            }
             if held.is(&own).map_err(io)? {
                 continue;
             }
