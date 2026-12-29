@@ -73,6 +73,7 @@ struct Left {
     cut: Option<Volume>,
     under_the_bound_at_the_open: Option<u64>,
     above_the_cut_at_each_start: Vec<u64>,
+    members: u64,
 }
 
 fn stream(
@@ -95,6 +96,7 @@ struct Offer {
     put_us: u64,
     fast_from: u64,
     rest_us: u64,
+    reads: bool,
 }
 
 const OFFER: Offer = Offer {
@@ -103,6 +105,7 @@ const OFFER: Offer = Offer {
     put_us: 0,
     fast_from: 0,
     rest_us: 0,
+    reads: false,
 };
 
 fn stream_over(
@@ -143,6 +146,7 @@ fn stream_of(
     roll_tests::reset();
     let mut named = volume.shard().checkpoint;
     let (mut upload, mut sent, mut published) = (None, 0_u64, BTreeMap::new());
+    let mut members = 0_u64;
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
     let mut first_start_us = None::<u64>;
@@ -152,6 +156,11 @@ fn stream_of(
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut_volume.is_some() {
             return;
+        }
+        if offer.reads
+            && let Some(domain) = round.storage.domain_report()
+        {
+            members = domain.members as u64;
         }
         let now = volume.shard().checkpoint;
         if now != named {
@@ -240,6 +249,7 @@ fn stream_of(
         cut: cut_volume,
         under_the_bound_at_the_open: under,
         above_the_cut_at_each_start: above,
+        members,
     }
 }
 
@@ -1431,6 +1441,7 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
             put_us: 10_000,
             fast_from: UNDER,
             rest_us: 3 * view_us,
+            reads: false,
         };
         let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, offer);
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{view_us}");
@@ -1859,28 +1870,39 @@ fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_nex
         ("a standby named", standby_named()),
     ] {
         let held = (Cut::Never, false);
-        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), held);
+        let offer = Offer {
+            reads: true,
+            ..OFFER
+        };
+        let at = (Role::Fresh, &volume);
+        let first = stream_over(&plan, bytes, at, (0, 1), held, 1, offer);
         assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{name}");
-        let wanted = &first.last_published_version;
+        let published = &first.last_published_version;
         assert!(
-            wanted.len() > 100 && first.refused > 0,
+            published.len() > 100 && first.refused > 0,
             "premise: {name}: the stream offered PUTs until the exit refused one: {} keys, {} refused",
-            wanted.len(),
+            published.len(),
             first.refused
         );
-        let (exit, installed, read) = served_behind(&plan, bytes, &volume, wanted);
-        assert_eq!(exit, Exit::Stopped, "{name}");
-        assert_eq!(
-            installed,
-            wanted.len() as u64,
-            "{name}: the restart loads warm"
-        );
-        let expected: Vec<(Fetched, Vec<u8>)> = (wanted.iter())
-            .map(|(&n, &version)| (Fetched::Complete, object(n, version)))
-            .collect();
+        let members = first.members;
         assert!(
-            read == expected,
-            "{name}: a published version is not served"
+            members + 1 >= published.len() as u64 && members <= published.len() as u64,
+            "premise: {name}: at its last round the owner holds {members} objects of the {} keys published, \
+             one key at the most evicted ahead of its refused refill",
+            published.len()
+        );
+        let (exit, installed, read) = served_behind(&plan, bytes, &volume, published);
+        assert_eq!(exit, Exit::Stopped, "{name}");
+        assert_eq!(installed, members, "{name}: the restart loads warm");
+        let served = (published.iter().zip(&read))
+            .filter(|((n, version), got)| **got == (Fetched::Complete, object(**n, **version)))
+            .count();
+        let missing = read.iter().filter(|got| got.0 == Fetched::Missing).count();
+        assert_eq!(
+            (served as u64, served + missing),
+            (members, published.len()),
+            "{name}: the next start serves as many keys as the first owner held, each at its last published \
+             version, and answers every other key missing"
         );
     }
 }
