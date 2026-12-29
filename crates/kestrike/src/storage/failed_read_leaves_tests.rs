@@ -448,11 +448,11 @@ fn ten_least_calls_run_each_stage_while_a_held_shard_gate_refuses_the_pending_ev
     let mut dev = Device::new(&storage, &buffers);
     fails_twice(&storage, &mut dev, 1, PAYLOAD);
     let gate = super::attempt_tests::gate(&storage).try_lock().unwrap();
-    let mut ran = [false; 5];
+    let (mut ran, mut more) = ([false; 5], 0);
     for call in 0..10 {
         let report = least(&storage);
         assert_eq!(report.evicted, 0, "{call}: {report:?}");
-        assert!(report.more_work, "{call}: {report:?}");
+        more += usize::from(report.more_work);
         let stages = [
             report.fills,
             report.certify,
@@ -466,6 +466,7 @@ fn ten_least_calls_run_each_stage_while_a_held_shard_gate_refuses_the_pending_ev
     }
     drop(gate);
     assert_eq!(ran, [true; 5], "Fills, Certify, Reclaim, Expiry, Headroom");
+    assert!(more >= 5, "{more} of ten calls report more work");
     assert_eq!(least(&storage).evicted + least(&storage).evicted, 1);
     assert!(missing(&storage, 1));
     settle(&mut dev.volume, &dev.control);
@@ -479,9 +480,16 @@ fn a_replacement_that_aborts_leaves_the_unreadable_object_to_the_next_tries() {
     let mut dev = Device::new(&storage, &buffers);
     fails_twice(&storage, &mut dev, 1, PAYLOAD);
     let attempt = super::attempt_tests::begin(&storage, &key(1)).unwrap();
-    let report = maintain(&storage);
-    assert_eq!((report.evicted, report.replacing), (0, 1), "{report:?}");
-    assert!(report.more_work, "{report:?}");
+    let reports: Vec<_> = (0..6).map(|_| maintain(&storage)).collect();
+    let tried: Vec<_> = reports
+        .iter()
+        .map(|report| (report.evicted, report.replacing))
+        .collect();
+    assert_eq!(tried, [(0, 1), (0, 0), (0, 1), (0, 0), (0, 1), (0, 0)]);
+    assert!(
+        reports[1..].iter().all(|report| !report.more_work),
+        "{reports:?}"
+    );
     assert!(!missing(&storage, 1));
     attempt.abort();
     let evicted: usize = (0..3).map(|_| maintain(&storage).evicted).sum();

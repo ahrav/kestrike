@@ -1061,11 +1061,10 @@ impl<P: Platform> Storage<P> {
         let stages_first = &self.maintain.stages_first;
         let tries = !stages_first.swap(false, Ordering::Relaxed);
         let mut from = 0;
+        if !tries {
+            return;
+        }
         while let Some((at, bits, slot, low)) = live.failed_writes.leaving(from) {
-            if !tries {
-                report.more_work = true;
-                return;
-            }
             stages_first.store(true, Ordering::Relaxed);
             from = at + 1;
             let kept = Retention {
@@ -1075,9 +1074,12 @@ impl<P: Platform> Storage<P> {
                 stale_marks: 0,
             };
             match self.leave_step((slot, low), budget) {
-                Ok(commit @ Some(Commit::Contended | Commit::History | Commit::Replacing)) => {
+                Ok(commit @ Some(Commit::Contended | Commit::History)) => {
                     report.tally(kept, commit, true, removed);
                     report.more_work = true;
+                }
+                Ok(commit @ Some(Commit::Replacing)) => {
+                    report.tally(kept, commit, true, removed);
                 }
                 Ok(commit) => {
                     report.tally(kept, commit, true, removed);
