@@ -4746,8 +4746,12 @@ fn a_recorded_start_event_and_its_exit_event_stand_in_one_run_of_the_role() {
 /// own exit event, the log standing as it was, is refused: the later run's start event of the
 /// first case stands between the two exit events it names. A judge that reads `end` events
 /// alone between two recorded exit events credits it by the later run's `end` event, and so
-/// does one that holds each case's own two events to one run and no more. The later run's
-/// receipt keeps its credit where its first case's start line stands once more between its two
+/// does one that holds each case's own two events to one run and no more. The same receipt is
+/// refused where the later run ran the second case alone: the earlier run's start event of that
+/// case stands between the two exit events beside the later run's, which the receipt records,
+/// and a judge that passes every start event of the second case there credits it. The later
+/// run's receipt keeps its credit where its second case's start line stands twice, and where
+/// its first case's start line stands once more between its two
 /// exit events, an equal repeat, and where a start event of the first case under another role,
 /// profile or episode stands there: a judge that takes every start event of another case than
 /// the second's for a rerun refuses these.
@@ -4785,6 +4789,19 @@ fn exit_events_of_two_runs_with_no_end_event_between_them_earn_one_receipt_no_cr
         judged(whole, &mixed_at),
         split,
         "the earlier run's first case and the later run's second"
+    );
+    let second_alone = format!("{one}{next_again}\n{last_again}\n{end_again}\n");
+    assert_eq!(
+        judged(second_alone, &mixed_at),
+        split,
+        "the later run ran the second case alone"
+    );
+    let twice = other.replacen(next_again, &format!("{next_again}\n{next_again}"), 1);
+    assert_ne!(twice, other, "the later run's lines hold its second start");
+    assert_eq!(
+        judged(twice, again),
+        credited,
+        "the second case's start line twice"
     );
     let repeated = other.replacen(next_again, &format!("{begun_again}\n{next_again}"), 1);
     assert_ne!(

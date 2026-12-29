@@ -278,7 +278,8 @@ const OPTIONS: [Opt; 5] = [
 /// a line and completes no such event, behind the exit event its last case records, one that
 /// does not hold
 /// the recorded exit events in the receipt's order with no such `end` event between two of them
-/// and no start event of the role there for another case than the second of the two,
+/// and no start event of the role there that equals no start event the receipt records and the
+/// log holds,
 /// one that holds start events of a recorded case of which none is the start event that case
 /// records, be it null or absent,
 /// one that holds the start event a case records behind the exit event that case records, or

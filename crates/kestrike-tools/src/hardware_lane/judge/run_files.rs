@@ -77,7 +77,12 @@
 //! between two of them that names another case than the second's and equals no start event the
 //! receipt records and the log holds: a run of the role starts with its first case, so where
 //! the earlier of two runs left no `end` event, the later run's first start event tells the two
-//! apart. Where the log holds the start event a case
+//! apart. Nor may a start event of the second's case stand there that does not equal the start
+//! event that case records, where the log holds the recorded one: one run appends one start
+//! event of a case, so a later run that began with the second case is told by its own start
+//! event where the earlier run left one of that case. No event names a manifest, so where the
+//! earlier run ended ahead of that case's start the two runs are not told apart. Where the
+//! log holds the start event a case
 //! records, that event must stand ahead of the exit event the case records, and no `end` event
 //! of the role and no other start event of the case may stand between the two: a receipt that
 //! keeps its own start event and names the exit event of another run of the role, a later one
@@ -107,7 +112,7 @@
 //! a whole run. Where another run of the role under the same episode appends at the same time,
 //! its start event or its `end` event of another status than 0 between a whole run's last exit
 //! event and its `end` event, or its `end` event between two of the whole run's exit events, or
-//! its start event there of another case than the second's, or
+//! its start event there, or
 //! its `end` event or its start event of a case between that case's start event and its exit
 //! event in the whole run,
 //! takes the whole run's credit, and its `end` event of the status 0 behind the last exit event
@@ -383,7 +388,9 @@ struct Events {
 ///    events must stand in the receipt's order, with no such `end` event between two of them,
 ///    and with no event of kind `start` of that episode, profile and role between two of them
 ///    that names another case than the second of the two, unless it equals a recorded `start`
-///    that the log holds among its start events of that `start`'s case;
+///    that the log holds among its start events of that `start`'s case, and with none there
+///    that names the second of the two and does not equal that case's `start`, where the log
+///    holds that `start`, a check that stands behind the defects of the single cases;
 ///    each recorded case's `start` must equal one of the log's start events of the case where
 ///    the log holds any, a null or an absent `start` equal to none, and the defect names the
 ///    case;
@@ -1009,13 +1016,16 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     };
     let mut pairs = places.windows(2);
     let split = |pair: &[Placed]| ended(pair[0].exit, pair[1].exit) || rerun(pair);
-    if pairs.any(|pair| pair[0].exit >= pair[1].exit || split(pair)) {
-        return Some(text!(
+    let disordered = || {
+        text!(
             "the observer's log ",
             log,
             " does not hold the exit events of the receipt's cases in their order within one run \
              of the role"
-        ));
+        )
+    };
+    if pairs.any(|pair| pair[0].exit >= pair[1].exit || split(pair)) {
+        return Some(disordered());
     }
     for place in places {
         let Some((started, start)) = place.start else {
@@ -1061,6 +1071,20 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
             between,
             " between the two"
         ));
+    }
+    // One run of the role appends one start event of a case, so between two recorded exit
+    // events a start event of the second case that is not the one it records is another run's.
+    let restarted = |pair: &[Placed]| {
+        let Some((_, start)) = pair[1].start else {
+            return false;
+        };
+        events.starts.iter().any(|(at, event)| {
+            let between = pair[0].exit < *at && *at < pair[1].exit;
+            between && equal(member(event, "case"), pair[1].case) && !equal(event, start)
+        })
+    };
+    if places.windows(2).any(restarted) {
+        return Some(disordered());
     }
     let mut starts = events.starts.iter();
     if starts.any(|(started, _)| exit < *started && started < at) {
