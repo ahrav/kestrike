@@ -2261,6 +2261,10 @@ pub(crate) fn puts(_kind: &str) -> Option<u32> {
     None
 }
 
+pub(crate) fn keeps(_kind: &str) -> bool {
+    false
+}
+
 pub(crate) fn events<D: crate::storage::Disk>(
     _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> usize {
