@@ -3129,36 +3129,67 @@ fn a_resend_behind_a_posted_error_carries_the_same_blocks_or_none() {
         "a second posted error is followed by the same command where the share holds no sixth block"
     );
     log.failed(0);
-    let (lsn, longer) = take_run(&mut log, 16).expect("a share that holds every sealed block");
+    let (lsn, unbounded) = take_run(&mut log, 16).expect("a share that holds every sealed block");
     assert_eq!(
-        (lsn, named(&longer, 0)),
-        (0, vec![0; 8]),
-        "a retry may carry the blocks sealed since behind the failed command's, under the same start"
+        (lsn, unbounded == first),
+        (0, true),
+        "a third posted error is followed by the same command where the share and the buffer hold all eight sealed blocks"
     );
-    assert_eq!(
-        longer[..5],
-        first[..],
-        "and the failed command's blocks keep their bytes in it"
-    );
-    log.failed(0);
-    assert_eq!(
-        take_run(&mut log, 7),
-        None,
-        "the retry of a command of eight blocks carries the eight or none"
-    );
-    let (lsn, whole) = take_run(&mut log, 8).expect("a buffer of eight units");
-    assert_eq!((lsn, whole == longer), (0, true));
     log.written(0);
-    assert_eq!(log.durable(), 8, "the completion of the whole command");
+    assert_eq!(log.durable(), 5, "the completion of the whole command");
     sealed_blocks(&mut log, 1);
-    let (lsn, rest) = take_run(&mut log, 16).expect("block 8");
+    let (lsn, rest) = take_run(&mut log, 16).expect("blocks 5 to 8");
     assert_eq!(
-        (lsn, named(&rest, 8)),
-        (8, vec![8]),
-        "the command behind a completed retry starts at the durable end and names it"
+        (lsn, named(&rest, 5)),
+        (5, vec![5; 4]),
+        "the command behind a completed resend starts at the durable end, names it and carries the blocks sealed since"
     );
-    log.written(8);
+    log.written(5);
     assert_eq!((log.durable(), log.idle()), (9, true));
+}
+
+#[test]
+fn a_resend_is_the_failed_command_s_three_blocks_and_the_ten_sealed_since_go_in_the_command_behind_it()
+ {
+    let named = |units: &[Box<[u8; UNIT_LEN]>], first: u64| -> Vec<u64> {
+        let named = (first..)
+            .zip(units)
+            .map(|(lsn, unit)| command(lsn, &unit[..]));
+        named.collect()
+    };
+    let roomy = SuffixLimits {
+        queue_blocks: 16,
+        ..LIMITS
+    };
+    let mut log = opened((roomy, 40), (0, 40), 0);
+    log.runs(16, 0);
+    sealed_blocks(&mut log, 3);
+    let (lsn, first) = take_run(&mut log, 16).expect("blocks 0 to 2");
+    assert_eq!((lsn, named(&first, 0)), (0, vec![0; 3]));
+    log.failed(0);
+    sealed_blocks(&mut log, 10);
+    let (lsn, again) = take_run(&mut log, 16).expect("the resend");
+    assert_eq!(
+        (lsn, again.len()),
+        (0, 3),
+        "the resend starts at the failed command's first LSN and ends at its last, so it writes the same units, \
+         while 13 blocks stand sealed and a command may carry 16"
+    );
+    assert_eq!(again, first, "with the bytes of the first attempt");
+    log.written(0);
+    assert_eq!(
+        log.durable(),
+        3,
+        "the resend's completion makes the three blocks durable"
+    );
+    let (lsn, behind) = take_run(&mut log, 16).expect("the ten blocks sealed behind the failure");
+    assert_eq!(
+        (lsn, named(&behind, 3)),
+        (3, vec![3; 10]),
+        "the command behind the resend carries the ten and names its own start"
+    );
+    log.written(3);
+    assert_eq!((log.durable(), log.idle()), (13, true));
 }
 
 #[test]
