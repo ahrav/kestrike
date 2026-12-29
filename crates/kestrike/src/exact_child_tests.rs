@@ -364,9 +364,25 @@ fn ignores_sigchld() -> bool {
 }
 
 /// On a report mismatch, `stalling` calls `finish` before panicking so
-/// `Drop` runs after the wait attempt.
+/// `Drop` runs after the wait attempt. Its caller reads `until` ahead of the
+/// spawn: a control child runs one case, so no other membership lives in its
+/// process and the spawn waits for none.
 fn stalling(scenario: &str, until: Instant) -> ExactChild {
-    let mut child = control(scenario);
+    reporting(control(scenario), until)
+}
+
+/// A `stall` child of a case that runs beside other cases. Its spawn waits
+/// until no fixture or test membership of the process lives, which is the
+/// other cases' time, so `DEADLINE` bounds the child's two reports from the
+/// spawn's return.
+fn stall_child() -> ExactChild {
+    let child = control("stall");
+    reporting(child, Instant::now() + DEADLINE)
+}
+
+/// Holds `child` to the two reports of a stalling child by `until`, with the
+/// mismatch that `stalling` states.
+fn reporting(mut child: ExactChild, until: Instant) -> ExactChild {
     let reports = [child.next_report(until), child.next_report(until)];
     if reports != [Some(entered(CONTROL)), Some("stalling".into())] {
         let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)))
@@ -546,13 +562,15 @@ fn signals_under_filters() {
 ///
 /// The `filtered` control child checks that a kill, a deadline, and a drop
 /// each send one signal through the descriptor.
+///
+/// Each leg's bound is read behind its spawn's return, so it spans that
+/// child's own start and reports and no wait for another case's membership.
 #[test]
 fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
-    let until = Instant::now() + DEADLINE;
-    let (ended, own_end) = attempts(|| control("pass").finish(until));
-    let (killed, kill) = attempts(|| stalling("stall", until).kill());
-    let (stalled, deadline) = attempts(|| stalling("stall", until).finish(Instant::now() + STALL));
-    let (started, dropped) = attempts(|| drop(stalling("stall", until)));
+    let (ended, own_end) = attempts(|| control("pass").finish(Instant::now() + DEADLINE));
+    let (killed, kill) = attempts(|| stall_child().kill());
+    let (stalled, deadline) = attempts(|| stall_child().finish(Instant::now() + STALL));
+    let (started, dropped) = attempts(|| drop(stall_child()));
     started.expect("a stall child starts and is dropped");
     assert!(matches!(ended, Ok(Outcome::Completed { .. })), "{ended:?}");
     assert!(
@@ -880,7 +898,7 @@ fn released_reads_a_running_child_as_held_and_any_other_entry_or_none_as_release
         released(std::process::id()),
         "this process's entry names another parent"
     );
-    let child = stalling("stall", Instant::now() + DEADLINE);
+    let child = stall_child();
     let pid = child.id();
     let held = !released(pid);
     let outcome = child.kill();
