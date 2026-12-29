@@ -2462,6 +2462,71 @@ fn a_marked_first_restore_times_an_eviction_and_restores_nothing() {
     judges("owed beside a mark", &owed, Due::Lost);
 }
 
+/// A cold start behind the drop of a cut, where the first restore from that
+/// cut by a tenure below the dropping one stands behind the drop. T1 and T2
+/// activate from the cut in turn, T2 drops it, T1 restores C, and T3 starts
+/// cold.
+///
+/// A restore records no cut, so in the whole history the drop admits the
+/// cold start. The history of A's key alone holds the mark in the restore's
+/// place, and the mark records no cut either: that history passes, as it
+/// does with nothing in that place. A cut record there that carries no
+/// tenure records a cut behind the drop, which the cold start replaced.
+#[test]
+fn a_marked_first_restore_ends_no_admission_of_a_cold_start() {
+    use super::outcome::LoadCause;
+    use super::tenure_golden::{CUT, T1, T2};
+    const T3: Tenure = Tenure { g: 3, a: 0 };
+    let replaced = "host loss replaced a retained cut with a cold start";
+    let recorded = |s: &mut Script, tenure: Option<Tenure>| {
+        s.in_tenure(tenure);
+        s.cut_recorded(RECOVERED, CUT);
+        s.in_tenure(None);
+    };
+    let views: [(&str, bool, Step<'_>, Option<&str>); 4] = [
+        (
+            "the whole history",
+            true,
+            &|s| {
+                s.in_tenure(Some(T1));
+                restore_c(s);
+                s.in_tenure(None);
+            },
+            None,
+        ),
+        ("the mark", false, &|s| recorded(s, Some(T1)), None),
+        ("nothing", false, &|_| {}, None),
+        (
+            "a cut record with no tenure",
+            false,
+            &|s| recorded(s, None),
+            Some(replaced),
+        ),
+    ];
+    for (view, whole, behind_the_drop, due) in views {
+        let mut s = Script::new();
+        s.untrusted_next(K);
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if whole {
+            s.publish(J, C, BODY);
+            s.captured(RECOVERED, (J, C), CUT, (0, 2));
+        }
+        s.cut_recorded(RECOVERED, CUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        s.dropped(RECOVERED, (T2, CUT), LoadCause::Saved);
+        behind_the_drop(&mut s);
+        let cold = s.activate(RECOVERED, Some(T3), None);
+        let failed = match check(&s.finish()) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(failed) => Some((failed.rule.text(), failed.op)),
+            verdict @ Verdict::Inconclusive(_) => panic!("{view}: {verdict:?}"),
+        };
+        assert_eq!(failed, due.map(|rule| (rule, cold)), "{view}");
+    }
+}
+
 /// A visibility end by collision collateral or by the end of a grace, read
 /// for each cause alike.
 ///
