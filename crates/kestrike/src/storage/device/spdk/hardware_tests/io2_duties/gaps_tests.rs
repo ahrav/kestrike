@@ -288,20 +288,25 @@ fn a_gap_is_counted_from_the_view_ahead_of_its_naming_to_the_view_behind_it() {
 }
 
 /// Over a tenure of the simulated rig the last view's age falls in each turn whose report names another capture, and it
-/// rises at every other reading but for one fall a view period: between two falls lie 45 ms or more. The case reads it
-/// behind the duties' turn until the report has named eight captures.
+/// falls once for each view: the instants that it counts from lie a view period apart. The case reads each of them as the
+/// least that the readings up to the next fall give, so a turn that the host held back moves none. It reads behind the
+/// duties' turn until the report has named eight captures.
 #[test]
 fn a_view_s_age_falls_in_the_turn_that_adopts_the_view_and_in_no_other() {
     let (mut named, mut namings) = (None, 0);
-    let (mut last, mut falls): (Option<u64>, Vec<u64>) = (None, Vec::new());
+    let (mut last, mut sent): (Option<u64>, Vec<u64>) = (None, Vec::new());
     watched(&mixed(24), &mut |turn| {
         if !turn.behind {
             return false;
         }
         let fell = (turn.view_age_us.zip(last)).is_some_and(|(age_us, last_us)| age_us < last_us);
         last = turn.view_age_us;
-        if fell {
-            falls.push(now_us());
+        if let Some(age_us) = last {
+            let sent_us = now_us() - age_us;
+            match sent.last_mut().filter(|_| !fell) {
+                Some(least_us) => *least_us = sent_us.min(*least_us),
+                None => sent.push(sent_us),
+            }
         }
         let checkpoint = turn.checkpoint();
         if checkpoint != std::mem::replace(&mut named, checkpoint) {
@@ -312,6 +317,6 @@ fn a_view_s_age_falls_in_the_turn_that_adopts_the_view_and_in_no_other() {
         }
         namings == 8
     });
-    let least = falls.windows(2).map(|pair| pair[1] - pair[0]).min();
-    assert!(least >= Some(45 * MS), "{falls:?}");
+    let least = sent.windows(2).map(|pair| pair[1] - pair[0]).min();
+    assert!(least >= Some(45 * MS), "{sent:?}");
 }
