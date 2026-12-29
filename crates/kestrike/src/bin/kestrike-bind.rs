@@ -41,7 +41,9 @@ use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
 use kestrike::version::{self, Access, Format};
 
-/// `TOKEN_TTL` specifies the metadata token lifetime in seconds.
+/// `TOKEN_TTL` specifies the metadata token lifetime in seconds. A session of that lifetime lasts at least
+/// `SESSION_SPAN` of the binder, the span past the kernel's clock that a bind with an ENI has its session
+/// cover ahead of its first driver write: the assertion below holds the lifetime to that span.
 const TOKEN_TTL: u32 = 3600;
 
 const _: () = assert!(TOKEN_TTL as u64 >= SESSION_SPAN.as_secs());

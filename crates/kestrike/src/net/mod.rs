@@ -108,6 +108,7 @@ pub(crate) mod audit;
 mod auth;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
+pub mod body_check;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]
@@ -216,6 +217,8 @@ mod geometry_tests;
 #[cfg(test)]
 mod get_bound_tests;
 #[cfg(test)]
+mod get_bytes_tests;
+#[cfg(test)]
 mod get_deadline_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
@@ -225,6 +228,9 @@ mod held_get_retry_tests;
 mod hello_active_session_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod history_tests;
+mod hit_walk;
+#[cfg(test)]
+mod hit_walk_tests;
 #[cfg(test)]
 mod host_loss_recovery_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -287,6 +293,8 @@ mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
 #[cfg(test)]
+mod header_tag_tests;
+#[cfg(test)]
 mod overload_allowance_tests;
 #[cfg(test)]
 mod owner_deep_read_tests;
@@ -298,6 +306,8 @@ pub(crate) mod owner_drain_tests;
 mod owner_entry_tests;
 #[cfg(test)]
 mod owner_grant_bound_tests;
+#[cfg(test)]
+mod owner_hit_checks_tests;
 #[cfg(test)]
 mod owner_maintain_rest_tests;
 #[cfg(test)]
@@ -325,6 +335,8 @@ mod packed_tests;
 mod packet;
 #[cfg(test)]
 mod packet_data_cap_tests;
+#[cfg(test)]
+mod packet_hold_tests;
 #[cfg(test)]
 mod packet_tests;
 #[cfg(test)]
@@ -369,11 +381,17 @@ mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
 #[cfg(test)]
+mod put_header_tag_tests;
+#[cfg(test)]
+mod put_lend_tests;
+#[cfg(test)]
 mod put_newest_member_tests;
 #[cfg(test)]
 mod put_permission_rekey_tests;
 #[cfg(test)]
 mod put_receipt_base_tests;
+#[cfg(test)]
+mod put_record_wait_tests;
 #[cfg(test)]
 mod put_replay_tests;
 #[cfg(test)]
@@ -388,6 +406,8 @@ mod put_saturated_page_tests;
 mod put_terminal_window_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;
+#[cfg(test)]
+mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
 #[cfg(test)]
@@ -474,6 +494,8 @@ mod stale_session_data_tests;
 #[cfg(test)]
 mod status_literal_tests;
 #[cfg(test)]
+mod superseded_get_tests;
+#[cfg(test)]
 mod tag_input_tests;
 #[cfg(test)]
 mod tag_reference;
@@ -546,8 +568,8 @@ pub(crate) mod world_tests;
 mod write_tiling_tests;
 
 pub use auth::{
-    AuthError, Authenticated, EntropyError, KEY_LEN, KeyEntry, KeyError, KeyRing, TAG_LEN,
-    boot_nonce,
+    AuthError, Authenticated, EntropyError, HeaderAuthenticated, KEY_LEN, KeyEntry, KeyError,
+    KeyRing, TAG_LEN, boot_nonce,
 };
 pub use client::{
     ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
@@ -558,8 +580,8 @@ pub use client_namespace::{
     ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,
 };
 pub use datagram::{
-    DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, MAX_DATAGRAM, MAX_PACKED_GETS,
-    MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
+    DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM,
+    MAX_PACKED_GETS, MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
 };
 pub use fetch::{
     Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
@@ -567,19 +589,20 @@ pub use fetch::{
     OutcomeCounts, Releases, Terminal, Wanted,
 };
 pub use frame::{
-    AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,
-    MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION,
-    encode, mac_input_for, parse, seal,
+    AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError,
+    HEADER_TAG_INPUT_LEN, HEADER_TAG_LABEL, Header, HeaderTagInput, Kind, MAGIC, MAX_SLOT_CAP,
+    MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION, encode, mac_input_for,
+    parse, seal,
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
-#[cfg(test)]
-pub(crate) use geometry::read_backed;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
 };
+#[cfg(test)]
+pub(crate) use geometry::{gets_backed, read_backed};
 pub use memory::{
     EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
     sources, sources_charge,
@@ -611,7 +634,7 @@ pub use serve::{
 };
 pub use served::{Outcome as OwnerOutcome, Request as OwnerRequest, Requests as OwnerRequests};
 pub use session::{
-    Activation, Admitted, Bootstrap, CONFIRM_REPEATS, Caps, RekeyError, Replaced, Role,
+    Activation, Admitted, Bootstrap, CONFIRM_REPEATS, Caps, Opened, RekeyError, Replaced, Role,
     SessionReject, SessionReport, Sessions,
 };
 pub use upload::{

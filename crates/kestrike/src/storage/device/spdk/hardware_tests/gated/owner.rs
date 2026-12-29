@@ -1879,7 +1879,7 @@ where
     let entries = crate::net::owner_tests::entries();
     let memory = Memory::new().map_err(Ending::named("wire"))?;
     let pool = memory.pool().map_err(Ending::named("wire"))?;
-    let (near, owner_end, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let (near, owner_end, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
     let principals = &crate::net::owner_tests::PRINCIPALS[..1];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
@@ -2042,6 +2042,7 @@ where
         },
         transport: owner_end,
         receive: &receive,
+        body_check_cpus: Vec::new(),
     };
     let link = Rc::new(crate::host::link::Link::default());
     if let Some(taking) = gated.successor {

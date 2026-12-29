@@ -8,10 +8,8 @@
 //!   write completion, and carries at most [`runs`](SuffixLog::runs) consecutive blocks. Each block names
 //!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
 //!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
-//!   every block below `S` was written. A failed command stays queued and its next attempt starts at the same LSN,
-//!   so a block keeps its unit bytes across the attempts that carry it at the same distance. When the share cuts
-//!   an attempt shorter and it completes, the next command starts inside the failed one and its blocks name that
-//!   later start.
+//!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued, and the next command carries
+//!   all its blocks from the same LSN, so every write attempt of a block carries the same unit bytes.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -76,7 +74,7 @@ use crate::failover::records::{Layout, Suffix};
 pub struct SuffixLimits {
     /// With the sealed queue empty, `flush_due` seals the open block when its oldest record reaches or exceeds
     /// `flush_ns` nanoseconds of age.
-    pub flush_ns: u64,
+    pub flush_ns: u32,
     /// Most blocks not yet durable, the open block included.
     pub queue_blocks: usize,
     /// An append is refused while a block older than this is not durable; above `flush_ns`.
@@ -85,12 +83,12 @@ pub struct SuffixLimits {
     /// this is refused, so the acknowledged records a replay could count as an unflushed tail stay bounded.
     pub uncertified: u64,
     /// `rest_ns` caps the pacing deadline in nanoseconds from the open block's first record.
-    pub rest_ns: u64,
+    pub rest_ns: u32,
 }
 
 impl SuffixLimits {
     pub fn bounded(&self) -> bool {
-        self.queue_blocks > 0 && self.uncertified > 0 && self.oldest_ns > self.flush_ns
+        self.queue_blocks > 0 && self.uncertified > 0 && self.oldest_ns > u64::from(self.flush_ns)
     }
 }
 
@@ -274,7 +272,7 @@ impl SuffixLog {
             self.open = Some((limits, j));
             (self.required, self.held) = (true, false);
             self.session = suffix.session;
-            self.region = (j, layout.units - j, limits.flush_ns);
+            self.region = (j, layout.units - j, u64::from(limits.flush_ns));
             self.identity = Some((crc, shard));
             self.layout = Some(*layout);
         }
@@ -475,6 +473,11 @@ impl SuffixLog {
         self.certified = self.certified.max(end.min(self.durable));
     }
 
+    /// Whether the open log holds a durable block above its certified end.
+    pub fn certifiable(&self) -> bool {
+        self.open.is_some() && self.durable > self.certified
+    }
+
     /// Whether the log holds no record: no open block and no block awaiting durability.
     pub fn idle(&self) -> bool {
         self.opened.is_none() && self.sealed.is_empty()
@@ -558,7 +561,7 @@ impl SuffixLog {
         let (cost, lead) = self.pace;
         match self.ring == Ring::Turns && cost > 0 {
             true => {
-                let rest = self.open.map_or(0, |(limits, _)| limits.rest_ns);
+                let rest = self.open.map_or(0, |(limits, _)| u64::from(limits.rest_ns));
                 let rested = opened.saturating_add(cost.min(rest));
                 (self.paid_to.saturating_sub(lead)).min(rested)
             }
@@ -632,6 +635,41 @@ impl SuffixLog {
             .saturating_add(1)
             .saturating_add(span)
             <= bound
+    }
+
+    /// `awaits_room` reports a recoverable admission shortage for one widest-body record. A `true` result signals
+    /// the publisher to wait for [`room_stamp`](Self::room_stamp) to change before retrying. It returns false
+    /// while admission is closed, and when the reserved end stands at the tenure's bound with less than that room
+    /// below it.
+    pub fn awaits_room(&mut self) -> bool {
+        let short = self.short();
+        if short {
+            self.admits_puts(1);
+        }
+        short
+    }
+
+    fn short(&self) -> bool {
+        let Some((limits, j)) = self.open else {
+            return false;
+        };
+        if self.widest_left() >= 1 && self.queue_holds_widest(limits) {
+            return false;
+        }
+        let below = self.reserved.saturating_sub(self.head).saturating_sub(1);
+        self.reserved < self.exhausted(j) || below >= widest_span()
+    }
+
+    /// `room_stamp` changes when a completed write frees queue blocks and raises the durable end, when the
+    /// certified or the reserved end rises, and when admission closes. The low bit is set while
+    /// [`awaits_room`](Self::awaits_room) returns true, and the next bit while admission is closed.
+    pub fn room_stamp(&self) -> u16 {
+        let ends = (self.durable)
+            .wrapping_add(self.certified)
+            .wrapping_add(self.reserved);
+        let word =
+            ends.wrapping_mul(4) | u64::from(self.open.is_none()) << 1 | u64::from(self.short());
+        word as u16
     }
 
     fn exhausted(&self, j: u64) -> u64 {
@@ -867,7 +905,7 @@ impl SuffixLog {
     pub fn flush_due(&mut self, now: u64) {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
             && self.sealed.is_empty()
-            && (self.urged > self.head || now.saturating_sub(opened) >= limits.flush_ns)
+            && (self.urged > self.head || now.saturating_sub(opened) >= u64::from(limits.flush_ns))
             && now >= self.paced(opened)
         {
             self.seal_open();
@@ -904,8 +942,7 @@ impl SuffixLog {
     /// [`flush_due`](Self::flush_due). The caller holds the block's device write buffer before it calls, releases it on
     /// `None`, and calls [`failed`](Self::failed) for a taken block it does not submit. A block the share refuses stays
     /// queued with its payload. The charge leaves the share by the share's drain alone: a block ended through
-    /// [`failed`](Self::failed), submitted or not, keeps its charge, and the share refuses the block's next take while
-    /// it cannot hold a second block.
+    /// [`failed`](Self::failed), submitted or not, keeps its charge.
     pub(crate) fn take_within(
         &mut self,
         share: &mut super::IoShare,
@@ -919,11 +956,21 @@ impl SuffixLog {
         let first = self.sealed.front()?.lsn;
         let (write, session, j) = (self.packer.write(), self.session, self.region.0);
         let (units, _) = units.as_chunks_mut::<UNIT_LEN>();
-        let most = self.run.0.clamp(1, COMMAND_BLOCKS as usize);
+        let whole = self.sent;
+        if whole > 0 {
+            // RESEND-WHOLE: one charge admits the failed command's blocks together.
+            let bytes = whole as u64 * UNIT_LEN as u64;
+            let held = whole <= units.len().min(self.sealed.len());
+            if !held || !share.admit(now, bytes, super::IoClass::Suffix) {
+                return None;
+            }
+        }
+        let most = (self.run.0.clamp(1, COMMAND_BLOCKS as usize)).max(whole);
         let mut taken = 0;
         for (sealed, unit) in (self.sealed.iter_mut().zip(units)).take(most) {
             let turns = taken > 0 && j > 0 && sealed.lsn.is_multiple_of(j);
-            if turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix) {
+            let behind = taken >= whole;
+            if behind && (turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix)) {
                 break;
             }
             let block = Block {
@@ -957,10 +1004,11 @@ impl SuffixLog {
         }
     }
 
-    /// Takes the failed write of block `lsn`: the block stays queued with its payload for the next `take_within`.
+    /// If `lsn` matches `outstanding`, `failed` keeps the command's blocks and payloads queued for retry. The next
+    /// successful `take_within` carries all of those blocks (RESEND-WHOLE).
     pub fn failed(&mut self, lsn: u64) {
         if self.outstanding == Some(lsn) {
-            (self.outstanding, self.sent) = (None, 0);
+            self.outstanding = None;
         }
         if self.ring == Ring::Turns {
             self.ring = Ring::Ended;

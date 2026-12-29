@@ -937,11 +937,16 @@ fn suffix_floor(record: &ShardRecord) -> u64 {
 /// such a record can rebuild entries that the membership of the tenure of `session` does not count: those the
 /// conversion of that tenure's warm load omitted, those of a checkpoint unit that failed its checks at that load,
 /// and those of a suffix block that load took for the unflushed tail.
-fn inherited(record: &ShardRecord, session: u64) -> bool {
+pub(crate) fn inherited(record: &ShardRecord, session: u64) -> bool {
     record
         .checkpoint
         .is_some_and(|named| named.session != session)
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
+}
+
+pub(crate) fn certain_end(record: &ShardRecord, session: u64) -> u64 {
+    let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
+    own.map_or(record.cut, |own| own.certified.max(record.cut))
 }
 
 fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
