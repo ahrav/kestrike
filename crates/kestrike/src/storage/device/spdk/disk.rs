@@ -2952,7 +2952,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if self.state != State::Running {
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
             return Err(self.gone_refusal());
         }
         if self.medium_withheld {
