@@ -20,9 +20,10 @@ use super::super::session::{Side, limits, pair, take};
 use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::bind::authority_tests::Setup;
-use crate::failover::assignment_tests::record;
+use crate::failover::assignment::Assignment;
+use crate::failover::assignment_tests::{HOST_KEY, record, sample};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
-use crate::failover::identity::Key;
+use crate::failover::identity::{Incarnation, Key};
 use crate::failover::record::LocalRecord;
 use crate::failover::restart::Local;
 use crate::host::fencer::Release;
@@ -904,7 +905,8 @@ fn the_restarts_fixture_enrolls_a_pair_under_the_key_of_attach_entry_0() {
 }
 
 /// The restart's second step holds the lock's record to the pair the case's check enrolled. The state
-/// directory's local record carries the key of attach entry 0, and the case's check admits and enrolls it.
+/// directory's local record carries the key of attach entry 0, its signed assignment names that entry's key
+/// incarnation, 1, where the sample's names 2, and the case's check admits and enrolls the record.
 /// With the record as the check read it, the restart sequence's second step over the check's fixture gives the
 /// record's pair. The record is then replaced by one of the same binding and key under another host ID, which
 /// the admission admits as well: the second step over the check's fixture refuses it with `Altered`, the
@@ -913,6 +915,12 @@ fn the_restarts_fixture_enrolls_a_pair_under_the_key_of_attach_entry_0() {
 #[test]
 fn the_restarts_second_step_holds_the_locks_record_to_the_pair_the_check_enrolled() {
     let mut setup = Setup::new();
+    let entry_0 = Assignment {
+        incarnation: Incarnation::new(1).expect("an incarnation in range"),
+        ..sample()
+    };
+    let signed = entry_0.sign(&HOST_KEY).expect("the sample's fields sign");
+    std::fs::write(setup.state.join("assignment"), signed).unwrap();
     let (first, later) = (of_entry_0(9), of_entry_0(4));
     let second_step = |fixture: &Enrolled, setup: &Setup| {
         crate::failover::restart::bound(&fixture.holder, &setup.lock, &fixture.volume)

@@ -157,7 +157,8 @@
 //!   A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
-//!   holder keeps the lock for all of that time; a mappings' directory
+//!   holder makes a try fail with `WouldBlock` and `LOCK_WAIT` has elapsed
+//!   since the first try began; a mappings' directory
 //!   that is another directory has a lock no `check` and no `stop` takes,
 //!   and a start that finds it held is refused at once. Both
 //!   records of one start hold its `run`, a value no other start has. A
@@ -348,9 +349,10 @@
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. The helper threads write
-//!   four kinds of line: the two of a start behind its guard, its ready
-//!   line and its last lines, the kept native log of a start asked to
-//!   contain, and the usage of refused words. Each helper
+//!   five kinds of line: for a guarded start, the ready line and the last
+//!   lines; the retained native log for a start with requested
+//!   containment; usage output for refused words; and the diagnostic of a
+//!   start whose hard core limit stays at zero. Each helper
 //!   blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of
 //!   its first write and for its life, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
@@ -381,6 +383,10 @@
 //!   the mask it was started with, which its words inherit.
 //!   `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The step waits at most `SAID` for the helper.
 //!   In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
+//!   Like usage output, the zero-limit diagnostic is best effort. A helper
+//!   thread writes the diagnostic through a duplicate of the error stream
+//!   before the start uses its streams and locks. The start waits for the
+//!   helper for at most `SAID` and then goes on.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
 //! runtime's start over the native stages and hold its [`Runtime`], a
@@ -484,9 +490,7 @@ pub use runtime::{
 use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
 pub(crate) use trust::{UNFOLLOWED, WALKED};
-use trust::{
-    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust, two_mounts,
-};
+use trust::{client_inventory, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
@@ -497,6 +501,9 @@ const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
 /// The kernel's source of a fresh identity at each read.
 const RUN: &str = "/proc/sys/kernel/random/uuid";
+/// One read of [`RUN`] gives 37 bytes: 32 hexadecimal digits, four hyphens
+/// and one line feed.
+const RUN_BYTES: u64 = 37;
 /// The record a `serve` publishes when it reports ready.
 const READY: &str = "ready";
 /// The record a start publishes behind its release.
@@ -574,8 +581,8 @@ const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
-const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
-const UPLOAD_ATTEMPTS: u32 = 20;
+pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
+pub(crate) const UPLOAD_ATTEMPTS: u32 = 20;
 const BOOTSTRAP_RETRY_US: u64 = 5_000;
 /// The bootstrap resends of the program's client: the engine's CONFIRM
 /// repeats and two more, so an opening sends a fresh HELLO behind them.
@@ -715,17 +722,19 @@ pub(crate) struct Start {
     pub batch: usize,
     pub port: u16,
     pub hugepage_dir: PathBuf,
-    /// The bytes the start may charge. The first charge is the entries
-    /// of the start's completion table, each its buffer, its record and
-    /// its waiter, which the configuration's checks debit ahead of every
-    /// stage: a budget short of it is refused as the configuration's, with
+    /// The bytes the start may charge. The configuration's checks hold the
+    /// whole of what the start charges against it ahead of every stage, by
+    /// the hosted configuration's own sum: a budget short of any part is
+    /// refused as the configuration's, naming the first part past it, with
     /// no stage called and no release to run, and the end record's `failed`
-    /// reads `unstarted`. Behind it come the arena's page-rounded
+    /// reads `unstarted`. The first charge is the entries of the start's
+    /// completion table, each its buffer, its record and its waiter, which
+    /// those checks debit. Behind it come the arena's page-rounded
     /// hugepage backing and its pool records, then the heap state
     /// the pools, the wire, the station table and the burst retain, and
     /// behind the stages the program's own client, its release board, its
-    /// source slots, its routes and its driver. A
-    /// stage whose charge passes it refuses, and the one release runs. It
+    /// polling side's storage, its source slots, its routes and its driver.
+    /// Each stage keeps its own charge behind the check. It
     /// bounds neither DPDK's own hugepage use nor uncharged allocations.
     pub budget: usize,
     pub recovery: Duration,
@@ -864,8 +873,7 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
     let directory = directory.ok_or_else(|| refused(&"the path names no directory"))?;
-    let admitted =
-        private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
+    let admitted = private(directory, trust()?).map_err(|error| refused(&error))?;
     let principals = [words.principal];
     let keys = match (admitted.held, HeldDirectory::split(&words.key_file)) {
         (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
@@ -1993,7 +2001,7 @@ fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream, maker: &Thread
         std::thread::park();
     };
     if blocked && let Some(log) = kept.take() {
-        // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
+        // Each line is a part of the kept log with its line feed: the slot's fill gives the environment's last line its feed, and a noted line brings its own, so no line is copied here.
         for line in log.split_inclusive('\n') {
             if Instant::now() > until {
                 break;
@@ -2396,7 +2404,7 @@ fn failed_at(refused: &StartError) -> String {
         StartError::Config(_) | StartError::Started => "unstarted".to_owned(),
         StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
             (Stage::Dataplane(stage), _) => format!("{stage:?}"),
-            // A refusal of the bring-up that belongs to none of its stages, an unreadable core, reached no stage.
+            // A refusal of the bring-up that belongs to none of its stages, an unreadable core or a DMA policy that admits no address mode, reached no stage.
             (Stage::Thread, Failure::Dataplane(_)) => "unstarted".to_owned(),
             (stage, _) => format!("{stage:?}"),
         },
@@ -2881,7 +2889,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
 /// by [`private`] to reach every record.
 fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let trusted = trust()?;
-    let admitted = private(&Host::system(), state, trusted)?;
+    let admitted = private(state, trusted)?;
     let held = admitted.held.map_err(|error| error.to_string())?;
     Ok((held, trusted))
 }
@@ -2889,13 +2897,18 @@ fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
 /// Takes the lock of `held`, the directory the step's walk judged at
 /// `directory`, which a refusal names as `what`. Where
 /// another holder has it, the lock is tried again every [`LOCK_TURN`] until
-/// it is free or `wait` has passed. Each try comes back at once, so the
-/// wait ends at its bound, and a wait of zero is one try.
+/// it is free or `wait` has passed. Each try comes back at once, and a
+/// wait of zero is one try.
+/// After `WouldBlock`, `taken` schedules a retry if time remains. A sleep
+/// overrun can delay a retry past the end of `wait`, and that retry takes
+/// a lock that is free by then.
 ///
 /// # Errors
 ///
-/// The line of a lock another holder kept for the whole of `wait`, and of
-/// a lock that cannot be taken, which is not tried again.
+/// `taken` returns the line of another holder when a try fails with
+/// `WouldBlock` and `wait` has elapsed since the first try began. For
+/// acquisition errors other than `WouldBlock`, `taken` returns the lock's
+/// line immediately.
 fn taken(
     held: &HeldDirectory,
     directory: &Path,
@@ -2970,14 +2983,16 @@ fn stoppable() -> std::io::Result<()> {
 }
 
 /// What stands ahead of a start over the process's native stages: the two
-/// directories admitted as private, the mappings file's entry held to the
-/// proc rule, their locks, MARK and RECORDS under the locks,
-/// the mappings, held to the rule of owner and to a client's inventory,
-/// and the start's identity. The state directory's lock is
-/// waited for up to `wait`. `host` is the host whose mount table names the
-/// proc file systems that neither directory's path, nor the mappings
-/// file's entry in its admitted directory, may read an entry of, and whose
-/// boot ID a standing mark is read against.
+/// directories admitted as private, their locks, MARK and RECORDS under
+/// the locks, the mappings, read from the entry pinned under their lock,
+/// which is held to a local file system type, to the rule of owner and to
+/// a client's inventory, and the start's identity. The state directory's
+/// lock is tried again for up to `wait` by the rule of [`taken`]: a try
+/// at or past the end of that time that finds another holder refuses the
+/// start. No step here reads the mount table for
+/// the proc rule: each directory, and the pinned entry, is judged by the
+/// file system its own descriptor reads. `host` is the host whose boot ID
+/// a standing mark is read against.
 ///
 /// # Errors
 ///
@@ -3003,18 +3018,15 @@ pub(crate) fn admitted_on(
         return Err(format!("--state names no directory: {:?}", words.state));
     }
     let trusted = trust()?;
-    let state =
-        private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
+    let state = private(&words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
     if let Err(error) = found {
         return Err(format!("--state: {:?}: {error}", words.state));
     }
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
-    let bound = private(host, directory, trusted)
+    let bound = private(directory, trusted)
         .map_err(|refused| format!("the mappings' directory: {refused}"))?;
-    // `outside_proc` checks the mappings entry by name before either lock is acquired, so a refusal leaves the records intact.
     let entry = bound.path.join(MAPPINGS_NAME);
-    outside_proc(host, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
     let state = state.held;
     let state = state.map_err(|error| format!("the state directory: {error}"))?;
@@ -3122,8 +3134,30 @@ pub(crate) fn admitted_on(
         mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
     client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
-    let run = std::fs::read_to_string(RUN);
+    let run = identity(Path::new(RUN))?;
+    Ok(((lock, own), mappings, run))
+}
+
+/// `identity` accepts at most [`RUN_BYTES`] bytes from `source`. It judges
+/// the trimmed text and returns the text as read, a line feed at its end
+/// included.
+///
+/// # Errors
+///
+/// `identity` returns an error if `source` cannot be opened or read, or
+/// if it exceeds [`RUN_BYTES`] bytes.
+/// `identity` requires `source` to be a regular file. It returns an error
+/// for a FIFO, a directory or a device node.
+/// `identity` returns an error if reading `source` as UTF-8 fails, if its
+/// trimmed text is empty, or if `kernel_run` rejects the trimmed text.
+pub(crate) fn identity(source: &Path) -> Result<String, String> {
+    let run = Host::regular(source).and_then(|source| Host::fitting(source, RUN_BYTES));
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
+    let Some(run) = run else {
+        return Err(format!(
+            "the start's identity: its source holds more than {RUN_BYTES} bytes"
+        ));
+    };
     if run.trim().is_empty() {
         return Err("the start's identity: the kernel gave none".to_owned());
     }
@@ -3133,7 +3167,7 @@ pub(crate) fn admitted_on(
             "the start's identity: {run} is no identity as the kernel spells one"
         ));
     }
-    Ok(((lock, own), mappings, run))
+    Ok(run)
 }
 
 /// A start over the process's native stages: what [`admitted_on`] gives on the running host, with
@@ -3449,7 +3483,7 @@ pub(crate) fn checked(
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let mut report = Vec::new();
     let lock = trust()
-        .and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)))
+        .and_then(|trusted| Ok((private(state, trusted)?, trusted)))
         .map_err(|refused| (refused, "check:state"))
         .and_then(|(admitted, trusted)| {
             let lock = admitted
@@ -3521,10 +3555,6 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     };
     match step {
         Step::Start(kind, words) => {
-            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
-            if let Err(error) = crate::soak::core_bounded() {
-                return refused(format_args!("the core limit: {error}"));
-            }
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
                 return refused(format_args!("the file size limit's signal: {error}"));
@@ -3532,6 +3562,16 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             // SIGNAL: a stop ahead of the guard ends the process by the signal, whatever disposition and mask of SIGTERM the start was started with. Set ahead of the first lock.
             if let Err(error) = stoppable() {
                 return refused(format_args!("SIGTERM: {error}"));
+            }
+            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
+            match crate::soak::core_bounded() {
+                Ok(true) => {}
+                // Startup waits at most `SAID` for the core-limit warning, even when the write to stderr blocks.
+                Ok(false) => complained(vec![format!(
+                    "the core limit: {}",
+                    crate::soak::CORE_AT_ZERO
+                )]),
+                Err(error) => return refused(format_args!("the core limit: {error}")),
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
             let streams =
@@ -3610,8 +3650,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
 /// root's or of this user's. `admitted_state` returns an open handle to
 /// the same directory it checked.
 fn admitted_state(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
-    let admitted =
-        trust().and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)));
+    let admitted = trust().and_then(|trusted| Ok((private(state, trusted)?, trusted)));
     let (admitted, trusted) = admitted.map_err(|refused| format!("--state: {refused}"))?;
     let held = admitted
         .held

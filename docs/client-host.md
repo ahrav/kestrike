@@ -31,7 +31,14 @@ aborts the dump ahead of that start under 1 byte
 ([the reconciler guide](agents/reconciler.md#deployment) gives the rule and
 the host it was read on). A start sets the same limit for itself ahead of
 its read of the key file, so a `serve` started by hand, or by a unit that
-lacks the line, holds it too. A dump that a host holds of this process
+lacks the line, holds it too. Where the hard limit is zero and the start
+may not raise it, as a start without `CAP_SYS_RESOURCE` may not, the limit
+stays zero, under which the kernel writes no core file and still starts a
+collector that the core pattern pipes to. The start then writes one line
+on standard error,
+`kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`,
+and goes on. `/proc/<pid>/limits` shows the limit that a running client
+holds. A dump that a host holds of this process
 stays on that host and is sent to nobody.
 
 `--peer` and `--endpoint` name one owner process: its address, its base port
@@ -94,6 +101,17 @@ its gets may hold 16 receive buffers for each of the `--slots` at once: 32
 here, 524,288 bytes of the nine pages. They come from the receive buffers
 that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at
 the most, and a start with more is refused at its driver's stage.
+
+An owner whose configuration states its volume's rates gives a session more
+slots than these pools take
+([Under a stated rate](sizing.md#under-a-stated-rate)): 80 for an io2 volume
+on a driver that keeps 192 commands, 64 of them a client's gets. A client
+uses what it asks with `--slots`, and each slot it asks takes 16 receive
+buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
+`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and
+not an 81st slot: 30,801,920 bytes of receive buffers where the pools above
+hold 16,777,216. A client that keeps `--slots 2` under such an owner holds
+2 requests in flight, whatever the owner's table.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
@@ -262,7 +280,9 @@ and a service that links the library has no state directory.
 
 `--state`, the directory of `--mappings` and every directory above them are
 root's or the unit's user's and writable by them alone. Each stands on one of
-these file system types, by the `f_type` that `fstatfs` reports:
+these file system types, by the `f_type` that `fstatfs` reports, and so does
+the `mappings` file itself, which a start (`serve`, `start-fail`) judges by
+its own file system under the lock of its directory:
 
 | File system | `f_type` |
 | --- | --- |
@@ -325,7 +345,7 @@ ran.
 | `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read none of its records and gave the lock back. The line names both directories by device and inode. Where a mount came to stand on the path and shows the same directory, the line names the inode once with both mount IDs, and `findmnt -T <path>` prints the mount the path leads through now. Before the step runs again, read which directory the path leads to (`stat -L <path>` prints its device and inode) and hold it against the directory this client's records stand in: a step that runs again works in the directory the path names then. |
 | ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable or fails its check. A table whose records all read can fail the check: it asks each mount ID once, no cycle of parents, each mount point at or below its parent's, at most one parent that the table leaves out, and a root mount the reading can verify. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
-| `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
+| `check:state: --state: this thread's user: ...`, `... the rule of owner: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
 | `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. On a host that runs another hosted client, read "Hugepages" for `check:unequal`. |
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |

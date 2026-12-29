@@ -3,10 +3,15 @@
 //! reader of the samples file the driver wrote.
 //!
 //! A case takes a request's key and its sizes from the tape's rows, read through the repository's
-//! JSON reader, a steady request's tape time from its place among the steady requests and
-//! [`RATE`], and a key's content from a second copy of the rule, so those expected values come
+//! JSON reader, a steady request's tape time from its place among the steady requests and the
+//! rate of its case's workload, and a key's content from a second copy of the rule, so those
+//! expected values come
 //! from code apart from the driver's own files. The rows a stopped run leaves and some stamps of
-//! the schedule cases are compared with a run of the driver on a rig with no fault.
+//! the schedule cases are compared with a run of the driver on a rig without the fault under
+//! test. The busy cases of the read-back and of the saturation place their busy spans by such a
+//! run: at the steady phase's end, behind which one read-back case also takes the file's lines
+//! through the read-back's opening line and the stamp and the turns of its closing line, or at
+//! the saturation's begin. Their counts of requests come from the tape and the plan.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -24,9 +29,18 @@ use crate::measure::tape;
 use crate::measure::workload::Workload;
 
 pub(super) const SEED: u64 = 1;
+/// The steady requests a second of [`WORKLOAD`], which the checks of a case at the fixture's
+/// rate read. A case of another rate reads its own through [`Case::due_us`], and [`at_rate`]
+/// replaces this rate in the fixture's text.
 pub(super) const RATE: u64 = 30;
 pub(super) const CONCURRENCY: usize = 3;
 pub(super) const POPULATION: u64 = 12;
+
+/// The tape time of steady request `at` of a phase that begins at `begin_us`. It reads the
+/// fixture's rate: a check that may run a case of another rate calls [`Case::due_us`].
+pub(super) fn due_us(begin_us: u64, at: usize) -> u64 {
+    begin_us + at as u64 * 1_000_000 / RATE
+}
 
 /// The sizes of the kind's workload over 128, so a run of the three phases compares few bytes: 60
 /// steady requests at offsets that mostly stand between two turns, a tenth of them misses, and one
@@ -91,6 +105,8 @@ impl Asked {
 
 pub(super) struct Case {
     pub(super) tape: Tape,
+    /// The steady requests a second, as the workload's `requests_per_second` gives them.
+    rate: u64,
     /// The span in which the saturation phase sends, as the workload's `saturation_s` gives it.
     pub(super) saturation_us: u64,
     pub(super) load: Vec<Asked>,
@@ -171,11 +187,18 @@ impl Case {
         );
         Case {
             tape,
+            rate: workload.requests_per_second(),
             saturation_us: workload.saturation_s() * 1_000_000,
             load,
             steady,
             saturation,
         }
+    }
+
+    /// The tape time of steady request `at` of a phase that begins at `begin_us`, by the rate
+    /// of this case's workload: `begin_us` plus `floor(at * 1,000,000 / rate)`.
+    pub(super) fn due_us(&self, begin_us: u64, at: usize) -> u64 {
+        begin_us + at as u64 * 1_000_000 / self.rate
     }
 
     /// Runs `drive` on `rig` and returns the file it wrote with how it ended. A rig's clock, its
@@ -202,7 +225,7 @@ impl Case {
     }
 
     /// The count of GETs of `key` among the first `requests` steady requests.
-    fn steady_gets_of(&self, key: u64, requests: usize) -> usize {
+    pub(super) fn steady_gets_of(&self, key: u64, requests: usize) -> usize {
         let of_key = |asked: &&Asked| asked.key == key;
         self.steady[..requests].iter().filter(of_key).count()
     }
@@ -290,6 +313,10 @@ pub(super) enum Change {
     /// Moves the first byte of a hit's body to the end of its metadata: the returned bytes are
     /// the content's, split one byte late, so both parts differ from the content's.
     SplitLate,
+    /// Returns no byte of a hit's metadata and leaves the body whole.
+    NoMetadata,
+    /// Returns no byte of a hit's body and leaves the metadata whole.
+    NoBody,
     /// Hands this decision over in the stand-in's place. The stand-in's store stays as the
     /// request left it: a PUT handed over as refused or failed is published there, and a later
     /// GET of its key hits.
@@ -326,7 +353,11 @@ pub(super) const CALLS: usize = 100_000;
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
 /// stand-in's clock, which is a run's sample clock where the driver takes its zero from the client
 /// and neither a [`Slow`] writer, nor a read of the rig's counters, nor an offer moves the rig's
-/// clock.
+/// clock. A case reads the calls answered `busy`, the admitted GETs and the turns through
+/// [`Rig::busy`], [`Rig::gets`] and [`Rig::turns`], which refuse a rig whose clock moved, and
+/// the turns' ends, which the rig stamps on the sample clock itself, through
+/// [`Rig::turn_ends`]. A case that reads the stand-in's clock on purpose, on a rig whose clock
+/// moved, reads the three records through [`Rig::on_the_stand_in_clock`].
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
@@ -344,9 +375,9 @@ pub(super) struct Rig {
     /// decision the rig changed, a decision it held back apart.
     pub(super) changed_at: Option<usize>,
     /// Each call answered `busy`: the clock at the call, its operation and its key.
-    pub(super) busy: Vec<(u64, Call, u64)>,
+    busy: Vec<(u64, Call, u64)>,
     /// Each admitted GET: the clock at its call and its key.
-    pub(super) gets: Vec<(u64, u64)>,
+    gets: Vec<(u64, u64)>,
     /// Each admitted PUT: its key, its metadata and its body.
     pub(super) puts: Vec<(u64, Vec<u8>, Vec<u8>)>,
     /// Each admitted call in the order of admission: its operation, its key and the count of
@@ -370,9 +401,9 @@ pub(super) struct Rig {
     /// The name of a second member, at 7, that the rig's header states where this holds one.
     pub(super) member: Option<String>,
     /// The clock at each turn's start and the count of requests in flight there.
-    pub(super) turns: Vec<(u64, usize)>,
+    turns: Vec<(u64, usize)>,
     /// The sample clock at each turn's end.
-    pub(super) turn_ends: Vec<u64>,
+    turn_ends: Vec<u64>,
     /// The microseconds a [`Slow`] writer of this rig has added to the rig's clock.
     written_us: Rc<Cell<u64>>,
     /// The requests the stand-in has yet to decide, by their tokens, each with the rig's clock
@@ -424,6 +455,47 @@ impl Rig {
             moved_us, 0,
             "the rig's records stand on the stand-in's clock, which a writer, a read of the counters or an offer left {moved_us} us behind the sample clock"
         );
+    }
+
+    /// Each call the rig answered `busy`, in the order of the calls: the stand-in's clock at
+    /// the call, its operation and its key.
+    pub(super) fn busy(&self) -> &[(u64, Call, u64)] {
+        self.on_the_sample_clock();
+        &self.busy
+    }
+
+    /// Each GET the rig admitted, in the order of admission: the stand-in's clock at its call
+    /// and its key.
+    pub(super) fn gets(&self) -> &[(u64, u64)] {
+        self.on_the_sample_clock();
+        &self.gets
+    }
+
+    /// Each turn of the rig: the stand-in's clock at its start and the count of requests in
+    /// flight there.
+    pub(super) fn turns(&self) -> &[(u64, usize)] {
+        self.on_the_sample_clock();
+        &self.turns
+    }
+
+    /// The sample clock at the end of each turn of the rig. The rig stamps an end with its own
+    /// clock, the stand-in's and what a writer, a read of the counters and an offer added to
+    /// it, so the ends stand on the sample clock on every rig and no rig is refused.
+    pub(super) fn turn_ends(&self) -> &[u64] {
+        &self.turn_ends
+    }
+
+    /// The calls answered `busy`, the admitted GETs and the turns as they stand on the
+    /// stand-in's clock, on a rig whose clock moved as on any other. It is the one read for a
+    /// case that reads that clock on purpose and holds it to no stamp of a file but through
+    /// the time that moved the rig's clock; every other case reads through [`Rig::busy`],
+    /// [`Rig::gets`] and [`Rig::turns`], which refuse such a rig.
+    pub(super) fn on_the_stand_in_clock(&self) -> OnTheStandInClock<'_> {
+        OnTheStandInClock {
+            busy: &self.busy,
+            gets: &self.gets,
+            turns: &self.turns,
+        }
     }
 
     /// The count of requests in flight at the start of each turn that starts inside `span_us`,
@@ -608,6 +680,11 @@ impl Client for Rig {
                     (Change::SplitLate, Decision::Hit { metadata, body }) => {
                         metadata.push(body.remove(0));
                     }
+                    (Change::NoMetadata, Decision::Hit { metadata, .. }) => {
+                        assert!(!metadata.is_empty(), "the hit holds metadata");
+                        metadata.clear();
+                    }
+                    (Change::NoBody, Decision::Hit { body, .. }) => body.clear(),
                     (change, decision) => panic!("{change:?} meets {decision:?}"),
                 }
             }
@@ -905,43 +982,57 @@ pub(super) fn stops_at(file: &File, phase: &str, key: u64, offset: usize) {
 }
 
 /// The ways a returned object differs from the content of `asked`, each with the first offset at
-/// which it differs: a wrong byte in the metadata's place, a wrong byte of the body, a wrong last
-/// byte of the body, a short body, a long body, a metadata one byte short and one byte long
-/// over a whole body, and the content split one byte early and one byte late. The last two
-/// differ in both parts and are the content's bytes in the content's order: split early, the
-/// metadata lacks its last byte and the body holds a byte more, and split late the metadata
-/// holds a byte more and the body lacks its first. The first offset is the metadata's, which is
-/// judged ahead of the body: the end of the shorter of the returned metadata and the content's.
-/// The wrong byte of the body stands at its tenth byte, or at its last where it is shorter.
-pub(super) fn differences(asked: &Asked) -> [(Change, usize); 9] {
-    assert!(asked.metadata > 0, "the object's class holds metadata");
-    let whole = asked.metadata + asked.body;
-    let body_at = asked.metadata + 9.min(asked.body - 1);
-    [
-        (Change::Flip(1), 1),
-        (Change::Flip(body_at), body_at),
+/// which it differs. A class with metadata is held to a wrong byte in the metadata's place, a
+/// wrong byte of the body, at its tenth byte or at its last where it is shorter, a metadata one
+/// byte short over a whole body, the content split one byte early, and a metadata that comes
+/// back with no byte ahead of a whole body; a class with none to a wrong first byte. Every class
+/// is held to a wrong last byte of the body, a short body, a long body, a metadata one byte long
+/// over a whole body, the content split one byte late, and a body that comes back with no byte
+/// behind a whole metadata. Split early or late, the returned bytes are the content's in the
+/// content's order and differ in both parts: split early, the metadata lacks its last byte and
+/// the body holds a byte more, and split late the metadata holds a byte more and the body lacks
+/// its first. The first offset is the metadata's, which is judged ahead of the body: the end of
+/// the shorter of the returned metadata and the content's. So a metadata with no byte differs
+/// at offset 0 and a body with no byte at the metadata's length.
+pub(super) fn differences(asked: &Asked) -> Vec<(Change, usize)> {
+    let (split, whole) = (asked.metadata, asked.metadata + asked.body);
+    let own = match split {
+        0 => vec![(Change::Flip(0), 0)],
+        _ => {
+            let body_at = split + 9.min(asked.body - 1);
+            vec![
+                (Change::Flip(1), 1),
+                (Change::Flip(body_at), body_at),
+                (Change::ShortMetadata, split - 1),
+                (Change::SplitEarly, split - 1),
+                (Change::NoMetadata, 0),
+            ]
+        }
+    };
+    let shared = [
         (Change::Flip(whole - 1), whole - 1),
         (Change::Short, whole - 1),
         (Change::Long, whole),
-        (Change::ShortMetadata, asked.metadata - 1),
-        (Change::LongMetadata, asked.metadata),
-        (Change::SplitEarly, asked.metadata - 1),
-        (Change::SplitLate, asked.metadata),
-    ]
+        (Change::LongMetadata, split),
+        (Change::SplitLate, split),
+        (Change::NoBody, split),
+    ];
+    own.into_iter().chain(shared).collect()
 }
 
-/// The ways a returned object of a class with no metadata differs from the content of `asked`,
-/// each with the first offset at which it differs: a wrong first byte, a wrong last byte, a short
-/// body, a long body, one byte of metadata ahead of a whole body, and the body's first byte
-/// returned as metadata ahead of the rest of the body.
-pub(super) fn differences_with_no_metadata(asked: &Asked) -> [(Change, usize); 6] {
-    assert_eq!(asked.metadata, 0, "the object's class holds no metadata");
-    [
-        (Change::Flip(0), 0),
-        (Change::Flip(asked.body - 1), asked.body - 1),
-        (Change::Short, asked.body - 1),
-        (Change::Long, asked.body),
-        (Change::LongMetadata, 0),
-        (Change::SplitLate, 0),
-    ]
+/// [`WORKLOAD`] at `rate` requests a second in the place of its [`RATE`].
+pub(super) fn at_rate(rate: u64) -> String {
+    let stated = format!("\"requests_per_second\": {RATE},");
+    let found = WORKLOAD.split_once(&stated);
+    let (ahead, behind) = found.expect("the workload states its requests a second");
+    format!("{ahead}\"requests_per_second\": {rate},{behind}")
+}
+
+/// The rig's three records on the stand-in's clock, as [`Rig::on_the_stand_in_clock`] hands
+/// them out: each call answered `busy`, each admitted GET and each turn, with the stand-in's
+/// clock at it.
+pub(super) struct OnTheStandInClock<'r> {
+    pub(super) busy: &'r [(u64, Call, u64)],
+    pub(super) gets: &'r [(u64, u64)],
+    pub(super) turns: &'r [(u64, usize)],
 }
