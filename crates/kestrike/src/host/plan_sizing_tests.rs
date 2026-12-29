@@ -3398,6 +3398,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "In a simulation of 58,300 objects with one put of a new object to 19 gets, a set of 95 in 100 that was read \
          all the time missed 2.2 of 100 gets",
     );
+    page.states("The loader also refuses a `window_us` of 75,758,565 or more");
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();
