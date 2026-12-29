@@ -44,10 +44,10 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, Holder,
-    JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform,
-    Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
-    ValidatedChunk, Volume, WorkBudget,
+    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, HitTaker,
+    Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError,
+    Platform, Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal,
+    Registration, ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
     Advance, CoverageError, ExtentLease, FillFailure, FillPublishError, HeaderMismatch,
@@ -59,9 +59,10 @@ use crate::storage::{
 };
 
 use super::auth::{
-    AuthError, Authenticated, EntropyError, HeaderAuthenticated, KeyEntry, KeyError, KeyRing,
-    TAG_LEN, nonce_from, os_entropy,
+    AuthError, Authenticated, BodyKeys, EntropyError, HeaderAuthenticated, KeyEntry, KeyError,
+    KeyRing, TAG_LEN, nonce_from, os_entropy,
 };
+use super::body_check::worker::Source;
 use super::body_check::{BodyCheckers, Checker, Job, Verdict};
 use super::datagram::{
     DatagramError, Datagrams, HEADER_LEN, MAX_PACKED_GETS, Outgoing, Payload, PeerId, Received,
@@ -624,6 +625,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     serve: ServeCore,
     put: PutCore<'m>,
     checks: BodyCheckers<'a, Place>,
+    hits_apart: bool,
     ring: KeyRing,
     /// The peers the configuration granted PUT, fixed for the owner's life.
     permits: PutPermits,
@@ -1845,6 +1847,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             serve,
             put,
             checks,
+            hits_apart: false,
             ring,
             permits,
             sessions,
@@ -6244,11 +6247,29 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.checks.threads()
     }
 
-    pub fn check_bodies_on(&mut self, cpus: &[usize]) -> std::io::Result<()> {
+    pub fn hits_checked_apart(&self) -> bool {
+        self.hits_apart
+    }
+
+    /// If `cpus` is nonempty and [`Volume::check_hits_apart`] succeeds, the checker for `cpus[0]` receives the hit taker. If the call fails, `check_bodies_on` still starts the body checkers.
+    pub fn check_bodies_on(
+        &mut self,
+        cpus: &[usize],
+        budget: &mut EngineBudget,
+    ) -> std::io::Result<()> {
         if self.checks.out() != 0 {
             return Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy));
         }
-        let started = BodyCheckers::start(checks_capacity(&self.config.put), cpus, &self.ring)?;
+        let capacity = checks_capacity(&self.config.put);
+        let taker = match cpus {
+            [] => None,
+            _ => self.volume.check_hits_apart(budget).ok(),
+        };
+        self.hits_apart = taker.is_some();
+        let started = match taker {
+            Some(taker) => BodyCheckers::start_with(capacity, cpus, &self.ring, Hits(taker))?,
+            None => BodyCheckers::start(capacity, cpus, &self.ring)?,
+        };
         drop(std::mem::replace(&mut self.checks, started).end());
         Ok(())
     }
@@ -6318,7 +6339,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// What still keeps the owner from shutting down: the owner not yet closed, live requests, or a volume not yet quiesced.
     pub fn blockers(&self) -> Option<Blockers> {
         let blockers = self.blockers_now();
-        (blockers.open || blockers.census.live() > 0 || !self.quiesced()).then_some(blockers)
+        let held = blockers.open || blockers.census.live() > 0 || !self.quiesced();
+        (held || self.volume.hit_jobs_out() > 0).then_some(blockers)
     }
 
     fn blockers_now(&self) -> Blockers {
@@ -7018,6 +7040,15 @@ fn parse_reason(error: super::frame::FrameError) -> DropReason {
 }
 
 type AdmittedData = (Admitted, Header);
+
+struct Hits(HitTaker);
+
+impl Source for Hits {
+    #[inline]
+    fn take_one(&mut self, _keys: &BodyKeys) -> bool {
+        self.0.take_one()
+    }
+}
 
 /// When the volume is available, a refusal with `ends == true` ends the upload with `IntegrityError`; a refusal with `ends == false` affects only the frame.
 #[derive(Debug, Clone, Copy)]
