@@ -1152,7 +1152,7 @@ struct Admitted {
     /// UNSENT: this gate admitted the restart and the phase has attempted no copy of it.
     unsent: bool,
     ended: Option<InstanceId>,
-    attempts_read: Option<u32>,
+    tenure_read: Option<(ShardGeneration, u32)>,
 }
 
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -1310,6 +1310,22 @@ impl Admitted {
         self.unsent
             && self.progress == Progress::Unverified
             && self.action.release() != Some(release)
+    }
+
+    fn reads_end(&mut self, target: [u8; 32], observation: &Observation<'_>) -> bool {
+        let Some((record, entry, build)) = owned(&self.action, observation) else {
+            return false;
+        };
+        let (_, generation, attempts) = self.action.shard;
+        let at = (record.generation, record.attempts);
+        if at.0 != generation && self.progress != (Progress::Verified { full: true }) {
+            return false;
+        }
+        let first = (generation, attempts.saturating_add(1));
+        let before = self.tenure_read.unwrap_or(at).max(first);
+        self.tenure_read = Some(before.max(at));
+        let faulted = build == Some(target) && entry.ended == Some(Ended::Fault);
+        faulted && at.0 == before.0 && at > before
     }
 
     fn overdue(&self, now_us: u64, bounds: &Bounds) -> bool {
@@ -2320,7 +2336,7 @@ impl Gate {
                 owes: self.seeded.is_some(),
                 unsent: false,
                 ended: None,
-                attempts_read: None,
+                tenure_read: None,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -3304,29 +3320,20 @@ impl Gate {
     }
 
     fn read_ends(&mut self, observation: &Observation<'_>) {
-        let Some(started) = self.wave.as_ref().filter(|started| !started.finished()) else {
+        let canary = (self.bound())
+            .and_then(|release| self.canary(release.id, None))
+            .map(|row| row.action.id);
+        let Some(started) = self.wave.as_mut().filter(|started| !started.finished()) else {
             return;
         };
-        let release = started.release.id;
-        let canary = self.canary(release, None).map(|row| row.action.id);
-        let mut ends = 0;
-        for row in &mut self.actions {
+        let (release, target) = (started.release.id, started.release.target);
+        for row in self.actions.iter_mut().filter(|row| row.of(release)) {
             let counted = match row.progress {
                 Progress::Verified { .. } => true,
                 Progress::Unverified => canary == Some(row.action.id),
                 _ => false,
             };
-            if !counted || !row.of(release) {
-                continue;
-            }
-            let Some((attempts, faulted)) = tenure_of(&row.action, observation) else {
-                continue;
-            };
-            let read = row.attempts_read.replace(attempts);
-            ends += usize::from(faulted && read.is_some_and(|read| attempts > read));
-        }
-        if let Some(started) = self.wave.as_mut() {
-            started.ends += ends;
+            started.ends += usize::from(counted && row.reads_end(target, observation));
         }
     }
 
@@ -3845,6 +3852,9 @@ impl Gate {
                 }
                 self.halt = None;
                 self.changed |= self.began.against;
+                if let Some(started) = self.wave.as_mut() {
+                    started.ends = 0;
+                }
                 Decision::Accepted
             }
             Command::Abandon { id } => {
@@ -3891,9 +3901,6 @@ impl Gate {
         };
         if renews && decision == Decision::Accepted {
             self.renew();
-            if let Some(started) = self.wave.as_mut() {
-                started.ends = 0;
-            }
         }
         let listed = matches!(
             decision,
@@ -4315,7 +4322,7 @@ impl Gate {
         }
         let members = self.members_of(release.id, wave.color, observation);
         let ends = (self.wave.as_ref())
-            .filter(|_| installed && self.halt.is_none())
+            .filter(|_| installed)
             .map_or(0, |started| started.ends);
         if rollback {
             self.halt = None;
@@ -4875,7 +4882,7 @@ impl Gate {
             owes: false,
             unsent: target(&action).is_none(),
             ended: None,
-            attempts_read: action.shard.2.checked_add(1),
+            tenure_read: Some((action.shard.1, action.shard.2)),
         });
         out.push(action);
     }
@@ -6088,35 +6095,29 @@ fn spent(action: &Action, observation: &Observation<'_>) -> bool {
     resumed.any(|operation| operation == action.id || operation == cancel_identity(action.id))
 }
 
-fn tenure_of(action: &Action, observation: &Observation<'_>) -> Option<(u32, bool)> {
-    let ActionKind::Restart { digest, .. } = action.kind else {
-        return None;
-    };
-    let (record, entry, build) = owned(action, observation)?;
-    (build == digest).then_some((record.attempts, entry.ended == Some(Ended::Fault)))
-}
-
 fn owned<'a>(
     action: &Action,
     observation: &Observation<'a>,
-) -> Option<(&'a ShardRecord, &'a VolumeEntry, [u8; 32])> {
-    let (shard, generation, _) = action.shard;
-    let record = observation.shard(shard)?.record?;
+) -> Option<(&'a ShardRecord, &'a VolumeEntry, Option<[u8; 32]>)> {
+    let record = observation.shard(action.shard.0)?.record?;
     let report = observation.report(action.host)?;
     let entry = owner_entry(report, record)?;
-    let stands = record.owner == action.host && record.generation == generation;
-    stands.then_some((record, entry, report.host.build.digest?))
+    (record.owner == action.host).then_some((record, entry, report.host.build.digest))
 }
 
 fn outrun(row: &Admitted, observation: &Observation<'_>) -> bool {
     let ActionKind::Restart { digest, .. } = row.action.kind else {
         return false;
     };
-    let (_, _, attempts) = row.action.shard;
+    let (_, generation, attempts) = row.action.shard;
     owned(&row.action, observation).is_some_and(|(record, entry, build)| {
         let faulted =
             Some(record.attempts) == attempts.checked_add(1) && entry.ended == Some(Ended::Fault);
-        build != digest && record.attempts > attempts && usable(entry) && (row.unsent || faulted)
+        build.is_some_and(|build| build != digest)
+            && record.generation == generation
+            && record.attempts > attempts
+            && usable(entry)
+            && (row.unsent || faulted)
     })
 }
 
