@@ -773,8 +773,45 @@ and the rest), one entry per owner process and volume. An alarm names the
 series (writer host, shard, volume) whose entry fired. The tool that shows an
 operator a host report: `TBD - BLOCKS EXECUTION` (`{report_viewer}`). On this
 tree no production binary runs an owner process or a host agent, so no host
-report exists yet, and the reconciler's report source answers `Unreachable` for
-every host (`crates/kestrike-reconciler/src/sources.rs`).
+report exists outside a lab build, whose supervisor, where it built its host
+agent, seals one each second into the file `report` of its state directory,
+and the reconciler's report source answers `Unreachable` for every host
+(`crates/kestrike-reconciler/src/sources.rs`). That file is the report of one
+state directory's lab store, under that directory's host number, shard and
+key: a reader merges no two directories' files and reads none as a whole
+host's. It holds the last report installed, which stays behind a stop, a
+`reset`, a start that built no agent and a failed install, so a reader judges
+whether it is current by the writer boot, the sequence and the stamp its bytes
+carry. One sign that another host report gives of a child on another link
+version is not this file's: its `producer.missing` reads unavailable, since
+the supervisor gives its agent no sync, so no `producer-missing` ticket
+follows from it. In this file, as in any host report, a status that is refused
+for its link version adds no entry and takes none away at its receipt, so an
+entry of the volume can stand beside a count `other_version_statuses` that
+rises. Such an
+entry is the last status of a child that has ended: an ordinary one for the
+3 s behind its receipt in which it is fresh, or a final held one. The agent
+keeps a final held status until it takes a later status of the volume, with
+one exception: a `Starting` status of a later child that carries the label
+`held` and no entry leaves it for up to the restart grace of 60 s from that
+status. An agent that is given a sync keeps it only while the records of its
+last sync support it. The supervisor also tells its agent of each child's
+first status that it refuses for its link version, and that status starts the
+same grace; neither a later `Starting` status nor a later refused one starts
+it again. So behind a child whose statuses are all refused the entry of a
+child before it stands in a report for 60 s at most, counted from the first of
+them, and for as long as no later child publishes or writes a status it stands
+in each. The volume has no entry where no held status stands for it, its last
+status is stale or carries no entry, as a child's first `Starting` status
+does, and the agent keeps no status of the volume for one more report. It
+keeps two for that: the last status of a tenure, where a later status replaced
+its row while a count of refused capture starts, failed reads or failed writes
+stood above what a report had carried, and the final status of a start that
+ended held short of service. So
+neither an entry, nor its absence, nor a quiet alarm shows that the running
+child's statuses are accepted. The supervisor says one line on its error
+stream for each child's first status that it refuses for its link version,
+and a stream that refuses the line drops it.
 
 ### Reading a store record
 
