@@ -72,8 +72,8 @@ fn ends(frame: &Header) -> bool {
 struct Wired {
     /// Each asked request's operation and key.
     asked: BTreeMap<u64, (Op, [u8; 32])>,
-    /// The requests that the owner has taken up: a fill by its authority, and a get once its frame stands in the link no
-    /// more. An owner that has no room for a get answers it with an error frame, which fails the case.
+    /// The requests that the owner has taken up: a fill by its authority, and a get by a fragment of its reply ahead of
+    /// the object's last one.
     taken: BTreeSet<u64>,
     /// The kind of the frame that ended each answered request.
     answered: BTreeMap<u64, Kind>,
@@ -92,17 +92,13 @@ impl Wired {
     /// it, as while the log is not open, with `ObjectPressure`, and where the publication meets a hold of another thread,
     /// with `Contended`. Each status has other causes too. A refusal of any other status fails the case.
     fn ahead(&mut self, net: &RefCell<Net<'_>>) {
-        let unread = frames(net, 1);
-        let read = |id: &u64| unread.iter().all(|frame| frame.request != *id);
-        let gets = self.asked.iter().filter(|(_, (op, _))| *op == Op::Get);
-        self.taken
-            .extend(gets.map(|(id, _)| *id).filter(|id| read(id)));
         for frame in frames(net, 0) {
             let id = frame.request;
             if !self.asked.contains_key(&id) {
                 continue;
             }
-            if frame.kind == Kind::PutAuthority {
+            let begun = frame.kind == Kind::Data && frame.index + 1 < frame.count;
+            if begun || frame.kind == Kind::PutAuthority {
                 self.taken.insert(id);
             }
             let known: &[Status] = match frame.kind {
@@ -515,10 +511,11 @@ fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
 }
 
 /// Nine gets of the largest class are due at once. The frames in the link show eight of them asked and unanswered
-/// together, and never a ninth, and that the owner has taken up all eight ahead of the first end that it sends. The ninth
-/// starts behind the first end of the eight, and its sample holds its wait: it keeps the intended time that it shares
-/// with them. The load's first eight fills stand at the owner together in the same way. No get is refused, so neither the
-/// owner's shares nor the client's own are short of eight.
+/// together, and never a ninth, and that the owner has sent a part of each of the eight objects ahead of the first end
+/// that it sends. The ninth starts behind the first end of the eight, and its sample holds its wait: it keeps the intended
+/// time that it shares with them. The load's first eight fills stand at the owner together in the same way, by the owner's
+/// authority for each. A pressure error, where the owner sends one, fails the case, and all nine gets hit in the end. That
+/// says nothing of a wait inside the owner.
 #[test]
 fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sample() {
     let keys = (0..36).filter(|key| request(Op::Get, *key).class == 2);
