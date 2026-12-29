@@ -1039,6 +1039,59 @@ plan's 4 is a bound: the count that a drive carries is read on a drive, pair
 by pair. A program that plans one owner over the whole drive refuses a file
 that states more.
 
+### What a host needs for several owners of one drive
+
+No shipped program starts more than one owner over a drive, so size no host
+in service by this section. It states what the plan and the binds of this
+tree take for each owner of one `nvme` drive:
+
+| For one drive | 2 owners | 4 owners |
+| --- | --- | --- |
+| Network interfaces, the host's own among them | 3 | 5 |
+| IPv4 addresses, the host's own among them | 3 | 5 |
+| Processors, one kept for the host | 11 | 21 |
+| Pages of 2 MiB for the arenas | 70 | 140 |
+| Bytes of the engine budgets and of the two budgets beside each | 4,831,838,208 | 9,663,676,416 |
+
+- **Interfaces and addresses.** Each owner takes one interface with one
+  address, bound in a directory of its own
+  ([the state root](runbooks/failover/RB-bind-volume.md#the-root-of-a-drive-that-several-owners-share)).
+  The owners share one base UDP port, so a client tells them apart by
+  address.
+- **Processors.** An owner of a local drive asks five: one to poll on, one for
+  recovery and three for its body checks. The check of a process of several
+  owners asks the same five of each owner's share (`OWNER_PROCESSORS` in
+  `crates/kestrike/src/bind/owner_budgets.rs`), and no two owners of the
+  process share one.
+- **Pages.** 35 for each arena, at the sizes this page gives for `nvme`. Each
+  arena stands whole on one memory node. The native environment and each
+  interface's queues take pages beyond them, and no count of those is recorded.
+- **Memory.** The bytes are those of
+  [What each owner and each standby takes](#what-each-owner-and-each-standby-takes)
+  with no `engine_bytes` stated. A larger owner's budgets are larger.
+- **Queue pairs.** The owners share the pairs that the drive's controller grants
+  in equal parts, and a drive that grants fewer than one an owner is refused.
+
+The instance types bound the count twice, by interfaces and by processors.
+The last column is the lesser of the interfaces less one and of the
+processors less one over five:
+
+| Type | Interfaces | vCPUs | Drives | Owners of a local drive, at most |
+| --- | --- | --- | --- | --- |
+| i9g.2xlarge | 4 | 8 | 1 | 1 |
+| i9g.4xlarge | 8 | 16 | 2 | 3 |
+| i9g.8xlarge | 8 | 32 | 4 | 6 |
+| i9g.12xlarge | 12 | 48 | 2 | 9 |
+| i9g.16xlarge | 15 | 64 | 8 | 12 |
+| i9g.24xlarge | 15 | 96 | 4 | 14 |
+| i9g.48xlarge | 24 | 192 | 8 | 23 |
+
+The first three figures are the provider's
+([Specifications for Amazon EC2 storage optimized instances](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html),
+read on 29 December 2026). So 2 owners of one drive fit from an i9g.4xlarge
+on and 4 from an i9g.8xlarge on. The table is arithmetic: it bounds neither
+memory nor network traffic, and no run on such a host stands behind it.
+
 A local drive reads a stretch of its bytes more slowly once its reads have
 touched the stretch often enough since the bytes were written. The count
 that fits the falls read so far is one of 64 KiB blocks touched, whatever
