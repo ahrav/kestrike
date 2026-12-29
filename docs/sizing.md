@@ -181,6 +181,13 @@ turn of 10 microseconds 4 times the least refused none. Gets of the newest
 25,600 keys beside those puts found none gone at 1, 4, 6, 8 and 16 times
 the least. One run each; no device ran for these figures.
 
+Gets that come back to more than nine tenths of a full volume's objects lose
+some of them to eviction. In a simulation of 58,300 objects with one put of a
+new object to 19 gets, a set of 95 in 100 that was read all the time missed
+2.2 of 100 gets and a set of 99 in 100 missed 3.5; at 89 in 100 and below it
+missed none. Size a volume so that what is read again and again stays below
+nine tenths of its objects.
+
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
 | 4 GiB | 1,834,944 | 424,986 | 169,684 | 49,898 | 13,390 |
