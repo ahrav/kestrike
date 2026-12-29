@@ -77,6 +77,8 @@ pub(super) struct Bare {
     /// The driver keeps what it took to itself: no pick reports it drained.
     unrung: bool,
     drained: bool,
+    /// The next gate pass unwinds in the driver.
+    pub(super) gate_unwinds: bool,
     stops: bool,
     /// A request for the stop fails.
     stop_fails: bool,
@@ -208,6 +210,11 @@ unsafe impl Disk for Handle {
 
     fn drained(&self) -> bool {
         self.0.borrow().drained
+    }
+
+    fn admit_medium(&mut self, _: &Fenced) {
+        let unwinds = std::mem::take(&mut self.0.borrow_mut().gate_unwinds);
+        assert!(!unwinds, "the gate pass unwinds");
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {

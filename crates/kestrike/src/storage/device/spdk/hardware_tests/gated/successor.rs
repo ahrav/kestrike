@@ -732,9 +732,10 @@ pub(super) struct Row {
 }
 
 impl Report {
-    /// `None` for bytes that end ahead of a declared registrant.
+    /// `None` for bytes that end ahead of the header's 64 or of a declared registrant.
     pub(super) fn of(bytes: &[u8]) -> Option<Self> {
-        let count = usize::from(u16::from_le_bytes([*bytes.get(5)?, *bytes.get(6)?]));
+        let header: &[u8; 64] = bytes.first_chunk()?;
+        let count = usize::from(u16::from_le_bytes([header[5], header[6]]));
         let row = |at: usize| {
             let start = at.checked_mul(64)?.checked_add(64)?;
             let row = bytes.get(start..start.checked_add(64)?)?;
@@ -746,8 +747,8 @@ impl Report {
             })
         };
         Some(Self {
-            generation: u32::from_le_bytes(*bytes.first_chunk()?),
-            reservation: *bytes.get(4)?,
+            generation: u32::from_le_bytes(*header.first_chunk()?),
+            reservation: header[4],
             rows: (0..count).map(row).collect::<Option<_>>()?,
         })
     }

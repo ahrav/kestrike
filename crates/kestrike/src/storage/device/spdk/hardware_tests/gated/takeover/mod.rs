@@ -54,8 +54,8 @@ mod worker;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::{
-    overwrite_command, own, pending_command, readback_command, successor_command, unarmed,
+    first_host, overwrite_command, pending_command, readback_command, successor_command, unarmed,
 };
 pub(super) use desk::{Armed, PATIENCE_US, turned};
-pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, matched, next, same, shortened};
-pub(super) use verdict::Taken;
+pub(super) use form::{EXTENTS, Form, TAKEOVER, judges, lodged, matched, next, same, shortened};
+pub(super) use verdict::{Taken, Taking};

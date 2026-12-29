@@ -1,38 +1,50 @@
 //! Cases of the fence record, of the command `successor` and of the armed check.
 
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
 use super::super::super::cell::commands::{self, Seen, own_euid};
-use super::super::super::cell::exercise::{Exercise, record_name};
+use super::super::super::cell::exercise::{Ended, Exercise, end_record, record_name};
+use super::super::super::cell::inputs::Base;
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::owner::{FORM, Opened};
-use super::super::super::cell::rules::Arm;
+use super::super::super::cell::pattern::Pattern;
+use super::super::super::cell::rules::{Arm, Opening};
 use super::super::super::cell::sim::{CYCLE, RUN};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::hex;
-use super::super::commands_tests::{custody, rebooted};
-use super::super::crash::{Timing, checking};
+use super::super::check::{Witness, check_by, check_command, connected, listened};
+use super::super::commands_tests::rebooted;
+use super::super::crash::{STOOD, Timing, checking};
 use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
-use super::super::instants::{Given, line};
+use super::super::instants::{Given, LISTED, line};
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor::{Report, Row};
 use super::commands::{overwrite, pending, readback, successor};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, passed, picked, roomy, turn,
+    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, passed, picked, roomy,
+    turn,
 };
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
-use super::records::{Act, Of, Raw};
-use super::verdict::Taken;
-use crate::bind::authority_tests::owner_setup;
+use super::form_tests::{accepted, enters};
+use super::records::{ASK, Act, Of, Raw};
+use super::verdict::{Taken, Taking};
+use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::evidence::{Pair, Registrant};
-use crate::storage::gate_fixture::{encode_report, foreign, own};
+use crate::failover::fresh::tests::own as issued;
+use crate::storage::gate_fixture::{encode_report, foreign, limits, own};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{CommandToken, Disk, PoolKind, ReportError, ReservationCommand};
+use crate::storage::{
+    Buffer, BufferArena, CommandToken, DeviceStatus, Disk, DmaRange, Fenced, PoolKind, ReportError,
+    ReservationCommand, SubmitRefusal,
+};
 
 fn row(pair: Pair, holder: bool) -> Row {
     let Issuer { host_id, key } = pair.into();
@@ -85,159 +97,407 @@ fn fence(commands: Vec<Command>) -> Fence {
 }
 
 /// Each row takes one thing from a restart's fence, and the refusal names what the fence then lacks, with the first
-/// command that did not succeed. A rule that read the preempt's presence alone, any Report, or any holder of the
-/// last one would pass one of them. A refused command ahead of a whole sequence is none of them.
+/// command that did not succeed. A rule that read the preempt's presence alone, any command with a listing, any Report
+/// in the place of the nearest, any holder or the pair that the record itself names would pass one of them. A refused
+/// command ahead of a whole sequence and a registrant that holds nothing are none of them.
 #[test]
-fn a_fence_is_a_result_only_with_an_own_preempt_that_succeeded_between_two_reports() {
+fn a_fence_is_a_result_only_with_an_own_preempt_that_succeeded_between_two_reports_of_the_own_hold()
+{
     let judged = |change: &dyn Fn(&mut Vec<Command>)| {
         let mut commands = restart();
         change(&mut commands);
-        fence(commands).preempted()
+        fence(commands).preempted(own())
     };
     let refused = |what: &str| Err(format!("the fence of start 2 holds no {what}"));
     let acquire = |status: Raw| Command {
         status: Some(status),
         ..command(Kind::Acquire, (Some(own()), None), None)
     };
+    let report = |rows: Vec<Row>| command(Kind::Report, (None, None), Some(rows));
     assert_eq!(judged(&|_| ()), Ok(()));
+    // An NVMe word of success with its phase bit set is a success.
+    assert_eq!(judged(&|all| all[1].status = Some(Raw::Nvme(1))), Ok(()));
     let ahead = |all: &mut Vec<Command>| all.insert(0, acquire(Raw::Nvme(0x83 << 1)));
     assert_eq!(
         judged(&ahead),
         Ok(()),
         "a refused command ahead of the sequence"
     );
-    let with_another = |all: &mut Vec<Command>| {
-        let registrant = row(foreign(), false);
-        all[2].report.as_mut().unwrap().rows.push(registrant);
-    };
-    assert_eq!(
-        judged(&with_another),
-        Ok(()),
-        "a registrant that holds nothing"
-    );
+    for at in [0, 2] {
+        let with_another = |all: &mut Vec<Command>| {
+            let registrant = row(foreign(), false);
+            all[at].report.as_mut().unwrap().rows.push(registrant);
+        };
+        assert_eq!(
+            judged(&with_another),
+            Ok(()),
+            "a registrant that holds nothing"
+        );
+    }
     let preempt = "Preempt-and-Abort that names the own key and succeeded";
     assert_eq!(judged(&|all| drop(all.remove(1))), refused(preempt));
-    let conflict = format!("{preempt}: its command 2, PreemptAndAbort, ended with Nvme(262)");
-    assert_eq!(
-        judged(&|all| all[1].status = Some(Raw::Nvme(262))),
-        refused(&conflict)
-    );
-    let unended = format!("{preempt}: its command 2, PreemptAndAbort, ended with no terminal");
-    assert_eq!(judged(&|all| all[1].status = None), refused(&unended));
+    let ended = |what: &str, at: usize, kind: &str, how: &str| {
+        refused(&format!(
+            "{what}: its command {at}, {kind}, ended with {how}"
+        ))
+    };
+    for (status, how) in [
+        (Some(Raw::Nvme(262)), "Nvme(262)"),
+        (Some(Raw::Kernel(0)), "Kernel(0)"),
+        (Some(Raw::Kernel(16)), "Kernel(16)"),
+        (None, "no terminal"),
+    ] {
+        let given = judged(&|all| all[1].status = status);
+        assert_eq!(given, ended(preempt, 2, "PreemptAndAbort", how));
+    }
     let another = |all: &mut Vec<Command>| all[1].next = Some(foreign().key.encode());
     assert_eq!(judged(&another), refused(preempt));
     let plain = |all: &mut Vec<Command>| all[1].kind = Kind::PreemptEnded;
     assert_eq!(judged(&plain), refused(preempt));
-    let ahead = "Report ahead of its Preempt-and-Abort";
-    assert_eq!(judged(&|all| drop(all.remove(0))), refused(ahead));
+    let of_another = |all: &mut Vec<Command>| all[1].issuer = foreign().into();
+    assert_eq!(judged(&of_another), refused(preempt));
+    // The whole record of another pair agrees with itself and is no fence of this host's pair.
+    let other = |all: &mut Vec<Command>| {
+        for command in all {
+            command.issuer = foreign().into();
+            command.current = command.current.map(|_| foreign().key.encode());
+            command.next = command.next.map(|_| foreign().key.encode());
+            if let Some(report) = &mut command.report {
+                report.rows = vec![row(foreign(), true)];
+            }
+        }
+    };
+    assert_eq!(judged(&other), refused(preempt));
+    let ahead = "Report ahead of its Preempt-and-Abort that shows the own pair alone holding";
     let behind = "last Report that shows the own pair alone holding";
+    assert_eq!(judged(&|all| drop(all.remove(0))), refused(ahead));
     assert_eq!(judged(&|all| drop(all.pop())), refused(behind));
-    let rows: [&dyn Fn(&mut Report); 5] = [
+    // The listing that the last Report brought does not serve from the preempt's own place.
+    let moved = |all: &mut Vec<Command>| all[1].report = all.pop().unwrap().report;
+    assert_eq!(judged(&moved), refused(behind));
+    let changes: [&dyn Fn(&mut Report); 8] = [
         &|report| report.reservation = 1,
         &|report| report.rows[0].holder = false,
         &|report| report.rows[0].host_id = hex(&[2; 16]),
         &|report| report.rows[0].key += 1,
         &|report| report.rows.push(row(foreign(), true)),
+        &|report| report.rows.push(row(own(), false)),
+        &|report| {
+            let key = own().key.encode() + 1;
+            report.rows.push(Row {
+                key,
+                ..row(own(), false)
+            });
+        },
+        &|report| report.rows.clear(),
     ];
-    for (at, change) in rows.into_iter().enumerate() {
-        let changed = |all: &mut Vec<Command>| change(all[2].report.as_mut().unwrap());
-        assert_eq!(judged(&changed), refused(behind), "row {at}");
+    for (at, what) in [(0, ahead), (2, behind)] {
+        for (row, change) in changes.iter().enumerate() {
+            let changed = |all: &mut Vec<Command>| change(all[at].report.as_mut().unwrap());
+            assert_eq!(judged(&changed), refused(what), "row {row} of command {at}");
+        }
+        let unread = |all: &mut Vec<Command>| all[at].report = None;
+        assert_eq!(judged(&unread), refused(what));
+        let mistaken = |all: &mut Vec<Command>| all[at].kind = Kind::Register;
+        assert_eq!(judged(&mistaken), refused(what));
+        let attributed = |all: &mut Vec<Command>| {
+            all[at].issuer = foreign().into();
+            all[at].report.as_mut().unwrap().rows = vec![row(foreign(), true)];
+        };
+        assert_eq!(judged(&attributed), refused(what));
+        for (status, how) in [(Raw::Nvme(262), "Nvme(262)"), (Raw::Kernel(0), "Kernel(0)")] {
+            let given = judged(&|all| all[at].status = Some(status));
+            assert_eq!(given, ended(what, at + 1, "Report", how));
+        }
+    }
+    // The nearest Report on each side decides, whatever another one shows.
+    let (whole, gone) = (vec![row(own(), true)], vec![row(foreign(), true)]);
+    for (at, what) in [(1, ahead), (3, behind)] {
+        let nearer = |rows: &Vec<Row>| judged(&|all| all.insert(at, report(rows.clone())));
+        assert_eq!([nearer(&gone), nearer(&whole)], [refused(what), Ok(())]);
+        let recovers = |all: &mut Vec<Command>| {
+            all[at - 1].report.as_mut().unwrap().rows = gone.clone();
+            all.insert(at, report(whole.clone()));
+        };
+        assert_eq!(judged(&recovers), Ok(()));
+        let failed = |all: &mut Vec<Command>| {
+            let status = Some(Raw::Nvme(262));
+            let failed = command(Kind::Report, (None, None), None);
+            all.insert(at, Command { status, ..failed });
+        };
+        assert_eq!(judged(&failed), ended(what, at + 1, "Report", "Nvme(262)"));
     }
 }
 
-/// The disk states each reservation command of the open in its order, with the keys of its payload and its raw
-/// status, gives each Report that succeeded its rows, and counts a Report behind the gate pass as a serving one.
-/// The first of those that does not show the own pair holding stands under `lost` and no later one replaces it.
+/// A Report shorter than its header of 64 bytes, or than the rows it declares, does not read. One that lists nothing
+/// reads as an empty listing.
 #[test]
-fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_with_no_own_hold() {
-    let setup = owner_setup();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (inner, dir) = (Handle::default(), setup.state.as_path());
-    let kept = Kept::default();
-    let mut disk = Recorder::new(inner.clone(), own(), armed(&setup, 0), &arena, kept);
-    let buffer = arena.acquire(PoolKind::Maintenance).unwrap();
-    let memory = buffer.range(4096).unwrap();
-    let mut issued = 0;
-    let mut ran = |disk: &mut Recorder<'_, Handle>, command, status| {
-        issued += 1;
-        let token = CommandToken::from_raw(issued << 16);
-        // SAFETY: The driver reads and writes no memory for a reservation command.
-        unsafe { disk.submit_reservation(token, command, memory) }.unwrap();
-        inner.ends(token, status);
-        assert_eq!(picked(disk, 8).len(), 1);
+fn a_report_reads_only_where_its_header_and_each_declared_row_are_whole() {
+    let registrant = Registrant {
+        cntlid: 1,
+        holder: true,
+        pair: own(),
     };
-    let registrant = |pair, holder| Registrant {
+    let mut bytes = encode_report(2, &[registrant]);
+    bytes[..4].copy_from_slice(&[4, 3, 2, 1]);
+    let read = Report::of(&bytes).unwrap();
+    assert_eq!((read.generation, read.reservation), (0x0102_0304, 2));
+    assert_eq!(read.rows, [row(own(), true)]);
+    assert_eq!(Report::of(&bytes[..127]), None);
+    let empty = encode_report(0, &[]);
+    assert_eq!(Report::of(&empty).map(|read| read.rows), Some(Vec::new()));
+    for short in [7, 63] {
+        assert_eq!(Report::of(&empty[..short]), None, "{short} bytes");
+    }
+}
+
+/// A disk of a case over a bare driver, with the reservation commands that the case hands it, each under a token of its
+/// own. The bytes of a Report come in the buffer that it was submitted over, as the command table hands them.
+struct Opens<'a> {
+    setup: Setup,
+    inner: Handle,
+    disk: Recorder<'a, Handle>,
+    issued: u64,
+}
+
+/// What the disk returns for a Report over the bare driver, which checks none.
+const UNCHECKED: Result<(), ReportError> = Err(ReportError::Unchecked);
+const REPORT: ReservationCommand = ReservationCommand::Report { not_before: 3 };
+
+impl<'a> Opens<'a> {
+    fn new(arena: &'a BufferArena<TestPlatform>) -> Self {
+        let (setup, inner) = (owner_setup(), Handle::default());
+        let desk = armed(&setup, 0);
+        let disk = Recorder::new(inner.clone(), own(), desk, arena, Kept::default());
+        Self {
+            setup,
+            inner,
+            disk,
+            issued: 0,
+        }
+    }
+
+    /// `tries` submits `command` over `buffer` under the next token and returns the driver's answer.
+    fn tries(
+        &mut self,
+        command: ReservationCommand,
+        buffer: &Buffer<'_>,
+    ) -> (CommandToken, Result<(), SubmitRefusal>) {
+        self.issued += 1;
+        let token = CommandToken::from_raw(self.issued << 16);
+        let whole = buffer.range(4096).unwrap();
+        let len = match command {
+            ReservationCommand::Report { .. } => limits().report_bytes(),
+            _ => 16,
+        };
+        let memory = DmaRange::new(whole.addr(), whole.offset(), len);
+        // SAFETY: `memory` is of the command's own length inside a buffer that the case keeps to the command's end, no
+        // other outstanding command has `token`, and the driver reads and writes no memory for a reservation command.
+        let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
+        (token, submitted)
+    }
+
+    fn submits(&mut self, command: ReservationCommand, buffer: &Buffer<'_>) -> CommandToken {
+        let (token, submitted) = self.tries(command, buffer);
+        submitted.unwrap();
+        token
+    }
+
+    fn ran(&mut self, command: ReservationCommand, buffer: &Buffer<'_>, status: DeviceStatus) {
+        let token = self.submits(command, buffer);
+        self.inner.ends(token, status);
+        assert_eq!(picked(&mut self.disk, 8).len(), 1);
+    }
+
+    /// `reads` hands the disk `report` in `buffer`, as behind the terminal of the Report submitted over it.
+    fn reads(&self, buffer: &mut Buffer<'_>, report: &[u8]) {
+        let bytes = &mut buffer.bytes_mut()[..limits().report_bytes() as usize];
+        bytes.fill(0);
+        bytes[..report.len()].copy_from_slice(report);
+        assert_eq!(self.disk.check_reservation_report(bytes), UNCHECKED);
+    }
+
+    fn reported(&mut self, buffer: &mut Buffer<'_>, report: &[u8]) {
+        self.ran(REPORT, buffer, LANDED);
+        self.reads(buffer, report);
+    }
+
+    /// `states` asks the disk for its fence and returns the record.
+    fn states(&mut self, ask: u64) -> Value {
+        let dir = self.setup.state.as_path();
+        let read = || state::read(dir, &record_name("fence", 1)).unwrap();
+        asks(dir, ask, Act::Fence);
+        turn(&self.disk.desk);
+        let before = read();
+        picked(&mut self.disk, 8);
+        assert_eq!(read(), before, "a pick publishes no record");
+        turn(&self.disk.desk);
+        serde_json::from_str(&read().unwrap()).unwrap()
+    }
+}
+
+/// The bytes of a Report of the generation `generation` and the reservation's type `kind`, with one registrant.
+fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
+    let registrant = Registrant {
         cntlid: 1,
         holder,
         pair,
     };
-    let held = encode_report(2, &[registrant(own(), true)]);
-    let gone = encode_report(2, &[registrant(foreign(), true)]);
-    let unread = Err(ReportError::Unchecked);
-    let (key, report) = (own().key, ReservationCommand::Report { not_before: 3 });
-    ran(&mut disk, ReservationCommand::Register { new: key }, LANDED);
-    ran(&mut disk, report, CONFLICT);
-    ran(&mut disk, report, LANDED);
-    assert_eq!(
-        disk.check_reservation_report(&encode_report(0, &[registrant(own(), false)])),
-        unread
-    );
-    ran(
-        &mut disk,
-        ReservationCommand::Acquire { current: key },
-        LANDED,
-    );
-    ran(&mut disk, report, LANDED);
-    assert_eq!(disk.check_reservation_report(&held), unread);
-    passed(&mut disk);
-    let mut served = |disk: &mut Recorder<'_, Handle>, bytes: &[u8]| {
-        ran(disk, report, LANDED);
-        assert_eq!(disk.check_reservation_report(bytes), unread);
-        STEPPED_US.get()
-    };
-    let stated = |disk: &mut Recorder<'_, Handle>, ask: u64| -> Value {
-        let read = || state::read(dir, &record_name("fence", 1)).unwrap();
-        asks(dir, ask, Act::Fence);
-        turn(&disk.desk);
-        let before = read();
-        picked(disk, 8);
-        assert_eq!(read(), before, "a pick publishes no record");
-        turn(&disk.desk);
-        serde_json::from_str(&read().unwrap()).unwrap()
-    };
-    let (own_key, own_host) = (key.encode(), "01".repeat(16));
-    let rows = |host_id: &str, key: u64, holder: bool| json!([{"cntlid": 1, "holder": holder, "host_id": host_id, "key": key}]);
-    let listed = |kind: u8, rows: Value| json!({"generation": 0, "type": kind, "rows": rows});
-    let command = |kind: &str, keys: [Option<u64>; 2], status: u16, report: Value| {
-        json!({
-            "kind": kind, "issuer": {"host_id": own_host, "key": own_key},
-            "current": keys[0], "next": keys[1], "status": {"nvme": status}, "report": report,
-        })
-    };
+    let mut bytes = encode_report(kind, &[registrant]);
+    bytes[..4].copy_from_slice(&generation.to_le_bytes());
+    bytes
+}
+
+/// What a record states for a Report of [`listing`].
+fn listed(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Value {
+    json!({"generation": generation, "type": kind, "rows": [row(pair, holder)]})
+}
+
+/// What a record states for a command of the own pair.
+fn noted(kind: &str, keys: [Option<u64>; 2], status: Option<u16>, report: Value) -> Value {
+    let status = status.map(|status| json!({"nvme": status}));
+    json!({
+        "kind": kind, "issuer": {"host_id": "01".repeat(16), "key": own().key.encode()},
+        "current": keys[0], "next": keys[1], "status": status, "report": report,
+    })
+}
+
+/// The disk states each reservation command of the open in its order, with the keys of its payload and its raw
+/// status, gives each Report that succeeded its rows, and counts a Report behind the gate pass as a serving one.
+/// The first of those that does not show the own pair holding stands under `lost` and no later one replaces it. A
+/// Report of the open is noted with no look at the desk, which a turn of the owner can hold.
+#[test]
+fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_with_no_own_hold() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut buffer = arena.acquire(PoolKind::Maintenance).unwrap();
+    let mut opening = Opens::new(&arena);
+    let (key, held) = (own().key, (own(), true));
+    opening.ran(ReservationCommand::Register { new: key }, &buffer, LANDED);
+    opening.ran(REPORT, &buffer, CONFLICT);
+    opening.ran(REPORT, &buffer, LANDED);
+    let desk = Rc::clone(&opening.disk.desk);
+    let turning = desk.borrow_mut();
+    opening.reads(&mut buffer, &listing(5, 0, (own(), false)));
+    drop(turning);
+    let acquire = ReservationCommand::Acquire { current: key };
+    opening.ran(acquire, &buffer, LANDED);
+    opening.reported(&mut buffer, &listing(6, 2, held));
+    passed(&mut opening.disk);
+    let key = Some(key.encode());
     let mut expected = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": 1,
         "commands": [
-            command("register", [None, Some(own_key)], 0, Value::Null),
-            command("report", [None; 2], 0x83 << 1, Value::Null),
-            command("report", [None; 2], 0, listed(0, rows(&own_host, own_key, false))),
-            command("acquire", [Some(own_key), None], 0, Value::Null),
-            command("report", [None; 2], 0, listed(2, rows(&own_host, own_key, true))),
+            noted("register", [None, key], Some(0), Value::Null),
+            noted("report", [None; 2], Some(0x83 << 1), Value::Null),
+            noted("report", [None; 2], Some(0), listed(5, 0, (own(), false))),
+            noted("acquire", [key, None], Some(0), Value::Null),
+            noted("report", [None; 2], Some(0), listed(6, 2, held)),
         ],
         "serving": 1, "lost": null,
     });
-    served(&mut disk, &held);
-    assert_eq!(stated(&mut disk, 1), expected);
-    let foreign_key = foreign().key.encode();
+    opening.reported(&mut buffer, &listing(6, 2, held));
+    assert_eq!(opening.states(1), expected);
     expected["ask"] = json!(2);
     expected["serving"] = json!(4);
-    served(&mut disk, &held);
-    let at_us = served(&mut disk, &gone);
-    served(&mut disk, &encode_report(0, &[]));
-    expected["lost"] = json!({
-        "at_us": at_us,
-        "report": listed(2, rows(&"02".repeat(16), foreign_key, true)),
-    });
-    assert_eq!(stated(&mut disk, 2), expected);
+    opening.reported(&mut buffer, &listing(6, 2, held));
+    let gone = (foreign(), true);
+    opening.reported(&mut buffer, &listing(7, 2, gone));
+    let at_us = STEPPED_US.get();
+    opening.reported(&mut buffer, &encode_report(0, &[]));
+    expected["lost"] = json!({"at_us": at_us, "report": listed(7, 2, gone)});
+    assert_eq!(opening.states(2), expected);
+}
+
+/// The bytes of a Report come with no token, and one pick can bring the terminals of two. Each listing stays with the
+/// command whose buffer brought it, in either order of the two, beside a neighbor that failed, and also where the gate
+/// passed ahead of the bytes. A buffer that another command took since brings no listing for the first.
+#[test]
+fn two_reports_of_one_pick_each_keep_the_listing_of_their_own_buffer() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut buffers = [0, 1].map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap());
+    let listings = [(1, (own(), true)), (2, (foreign(), true))];
+    let row = |at: usize, status: DeviceStatus, read: bool| {
+        let (generation, shown) = listings[at];
+        let report = if read {
+            listed(generation, 2, shown)
+        } else {
+            Value::Null
+        };
+        let status = if status == LANDED { 0 } else { 0x83 << 1 };
+        noted("report", [None; 2], Some(status), report)
+    };
+    for (order, statuses) in [
+        ([0, 1], [LANDED; 2]),
+        ([1, 0], [LANDED; 2]),
+        ([0, 1], [LANDED, CONFLICT]),
+        ([0, 1], [CONFLICT, LANDED]),
+    ] {
+        let mut opening = Opens::new(&arena);
+        let tokens = [0, 1].map(|at: usize| opening.submits(REPORT, &buffers[at]));
+        for at in order {
+            opening.inner.ends(tokens[at], statuses[at]);
+        }
+        assert_eq!(picked(&mut opening.disk, 8).len(), 2);
+        passed(&mut opening.disk);
+        for at in order.into_iter().filter(|&at| statuses[at] == LANDED) {
+            let (generation, shown) = listings[at];
+            opening.reads(&mut buffers[at], &listing(generation, 2, shown));
+        }
+        let fence = opening.states(1);
+        let rows = [0, 1].map(|at: usize| row(at, statuses[at], statuses[at] == LANDED));
+        assert_eq!(fence["commands"], json!(rows), "{order:?} {statuses:?}");
+        assert_eq!(fence["serving"], 0, "{order:?} {statuses:?}");
+    }
+    let mut opening = Opens::new(&arena);
+    opening.ran(REPORT, &buffers[0], CONFLICT);
+    passed(&mut opening.disk);
+    opening.reported(&mut buffers[0], &listing(1, 2, (own(), true)));
+    let fence = opening.states(1);
+    assert_eq!(fence["commands"], json!([row(0, CONFLICT, false)]));
+    assert_eq!(fence["serving"], 1, "a serving Report over the same buffer");
+}
+
+/// The open ends at the gate pass of the own pair alone: a gate of another pair, which a driver leaves without effect,
+/// and a call that unwinds leave its commands noted as before. A command that the driver took ahead of an unwind is
+/// noted with its later status, and one that the driver refused is not.
+#[test]
+fn the_open_s_commands_are_noted_until_the_own_pair_s_gate_and_through_an_unwound_submit() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut buffer = arena.acquire(PoolKind::Maintenance).unwrap();
+    let mut opening = Opens::new(&arena);
+    let shown = (own(), true);
+    opening.disk.admit_medium(&Fenced::assumed_for(foreign()));
+    opening.reported(&mut buffer, &listing(1, 2, shown));
+    opening.inner.0.borrow_mut().gate_unwinds = true;
+    let gate = AssertUnwindSafe(|| passed(&mut opening.disk));
+    assert!(catch_unwind(gate).is_err());
+    opening.inner.0.borrow_mut().takes = Some(0);
+    let (_, refused) = opening.tries(REPORT, &buffer);
+    assert!(refused.is_err());
+    opening.inner.0.borrow_mut().takes = None;
+    opening.inner.0.borrow_mut().unwinds = true;
+    let acquire = ReservationCommand::Acquire { current: own().key };
+    let submit = AssertUnwindSafe(|| opening.tries(acquire, &buffer));
+    assert!(catch_unwind(submit).is_err());
+    let token = CommandToken::from_raw(opening.issued << 16);
+    opening.inner.ends(token, LANDED);
+    assert_eq!(picked(&mut opening.disk, 8).len(), 1);
+    opening.reported(&mut buffer, &listing(2, 2, shown));
+    passed(&mut opening.disk);
+    opening.reported(&mut buffer, &listing(3, 2, shown));
+    let fence = opening.states(1);
+    let expected = [
+        noted("report", [None; 2], Some(0), listed(1, 2, shown)),
+        noted(
+            "acquire",
+            [Some(own().key.encode()), None],
+            Some(0),
+            Value::Null,
+        ),
+        noted("report", [None; 2], Some(0), listed(2, 2, shown)),
+    ];
+    assert_eq!(fence["commands"], json!(expected));
+    assert_eq!(fence["serving"], 1);
 }
 
 /// What a command of a tenure gave: its exit and its output.
@@ -251,11 +511,22 @@ fn ran(command: impl FnOnce(Timing<'_>, &mut Vec<u8>) -> i32) -> Run {
 }
 
 fn succeeded(exercise: &Exercise) -> Run {
-    ran(|timing, out| successor(exercise, (own_euid(), Form::Own), timing, out))
+    ran(|timing, out| successor(exercise, (own_euid(), Form::Own), issued(), timing, out))
+}
+
+/// What a check of the form `form` is given over the rig of these cases, whose tenures issue their commands as
+/// [`issued`].
+fn given_by(form: Form) -> Taking {
+    Taking {
+        form,
+        bound: shape().bytes,
+        own: issued(),
+    }
 }
 
 /// `checked` runs the gated check of start `ordinal` in `arm` and returns its exit, the `RESULT` it printed and the
-/// report that stands behind it.
+/// report that stands behind it. A verdict is one `RESULT` line with one `CLOCK` line behind it, and a check with none
+/// prints nothing.
 fn checked(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) -> Checked {
     let mut exercise = exercise.clone();
     exercise.arm = arm;
@@ -266,10 +537,16 @@ fn checked(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) ->
     };
     let seams = (commands::answering, commands::remote);
     let mut out = Vec::new();
-    let by = (own_euid(), taking);
+    let by = (own_euid(), taking.map(given_by));
     let exit = checking(exercise, by, &seen, seams, &mut clock_us, &mut out);
     let report = state::read(&dir, &record_name("check", ordinal)).unwrap();
-    let result = tagged(&String::from_utf8(out).unwrap(), "RESULT");
+    let out = String::from_utf8(out).unwrap();
+    let result = tagged(&out, "RESULT");
+    let lines = out.lines().filter(|line| !line.is_empty());
+    let tags: Vec<_> = lines.map(|line| line.split(' ').next()).collect();
+    let lines = [Some("RESULT"), Some("CLOCK")];
+    let expected = if exit == 0 { &lines[..] } else { &[] };
+    assert_eq!((tags.as_slice(), result.is_some()), (expected, exit == 0));
     let report = report.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap());
     (exit, result, report)
 }
@@ -305,7 +582,9 @@ fn without<T>(
 /// check is a result whose one report holds the records. In the tenure of the restart each record is then taken
 /// away or changed in turn: the arm `event` withholds the result or fails it by the record's own rule, and the arm
 /// `control` keeps the standing verdict beside each. A pending record of the restart itself stands all along and
-/// takes the former's place in none of them. A failed record of an earlier start fails the later start's check.
+/// takes the former's place in none of them. A failed record of an earlier start fails the later start's check. A record
+/// that is no evidence, of another session, short of an extent, unreadable or gone behind its listing, withholds the
+/// result by its name, and leaves a failure that another record proves as it is.
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
@@ -313,9 +592,28 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+    let gone = |_: &str| None;
     let commands = |kill: &AtomicBool| {
         assert_eq!(fill(exercise, &OWN), (0, String::new()));
         let unmade = succeeded(exercise);
+        assert_eq!(
+            standing(dir, ASK, 1),
+            None,
+            "a first start asks for no fence"
+        );
+        // An owner that states its form behind the check's first look is found at the start that the check judged.
+        let stated = state::read(dir, &record_name("takeover", 1))
+            .unwrap()
+            .unwrap();
+        let lodging = dir.to_owned();
+        let late = without(dir, ("takeover", 1), &gone, || {
+            STOOD.set(Some(Box::new(move || {
+                let name = record_name("takeover", 1);
+                state::publish(&lodging, &name, stated.as_bytes()).unwrap();
+            })));
+            checked(exercise, Arm::Event, None, 1)
+        });
+        assert_eq!((late.0, late.2), (2, Value::Null), "a form stated since");
         let streamed = ran(|timing, out| {
             pending(
                 exercise,
@@ -334,7 +632,6 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     rig.grant = Some(12);
-    let gone = |_: &str| None;
     let unequal = |text: &str| Some(text.replacen("\"equal\":true", "\"equal\":false", 1));
     let conflict = |text: &str| {
         let mut fence: Fence = serde_json::from_str(text).unwrap();
@@ -344,7 +641,16 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         Some(line(&fence))
     };
     let commands = |_: &AtomicBool| {
+        // The restart's form record alone is lost, ahead of any record of its disk: the former's shows the form.
+        let lost = || checked(exercise, Arm::Event, None, 2);
+        let lost = without(dir, ("takeover", 2), &gone, lost);
+        assert_eq!((lost.0, lost.2), (2, Value::Null), "a lost form record");
+        let first = succeeded(exercise);
+        assert_eq!(first.0, 0, "{first:?} {:?}", standing(dir, "fence", 2));
+        std::fs::remove_file(dir.join(record_name(ASK, 2))).unwrap();
         let fenced = succeeded(exercise);
+        let number = tagged(&fenced.1, "SUCCESSOR").map(|fence| fence["ask"].clone());
+        assert_eq!(number, Some(json!(2)), "an ask above the fence that stands");
         let written = ran(|timing, out| {
             overwrite(
                 exercise,
@@ -364,19 +670,29 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             )
         });
         assert_eq!((fenced.0, written.0, reread.0), (0, 0, 0), "{fenced:?}");
-        let as_start = |text: String, from: &str, to: &str| {
-            let (from, to) = (format!("\"ordinal\":{from}"), format!("\"ordinal\":{to}"));
-            text.replacen(&from, &to, 1)
+        let session = |kind: &str, ordinal| {
+            let record = standing(dir, kind, ordinal).expect("the record");
+            format!("\"session\":{}", record["session"])
+        };
+        let sessions = [session("pending", 1), session("fence", 2)];
+        assert_ne!(sessions[0], sessions[1]);
+        let as_start = |text: String, from: usize, to: usize| {
+            let ordinals = [from, to].map(|ordinal| format!("\"ordinal\":{ordinal}"));
+            let text = text.replacen(&ordinals[0], &ordinals[1], 1);
+            text.replacen(&sessions[from - 1], &sessions[to - 1], 1)
+        };
+        let another = |text: &str| {
+            let stated = sessions
+                .iter()
+                .find(|session| text.contains(*session))
+                .unwrap();
+            Some(text.replacen(stated, &format!("{stated}0"), 1))
         };
         let laid = |kind: &str, ordinal: u64, text: String| {
             state::publish(dir, &record_name(kind, ordinal), text.as_bytes()).unwrap();
         };
         let text = |kind: &str, ordinal| state::read(dir, &record_name(kind, ordinal)).unwrap();
-        laid(
-            "pending",
-            2,
-            as_start(text("pending", 1).unwrap(), "1", "2"),
-        );
+        laid("pending", 2, as_start(text("pending", 1).unwrap(), 1, 2));
         let check = |arm| checked(exercise, arm, OWN.takeover, 2);
         let whole = check(Arm::Event);
         assert_eq!(
@@ -385,11 +701,23 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             "a check with no word"
         );
         type Change<'c> = &'c dyn Fn(&str) -> Option<String>;
-        let rows: [((&str, u64), Change<'_>); 7] = [
+        let unread = |_: &str| Some("{}\n".to_owned());
+        let displaced = |text: &str| Some(text.replacen(&format!("[{FIRST},"), "[0,", 1));
+        let rows: [((&str, u64), Change<'_>); 17] = [
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
             (("pending", 1), &gone),
-            (("overwrite", 2), &|_| Some("{}\n".to_owned())),
+            (("overwrite", 2), &unread),
+            (("readback", 2), &unread),
+            (("fence", 2), &unread),
+            (("pending", 1), &unread),
+            (("fence", 2), &another),
+            (("pending", 1), &another),
+            (("overwrite", 2), &another),
+            (("readback", 2), &another),
+            (("pending", 1), &displaced),
+            (("overwrite", 2), &displaced),
+            (("readback", 2), &displaced),
             (("overwrite", 2), &unequal),
             (("readback", 2), &unequal),
             (("readback", 2), &gone),
@@ -400,15 +728,33 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         let both = without(dir, ("overwrite", 2), &unequal, || {
             without(dir, ("readback", 2), &unequal, || check(Arm::Event))
         });
+        let beside =
+            [("overwrite", "readback"), ("readback", "overwrite")].map(|(fails, reads)| {
+                without(dir, (fails, 2), &unequal, || {
+                    without(dir, (reads, 2), &unread, || check(Arm::Event))
+                })
+            });
+        let vanished = without(dir, ("readback", 2), &unequal, || {
+            let name = dir.join(record_name("readback", 2));
+            let leaves = move |reader: &str| {
+                if reader == "readback" {
+                    std::fs::remove_file(&name).unwrap();
+                }
+            };
+            LISTED.set(Some(Box::new(leaves)));
+            let given = check(Arm::Event);
+            LISTED.set(None);
+            given
+        });
         let earlier = unequal(&text("readback", 2).unwrap()).unwrap();
-        laid("readback", 1, as_start(earlier, "2", "1"));
+        laid("readback", 1, as_start(earlier, 2, 1));
         let earlier = check(Arm::Event);
         std::fs::remove_file(dir.join(record_name("readback", 1))).unwrap();
-        (fenced.1, whole, judged, both, earlier)
+        (fenced.1, whole, judged, both, (earlier, beside, vanished))
     };
     let rigs = (&mut rig, &mut doubled);
     let (second, done, _) = tenure_over(&cycle, rigs, (2, &OWN), untouched(), commands);
-    let (fenced, whole, judged, both, earlier) = done;
+    let (fenced, whole, judged, both, (earlier, beside, vanished)) = done;
     assert_eq!(
         (second.open, &second.stopped),
         (Opened::Warm, &Stopped::Clean),
@@ -416,7 +762,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     );
     let fence = standing(dir, "fence", 2);
     assert_eq!(tagged(&fenced, "SUCCESSOR"), fence);
-    let own_key = own().key.encode();
+    let own_key = issued().key.encode();
     let commands = fence.as_ref().unwrap()["commands"].as_array().unwrap();
     let shown = commands
         .iter()
@@ -456,28 +802,47 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         }
     };
     let event: Vec<_> = judged.iter().map(|[event, _]| read(event)).collect();
-    let expected = [
-        (1, "withheld"),
-        (1, "withheld"),
-        (1, "withheld"),
-        (1, "withheld"),
-        (0, "check:overwrite"),
-        (0, "check:readback"),
-        (0, "holds"),
-    ];
-    assert_eq!(event, expected.map(|(exit, word)| (exit, word.to_owned())));
+    let mut expected = vec![(1, "withheld"); 14];
+    expected.extend([(0, "check:overwrite"), (0, "check:readback"), (0, "holds")]);
+    let expected: Vec<_> = expected
+        .into_iter()
+        .map(|(exit, word)| (exit, word.to_owned()))
+        .collect();
+    assert_eq!(event, expected);
     assert_eq!(read(&both), (0, "check:overwrite".to_owned()));
     assert_eq!(
         read(&earlier),
         (0, "check:readback".to_owned()),
         "an earlier start's record"
     );
-    let reasons = [0, 1, 2, 3].map(|at: usize| judged[at][0].2["no_result"].as_str().unwrap());
+    for (given, rule, refused) in [
+        (&beside[0], "check:overwrite", "cell-readback.2"),
+        (&beside[1], "check:readback", "cell-overwrite.2"),
+    ] {
+        assert_eq!(read(given), (0, rule.to_owned()));
+        let told = given.2["refused"].as_str().unwrap();
+        assert!(told.contains(refused), "{told}");
+    }
+    assert_eq!(read(&vanished), (1, withheld.clone()));
+    let reasons =
+        std::array::from_fn::<_, 14, _>(|at| judged[at][0].2["no_result"].as_str().unwrap());
+    let gone = vanished.2["no_result"].as_str().unwrap();
+    assert!(gone.starts_with("cell-readback.2 was listed"), "{gone}");
     let named = [
-        "cell-fence.2",
+        "cell-fence.2 does not stand",
         "PreemptAndAbort",
         "pending record",
         "cell-overwrite.2",
+        "cell-readback.2",
+        "cell-fence.2",
+        "cell-pending.1",
+        "cell-fence.2 is of another session",
+        "cell-pending.1 is of another session",
+        "cell-overwrite.2 is of another session",
+        "cell-readback.2 is of another session",
+        "cell-pending.1 does not state the four named extents",
+        "cell-overwrite.2 does not state the four named extents",
+        "cell-readback.2 does not state the four named extents",
     ];
     for (reason, name) in reasons.into_iter().zip(named) {
         assert!(reason.contains(name), "{name}: {reason}");
@@ -494,7 +859,9 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
 
 /// The arm `control` runs `start`, `fill`, `pending`, `overwrite`, `check` and `readback` in one tenure on the first
 /// host, in each form: the check asks no fence record and keeps the standing verdict, and the report states the
-/// records that stand. The arm `event` withholds the result of the same tenure.
+/// records that stand. The arm `event` withholds the result of the same tenure of the form `self`. For the two other
+/// forms, whose successor is the second host's, that arm and the command `successor` exit 2, publish no report and ask
+/// for nothing.
 #[test]
 fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() {
     for form in [Form::Own, Form::Foreign, Form::Refused] {
@@ -513,17 +880,23 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() 
             let streamed = ran(|timing, out| pending(exercise, by, shape().bytes, timing, out));
             let written = ran(|timing, out| overwrite(exercise, by, shape().bytes, timing, out));
             let control = checked(exercise, Arm::Control, Some(form), 1);
+            let stood = standing(dir, ASK, 1);
+            let fence = ran(|timing, out| successor(exercise, by, issued(), timing, out));
+            assert_eq!(standing(dir, ASK, 1), stood, "{form:?}");
             let event = checked(exercise, Arm::Event, Some(form), 1);
             let reread = ran(|timing, out| readback(exercise, by, (shape().bytes, 0), timing, out));
-            ([streamed.0, written.0, reread.0], control, event)
+            ([streamed.0, written.0, reread.0], control, (event, fence))
         };
         let rigs = (&mut rig, &mut doubled);
         let (tenured, done, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
         assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
-        let (exits, (control, result, report), (event, withheld, _)) = done;
+        let (exits, (control, result, report), ((event, withheld, behind), fence)) = done;
+        let refused = if form == Form::Own { 1 } else { 2 };
+        assert_eq!(fence, (refused, String::new()), "{form:?}");
+        assert_eq!(behind["result"].is_null(), form == Form::Own, "{form:?}");
         assert_eq!(
             (exits, control, event),
-            ([0; 3], 0, 1),
+            ([0; 3], 0, refused),
             "{form:?}: {report}"
         );
         assert_eq!(
@@ -540,16 +913,17 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() 
 }
 
 /// A hit with other bytes is a failure whatever the takeover's records show: with no record standing the verdict of
-/// rule 1 or 2 is kept beside the refusal, and any other verdict is withheld.
+/// rule 1 or 2 is kept beside the refusal, and any other verdict is withheld. A withheld verdict takes the count of its
+/// carried misses with it, which the report states beside a verdict alone, and leaves an earlier refusal.
 #[test]
 fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
     let cycle = Cycle::new();
     let exercise = &cycle.exercise;
     let ruled = |ok: bool, code: &str, refused: Value| {
         let result = json!({"ok": ok, "reason_code": code});
-        let report = json!({"result": result, "refused": refused});
+        let report = json!({"result": result, "refused": refused, "missed_carried": 1});
         let clock = "{}".to_owned();
-        Taken::of(exercise, 1, Form::Own).ruled(report, Ok((result, clock)))
+        Taken::of(exercise, 1, given_by(Form::Own)).ruled(report, Ok((result, clock)))
     };
     for code in ["check:1", "check:2"] {
         let (report, verdict) = ruled(false, code, Value::Null);
@@ -561,48 +935,144 @@ fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
             "{refused}"
         );
         assert_eq!(report["result"]["reason_code"], code);
+        assert_eq!(report["missed_carried"], 1);
         let (report, _) = ruled(false, code, json!("the crash's"));
         assert_eq!(report["refused"], "the crash's", "an earlier refusal stays");
     }
-    for (ok, code) in [(false, "check:3"), (true, "held")] {
-        let (report, verdict) = ruled(ok, code, Value::Null);
+    for (ok, code) in [
+        (false, "check:3"),
+        (false, "check:missed-fill"),
+        (true, "held"),
+    ] {
+        let (report, verdict) = ruled(ok, code, json!("the crash's"));
         assert!(verdict.is_err(), "{code}: {report}");
-        assert_eq!(report["result"], Value::Null);
+        assert_eq!(report.get("result"), Some(&Value::Null));
+        assert_eq!(report.get("missed_carried"), None, "{code}");
+        assert_eq!(report["refused"], "the crash's", "{code}");
     }
 }
 
-/// The successor of the forms `foreign` and `refused` is the second host's. The helper refuses both by name, the
-/// command `successor` and the crash's check ask it (held as text, since no case without root runs a command to its
-/// end), and the gated check of the writes record refuses every form.
+/// A start that stands behind a clean stop took nothing over, also where it preempted its own registration between two
+/// Reports, as each restart over a standing reservation does. So `successor` prints no line and asks for nothing, and
+/// the arm `event` withholds a verdict that holds. The same history behind a failed end is a takeover.
+#[test]
+fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let by = (own_euid(), Form::Own);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+    let commands = |_: &AtomicBool| {
+        assert_eq!(fill(exercise, &OWN), (0, String::new()));
+        ran(|timing, out| pending(exercise, by, shape().bytes, timing, out)).0
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (former, streamed, _) = tenure_over(&cycle, rigs, (1, &OWN), untouched(), commands);
+    assert_eq!(
+        (streamed, &former.stopped),
+        (0, &Stopped::Clean),
+        "{former:?}"
+    );
+    let clean = end_record(cycle.base(), 1, Ended::Clean);
+    let failed = end_record(cycle.base(), 1, Ended::Failed);
+    let end = record_name("end", 1);
+    state::publish(dir, &end, failed.as_bytes()).unwrap();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    rig.grant = Some(12);
+    let commands = |_: &AtomicBool| {
+        let check = || checked(exercise, Arm::Event, OWN.takeover, 2);
+        let behind_failed = (succeeded(exercise).0, check());
+        state::publish(dir, &end, clean.as_bytes()).unwrap();
+        let stood = standing(dir, ASK, 2);
+        let behind_clean = (succeeded(exercise), check());
+        assert_eq!(standing(dir, ASK, 2), stood);
+        state::publish(dir, &end, failed.as_bytes()).unwrap();
+        (behind_failed, behind_clean)
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (second, done, _) = tenure_over(&cycle, rigs, (2, &OWN), untouched(), commands);
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let ((fenced, (exit, result, _)), (unmade, (withheld, none, report))) = done;
+    assert_eq!((fenced, exit, &result.unwrap()["ok"]), (0, 0, &json!(true)));
+    assert_eq!((unmade, withheld, none), ((1, String::new()), 1, None));
+    let why = report["no_result"].as_str().unwrap();
+    assert!(why.ends_with("start 1 ahead of it stopped clean"), "{why}");
+}
+
+/// The successor of the forms `foreign` and `refused` is the second host's, and the refusal names the word. The gated
+/// check of the writes record refuses every word, ahead of its other variables.
 #[test]
 fn the_first_host_s_successor_and_check_refuse_the_forms_of_the_second_host() {
-    let commands = include_str!("commands.rs");
-    let asked = "        own(Some(by.1))?;\n        Ok(successor(exercise, by, timing, out))\n";
-    assert_eq!(commands.matches(asked).count(), 1);
-    let asked = "        if exercise.arm == Arm::Event {\n            takeover::own(taking)?;\n";
-    assert_eq!(include_str!("../crash.rs").matches(asked).count(), 1);
-    assert_eq!(
-        [None, Some(Form::Own)].map(super::commands::own),
-        [Ok(()), Ok(())]
-    );
+    let owned = |form| super::commands::first_host(form);
+    assert_eq!([None, Some(Form::Own)].map(owned), [Ok(()), Ok(())]);
+    let named = |word: &str| format!("KESTRIKE_CELL_TAKEOVER: {word}: ");
     for form in [Form::Foreign, Form::Refused] {
-        let refused = super::commands::own(Some(form)).unwrap_err();
-        let named = format!("KESTRIKE_CELL_TAKEOVER: {}: ", form.word());
-        assert!(refused.starts_with(&named), "{refused}");
+        let refused = owned(Some(form)).unwrap_err();
+        assert!(refused.starts_with(&named(form.word())), "{refused}");
     }
     for word in ["self", "foreign", "refused", "another"] {
         let var = |name: &str| (name == "KESTRIKE_CELL_TAKEOVER").then(|| word.into());
-        assert_eq!(super::super::check::check_command(&var), 2, "{word}");
+        let refused = super::commands::unarmed(&var).unwrap_err();
+        assert!(refused.starts_with(&named(word)), "{refused}");
+        assert_eq!(check_command(&var), 2, "{word}");
     }
-    // With no word that check takes a cycle of no form alone.
-    let mut cycle = custody::Cycle::new();
-    cycle.started(1);
-    let unarmed = || super::commands::unarmed(&cycle.var(), own_euid());
-    assert_eq!(unarmed(), Ok(()));
-    lodged(&cycle.base(), 1, Some(Form::Own)).unwrap();
-    let refused = unarmed().unwrap_err();
-    assert!(
-        refused.contains("start 1 of the cycle was given self"),
-        "{refused}"
-    );
+    assert_eq!(super::commands::unarmed(&|_| None), Ok(()));
+}
+
+/// The gated check gives a verdict by the standing rules alone, so each start of its cycle has to be one of no form. It
+/// looks from inside the cell's check, at either of that check's two seams, behind its choice of the open: an owner
+/// states its form ahead of its open and can do so behind any earlier look. A form record that is lost behind an earlier
+/// start's is refused too, and so is an exercise that does not read. The seam then goes no further, and the command
+/// exits 2 and prints nothing, whatever the cell's check returned.
+#[test]
+fn the_gated_check_exits_2_over_a_cycle_whose_form_its_own_seam_finds() {
+    let opened = |base: &Base| Opening::parse(&accepted(base)).unwrap();
+    let given = |before: &[Option<Form>], lodges: bool, read: bool, listens: bool| {
+        let cycle = Cycle::new();
+        let (exercise, base) = (&cycle.exercise, cycle.base());
+        for (ordinal, form) in (1..).zip(before) {
+            enters(base, ordinal, *form);
+        }
+        let (pattern, _) = exercise.loaded().unwrap();
+        let reached = Cell::new(false);
+        let cell = |printed: &mut Vec<u8>, seen: &Witness| {
+            if lodges {
+                lodged(base, before.len() as u64, Some(Form::Own)).unwrap();
+            }
+            let state = if read {
+                Ok(base.clone())
+            } else {
+                Err("unread".to_owned())
+            };
+            let listening = |_: &Path| {
+                reached.set(true);
+                Ok(true)
+            };
+            let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+                reached.set(true);
+                Ok(())
+            };
+            let answers = listened(seen, state, listening);
+            let calls = connected(seen, connect);
+            let passed = match listens {
+                true => answers(&base.state).is_ok(),
+                false => calls(exercise, &pattern, &opened(base)).is_ok(),
+            };
+            assert_eq!(passed, reached.get());
+            printed.extend_from_slice(b"RESULT {\"ok\":true}\nCLOCK {}\n");
+            0
+        };
+        let mut out = Vec::new();
+        let exit = check_by(&|_| None, own_euid(), cell, &mut out);
+        (reached.get(), exit == 2 && out.is_empty())
+    };
+    let (passes, ends) = ((true, false), (false, true));
+    for listens in [true, false] {
+        assert_eq!(given(&[None], false, true, listens), passes);
+        assert_eq!(given(&[None], true, true, listens), ends, "stated since");
+        let lost = [Some(Form::Own), None];
+        assert_eq!(given(&lost, false, true, listens), ends, "a lost record");
+    }
+    assert_eq!(given(&[None], false, false, true), ends, "no exercise");
 }

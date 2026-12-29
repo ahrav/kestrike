@@ -1,100 +1,183 @@
 //! What a takeover's records add to the gated check of an armed cycle. The check publishes one report, and the
 //! records stand in it under `takeover`.
 //!
-//! In the arm `event` a cycle is no result unless the judged start's fence record shows an own Preempt-and-Abort
-//! that succeeded and a start ahead of it left a pending record. Behind both, a record of any start of the cycle
-//! with a named extent that is not equal to its verified block, by a failed command or by another byte, fails a
-//! verdict that holds, as `check:overwrite` or `check:readback`. The arm `control` runs no takeover: the check
-//! states the records and adds no rule.
+//! In the arm `event` no verdict that holds is given unless the judged start's fence record shows an own
+//! Preempt-and-Abort that succeeded between two Reports of the own hold, that start stands behind an interrupted one,
+//! and a start ahead of it left a pending record. The failures `check:1` and `check:2` are told without them: each is a
+//! finding of wrong bytes. Behind the three, a record of any start of the cycle with a named extent that is not equal to
+//! its verified block, by a failed command or by another byte, fails a verdict that holds, as `check:overwrite` or
+//! `check:readback`. The arm `control` runs no takeover: the check states the records and adds no rule.
+//!
+//! A record is evidence for the start at whose name it stands only where it is of the session that this start's accepted
+//! open states and states the four named extents. A record that is none, or that left its name behind the listing, is
+//! refused by name: it proves no extent equal, and it hides no other record's finding.
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::super::super::cell::commands::told;
-use super::super::super::cell::exercise::{Exercise, ordinals, record_name};
+use super::super::super::cell::exercise::{Exercise, opening, ordinals, record_name};
+use super::super::super::cell::inputs::Base;
+use super::super::super::cell::owner::Opened;
 use super::super::super::cell::rules::Arm;
 use super::super::check::failed_as;
 use super::super::crash::{Verdict, stood};
-use super::super::instants::recorded;
+use super::super::instants::{self, recorded};
+use super::block::ranges;
+use super::commands::former;
 use super::fence::Fence;
 use super::form::Form;
 use super::records::{Act, Answer, Overwrite, Pending, Readback};
+use crate::failover::evidence::Pair;
 
-/// The records of one kind that the starts of the cycle left, up to the judged one and in their order.
-type Listed<T> = Result<Vec<T>, String>;
+/// The records of one kind that the starts of the cycle left, up to the judged one and in their order, each with its
+/// refusal where it is no evidence ([`taken`]), or the failure of their listing.
+type Listed<T> = Result<Vec<Result<T, String>>, String>;
 
-/// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own.
+/// What a check of a takeover's cycle is given beside its exercise: the form, the owner's byte bound, below which the
+/// named extents lie, and the pair that the serving host issues its reservation commands as. The bound and the pair come
+/// from outside the records, so a record that agrees with itself alone is none of the cycle's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taking {
+    pub(crate) form: Form,
+    pub(crate) bound: u64,
+    pub(crate) own: Pair,
+}
+
+/// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own, and
+/// `former` the start that it took over.
 pub(crate) struct Taken {
-    form: Form,
+    taking: Taking,
     arm: Arm,
     ordinal: u64,
+    former: Result<u64, String>,
     fence: Result<Option<Fence>, String>,
     pending: Listed<Pending>,
     overwrite: Listed<Overwrite>,
     readback: Listed<Readback>,
 }
 
-fn listed<T: Answer>(exercise: &Exercise, judged: u64) -> Listed<T> {
-    let (base, kind) = (&exercise.base, T::ACT.kind());
+/// `taken` reads the record of `T`'s act that stands for the start `ordinal`, as evidence of that start's tenure. Two
+/// launches that drew one session under one ordinal are not told apart.
+///
+/// # Errors
+///
+/// [`recorded`]'s refusal, that of the start's open record, and the record's name where it is of another session than
+/// that start's accepted open or does not state the four named extents ([`Answer::states`]).
+fn taken<T: Answer>(base: &Base, ordinal: u64, bound: u64) -> Result<Option<T>, String> {
+    let kind = T::ACT.kind();
+    let Some(record) = recorded::<T>(&base.state, kind, ordinal, base)? else {
+        return Ok(None);
+    };
+    let name = record_name(kind, ordinal);
+    let open = opening(&base.state, ordinal, base)?.map(|(open, _)| open);
+    let accepted = open.filter(|open| open.open != Opened::Refused);
+    if accepted.and_then(|open| open.session) != Some(record.of().session) {
+        return Err(format!(
+            "{name} is of another session than its start's accepted open"
+        ));
+    }
+    match ranges(bound).is_some_and(|ranges| record.states(&ranges)) {
+        true => Ok(Some(record)),
+        false => Err(format!(
+            "{name} does not state the four named extents below the owner's bytes"
+        )),
+    }
+}
+
+fn listed<T: Answer>(base: &Base, judged: u64, bound: u64) -> Listed<T> {
+    let kind = T::ACT.kind();
     let all = ordinals(&base.state, kind);
     let mut all = all.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
     all.retain(|&ordinal| ordinal <= judged);
     all.sort_unstable();
-    let read = |ordinal| recorded::<T>(&base.state, kind, ordinal, base).transpose();
-    all.into_iter().filter_map(read).collect()
+    instants::listed(kind);
+    let gone = |ordinal| {
+        let name = record_name(kind, ordinal);
+        format!("{name} was listed and left its name ahead of its read")
+    };
+    let read = |ordinal| taken(base, ordinal, bound)?.ok_or_else(|| gone(ordinal));
+    Ok(all.into_iter().map(read).collect())
+}
+
+/// The first refusal among the records of a kind.
+fn refusal<T>(records: &Listed<T>) -> Option<&String> {
+    match records {
+        Ok(all) => all.iter().find_map(|record| record.as_ref().err()),
+        Err(why) => Some(why),
+    }
 }
 
 impl Taken {
-    pub(crate) fn of(exercise: &Exercise, ordinal: u64, form: Form) -> Self {
-        let base = &exercise.base;
+    pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
+        let (base, bound) = (&exercise.base, taking.bound);
         Self {
-            form,
+            taking,
             arm: exercise.arm,
             ordinal,
-            fence: recorded(&base.state, Act::Fence.kind(), ordinal, base),
-            pending: listed(exercise, ordinal),
-            overwrite: listed(exercise, ordinal),
-            readback: listed(exercise, ordinal),
+            former: former(base, ordinal),
+            fence: taken(base, ordinal, bound),
+            pending: listed(base, ordinal, bound),
+            overwrite: listed(base, ordinal, bound),
+            readback: listed(base, ordinal, bound),
         }
     }
 
     /// `stated` puts the records into `report` as its member `takeover`: the fence record or null, and each other
     /// kind as a list, null where a record of it was refused.
     pub(crate) fn stated(&self, report: &mut Value) {
-        fn member<T: Serialize>(read: &Result<T, String>) -> Value {
-            json!(read.as_ref().ok())
+        fn list<T: Serialize>(records: &Listed<T>) -> Value {
+            let whole = |all: &Vec<Result<T, String>>| -> Option<Value> {
+                let all: Option<Vec<&T>> = all.iter().map(|record| record.as_ref().ok()).collect();
+                all.map(|all| json!(all))
+            };
+            records.as_ref().ok().and_then(whole).unwrap_or(Value::Null)
         }
         report["takeover"] = json!({
-            "form": self.form,
-            "fence": member(&self.fence),
-            "pending": member(&self.pending),
-            "overwrite": member(&self.overwrite),
-            "readback": member(&self.readback),
+            "form": self.taking.form,
+            "fence": self.fence.as_ref().ok(),
+            "pending": list(&self.pending),
+            "overwrite": list(&self.overwrite),
+            "readback": list(&self.readback),
         });
     }
 
-    /// `ruled` applies the takeover's rules behind the crash's, whose report and verdict it takes. A standing
-    /// failure of rule 1 or 2 stands ahead of a refusal here as it does ahead of the crash's own, and the report
-    /// then states the refusal under `refused` where the crash's rules stated none.
+    /// `ruled` applies the takeover's rules behind the crash's, whose report and verdict it takes. Behind the takeover's
+    /// own prerequisites ([`Taken::placed`]) an unequal extent fails a verdict that holds, also beside a record that was
+    /// refused. Elsewhere a missing prerequisite or a refused record withholds the verdict, but for a standing failure
+    /// of rule 1 or 2, which stands ahead of a refusal here as it does ahead of the crash's own. The report states the
+    /// refusal beside a verdict under `refused`, where the crash's rules stated none. A report whose verdict is withheld
+    /// here loses the member `missed_carried`, which counts for a verdict alone, and keeps a `refused` of the crash's.
     pub(crate) fn ruled(&self, mut report: Value, verdict: Verdict) -> (Value, Verdict) {
         self.stated(&mut report);
         let (Arm::Event, Ok((mut result, clock))) = (self.arm, verdict.clone()) else {
             return (report, verdict);
         };
-        if let Err(why) = self.placed() {
-            if stood(&result).is_none() {
-                (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
-                return (report, Err(why));
-            }
-            told(format_args!("{why}"));
-            if report["refused"].is_null() {
-                report["refused"] = why.into();
-            }
-            return (report, Ok((result, clock)));
-        }
-        if let Some(rule) = self.failing().filter(|_| result["ok"] == true) {
+        let unplaced = self.placed().err();
+        let holds = unplaced.is_none() && result["ok"] == true;
+        let failed = self.failing().filter(|_| holds);
+        if let Some(rule) = failed {
             failed_as(&mut result, rule);
             report["result"] = result.clone();
+        }
+        let unread = || {
+            refusal(&self.overwrite)
+                .or(refusal(&self.readback))
+                .cloned()
+        };
+        let Some(why) = unplaced.or_else(unread) else {
+            return (report, Ok((result, clock)));
+        };
+        if failed.is_none() && stood(&result).is_none() {
+            (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
+            if let Some(members) = report.as_object_mut() {
+                members.remove("missed_carried");
+            }
+            return (report, Err(why));
+        }
+        told(format_args!("{why}"));
+        if report["refused"].is_null() {
+            report["refused"] = why.into();
         }
         (report, Ok((result, clock)))
     }
@@ -103,7 +186,8 @@ impl Taken {
     ///
     /// # Errors
     ///
-    /// The refusal of a record, [`Fence::preempted`]'s error, and the record that does not stand.
+    /// The refusal of the fence or of a pending record, [`Fence::preempted`]'s error, the record that does not stand,
+    /// and [`former`]'s error.
     fn placed(&self) -> Result<(), String> {
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;
@@ -111,21 +195,27 @@ impl Taken {
             let name = record_name(Act::Fence.kind(), ordinal);
             format!("{name} does not stand: the step successor asks for it")
         };
-        fence.as_ref().ok_or_else(absent)?.preempted()?;
-        let pending = self.pending.as_ref().map_err(String::clone)?;
-        if !pending.iter().any(|record| record.of.ordinal < ordinal) {
-            return Err(format!(
-                "no start ahead of start {ordinal} left a pending record"
-            ));
+        fence
+            .as_ref()
+            .ok_or_else(absent)?
+            .preempted(self.taking.own)?;
+        self.former.as_ref().map_err(String::clone)?;
+        if let Some(why) = refusal(&self.pending) {
+            return Err(why.clone());
         }
-        self.overwrite.as_ref().map_err(String::clone)?;
-        self.readback.as_ref().map_err(String::clone)?;
-        Ok(())
+        let mut pending = self.pending.iter().flatten().flatten();
+        match pending.any(|record| record.of.ordinal < ordinal) {
+            true => Ok(()),
+            false => Err(format!(
+                "no start ahead of start {ordinal} left a pending record"
+            )),
+        }
     }
 
+    /// The rule of the first kind with a record that is evidence of an unequal extent.
     fn failing(&self) -> Option<&'static str> {
         fn exact<T: Answer>(records: &Listed<T>) -> bool {
-            records.iter().flatten().all(Answer::exact)
+            records.iter().flatten().flatten().all(Answer::exact)
         }
         match (exact(&self.overwrite), exact(&self.readback)) {
             (false, _) => Some("check:overwrite"),

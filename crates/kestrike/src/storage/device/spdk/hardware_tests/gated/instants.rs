@@ -408,7 +408,8 @@ type Listed = Box<dyn FnMut(&str)>;
 thread_local! {
     /// `LISTED` runs in a reader of the open records between its listing of them and its read of the first, with
     /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
-    /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
+    /// interrupted starts. The armed check of a takeover runs it between its listing of the records of one kind and its
+    /// read of the first, with the kind's name. It holds nothing unless a case installed a hook on the reading thread.
     pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
 
     /// `BETWEEN` runs in [`earlier`] between its two listings of the state directory, with the reader's name,

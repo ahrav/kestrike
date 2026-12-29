@@ -74,14 +74,20 @@ impl From<DeviceStatus> for Raw {
 }
 
 impl Raw {
-    /// Whether a command that moves no byte succeeded with this status. Only an NVMe driver takes a reservation
-    /// command, and its status is the same for each length.
+    /// Whether a reservation command succeeded with this status. Only an NVMe driver takes one, so a kernel's result is
+    /// no answer to one: it counts bytes, and the command moves its keys or its Report.
     pub(super) fn granted(self) -> bool {
+        let succeeded = |raw| DeviceStatus::Nvme(raw).classify(0) == Classification::Success;
+        matches!(self, Self::Nvme(raw) if succeeded(raw))
+    }
+
+    /// Whether a transfer of one whole unit succeeded with this status.
+    fn whole(self) -> bool {
         let status = match self {
             Self::Nvme(raw) => DeviceStatus::Nvme(raw),
             Self::Kernel(result) => DeviceStatus::Kernel(result),
         };
-        status.classify(0) == Classification::Success
+        status.classify(UNIT as u32) == Classification::Success
     }
 }
 
@@ -151,17 +157,6 @@ pub(super) struct Reread {
     pub(super) read: Option<Raw>,
     pub(super) equal: bool,
     pub(super) differs: Option<Differs>,
-}
-
-impl Raw {
-    /// Whether a transfer of one whole unit succeeded with this status.
-    fn whole(self) -> bool {
-        let status = match self {
-            Self::Nvme(raw) => DeviceStatus::Nvme(raw),
-            Self::Kernel(result) => DeviceStatus::Kernel(result),
-        };
-        status.classify(UNIT as u32) == Classification::Success
-    }
 }
 
 impl Reread {

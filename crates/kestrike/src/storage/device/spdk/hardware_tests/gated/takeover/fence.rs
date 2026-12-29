@@ -9,8 +9,9 @@ use super::records::{Act, Answer, Of, Raw};
 use crate::failover::evidence::Pair;
 use crate::storage::ReservationCommand;
 
-/// The reservation commands that the driver took ahead of the tenure's first gate pass, in their order, the count of
-/// the Reports read behind that pass, and the first of those that did not show the own pair alone holding.
+/// The reservation commands that the driver took ahead of the tenure's first gate pass and those whose submit unwound,
+/// in their order, the count of the Reports read behind that pass, and the first of those that did not show the own pair
+/// alone holding. Both members of the serving Reports stop at the ask that the record answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Fence {
     #[serde(flatten)]
@@ -39,7 +40,7 @@ pub(super) enum Kind {
     Report,
     Register,
     Acquire,
-    /// A Preempt-and-Abort, which ends the named registration's commands with it.
+    /// A Preempt-and-Abort, which asks the device to end the named registration's commands with it.
     PreemptAndAbort,
     /// A Preempt of an ended attach's registration, which holds nothing.
     PreemptEnded,
@@ -68,41 +69,67 @@ pub(super) struct Lost {
     pub(super) report: Report,
 }
 
-/// What the disk has noted of its tenure's fence so far.
+/// What the disk has noted of its tenure's fence so far. `awaited` holds the place in `commands` of each Report of the
+/// open whose bytes have not come, under the address of the buffer it was submitted over: the bytes come with no token,
+/// and a pick can bring the terminals of two Reports ahead of the bytes of either. No address is read through.
 #[derive(Default)]
 pub(super) struct Noted {
     commands: Vec<Command>,
+    awaited: Vec<(usize, usize)>,
     serving: u64,
     lost: Option<Lost>,
 }
 
 impl Noted {
-    /// `issued` notes a command that the driver took ahead of the gate pass, and returns its place.
-    pub(super) fn issued(&mut self, command: ReservationCommand, own: &Issuer) -> usize {
-        self.commands.push(Command::of(command, own));
-        self.commands.len() - 1
+    /// `reused` drops the Report that awaits bytes at `buffer`, which another command is about to take.
+    pub(super) fn reused(&mut self, buffer: usize) {
+        self.awaited.retain(|(at, _)| *at != buffer);
+    }
+
+    /// `issued` notes a command ahead of the gate pass that goes to the driver over the buffer at `buffer`, and returns
+    /// its place. The note stands ahead of the submit, which can unwind behind the driver's take.
+    pub(super) fn issued(
+        &mut self,
+        command: ReservationCommand,
+        own: &Issuer,
+        buffer: usize,
+    ) -> usize {
+        let (at, command) = (self.commands.len(), Command::of(command, own));
+        if command.kind == Kind::Report {
+            self.awaited.push((buffer, at));
+        }
+        self.commands.push(command);
+        at
+    }
+
+    /// `refused` takes back the last command issued, which the driver did not take.
+    pub(super) fn refused(&mut self) {
+        self.commands.pop();
+        self.awaited.retain(|(_, at)| *at < self.commands.len());
     }
 
     pub(super) fn ended(&mut self, at: usize, status: Raw) {
         self.commands[at].status = Some(status);
     }
 
-    /// `opened` gives what a Report of the open listed to the last one that has a terminal and lists nothing yet.
-    pub(super) fn opened(&mut self, report: Option<Report>) {
-        let read = |command: &&mut Command| {
-            command.kind == Kind::Report && command.status.is_some() && command.report.is_none()
+    /// `opened` gives what a Report listed to the command of the open that was submitted over `buffer`, and returns
+    /// whether one was. Bytes that do not read take that place too and leave the command with no listing.
+    pub(super) fn opened(&mut self, buffer: usize, report: Option<&Report>) -> bool {
+        let Some(found) = self.awaited.iter().position(|(at, _)| *at == buffer) else {
+            return false;
         };
-        if let Some(command) = self.commands.iter_mut().rfind(read) {
-            command.report = report;
-        }
+        let (_, at) = self.awaited.swap_remove(found);
+        self.commands[at].report = report.cloned();
+        true
     }
 
-    /// `served` counts a Report behind the gate pass. `clock` is read for the first that ends the own pair's hold.
+    /// `served` counts a Report behind the gate pass. `clock` is read for the first that ends the own pair's hold. One
+    /// that does not read is counted and is no loss.
     pub(super) fn served(
         &mut self,
         report: Option<Report>,
         own: &Issuer,
-        clock: fn() -> Option<u64>,
+        clock: impl FnOnce() -> Option<u64>,
     ) {
         self.serving += 1;
         let lost = report.filter(|report| self.lost.is_none() && !report.held_by(own));
@@ -164,45 +191,63 @@ impl Command {
         self.status.is_some_and(Raw::granted)
     }
 
-    /// Whether the command is a Preempt-and-Abort that names its issuer's own key, as a restart's is.
-    fn preempts_itself(&self) -> bool {
-        let own = Some(self.issuer.key);
-        self.kind == Kind::PreemptAndAbort && (self.current, self.next) == (own, own)
+    /// Whether the command is a Preempt-and-Abort of `own` that names `own`'s key, as a restart's is.
+    fn preempts(&self, own: &Issuer) -> bool {
+        let key = Some(own.key);
+        let itself = (self.current, self.next) == (key, key);
+        self.kind == Kind::PreemptAndAbort && self.issuer == *own && itself
+    }
+
+    /// Whether the command is a Report of `own` that succeeded and shows `own` alone holding.
+    fn shows(&self, own: &Issuer) -> bool {
+        let held = |report: &Report| report.held_by(own);
+        let read = self.kind == Kind::Report && self.issuer == *own && self.granted();
+        read && self.report.as_ref().is_some_and(held)
     }
 }
 
 impl Report {
-    /// Whether `issuer` alone holds the reservation, which is of the type Exclusive Access.
+    /// Whether `issuer` alone holds the reservation, which is of the type Exclusive Access. One row names the issuer's
+    /// host or its key, that row names both and holds, and no other row holds. A registrant that holds nothing passes.
     pub(super) fn held_by(&self, issuer: &Issuer) -> bool {
-        let mut holders = self.rows.iter().filter(|row| row.holder);
-        let own = |row: &Row| row.key == issuer.key && row.host_id == issuer.host_id;
-        self.reservation == EXCLUSIVE && holders.next().is_some_and(own) && holders.next().is_none()
+        let (host, key) = (&issuer.host_id, issuer.key);
+        let named = |row: &&Row| row.holder || row.host_id == *host || row.key == key;
+        let own = |row: &Row| row.holder && row.host_id == *host && row.key == key;
+        let mut named = self.rows.iter().filter(named);
+        self.reservation == EXCLUSIVE && named.next().is_some_and(own) && named.next().is_none()
     }
 }
 
 impl Fence {
-    /// `preempted` holds the fence to what a restart's takeover needs: a Preempt-and-Abort that names the own key
-    /// and succeeded, a Report ahead of it, and a last Report behind it that shows the issuer alone holding.
+    /// `preempted` holds the fence to what a restart's takeover needs: a Preempt-and-Abort of `own` that names its own
+    /// key and succeeded, with the last Report ahead of it and the last Report behind it each showing `own` alone
+    /// holding. A restart builds its preempt from such a Report. `own` is the pair that the serving host issues its
+    /// commands as and comes from outside the record. The rule reads the last such preempt and no command behind it but
+    /// the last Report.
     ///
     /// # Errors
     ///
     /// What the fence lacks of these, and the first of its commands that did not succeed, by its place, its kind
     /// and its status.
-    pub(super) fn preempted(&self) -> Result<(), String> {
-        let read = |command: &&Command| command.granted() && command.report.is_some();
-        let preempt = |command: &Command| command.granted() && command.preempts_itself();
+    pub(super) fn preempted(&self, own: Pair) -> Result<(), String> {
+        let own = Issuer::from(own);
+        let preempt = |command: &Command| command.granted() && command.preempts(&own);
         let Some(at) = self.commands.iter().rposition(preempt) else {
             return self.lacks("Preempt-and-Abort that names the own key and succeeded");
         };
-        if self.commands[..at].iter().find(read).is_none() {
-            return self.lacks("Report ahead of its Preempt-and-Abort");
-        }
-        let last = self.commands[at..].iter().rfind(read);
-        let alone = |last: &Command| {
-            let report = last.report.as_ref();
-            report.is_some_and(|report| report.held_by(&last.issuer))
+        let last_shows = |commands: &[Command]| {
+            let report = |command: &&Command| command.kind == Kind::Report;
+            commands
+                .iter()
+                .rfind(report)
+                .is_some_and(|last| last.shows(&own))
         };
-        match last.is_some_and(alone) {
+        if !last_shows(&self.commands[..at]) {
+            return self.lacks(
+                "Report ahead of its Preempt-and-Abort that shows the own pair alone holding",
+            );
+        }
+        match last_shows(&self.commands[at + 1..]) {
             true => Ok(()),
             false => self.lacks("last Report that shows the own pair alone holding"),
         }

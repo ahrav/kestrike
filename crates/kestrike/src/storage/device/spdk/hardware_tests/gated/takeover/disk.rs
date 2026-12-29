@@ -1,5 +1,6 @@
 //! The recording disk: the driver of an armed tenure, which passes the cache's commands through, records the
-//! reservation commands among them, and writes and reads the named extents when a command asks.
+//! reservation commands of its open and what each Report lists, and writes and reads the named extents when a command
+//! asks.
 //!
 //! Invariants, beside those of the module:
 //!
@@ -155,7 +156,7 @@ fn extent_of(token: CommandToken) -> Option<usize> {
 }
 
 /// The driver of an armed tenure. It holds buffers of the arena while a stream or a check runs or a command of one
-/// is out. `admitted` is set at the first gate pass. `verified` is what the last overwrite left where no stream began
+/// is out. `admitted` is set at the first gate pass of the own pair. `verified` is what the last overwrite left where no stream began
 /// behind it: the reading behind its last read, and its blocks. `failed` is set once a check found an extent unequal.
 /// `deposed` is set at the first status that deposes the owner, `halted` at the first request for the driver's stop and
 /// behind a pick of it that unwound, and `stopped` behind a proven stop. `preempt` is the cache's own Preempt that is
@@ -802,14 +803,16 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         self.disk.single_reach()
     }
 
-    /// The cache hands each Report that succeeded here once, ahead of its own read of it.
+    /// The cache hands each Report that succeeded here once, ahead of its own read of it, in the buffer it was submitted
+    /// over. One that the open submitted is noted for that command, also where the gate has passed since.
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
-        let (mut noted, report) = (self.noted.borrow_mut(), Report::of(bytes));
-        let clock = self.desk.borrow().clock;
-        match self.admitted {
-            true => noted.served(report, &self.own, clock),
-            false => noted.opened(report),
+        let report = Report::of(bytes);
+        let mut noted = self.noted.borrow_mut();
+        let opened = noted.opened(bytes.as_ptr().addr(), report.as_ref());
+        if !opened && self.admitted {
+            noted.served(report, &self.own, || (self.desk.borrow().clock)());
         }
+        drop(noted);
         self.disk.check_reservation_report(bytes)
     }
 
@@ -820,16 +823,20 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         self.callers(token)?;
+        let (noted, buffer) = (self.noted.get_mut(), memory.addr().addr().get());
+        noted.reused(buffer);
+        if !self.admitted {
+            let at = noted.issued(command, &self.own, buffer);
+            self.reserved.push((token, at));
+        }
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
         let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
-        if submitted.is_ok() {
-            if matches!(command, ReservationCommand::PreemptEnded(_)) {
-                self.preempt = Some(token);
-            }
-            if !self.admitted {
-                let at = self.noted.get_mut().issued(command, &self.own);
-                self.reserved.push((token, at));
-            }
+        if submitted.is_ok() && matches!(command, ReservationCommand::PreemptEnded(_)) {
+            self.preempt = Some(token);
+        }
+        if submitted.is_err() && !self.admitted {
+            self.reserved.pop();
+            self.noted.get_mut().refused();
         }
         submitted
     }
@@ -846,10 +853,12 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         self.disk.drained()
     }
 
-    /// Behind the first gate pass the driver admits the disk's own commands too, and a Report is a serving one.
+    /// Behind the first gate pass of the own pair the driver admits the disk's own commands too, and a Report is a
+    /// serving one. A gate of another pair, which the driver leaves without effect, and a call that unwinds are none: the
+    /// open goes on behind them.
     fn admit_medium(&mut self, gate: &Fenced) {
-        self.admitted = true;
         self.disk.admit_medium(gate);
+        self.admitted |= Issuer::from(gate.own()) == self.own;
     }
 
     /// The first call ends the stream (ONE-STREAM).
