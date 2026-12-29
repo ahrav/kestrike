@@ -16,7 +16,7 @@ use super::super::super::seeded::SplitMix64;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::word::{self, INCARNATION, MARKER, VISITED};
 use super::super::{Naming, SlotState, Tables};
-use super::{Folded, Turn, lane_len};
+use super::{Folded, lane_len};
 
 const SLOTS: usize = 1024;
 const WRITER: u64 = (1 << 32) | 4;
@@ -135,7 +135,7 @@ fn parallel(
     live: &Pool,
     restored: &[Restored],
     lanes: usize,
-    (plant, turn): (Plant, Option<Turn>),
+    (plant, turn): (Plant, Option<u64>),
 ) {
     let slots = tables.records.len();
     let len = lane_len(slots, lanes);
@@ -284,10 +284,7 @@ fn rounds(
             let mut access = live.lock().unwrap();
             let mut tables = access.tables();
             if parallel_install {
-                let session = (last && plant != Plant::Unturned).then_some(Turn {
-                    writer: WRITER,
-                    hand: None,
-                });
+                let session = (last && plant != Plant::Unturned).then_some(WRITER);
                 parallel(&mut tables, live, restored, lanes, (plant, session));
             } else {
                 let len = lane_len(slots, lanes);
@@ -451,7 +448,7 @@ fn turn(tables: &mut Tables<'_>, live: &Pool, member: usize) {
 }
 
 /// `folded` returns members in tail-to-head order and slots with `VISITED` set.
-fn folded(slots: &[usize], marked: &[usize], turn: Turn) -> (Vec<usize>, Vec<usize>) {
+fn folded(slots: &[usize], marked: &[usize], writer: u64) -> (Vec<usize>, Vec<usize>) {
     let mut restored = bindings(&mut SplitMix64::new(11), SLOTS, SLOTS);
     restored.retain(|binding| slots.contains(&binding.id.slot_index()));
     restored.sort_by_key(|binding| std::cmp::Reverse(binding.id.slot_index()));
@@ -473,10 +470,10 @@ fn folded(slots: &[usize], marked: &[usize], turn: Turn) -> (Vec<usize>, Vec<usi
             visited,
             ..*binding
         };
-        lane.install(&binding, turn.writer).unwrap();
+        lane.install(&binding, writer).unwrap();
     }
     let fold = lane.done();
-    tables.fold_lanes(live, &capture, [fold], Some(turn));
+    tables.fold_lanes(live, &capture, [fold], Some(writer));
     drop(capture);
     assert_eq!(tables.domain.hand, POLICY_NONE);
     assert_eq!(tables.queue().start(), tables.domain.tail);
@@ -489,8 +486,7 @@ fn folded(slots: &[usize], marked: &[usize], turn: Turn) -> (Vec<usize>, Vec<usi
 }
 
 fn ends(slots: &[usize], writer: u64) -> (u32, u32) {
-    let turn = Turn { writer, hand: None };
-    let (order, marks) = folded(slots, &[], turn);
+    let (order, marks) = folded(slots, &[], writer);
     assert_eq!(marks, [0_usize; 0]);
     (order[0] as u32, order[order.len() - 1] as u32)
 }
@@ -515,44 +511,13 @@ fn a_fold_turns_the_list_to_the_tail_its_writer_session_draws() {
     }
 }
 
-/// [`WRITER`] draws slot 992, so a fold that receives no hand starts at slot 1,000.
-#[test]
-fn a_fold_links_the_list_by_slot_from_the_hand_its_checkpoint_gave() {
-    let bound = [40, 100, 600, 1000];
-    let turn = |hand| Turn {
-        writer: WRITER,
-        hand,
-    };
-    assert_eq!(folded(&bound, &[], turn(None)).0, [1000, 40, 100, 600]);
-    for (hand, order) in [
-        (600, [600, 1000, 40, 100]),
-        (601, [1000, 40, 100, 600]),
-        (101, [600, 1000, 40, 100]),
-        (0, [40, 100, 600, 1000]),
-        (1001, [40, 100, 600, 1000]),
-        (1024, [40, 100, 600, 1000]),
-        (u32::MAX, [40, 100, 600, 1000]),
-    ] {
-        let (linked, _) = folded(&bound, &[], turn(Some(hand)));
-        assert_eq!(linked, order, "a hand at slot {hand}");
-    }
-}
-
 #[test]
 fn an_install_sets_a_binding_s_read_mark_from_its_restored_bit_and_the_fold_keeps_it() {
     let bound = [40, 100, 600, 1000];
-    let turn = Turn {
-        writer: WRITER,
-        hand: Some(600),
-    };
-    let (order, marks) = folded(&bound, &[100, 1000], turn);
-    assert_eq!((order, marks), (vec![600, 1000, 40, 100], vec![100, 1000]));
-    assert_eq!(folded(&bound, &[], turn).1, [0_usize; 0]);
-    let drawn = Turn {
-        writer: WRITER,
-        hand: None,
-    };
-    assert_eq!(folded(&bound, &[40, 600], drawn).1, [40, 600]);
+    let (order, marks) = folded(&bound, &[100, 1000], WRITER);
+    assert_eq!((order, marks), (vec![1000, 40, 100, 600], vec![100, 1000]));
+    assert_eq!(folded(&bound, &[], WRITER).1, [0_usize; 0]);
+    assert_eq!(folded(&bound, &[40, 600], WRITER + 2).1, [40, 600]);
 }
 
 #[test]
@@ -602,15 +567,7 @@ fn a_fold_behind_a_build_of_the_lists_by_place_starts_the_build_again() {
         lane.install(binding, WRITER).unwrap();
     }
     let fold = lane.done();
-    tables.fold_lanes(
-        live,
-        &capture,
-        [fold],
-        Some(Turn {
-            writer: WRITER,
-            hand: None,
-        }),
-    );
+    tables.fold_lanes(live, &capture, [fold], Some(WRITER));
     drop(capture);
     assert_eq!(live.place.cursor(), 0, "the fold starts the build again");
     assert_eq!(live.place.build(live.records(), SLOTS), Some(SLOTS));
