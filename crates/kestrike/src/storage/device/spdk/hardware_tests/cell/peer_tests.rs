@@ -147,6 +147,7 @@ struct Asked {
     stranger: bool,
     form: Form,
     watched: bool,
+    split: bool,
 }
 
 const PLAIN: Asked = Asked {
@@ -155,6 +156,7 @@ const PLAIN: Asked = Asked {
     stranger: false,
     form: Form::Client,
     watched: false,
+    split: false,
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -171,6 +173,9 @@ fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
 }
 
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
+    let permitted = CpuSet::current().expect("the permitted processors");
+    let cpus = permitted.cpus().take(if asked.split { 2 } else { 0 });
+    let cpus: Vec<usize> = cpus.collect();
     let bodies = bodies();
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let processor = permitted.cpus().last().expect("a permitted processor");
@@ -229,7 +234,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             },
             bodies: &bodies,
             classes: &CLASSES,
-            cpus: Vec::new(),
+            cpus,
             form: asked.form,
             watch: match asked.watched {
                 true => Watch::At(processor),
@@ -365,6 +370,38 @@ fn a_fill_behind_a_get_begins_behind_the_get_s_miss_and_is_left_out_behind_a_hit
             assert_eq!((again[1].end_kind, again[1].sent), (End::Unsent, 0));
         }
     });
+}
+
+#[test]
+fn two_gets_that_miss_one_key_send_one_fill() {
+    let asked = || {
+        let fill = Planned {
+            behind: true,
+            ..send(Op::Fill, 9, 0)
+        };
+        [send(Op::Get, 9, 0), fill]
+    };
+    for split in [false, true] {
+        each(Asked { split, ..PLAIN }, |mut scene| {
+            ready(&mut scene);
+            let sends = [asked(), asked()].concat();
+            scene.peer.offer(&sends).expect("the peer takes the phase");
+            let begun = Instant::now();
+            while split && scene.peer.most().0 < 2 {
+                assert!(begun.elapsed() < PATIENCE, "each thread holds its get");
+                std::thread::yield_now();
+            }
+            let mut answers = Vec::new();
+            scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+            let ends: Vec<End> = answers.iter().map(|answer| answer.end_kind).collect();
+            assert_eq!([ends[0], ends[2]], [End::Miss; 2]);
+            let fills = [ends[1], ends[3]];
+            assert!(
+                fills == [End::Stored, End::Unsent] || fills == [End::Unsent, End::Stored],
+                "{split} {fills:?}"
+            );
+        });
+    }
 }
 
 #[test]
@@ -634,7 +671,10 @@ fn a_fill_that_waits_for_its_get_s_miss_leaves_the_fill_behind_it_a_free_place()
         (20, Op::Fill, 3, true),
         (60, Op::Fill, 4, false),
     ];
-    let mut phase = Phase::of(sends.map(planned).into(), (0..5).collect(), false);
+    let mut phase = Phase::of(
+        (sends.map(planned).into(), (0..5).collect(), false),
+        Arc::default(),
+    );
     phase.begin = 1_000;
     let mut admit = |now: u64, mut places: usize| {
         let mut started = Vec::new();

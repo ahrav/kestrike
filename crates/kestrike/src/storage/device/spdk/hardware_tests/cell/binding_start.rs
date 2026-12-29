@@ -2313,6 +2313,13 @@ pub(crate) fn granted(
     }
 }
 
+pub(crate) fn composed(
+    _var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    _bytes: &[u8],
+) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
 pub(crate) fn selected(
     _kind: &str,
     _rated: Option<&Rated>,

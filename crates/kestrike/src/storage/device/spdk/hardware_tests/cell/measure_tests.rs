@@ -732,6 +732,19 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         "6",
     ];
     assert_eq!(calls, [handed.map(str::to_owned).to_vec()]);
+    inputs.composed = true;
+    let composed = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut clock(), u64::MAX),
+    );
+    assert_eq!(composed, Ok(tape));
+    let calls = invocations(&scratch.path().join("words"));
+    let mut handed = handed.map(str::to_owned).to_vec();
+    handed[0] = "measure-composed".to_owned();
+    assert_eq!(calls.last(), Some(&handed));
+    inputs.composed = false;
 
     let other = "0".repeat(64);
     assert!(
@@ -1454,7 +1467,21 @@ fn a_run_of_the_shipped_owner_ends_by_its_lives_words_and_the_old_cell_takes_no_
         (end.record.get("clock"), end.record.get("clock_cause")),
         (Some(&null), Some(&null))
     );
+    let full = |lives: &[Option<bool>]| {
+        let lives: Vec<serde_json::Value> = (lives.iter())
+            .map(|full| {
+                let mut life = life(peer(), "segment", &open);
+                life["volume_full"] = serde_json::json!(full);
+                life
+            })
+            .collect();
+        ends(null.clone(), Some(&lives)).record["volume_full"].clone()
+    };
+    assert_eq!(full(&[Some(false), Some(false)]), false);
+    assert_eq!(full(&[Some(true), Some(false)]), true);
+    assert_eq!(full(&[Some(true), None]), null);
     let unlived = ends(null.clone(), Some(&[]));
+    assert_eq!(unlived.record["volume_full"], null);
     assert_eq!(
         (unlived.exit, &unlived.record["cut"]),
         (1, &"generator".into())

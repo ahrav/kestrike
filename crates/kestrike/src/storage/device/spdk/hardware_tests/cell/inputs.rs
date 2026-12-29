@@ -941,6 +941,8 @@ pub(crate) struct Inputs {
     pub(crate) admitted_serial: Option<String>,
     /// The operations and the bytes the volume is stated to complete in a second, which `KESTRIKE_CELL_VOLUME_IOPS` and `KESTRIKE_CELL_VOLUME_BYTES_PER_SEC` set together.
     pub(crate) volume_rates: Option<(u64, u64)>,
+    /// The workload file ends with the member `composition`, whose tape `measure-composed tape` prints.
+    pub(crate) composed: bool,
 }
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
@@ -1303,6 +1305,7 @@ impl Inputs {
             hugepages,
             admitted_serial,
             volume_rates,
+            composed: false,
         })
     }
 }
@@ -1685,6 +1688,7 @@ impl Workload {
             limit_us,
             samples_limit: super::samples::FILE_LIMIT,
             fills: None,
+            full: false,
         }
     }
 

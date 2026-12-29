@@ -181,9 +181,21 @@ pub(super) struct Capture {
     turn_us: u64,
     capacity_from: Option<Option<u64>>,
     ended: u64,
+    #[cfg(any(test, feature = "measure"))]
+    passes: Passes,
     /// The thread that ran the last encode.
     #[cfg(test)]
     pub(super) encoded_on: Option<String>,
+}
+
+/// The tenure's passes. `last_us` is the turn-clock time from the start to the end of the pass that ended last, a pass
+/// that ended unpublished among them.
+#[cfg(any(test, feature = "measure"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Passes {
+    pub(crate) begun: u64,
+    pub(crate) ended: u64,
+    pub(crate) last_us: u64,
 }
 
 /// One capture pass, from its start to the end [`finish_capture`](crate::storage::Storage::finish_capture) records.
@@ -468,6 +480,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             turn_us: 0,
             capacity_from: None,
             ended: 0,
+            #[cfg(any(test, feature = "measure"))]
+            passes: Passes::default(),
             #[cfg(test)]
             encoded_on: None,
         });
@@ -532,6 +546,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             stepping: self.stepping,
         };
         std::mem::replace(stood, stands) != stands || walks
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn passes(&self) -> Passes {
+        (self.capture.as_ref()).map_or_else(Passes::default, |capture| capture.passes)
     }
 
     #[cfg(test)]
@@ -749,6 +768,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
+                #[cfg(any(test, feature = "measure"))]
+                {
+                    capture.passes.begun += 1;
+                }
                 capture.began_moving = capture.asked.is_some_and(|asked| asked.moving);
                 (capture.share, capture.walking_ns) = (WalkShare::at(now), Some(0));
                 capture.began_evicted = owner.storage().maintain_totals().evicted;
@@ -1524,6 +1547,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Ok(()) => {}
             Err(CaptureError::Unavailable) => return Pass::Finishing { counter },
             Err(_) => capture.policy.finished(),
+        }
+        #[cfg(any(test, feature = "measure"))]
+        {
+            capture.passes.ended += 1;
+            capture.passes.last_us = now.saturating_sub(capture.began);
         }
         let spent = std::mem::take(&mut capture.spent);
         if let (Some(from), Some((proved, runs, units))) =

@@ -24,6 +24,8 @@ const FLOOD_HEAD_NS: u64 = 8_000_000_000;
 pub(super) const MIX: u64 = 20;
 /// A lay or a refill offers a refused fill again in at most `LAY_ROUNDS` rounds.
 pub(super) const LAY_ROUNDS: usize = 8;
+/// The lay of a full volume sends `TOP_UP` new keys between two looks at the owner's evictions.
+pub(super) const TOP_UP: u64 = 256;
 /// One phase holds at most `SENDS_MOST` sends.
 pub(super) const SENDS_MOST: u64 = 1 << 28;
 const TENTH_NS: u128 = 10_000_000_000;
@@ -155,12 +157,16 @@ pub(super) enum Ask<'r> {
         sends: &'r [Row],
         flood: bool,
     },
+    /// `Held` asks once for each key that the load has filled, in the order of the fills, and keeps those that hit.
+    Held,
+    /// `Kept` asks once for each key that the last `Held` kept.
+    Kept,
 }
 
 impl Ask<'_> {
     fn gets(&self) -> bool {
         match self {
-            Self::Standing | Self::Fills { .. } => false,
+            Self::Standing | Self::Fills { .. } | Self::Held | Self::Kept => false,
             Self::Hits { .. } | Self::Mix { .. } => true,
             Self::Given { sends, .. } => sends.iter().any(|row| row.request.op == Op::Get),
         }
@@ -245,6 +251,10 @@ pub(super) struct Load {
     planned: u64,
     evicting: bool,
     late_ns: u64,
+    full: bool,
+    opened: u64,
+    held: Vec<Planned>,
+    spared: u64,
 }
 
 fn coprime(mut left: u64, mut right: u64) -> bool {
@@ -321,7 +331,35 @@ impl Load {
             planned: 0,
             evicting: false,
             late_ns,
+            full: false,
+            opened: fresh,
+            held: Vec::new(),
+            spared: 0,
         })
+    }
+
+    /// `evicted` counts what the owner evicted from the begin of the phase `Held` to its stop: so many of the kept keys
+    /// may be gone by its own hand.
+    pub(super) fn stopped(&mut self, evicted: u64) {
+        self.spared = evicted;
+    }
+
+    /// A load of a full volume. Each get plans a fill of its key behind it, and the lay goes on with new keys from
+    /// `above` until the owner evicts.
+    pub(super) fn filling(self, above: u64) -> Self {
+        let fresh = self.fresh.max(above);
+        Self {
+            fresh,
+            opened: fresh,
+            full: true,
+            ..self
+        }
+    }
+
+    fn top_up(&mut self) -> Option<Vec<Planned>> {
+        let sends = (0..TOP_UP).map(|_| self.new_key(0)).collect();
+        self.evicting = false;
+        sends
     }
 
     pub(super) fn youngest(mut self, keys: u64) -> Result<Self, String> {
@@ -385,13 +423,18 @@ impl Load {
         self.send(at, Op::Get, row, self.version)
     }
 
+    fn newly(&self, key: u64) -> Keyed {
+        let laid = (key - self.first) % self.standing.len() as u64;
+        let class = self.standing[laid as usize].class;
+        Keyed { key, class }
+    }
+
     fn new_key(&mut self, at: u64) -> Option<Planned> {
         let key = self.fresh;
         self.fresh = key.checked_add(1)?;
-        let laid = (key - self.first) % self.standing.len() as u64;
-        let class = self.standing[laid as usize].class;
         self.evicting = true;
-        Some(self.send(at, Op::Fill, Keyed { key, class }, 1))
+        let row = self.newly(key);
+        Some(self.send(at, Op::Fill, row, 1))
     }
 
     fn given(&mut self, at: u64, request: super::ops::Request) -> Option<Planned> {
@@ -421,6 +464,13 @@ impl Load {
                 passes,
             } => ("fills", pace, passes.checked_mul(laid), sends),
             Ask::Mix { pace, sends, lead } => ("mix", pace, Some(lead), sends),
+            Ask::Held => (
+                "held",
+                Pace::Closed,
+                Some(0),
+                laid + (self.fresh - self.opened),
+            ),
+            Ask::Kept => ("kept", Pace::Closed, Some(0), self.held.len() as u64),
             Ask::Given { name, sends, flood } => {
                 let pace = Pace::Given { flood };
                 (name, pace, Some(0), sends.len() as u64)
@@ -433,21 +483,30 @@ impl Load {
             );
         }
         let total = lead.and_then(|lead| lead.checked_add(counted));
-        let total = total.filter(|&total| counted > 0 && total <= SENDS_MOST);
+        let asked = matches!(ask, Ask::Standing | Ask::Held | Ask::Kept);
+        let behind = u64::from(self.full && !asked) + 1;
+        let total = total.filter(|&total| {
+            counted > 0
+                && total
+                    .checked_mul(behind)
+                    .is_some_and(|sends| sends <= SENDS_MOST)
+        });
         let (Some(lead), Some(total)) = (lead, total) else {
             return Err(format!(
                 "the load: a phase of {name} counts no send or holds more than {SENDS_MOST}"
             ));
         };
         let drawn = matches!(ask, Ask::Hits { .. } | Ask::Mix { .. });
-        if ask.gets() && self.version == 0 || drawn && self.asked.is_empty() {
+        if (ask.gets() || ask == Ask::Held) && self.version == 0 || drawn && self.asked.is_empty() {
             return Err(format!(
                 "the load: a phase of {name} ahead of the lay, or with no row to ask"
             ));
         }
         let mut sends: Vec<Planned> = Vec::new();
         let short = |_| format!("the load: no memory for the {total} sends of {name}");
-        sends.try_reserve_exact(total as usize).map_err(short)?;
+        sends
+            .try_reserve_exact((total * behind) as usize)
+            .map_err(short)?;
         if ask == Ask::Standing {
             let next = self.version.checked_add(1);
             self.version = next.ok_or("the load: the standing keys' versions are spent")?;
@@ -474,6 +533,14 @@ impl Load {
                 Ask::Mix { .. } if index % MIX == MIX - 1 => self.new_key(at),
                 Ask::Mix { .. } => Some(self.get(at)),
                 Ask::Given { sends: rows, .. } => self.given(at, rows[index as usize].request),
+                Ask::Held => Some(match self.standing.get(index as usize) {
+                    Some(&row) => self.send(at, Op::Get, row, self.version),
+                    None => {
+                        let row = self.newly(self.opened + (index - laid));
+                        self.send(at, Op::Get, row, 1)
+                    }
+                }),
+                Ask::Kept => self.held.get(index as usize).copied(),
             };
             let unplanned = || {
                 format!(
@@ -484,6 +551,13 @@ impl Load {
             let asked = |get: &Planned| get.op == Op::Get && (get.at, get.key) == (at, send.key);
             send.behind = send.op == Op::Fill && sends.last().is_some_and(asked);
             sends.push(send);
+            if self.full && send.op == Op::Get && !matches!(ask, Ask::Held | Ask::Kept) {
+                sends.push(Planned {
+                    op: Op::Fill,
+                    behind: true,
+                    ..send
+                });
+            }
         }
         Ok(Phase {
             name,
@@ -629,6 +703,14 @@ pub(super) struct Stated {
     pub(super) ended: u64,
     pub(super) missed: u64,
     pub(super) standing_missed: u64,
+    full: bool,
+    pub(super) spared: u64,
+    pub(super) turned_away: u64,
+    pub(super) first_sent: Option<u64>,
+    pub(super) topped: u64,
+    held: Option<Vec<Planned>>,
+    allowed: Option<u64>,
+    youngest_missed: Option<[u8; 32]>,
     pub(super) refused: BTreeMap<u8, u64>,
     pub(super) late_ns: u64,
     /// Sends the peer began late though the owner had a place for them.
@@ -676,6 +758,11 @@ fn flood_head(sends: &[Planned], answers: &[Answer]) -> u64 {
     }
 }
 
+fn low(key: &[u8; 32]) -> u64 {
+    let key = key.last_chunk::<8>();
+    key.map_or(0, |bytes| u64::from_be_bytes(*bytes))
+}
+
 fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
     let (kind, code) = match answer.end_kind {
         End::Hit => (0, 0),
@@ -686,8 +773,7 @@ fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
         End::Unlike => (5, 0),
         End::Unsent => (6, 0),
     };
-    let key = send.key.last_chunk::<8>();
-    let key = key.map_or(0, |bytes| u64::from_be_bytes(*bytes));
+    let key = low(&send.key);
     let due = begin.saturating_add(send.at);
     let words = [due, answer.sent, answer.first_data, answer.end, key];
     let mut row = [0; ROW];
@@ -713,6 +799,14 @@ impl Stated {
             ended: 0,
             missed: 0,
             standing_missed: 0,
+            full: false,
+            spared: 0,
+            turned_away: 0,
+            first_sent: None,
+            topped: 0,
+            held: None,
+            allowed: None,
+            youngest_missed: None,
             refused: BTreeMap::new(),
             late: 0,
             flood: [(0, 0); 2],
@@ -743,6 +837,15 @@ impl Stated {
     pub(super) fn keeping(self) -> Self {
         Self {
             keeps: true,
+            ..self
+        }
+    }
+
+    fn of(self, load: &Load, ask: Ask<'_>) -> Self {
+        Self {
+            held: (ask == Ask::Held).then(Vec::new),
+            allowed: (ask == Ask::Kept).then_some(load.spared),
+            full: load.full,
             ..self
         }
     }
@@ -800,9 +903,11 @@ impl Stated {
             let asked = (index.checked_sub(1)).filter(|_| send.behind);
             let asked = asked.map(|get| answers[get]);
             if answer.end_kind == End::Unsent {
-                if began || asked.is_none_or(|get| get.end_kind.missed()) {
+                let missed = asked.is_some_and(|get| get.end_kind.missed());
+                if began || asked.is_none() || missed && !self.full {
                     self.fail(|| format!("the peer left send {index} out"));
                 }
+                self.spared += u64::from(missed);
                 continue;
             }
             let release = match asked {
@@ -834,6 +939,14 @@ impl Stated {
             };
             if let Some(how) = failing {
                 self.fail(|| format!("send {index} {how}"));
+            }
+            self.turned_away += u64::from(match answer.end_kind {
+                End::Refused(_) => true,
+                ended => ended.missed(),
+            });
+            if began {
+                let first = self.first_sent.get_or_insert(answer.sent);
+                *first = answer.sent.min(*first);
             }
             if index < lead {
                 continue;
@@ -869,6 +982,10 @@ impl Stated {
             match answer.end_kind {
                 End::Hit => {
                     self.ended += 1;
+                    if let Some(held) = &mut self.held {
+                        kept &= held.try_reserve(1).is_ok();
+                        held.push(Planned { at: 0, ..*send });
+                    }
                     kept &= self.gets[class].take(answer.end - from);
                 }
                 End::Stored => {
@@ -878,6 +995,7 @@ impl Stated {
                 }
                 ended if ended.missed() && !fill => {
                     self.missed += 1;
+                    self.youngest_missed = Some(send.key);
                     self.standing_missed += u64::from(send.laid);
                 }
                 End::Miss => {}
@@ -900,6 +1018,21 @@ impl Stated {
             if !kept {
                 self.fail(|| "no memory for the phase's times".to_owned());
             }
+        }
+    }
+
+    /// The keys that the owner ahead of the stop answered are here or were evicted, by that owner ahead of its stop or by
+    /// this one, which had evicted `evicted` objects at the phase's end.
+    fn lost(&mut self, evicted: u64) {
+        let (Some(allowed), missed) = (self.allowed, self.missed) else {
+            return;
+        };
+        let evicted = evicted.saturating_add(allowed);
+        if missed > evicted {
+            let (kept, key) = (self.offered, self.youngest_missed.map(|key| low(&key)));
+            self.fail(|| {
+                format!("{missed} of the {kept} keys that the owner answered ahead of its stop are gone, and {evicted} objects were evicted: the youngest of them is key {}", key.unwrap_or(0))
+            });
         }
     }
 
@@ -933,6 +1066,11 @@ impl Stated {
             hashed: (tag, crc),
             evicted,
             work,
+            turned_away,
+            passes,
+            drain,
+            commands,
+            stands,
             index,
         } = told;
         let asked = self.hits_asked;
@@ -950,6 +1088,11 @@ impl Stated {
             "missed": self.missed,
             "standing_missed": self.standing_missed,
             "evicted": evicted,
+            "turned_away": {"client": self.turned_away, "owner": turned_away, "given_up": self.unanswered},
+            "passes": passes,
+            "drain": drain,
+            "commands": commands,
+            "set_read": stands,
             "refused": refused,
             "owner_refused": owner_refused,
             "hashed": {"owner": {"tag": tag, "crc": crc}, "asked": {"tag": asked, "crc": asked}},
@@ -969,6 +1112,13 @@ impl Stated {
             "in_flight_most": {"gets": self.most.0, "puts": self.most.1, "small_puts": self.most.2},
             "failed": self.failed,
         });
+        if let Some(allowed) = self.allowed {
+            stated["evicted_ahead_of_the_stop"] = json!(allowed);
+        }
+        if self.full {
+            stated["fills_spared"] = json!(self.spared);
+            stated["topped_up"] = json!(self.topped);
+        }
         let ppm = |count: u64| count.saturating_mul(1_000_000).checked_div(self.offered);
         let thousandth = |thousandths: u64| thousandths as f64 / 1_000.0;
         stated["over_1us_ppm"] = json!(ppm(self.over_1us));
@@ -1001,6 +1151,12 @@ pub(super) struct Told {
     pub(super) hashed: (u64, u64),
     pub(super) evicted: u64,
     pub(super) work: Value,
+    pub(super) turned_away: u64,
+    pub(super) passes: Value,
+    pub(super) drain: Value,
+    pub(super) commands: Value,
+    /// How the laid set stood at the phase's end: in the order of the lay until the owner evicts.
+    pub(super) stands: &'static str,
     pub(super) index: usize,
 }
 
@@ -1008,6 +1164,26 @@ const OWNER_SAYS: [(&str, &str); 3] = [
     ("owner_code", super::record::OWNER_CODE),
     ("card", "left out"),
     ("network", "left out"),
+];
+
+/// The owner's counts of requests that it ended with an error's status, each in one count alone. A GET of a key that the
+/// owner does not hold ends in `serve_errors`; a PUT refused behind its BEGIN ends in one of the last three.
+pub(super) const TURNED_AWAY: [&str; 15] = [
+    "serve_refused_busy",
+    "serve_refused_peer",
+    "serve_refused_table",
+    "serve_refused_reads",
+    "serve_refused_draining",
+    "serve_refused_deadline",
+    "serve_errors",
+    "put_refused_live",
+    "put_refused_namespace",
+    "put_refused_fill_slots",
+    "put_refused_in_progress",
+    "put_refused_other",
+    "put_failed_timed_out",
+    "put_cancelled",
+    "put_failed_other",
 ];
 
 fn unread(value: &Value, path: &str) -> Option<String> {
@@ -1028,6 +1204,7 @@ pub(super) const CONDITIONED: &str = "once, at the begin of the boot";
 pub(super) enum Life {
     Asked,
     Fresh,
+    Full,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1138,7 +1315,15 @@ pub(super) fn record(
     if !refused.iter().all(Value::is_object) {
         return Err("the owner's report states no object in owner_refused".to_owned());
     }
-    for name in ["plan", "ran", "owner_refused"] {
+    let turned_away = |entry: &Value| -> Option<u64> {
+        let counts = TURNED_AWAY.iter().map(|name| count(entry, name));
+        counts.sum()
+    };
+    let turned_away: Option<Vec<u64>> = refused.iter().map(turned_away).collect();
+    let turned_away =
+        turned_away.ok_or("the owner's report states no count for each cause in owner_refused")?;
+    let (passes, stood, commands) = (phased("passes")?, phased("stood")?, phased("commands")?);
+    for name in ["plan", "ran", "owner_refused", "passes", "stood"] {
         if let Some(path) = unread(&stated[name], name) {
             return Err(format!("the owner's report could not read {path}"));
         }
@@ -1169,10 +1354,38 @@ pub(super) fn record(
             });
         }
     }
+    if said.life == Life::Full {
+        full(phases, &evicted);
+    }
+    let mut evicted_so_far = 0_u64;
+    let warm = stated.get("start").and_then(Value::as_str) == Some("warm");
+    let mut stands = Vec::new();
+    for (phase, &evicted) in phases.iter_mut().zip(&evicted) {
+        evicted_so_far = evicted_so_far.saturating_add(evicted);
+        phase.lost(evicted_so_far);
+        stands.push(match warm || evicted_so_far > 0 {
+            true => "as the owner left it",
+            false => "as laid",
+        });
+    }
+    for (phase, &counted) in phases.iter_mut().zip(&turned_away) {
+        let (client, given_up) = (phase.turned_away, phase.unanswered);
+        if !(client..=client.saturating_add(given_up)).contains(&counted) {
+            phase.fail(|| {
+                format!("the client was turned away {client} times and the owner counts {counted}, with {given_up} requests that the client gave up")
+            });
+        }
+    }
     let failed = phases.iter().any(|phase| phase.failed.is_some());
     let named = (phases.iter().zip(seconds).enumerate())
         .map(|(at, (phase, seconds))| (format!("{}-{}", at + 1, phase.name), seconds.clone()));
     let drive_seconds: Map<String, Value> = named.collect();
+    let drains = phases.windows(2).zip(stood).map(|(pair, stood)| {
+        let ns = pair[1].first_sent.zip(pair[0].end);
+        let ns = ns.and_then(|(sent, end)| sent.checked_sub(end));
+        json!({"ns": ns, "stood": stood})
+    });
+    let drains: Vec<Value> = std::iter::once(Value::Null).chain(drains).collect();
     let told = (refused
         .iter()
         .zip(hashed)
@@ -1184,6 +1397,11 @@ pub(super) fn record(
         hashed,
         work: work.clone(),
         evicted,
+        turned_away: turned_away[at],
+        passes: passes[at].clone(),
+        drain: drains.get(at).cloned().unwrap_or_default(),
+        commands: commands[at].clone(),
+        stands: stands[at],
         index: at + 1,
     });
     let phases: Vec<Value> = (phases.iter_mut().zip(told))
@@ -1193,6 +1411,7 @@ pub(super) fn record(
     let beside = said.beside_release.clone();
     let own = [
         ("selected", json!(selected)),
+        ("volume_full", json!(evicted_so_far > 0)),
         ("phases", json!(phases)),
         ("drive_seconds", json!(drive_seconds)),
         ("generator", super::record::Shipped::generator()),
@@ -1215,6 +1434,9 @@ pub(super) fn record(
                     | "hits_hashed"
                     | "phase_work"
                     | "evicted"
+                    | "passes"
+                    | "stood"
+                    | "commands"
             )
         })
         .map(|(name, member)| (name.as_str(), member.clone()));
@@ -1227,10 +1449,29 @@ pub(super) fn record(
     Ok(Value::Object(record))
 }
 
+/// A full volume's figure reads evictions: its phases together evict, and so does each phase of fills behind the lay.
+fn full(phases: &mut [Stated], evicted: &[u64]) {
+    let fills = |phase: &Stated| phase.offered > 0 && phase.offered == phase.fills_offered;
+    for (phase, &evicted) in phases.iter_mut().zip(evicted).skip(1) {
+        if fills(phase) && evicted == 0 {
+            phase.fail(|| "a phase of fills on a full volume evicted nothing".to_owned());
+        }
+    }
+    if evicted
+        .iter()
+        .take(phases.len())
+        .all(|&evicted| evicted == 0)
+        && let Some(last) = phases.last_mut()
+    {
+        last.fail(|| "the phases of a full volume evicted nothing together".to_owned());
+    }
+}
+
 pub(super) trait Flags: Sync {
     fn live(&self) -> bool;
     fn phase(&self, index: u32);
     fn stop(&self);
+    fn evicts(&self) -> bool;
 }
 
 pub(super) trait Peer {
@@ -1351,7 +1592,7 @@ fn one(
         gate.map_err(|cut| format!("{name}: the gate: {}", cut.what))?;
     }
     let index = u32::try_from(phases.len() + 1).map_err(|_| "the load: phases past u32")?;
-    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns);
+    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns).of(load, ask);
     if beside.answers.is_some() {
         stated = stated.keeping();
     }
@@ -1368,9 +1609,23 @@ fn one(
             return Ok(());
         }
         let again = ask == Ask::Standing;
-        rounds((&mut *peer, ended, waits), &mut stated, counted, again)
+        rounds((&mut *peer, ended, waits), &mut stated, counted, again)?;
+        while again && load.full && stated.failed.is_none() && !flags.evicts() {
+            if stated.topped >= (load.standing.len() as u64).max(TOP_UP) {
+                let sent = stated.topped;
+                stated.fail(|| format!("the owner evicted nothing behind {sent} further new keys"));
+                break;
+            }
+            let further = load.top_up().ok_or("the load: no new key is left")?;
+            stated.topped += further.len() as u64;
+            rounds((&mut *peer, ended, waits), &mut stated, (further, 0), true)?;
+        }
+        Ok(())
     })();
     flags.phase(0);
+    if let Some(held) = stated.held.take() {
+        load.held = held;
+    }
     stated.most = peer.most();
     let ended = stated.failed.clone();
     stated.judge();

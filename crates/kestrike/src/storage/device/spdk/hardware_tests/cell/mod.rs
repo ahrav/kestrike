@@ -25,6 +25,9 @@ pub(super) mod clocked;
 #[cfg(test)]
 mod clocked_tests;
 pub(super) mod commands;
+pub(super) mod composition;
+#[cfg(test)]
+mod composition_tests;
 binding::head_form! {
     pub(super) mod counted;
     pub(super) mod shipped;

@@ -66,6 +66,8 @@ pub(crate) struct Plan {
     pub(crate) samples_limit: u64,
     /// `Some(count)` makes `storing` use `record.filling(count)` for an existing record. `None` preserves the record.
     pub(crate) fills: Option<u32>,
+    /// The workload fills its volume to the marks of the owner's plan.
+    pub(crate) full: bool,
 }
 
 impl Plan {

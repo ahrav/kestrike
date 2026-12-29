@@ -21,19 +21,58 @@ pub(super) struct Plays {
     pub(super) flood: bool,
 }
 
-impl Plays {
-    pub(super) const RULE: &'static str = "tape:<gets> or flood:<gets>, with the raw program's hits a second as gets, from 1 in digits alone";
+/// The road that the word `PLAYS` names: the tape's sections in one life, or two lives with a planned stop between them and
+/// `fills` of new keys ahead of it and behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Road {
+    Tape(Plays),
+    Restart { fills: u64 },
+}
+
+impl Road {
+    pub(super) const RULE: &'static str = "tape:<gets> or flood:<gets>, with the raw program's hits a second as gets, or restart:<fills>, with the fills of new keys ahead of and behind a planned stop, each from 1 in digits alone";
 
     pub(super) fn worded(word: &str) -> Option<Self> {
+        match word.split_once(':')? {
+            ("restart", digits) => counted(digits).map(|fills| Self::Restart { fills }),
+            _ => Plays::worded(word).map(Self::Tape),
+        }
+    }
+
+    pub(super) fn plays(self) -> Option<Plays> {
+        match self {
+            Self::Tape(plays) => Some(plays),
+            Self::Restart { .. } => None,
+        }
+    }
+}
+
+/// The phases of the two lives of a restart: the lay, `fills` new keys and every key asked, a planned stop, and behind it
+/// `fills` new keys and the keys that the first life answered.
+pub(super) fn restarted(fills: u64) -> ([Ask<'static>; 3], [Ask<'static>; 2]) {
+    let fills = Ask::Fills {
+        pace: Pace::Closed,
+        sends: fills,
+        passes: 0,
+    };
+    ([Ask::Standing, fills, Ask::Held], [fills, Ask::Kept])
+}
+
+fn counted(digits: &str) -> Option<u64> {
+    let count = digits.parse::<u64>().ok()?;
+    (count > 0 && count.to_string() == digits).then_some(count)
+}
+
+impl Plays {
+    pub(super) fn worded(word: &str) -> Option<Self> {
         let (kind, digits) = word.split_once(':')?;
-        let ceiling = digits.parse::<u64>().ok()?;
+        let ceiling = counted(digits)?;
         let flood = match kind {
             "tape" => false,
             "flood" => true,
             _ => return None,
         };
-        let plain = ceiling > 0 && ceiling.to_string() == digits;
-        plain.then_some(Self { ceiling, flood })
+        Some(Self { ceiling, flood })
     }
 }
 
@@ -46,7 +85,7 @@ pub(super) struct Sections {
 }
 
 impl Sections {
-    pub(super) fn of(tape: &Tape, seconds: u64, plays: Plays) -> Result<Self, String> {
+    pub(super) fn of(tape: &Tape, seconds: u64, plays: Plays, full: bool) -> Result<Self, String> {
         let Plays { ceiling, flood } = plays;
         let laid = tape.load().len() as u64;
         let mut steady = Vec::new();
@@ -55,14 +94,16 @@ impl Sections {
         let rows = rows.ok_or("the tape's sections: the open rows pass usize")?;
         steady.try_reserve_exact(rows).map_err(short)?;
         let mut filled = BTreeSet::new();
-        let (mut left_out, asks_laid) = (0, tape.open().iter().any(|row| row.request.key < laid));
+        let asks_laid = tape.open().iter().any(|row| row.request.key < laid);
+        let behind_each_get = full && asks_laid;
+        let mut left_out = 0;
         for row in tape.open() {
             match asks_laid {
                 true => steady.push(*row),
                 false => left_out += 1,
             }
             let Request { op, key, class, .. } = row.request;
-            if op == Op::Get && key >= laid && filled.insert(key) {
+            if !behind_each_get && op == Op::Get && key >= laid && filled.insert(key) {
                 let request = Request {
                     op: Op::Fill,
                     key,
@@ -147,6 +188,10 @@ impl<F: Flags> Flags for Marked<'_, F> {
 
     fn stop(&self) {
         self.flags.stop();
+    }
+
+    fn evicts(&self) -> bool {
+        self.flags.evicts()
     }
 }
 

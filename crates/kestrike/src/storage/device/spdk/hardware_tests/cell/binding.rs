@@ -2113,7 +2113,7 @@ pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
 
 pub(crate) fn attach_budget(kind: &str) -> usize {
     match kind {
-        "nvme" => 1 << 30,
+        "nvme" | "hdd" => 1 << 30,
         _ => super::owner::ENGINE_BUDGET,
     }
 }
@@ -2244,6 +2244,21 @@ pub(crate) fn granted(
     limits: ReservationLimits,
 ) -> Result<Option<Rated>, String> {
     granted_by(kind, rates, limits, crate::host::plan::Plan::starting)
+}
+
+/// The text of a composed workload file less its member `composition` and the attach budget that the member states, where `var` sends the run to the product's owner over the workload's tape.
+///
+/// # Errors
+///
+/// The member's refusal by its key, and a share above 0: that run plays no invalidation and no replace.
+pub(crate) fn composed(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    bytes: &[u8],
+) -> Result<Option<String>, String> {
+    match super::counted::plays(var) {
+        true => super::composition::played(bytes),
+        false => Ok(None),
+    }
 }
 
 /// [`granted`] with `start` as the constructor that decides on the rates.
