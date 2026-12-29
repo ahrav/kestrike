@@ -385,8 +385,13 @@ impl<'l> Runner<'l> {
     }
 
     /// `source` reads `path` in the copy once and returns the text [`Runner::read`] gives with the
-    /// digest of the bytes read.
+    /// digest of the bytes read. A path whose last component ends in `.rs` goes through
+    /// [`read_decoded`], which refuses an entry that is no regular file and waits on none. Every other
+    /// path is read as it stands, a special file included.
     pub(super) fn source(&self, path: &str) -> io::Result<Source> {
+        if path.ends_with(".rs") {
+            return Source::of(read_decoded(&self.copy, path)?.as_bytes());
+        }
         let relative: PathBuf = Path::new(path)
             .components()
             .filter(|component| *component != Component::CurDir)
