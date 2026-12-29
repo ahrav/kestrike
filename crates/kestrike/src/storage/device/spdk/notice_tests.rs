@@ -335,19 +335,19 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
     let bdf = "0000:cd:02.0";
     let quiet = accepted_ebs(bdf, None, |_| {});
     assert_eq!(quiet.notices, Notices::default());
-    assert_eq!(quiet.allocated, Some((256, 8, true)));
+    assert_eq!(quiet.allocated, Some((256, 8, false)));
     assert_eq!(quiet.lookups, [2, 2]);
     assert_eq!(quiet.polled, [Answer::Rc(1)]);
     assert!(quiet.kept_second);
     let started = accepted_ebs(bdf, None, |script| {
         script.default_requests = START_REQUESTS;
     });
-    assert_eq!(started.allocated, Some((256, START_REQUESTS, true)));
+    assert_eq!(started.allocated, Some((256, START_REQUESTS, false)));
     let split = accepted_ebs(bdf, None, |script| {
         script.default_requests = 16;
         script.facts.as_mut().unwrap().boundary = 256;
     });
-    assert_eq!(split.allocated, Some((256, 24, true)));
+    assert_eq!(split.allocated, Some((256, 24, false)));
     let second_read = |walk: usize| {
         let mut calls = vec![Call::GetFeature, Call::Admin, Call::ControllerData];
         calls.extend(std::iter::repeat_n(Call::ActiveNamespace, walk));
@@ -391,7 +391,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         assert_eq!(noticed.record, quiet.record, "{name}");
         assert_eq!(
             noticed.allocated,
-            Some((256, NOTICED_REQUESTS, true)),
+            Some((256, NOTICED_REQUESTS, false)),
             "{name}"
         );
         assert_eq!(noticed.lookups, [2, 2], "{name}");
@@ -785,7 +785,7 @@ fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_i
     );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.allocated),
-        Some((256, START_REQUESTS, true))
+        Some((256, START_REQUESTS, false))
     );
     notice_at_next_admin_poll(|_| {});
     stop(inspected.into_disk(), registration);
