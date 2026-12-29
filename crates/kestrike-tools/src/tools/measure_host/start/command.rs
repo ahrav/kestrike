@@ -42,7 +42,8 @@ cache name made from that serial; an st1 volume gets its volume ID as _VOLUME an
 DIR is a new directory, which the command makes: an absolute path with no .. in it, below directories that no
 other user can write.
 DEVICE is the plain node of a whole NVMe namespace, as /dev/nvme0n1, and no partition, link or other path: the
-command finds a drive's holder by that name. The kind hdd is an attached volume here, and no local disk.
+command finds a drive's holder by that name. The kind hdd is an st1 volume, whose SERIAL is its volume ID, or a
+directly attached rotating disk under any other SERIAL.
 CPUS is a list as 0-3,8 of two processors or more below 128, to which the owner is bound and no other owner of
 the call. Take them from node 0, where the pages are, and keep other work and this command off them and off
 their sibling threads. The measuring thread takes the one it starts on, and the others hold its helpers.

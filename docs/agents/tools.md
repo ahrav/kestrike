@@ -5375,9 +5375,10 @@ bash scripts/tool.sh measure-host start --owner DEVICE=SERIAL@CPUS [--owner DEVI
 
 `start` runs one program for each owner of a host and releases them phase by phase through the step gate of
 `kestrike-measure measure`, or of `kestrike-measure kinds-measure` with `KESTRIKE_CELL_KIND` set for the kinds
-`nvme` and `hdd`. The kind `hdd` here is an attached volume, which the kernel names as an NVMe namespace, and no
-directly attached disk. The variables that the owners share stand in the command's own environment, and it adds
-each owner's drive, state directory, gate and share of node 0's free 2 MiB pages.
+`nvme` and `hdd`. A drive of the kind `hdd` is an st1 volume, whose serial is its volume ID, or a directly attached
+rotating disk, which any other serial names; the command takes either by the plain node of its NVMe namespace. The
+variables that the owners share stand in the command's own environment, and it adds each owner's drive, state
+directory, gate and share of node 0's free 2 MiB pages.
 
 - Run it as root, as the measure asks. DIR is an absolute path below directories that no other user can write, where
   the measure takes a state directory: outside `/run` and `/var/run`, on a file system other than `tmpfs` and `ramfs`.
