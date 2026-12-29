@@ -67,9 +67,11 @@
 //!   without the entry does not show that the park ended. A first bump whose reply is unknown is settled by the
 //!   acquisition itself (`Fresh::settle` in `failover::fresh`), and it refuses `fresh::Check::Bump` with the store
 //!   class `unknown`, the refusal such a request parks on, only where that settlement ends unknown: a read of it
-//!   finds another tenure, a first acquisition's checks refuse, its rounds or its span run out, or the store
-//!   client withdrew. A bump that committed behind its lost reply leaves the record at `E = 1`, where the
-//!   settlement sends no bump, so its request parks in the fresh role over a record at `E = 1`. Where the park's
+//!   finds another tenure than attempt 1 of its own, a first acquisition's checks refuse, its rounds or its span
+//!   run out, or the store client withdrew. A bump that committed behind its lost reply leaves the record at
+//!   `E = 1`, where the settlement sends no bump: a round of it that reads that record ends the acquisition with no
+//!   request (`fresh::Check::Restart`), and where no round reads it the request parks in the fresh role over a
+//!   record at `E = 1`. Where the park's
 //!   first role read
 //!   returns the restart role, its wait ends for a changed role ahead of the first period, behind one offer of
 //!   the status, so the entry may reach no report; the incarnation's end reports `Rerun::RoleChanged` for a run
