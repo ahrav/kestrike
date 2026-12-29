@@ -217,6 +217,8 @@ fn gets(keys: std::ops::Range<u64>) -> Vec<Row> {
 /// case reads them itself in the same turns. Each of its 60 gets misses and is answered by an acknowledged fill, which the
 /// log recorded: the closing sample's head stands as many blocks past the opening one as the fills wrote, one to a block at
 /// the most, and the certified end passed the opening head by two or more. The samples file holds each get beside its fill.
+/// The Publishes that the span counts as adopted inside it are the namings that the case saw inside it, or one fewer, where
+/// the first of them named a Publish from ahead of the opening.
 ///
 /// Three of the keys count as loaded here, so their gets count as misses on a loaded key and the other 57 do not.
 #[test]
@@ -237,6 +239,16 @@ fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
     });
     let span = &left.span;
     let opened_us = span.opened_us.unwrap();
+    let flight = span.span.flight.as_ref().unwrap();
+    let inside = opened_us..=opened_us + flight.length_us;
+    let named = namings
+        .iter()
+        .filter(|at_us| inside.contains(at_us))
+        .count() as u64;
+    assert!(
+        (named - 1..=named).contains(&flight.adopted),
+        "{named}: {flight:?}"
+    );
     assert!(opened_us >= namings[1] && opened_us >= log_us.unwrap());
     let counts = &span.span.counts;
     assert_eq!((counts.completed, counts.hits), (120, 0), "{span:?}");
