@@ -11,7 +11,12 @@ use super::put_claim_wait_tests::open_log;
 use super::put_tests::{Scene, error, prepare, request, scene_with};
 use crate::storage::{ROOM_UNASKED, SuffixShort, WorkBudget};
 
-fn granted(scene: &mut Scene<'_, '_>, peer: usize, name: u8, wait_ms: u32) -> (u64, u64) {
+pub(super) fn granted(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    name: u8,
+    wait_ms: u32,
+) -> (u64, u64) {
     let at = request(1, 1);
     let begin = scene.frame(peer, Kind::PutBegin, at, name, |header| {
         header.remaining_ms = wait_ms;
@@ -28,7 +33,7 @@ fn granted(scene: &mut Scene<'_, '_>, peer: usize, name: u8, wait_ms: u32) -> (u
     (at, serial)
 }
 
-fn supplied(scene: &mut Scene<'_, '_>, peer: usize, name: u8, (at, serial): (u64, u64)) {
+pub(super) fn supplied(scene: &mut Scene<'_, '_>, peer: usize, name: u8, (at, serial): (u64, u64)) {
     let object = payload(100, 23);
     let (data, body) = scene.fragment_from(peer, at, serial, name, &object, 0);
     scene.inject_edited(peer, &data, &body, |_| {});

@@ -1195,6 +1195,7 @@ impl<P: Platform> Storage<P> {
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         capture.finish();
+        pool.suffix_wake(&capture.suffix);
         drop(capture);
         policy.finished();
         Ok(())
