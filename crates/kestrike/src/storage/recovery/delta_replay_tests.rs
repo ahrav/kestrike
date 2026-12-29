@@ -3579,10 +3579,9 @@ fn a_suffix_s_charge_counts_every_block_at_the_rate_of_an_insert_of_the_reader_s
     assert_eq!(bytes(1, usize::MAX), None);
 }
 
-/// An INSERT of more extents than the reader's limit, in the middle of a suffix: the replay keeps no entry of it and
-/// counts it, the REMOVE half of a REPLACE that carries it excludes its old identity, and each record ahead of it
-/// and behind it applies. A replay that made the record a hole would drop the INSERT of `late` behind it and bar
-/// the report from installing; one that kept it would hold an entry of four extents.
+/// Replay skips an INSERT whose extent count exceeds the reader's limit and continues through the suffix.
+/// The REMOVE half of a REPLACE excludes the old identity even when its INSERT exceeds the extent limit.
+/// Replay continues to the INSERT of `late` after skipping the over-limit INSERT.
 #[test]
 fn an_insert_of_more_extents_than_the_reader_s_limit_leaves_the_records_around_it_standing() {
     let narrow = LoadLimits {
@@ -3639,8 +3638,8 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_leaves_the_records_around_i
     let load = replayed(&narrow);
     assert_eq!(load.entries, vec![kept.clone(), last.clone(), late.clone()]);
     assert_eq!(
-        load.report.wide, 2,
-        "the REPLACE's INSERT and the plain one"
+        load.report.wide, 1,
+        "the plain INSERT; the next REPLACE excludes the INSERT of `wider`, which a count of decoded INSERTs adds"
     );
     assert!(load.installable(), "{:?}", load.report);
     let holes = (&load.report.damage, &load.report.tails);
@@ -3715,6 +3714,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
         CaptureEntry,
         Vec<CaptureEntry>,
         Vec<CaptureEntry>,
+        u64,
     );
     let rows: Vec<Row> = {
         let on_unit = (wide(0, 0, 1), wide(1, 0, 3));
@@ -3742,6 +3742,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
                 on_unit.1,
                 vec![],
                 vec![on_unit.0],
+                1,
             ),
             (
                 "a checkpoint entry of the INSERT's key, in another slot and on other units",
@@ -3750,6 +3751,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
                 rekeyed,
                 vec![],
                 vec![of_key],
+                1,
             ),
             (
                 "a checkpoint entry in the INSERT's slot, under another key and on other units",
@@ -3758,6 +3760,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
                 reslotted,
                 vec![],
                 vec![in_slot],
+                1,
             ),
             (
                 "the INSERT removed behind it, and its key, slot and first unit taken again in its suffix",
@@ -3770,6 +3773,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
                 removed,
                 vec![beside, again],
                 vec![],
+                0,
             ),
             (
                 "the INSERT superseded by a later suffix's entry on one of its units",
@@ -3778,14 +3782,18 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
                 taken.clone(),
                 vec![taker],
                 vec![under, taken],
+                0,
             ),
         ]
     };
-    for (name, base, levels, skipped, live, superseded) in rows {
+    for (name, base, levels, skipped, live, superseded, left_out) in rows {
         let load = replayed(&base, &levels, &narrow);
         assert_eq!(load.entries, live, "{name}");
         assert_eq!(load.report.superseded, ids(&superseded), "{name}");
-        assert_eq!(load.report.wide, 1, "{name}");
+        assert_eq!(
+            load.report.wide, left_out,
+            "{name}: the INSERT counts where no record excludes it and no entry supersedes it"
+        );
         assert!(load.report.withheld.is_empty(), "{name}: {:?}", load.report);
         assert!(load.installable(), "{name}: {:?}", load.report);
         let holes = (&load.report.damage, &load.report.tails);
@@ -3803,7 +3811,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
             "{name}: the entries under a limit that holds the INSERT, without it"
         );
         let counted = SuffixReport {
-            wide: 1,
+            wide: left_out,
             ..all.report
         };
         assert_eq!(
@@ -3828,6 +3836,51 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
             kept.collect::<Vec<_>>(),
             "{name}"
         );
+    }
+}
+
+/// With one block per command, the hole at LSN 1 is damage and `dropped` names the three-extent INSERT behind it.
+/// With two blocks per command, the hole is the tail, which cuts the INSERT.
+#[test]
+fn an_insert_of_more_extents_than_the_reader_s_limit_behind_a_hole_is_dropped_or_cut_and_never_counted()
+ {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
+    };
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let (ahead, behind) = (wide(0, 0, 1), wide(1, 8, 3));
+    let records = [
+        (0, Record::Insert(ahead.clone())),
+        (2, Record::Insert(behind.clone())),
+    ];
+    let replayed = |command: fn(u64) -> u64| {
+        let medium = one_a_block_in(SESSION, command, &records);
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+            true
+        };
+        let reader = (Crc32c::detect(), shard(), SESSION);
+        let ancestry = [suffix(0, 0, 3)];
+        replay(reader, (&layout, &narrow), Vec::new(), 0, &ancestry, read).unwrap()
+    };
+    let damaged = replayed(|lsn| lsn);
+    assert_eq!(lsns(&damaged.report.damage), [1]);
+    assert_eq!(damaged.report.dropped, ids(std::slice::from_ref(&behind)));
+    assert_eq!(damaged.report.wide, 0, "`dropped` names the INSERT");
+    assert!(!damaged.installable());
+    let tail = replayed(|lsn| lsn.min(1));
+    assert_eq!(lsns(&tail.report.tails), [1]);
+    assert_eq!(tail.report.behind, [(1, 1)]);
+    assert!(tail.report.dropped.is_empty() && tail.installable());
+    assert_eq!(tail.report.wide, 0, "the tail cuts the INSERT");
+    for load in [damaged, tail] {
+        assert_eq!(load.entries, std::slice::from_ref(&ahead));
     }
 }
 
@@ -4303,6 +4356,11 @@ fn seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_hol
         let pairs = || (0..standing.len()).flat_map(|a| (0..a).map(move |b| (a, b)));
         lapped += usize::from(pairs().any(|(a, b)| shares(standing[a], standing[b])));
         assert_eq!(under.entries, within, "seed {seed}");
+        let left_out = all.entries.iter().filter(|entry| past(entry)).count();
+        assert_eq!(
+            under.report.wide, left_out as u64,
+            "seed {seed}: `wide` is the count of the entries that only the wider limit keeps"
+        );
         let counted = SuffixReport {
             wide: under.report.wide,
             paired: under.report.paired,
@@ -4468,6 +4526,11 @@ fn the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_e
             ..all.report
         };
         assert_eq!(under.report, counted, "history {row}");
+        assert_eq!(
+            under.report.wide,
+            (all.entries.len() - under.entries.len()) as u64,
+            "history {row}: `wide` is the count of the entries that only the wider limit keeps"
+        );
         assert!(under.installable(), "history {row}: {:?}", under.report);
         let write = crate::storage::device::BlockWrite::Atomic;
         let (live, _, patch, _) =
