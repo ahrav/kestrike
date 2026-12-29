@@ -3029,7 +3029,7 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    let (compare, end, clock, fills) = match arena {
+    let (mut compare, end, clock, fills) = match arena {
         Arena::Cell => (
             Compare::named(var)?,
             End::named(var)?,
@@ -3039,6 +3039,14 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted, None),
     };
+    let mut budget: Option<usize> = None;
+    binding::head_form! {
+        if matches!(arena, Arena::Cell)
+            && let Some((stated, bytes)) = super::counted::stated(var)?
+        {
+            (compare, budget) = (stated, Some(bytes));
+        }
+    }
     let gets = match arena {
         Arena::Cell => gets_named(var)?,
         #[cfg(test)]
@@ -3124,12 +3132,6 @@ pub(crate) fn checked_over(
     let volume = workload.volume_bytes();
     let rule = format!("the workload's volume size, {volume} bytes");
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
-    let mut budget: Option<usize> = None;
-    binding::head_form! {
-        if matches!(arena, Arena::Cell) {
-            budget = super::counted::engine_bytes(var)?;
-        }
-    }
     // The storage of the product's owner takes the bytes that its run states.
     let budgeted = |record: Option<Record>, concurrency: u32| match budget {
         Some(bytes) => Some(Record::budgeted(record, concurrency, bytes)),

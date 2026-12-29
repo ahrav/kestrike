@@ -52,6 +52,7 @@ pub(crate) struct Turned {
     plays: Option<Plays>,
     /// Whether the peers lay each body ahead of its fill or run the product's client.
     ahead: bool,
+    compare: Compare,
     turn_cpu: Option<u32>,
     commit: Option<String>,
 }
@@ -137,16 +138,24 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             Some("client") => false,
             Some(_) => return Err(refused(PEER, "ahead or client")),
         },
+        compare: match var(&Reader::name(Compare::VARIABLE)) {
+            None => Compare::Edges,
+            Some(_) => Compare::named(var)?,
+        },
         turn_cpu: turn_cpu(var)?,
         commit: word("COMMIT"),
     }))
 }
 
-/// The engine budget that a run of the product's owner states, and `None` where the words name no such owner.
-pub(crate) fn engine_bytes(var: Var<'_>) -> Result<Option<usize>, String> {
-    let stated = asked(var)?.map(|turned| usize::try_from(turned.engine_bytes));
-    let rule = |_| format!("{}: a count of bytes", Reader::name(ENGINE));
-    stated.transpose().map_err(rule)
+/// The compare and the engine budget of a run of the product's owner, and `None` where the words name no such owner. Such a
+/// run compares the edges of its hits where no word states its compare.
+pub(crate) fn stated(var: Var<'_>) -> Result<Option<(Compare, usize)>, String> {
+    let Some(turned) = asked(var)? else {
+        return Ok(None);
+    };
+    let budget = usize::try_from(turned.engine_bytes);
+    let budget = budget.map_err(|_| format!("{}: a count of bytes", Reader::name(ENGINE)))?;
+    Ok(Some((turned.compare, budget)))
 }
 
 struct Unanswered;
@@ -484,7 +493,7 @@ fn turn(
         &gets,
         classes,
         pool,
-        Compare::Whole,
+        turned.compare,
         late_ns(plan.mapped().kind),
     )?;
     let mut load = match turned.young_keys {
@@ -617,10 +626,20 @@ pub(super) fn said(
     } = tenure;
     let zeroed = turned.zeroed.map_or("not stated".into(), Into::into);
     let build = super::shipped::build(turned.commit.as_deref());
+    let laid = (report.as_ref()).is_ok_and(|report| report.seats["peers_run"] == Form::Laid.word());
+    let begins = match laid {
+        true => "at its BEGIN, every fragment ready",
+        false => "at its BEGIN",
+    };
     let base = [
         ("life", life.into()),
         ("build", build.clone()),
         ("zeroed_prefix_bytes", zeroed),
+        ("compare", turned.compare.word().into()),
+        ("turn", "plan".into()),
+        ("arrival", "in the turn".into()),
+        ("begins", begins.into()),
+        ("bodies", "packets".into()),
     ];
     let base = base.map(|(name, value): (_, serde_json::Value)| (name.to_owned(), value));
     let mut base = serde_json::Map::from_iter(base);

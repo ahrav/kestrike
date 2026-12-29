@@ -495,6 +495,40 @@ fn edges_compare_the_first_and_last_block_and_whole_every_byte() {
 }
 
 #[test]
+fn a_run_of_the_product_s_owner_reads_128_bytes_of_a_hit_where_no_word_says_whole() {
+    let named = |word: Option<&'static str>| {
+        let var = move |name: &str| match name {
+            "KESTRIKE_CELL_OWNER" => Some("product".into()),
+            "KESTRIKE_CELL_SINCE_TRIM_BYTES" => Some("0".into()),
+            "KESTRIKE_CELL_COMPARE" => word.map(Into::into),
+            _ => None,
+        };
+        let stated = super::counted::stated(&var)?;
+        Ok::<_, String>(stated.expect("the words name the owner").0)
+    };
+    let refused = "KESTRIKE_CELL_COMPARE: sampled: whole or edges";
+    assert_eq!(named(Some("sampled")), Err(refused.to_owned()));
+    // One hit in 64 is drawn to be read whole, and the least class holds 1,000 bytes.
+    for (word, edges) in [
+        (None, 577..640),
+        (Some("edges"), 577..640),
+        (Some("whole"), 0..1),
+    ] {
+        let mut load = load(64, named(word).unwrap());
+        load.phase(Ask::Standing).unwrap();
+        let pace = Pace::Closed;
+        let hits = load.phase(Ask::Hits { pace, sends: 640 }).unwrap().sends;
+        let read = hits.iter().map(|send| {
+            let (from, length) = (send.body.0 as usize, send.body.1 as usize);
+            let body = &load.bodies()[from..from + length];
+            alike(send.compare, body, 0, body).1
+        });
+        let read = read.filter(|read| *read == 128).count();
+        assert!(edges.contains(&read), "{word:?}: {read} of 640");
+    }
+}
+
+#[test]
 fn each_standing_key_s_body_lies_at_a_place_of_its_own_inside_the_bodies() {
     let mut load = load(64, Compare::Edges);
     let lay = load.phase(Ask::Standing).unwrap().sends;

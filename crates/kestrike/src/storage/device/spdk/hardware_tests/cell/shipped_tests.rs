@@ -355,6 +355,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         }
         let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
         assert!(passed, "{record}");
+        assert_eq!(record["compare"], "edges", "{start}");
         records.push(record);
     }
 
@@ -393,6 +394,16 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         ("owner_code", "of the product".into()),
         ("owner_record", "cell-shipped".into()),
         ("late_ns", 1_000.into()),
+        ("compare", "edges".into()),
+        ("turn", serde_json::json!({"word": "plan"})),
+        (
+            "bodies",
+            serde_json::json!({
+                "word": "packets",
+                "begins": "at its BEGIN, every fragment ready",
+                "arrival": "in the turn",
+            }),
+        ),
         ("gets_left_out", 7.into()),
         (
             "owner_phases",
@@ -575,7 +586,9 @@ fn a_turn_that_takes_a_verdict_or_runs_upkeep_is_work_with_no_datagram() {
 #[test]
 fn the_turns_left_out_state_their_time_above_the_shortest_of_them() {
     let mut left = LeftOut::default();
-    [700, 250, 300, 250].map(|ns| left.take(ns));
+    for ns in [700, 250, 300, 250] {
+        left.take(ns);
+    }
     assert_eq!(
         left.stated(),
         serde_json::json!({
