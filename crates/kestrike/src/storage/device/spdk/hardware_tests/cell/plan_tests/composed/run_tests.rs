@@ -3,7 +3,7 @@ use std::cell::Cell;
 use serde_json::Value;
 
 use super::cell::clocked::Clocks;
-use super::cell::ops::SHARDS;
+use super::cell::ops::{Class, Pool, SHARDS};
 use super::cell::owner::{Cut, ENGINE_BUDGET, Opened, Shape};
 use super::cell::owner_tests::Scratch;
 use super::cell::phases::{self, End, PHASES, Plan, REFILL_OPENS, SERVE_OPENS};
@@ -833,19 +833,28 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
     assert!(!samples.contains("replace") && !samples.contains("invalidate"));
 }
 
-const GOLDEN_SAMPLES: &str = include_str!("fixtures/samples.jsonl");
-const GOLDEN_COMPOSED: &str = include_str!("fixtures/composed.jsonl");
+pub(super) const GOLDEN_SAMPLES: &str = include_str!("fixtures/samples.jsonl");
+pub(super) const GOLDEN_COMPOSED: &str = include_str!("fixtures/composed.jsonl");
 
 pub(super) fn fixture_run() -> Ran {
     fixture_run_under(None)
 }
 
 fn fixture_run_under(clocks: Option<&Clocks>) -> Ran {
+    fixture_run_given(clocks, &|_| None)
+}
+
+pub(super) fn fixture_run_over(pool: &dyn Fn(&[Class]) -> Option<Pool>) -> Ran {
+    fixture_run_given(None, pool)
+}
+
+fn fixture_run_given(clocks: Option<&Clocks>, pool: &dyn Fn(&[Class]) -> Option<Pool>) -> Ran {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
     let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
     let plan = composed.sized(&plan, &tape).unwrap();
+    let pool = pool(&plan.shape.classes);
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
     let mut now = FIRST_US;
@@ -856,7 +865,7 @@ fn fixture_run_under(clocks: Option<&Clocks>) -> Ran {
         member: Some(composed.member),
         fills: Fills::default(),
         end: End::Refill,
-        pool: None,
+        pool: pool.as_ref(),
         clocks,
     };
     five_phases(&mut rig, Scratch::new().path(), &given, || {

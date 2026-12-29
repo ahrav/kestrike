@@ -394,6 +394,8 @@ struct State {
     copy_left: usize,
     counts: Counts,
     phases: Vec<(&'static str, Counts)>,
+    #[cfg(test)]
+    turned: Vec<(usize, usize)>,
 }
 
 pub(crate) struct Arrival {
@@ -488,6 +490,8 @@ impl Arrival {
                 copy_left: 0,
                 counts: Counts::default(),
                 phases: Vec::new(),
+                #[cfg(test)]
+                turned: Vec::new(),
             }),
         })
     }
@@ -565,6 +569,10 @@ impl Arrival {
             }
             if !sealed {
                 return Err("arrival: a fragment's frame takes no tag".to_owned());
+            }
+            #[cfg(test)]
+            for &(buffer, at) in &state.turned {
+                held[buffer].bytes_mut()[at] ^= 1;
             }
             state.laid = Some(base);
         }
@@ -1038,6 +1046,11 @@ impl Arrival {
     #[cfg(test)]
     pub(crate) fn counts(&self) -> Counts {
         self.state.borrow().counts
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flip(&self, buffer: usize, at: usize) {
+        self.state.borrow_mut().turned.push((buffer, at));
     }
 
     #[cfg(test)]

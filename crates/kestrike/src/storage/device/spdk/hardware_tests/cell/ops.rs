@@ -660,6 +660,7 @@ struct Claiming<'s> {
     admitted: Admitted,
     class: Class,
     body: Body,
+    arrived: Option<usize>,
     marked: bool,
 }
 
@@ -767,6 +768,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     busy: bool,
     read_us: Option<u64>,
     logged_us: u64,
+    #[cfg(test)]
+    pub(crate) late: Option<Vec<(u64, Unbegun)>>,
 }
 
 pub(crate) const LOG_REST_US: u64 = 15;
@@ -855,6 +858,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             busy: false,
             read_us: None,
             logged_us: 0,
+            #[cfg(test)]
+            late: None,
         })
     }
 
@@ -986,7 +991,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         &mut self,
         id: u64,
         request: Request,
-        (class, content): (Class, Body),
+        (class, content, arrived): (Class, Body, Option<usize>),
     ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
@@ -1027,7 +1032,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         let (error, attempt) = match reserved {
             Ok(fill) => {
-                self.began(id, request, fill, content);
+                self.began(id, request, fill, (content, arrived));
                 return None;
             }
             Err(refused) => refused,
@@ -1046,6 +1051,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 admitted,
                 class,
                 body: content,
+                arrived,
                 marked: error == FillReserveError::PayloadFull,
             });
         }
@@ -1058,7 +1064,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         id: u64,
         request: Request,
         fill: WritableFill<'s, 'a, TestPlatform>,
-        body: Body,
+        (body, arrived): (Body, Option<usize>),
     ) {
         self.staged += body.len();
         if let Some(journal) = self.journal.as_deref_mut() {
@@ -1070,7 +1076,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             fill,
             body,
             taken: 0,
-            arrived: None,
+            arrived,
         });
     }
 
@@ -1090,12 +1096,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             admitted,
             class,
             body,
+            arrived,
             ..
         } = self.claims.remove(at);
         let lengths = (Some(class.metadata), Some(class.body));
         match super::binding::claim(attempt, admitted, lengths, TRIES, &mut budget()) {
             Ok(fill) => {
-                self.began(id, request, fill, body);
+                self.began(id, request, fill, (body, arrived));
                 Some(Claimed::Begun)
             }
             Err((error, Some(attempt))) => {
@@ -1109,12 +1116,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         admitted,
                         class,
                         body,
+                        arrived,
                         marked,
                     },
                 );
                 Some(Claimed::Waits(error))
             }
             Err((error, None)) => {
+                self.unarrived(arrived);
                 self.departed = true;
                 Some(Claimed::Ended(error))
             }
@@ -1126,10 +1135,23 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.claims.len()
     }
 
+    #[cfg(test)]
+    fn unarrived(&self, arrived: Option<usize>) {
+        if let (Some((_, arrival)), Some(slot)) = (self.pool.and_then(Pool::arriving), arrived) {
+            arrival.dropped(slot);
+        }
+    }
+
     /// `unclaim` drops the claim kept under `id` with its attempt.
     #[cfg(test)]
     pub(crate) fn unclaim(&mut self, id: u64) {
-        self.claims.retain(|claim| claim.id != id);
+        let claims = std::mem::take(&mut self.claims);
+        let (dropped, kept): (Vec<_>, Vec<_>) =
+            claims.into_iter().partition(|claim| claim.id == id);
+        self.claims = kept;
+        for claim in dropped {
+            self.unarrived(claim.arrived);
+        }
         self.departed = true;
     }
 
@@ -1222,15 +1244,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             return Some(Outcome::Error);
         }
         if self.staged.saturating_add(content.0.staged()) > self.staged_limit {
+            self.unbegun = Some(Unbegun::Staged);
             return Some(Outcome::Refused);
         }
         let Some(slot) = arrival.offer(pool, id, (key, version, class)) else {
             return Some(Outcome::Error);
         };
-        let begun = self.fill(id, request, content);
-        match (begun, self.fills.last_mut()) {
-            (None, Some(filling)) if filling.id == id => filling.arrived = Some(slot),
-            _ => arrival.dropped(slot),
+        let begun = self.fill(id, request, (content.0, content.1, Some(slot)));
+        let kept = self.claims.last().is_some_and(|claim| claim.id == id);
+        if begun.is_some() && !kept {
+            arrival.dropped(slot);
         }
         begun
     }
@@ -1563,7 +1586,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             }
             (Op::Fill, Some(body)) => match self.pool.and_then(Pool::arriving) {
                 Some(arriving) => self.ready(id, request, arriving, (class, body)),
-                None => self.fill(id, request, (class, body)),
+                None => self.fill(id, request, (class, body, None)),
             },
             (Op::Invalidate, _) => self.invalidate(id, request.key, request.version),
         }

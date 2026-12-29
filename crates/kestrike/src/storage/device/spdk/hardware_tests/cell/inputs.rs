@@ -662,7 +662,8 @@ The run leaves out the network card, the ring of a PUT's packets, the answers, a
 a frame's header: its parse, its header tag and its session.
 fragments is refused at the input check beside the whole compare, whose bodies no pool holds, beside a class
 other than characterization, and beside a workload of a kind the host plans no turn for.
-KESTRIKE_CELL_BODIES is the measure command's own: the composed measure and the measure of io2 take whole
+The composed measure reads KESTRIKE_CELL_BODIES and KESTRIKE_CELL_ARRIVAL_US as this text states them, in
+each of its phases; the measure of io2 takes whole
 bodies. The composed measure reads KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_GETS_IN_FLIGHT as its own
 usage text states them; the measure of io2 reads neither and holds rates.concurrency requests in flight. The
 composed measure reads KESTRIKE_CELL_SHAPE,

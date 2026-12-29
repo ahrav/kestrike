@@ -490,6 +490,77 @@ fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refu
     assert_eq!(refused, "shape-record: ReceiveBuffersBelowFills");
 }
 
+#[test]
+fn the_input_check_reads_the_bodies_word_and_the_pace_and_asks_the_kind_s_turn_for_fragments() {
+    use super::cell::arrival::{PACE_WHOLE, PLANNED, POOLED, SEALED, Turn, Word};
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let changes = [
+        ("\"kind\": \"made-composed\"", "\"kind\": \"nvme\""),
+        ("\"concurrency\": 2,", "\"concurrency\": 72,"),
+        ("\"retired_units\": 150,", "\"retired_units\": 8000,"),
+    ];
+    let mut text = WORKLOAD.to_owned();
+    for (from, to) in changes {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replace(from, to);
+    }
+    let workload = scratch.path().join("wide.json");
+    std::fs::write(&workload, text).unwrap();
+    let check = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let asked = |changes: &[(&str, &str)]| {
+        let read = check(changes).unwrap_or_else(|why| panic!("{changes:?}: {why}"));
+        read.arrival
+    };
+    let class = ("CLASS", "characterization");
+    let (edges, fragments) = (("COMPARE", "edges"), ("BODIES", "fragments"));
+    assert_eq!(asked(&[]), None);
+    assert_eq!(asked(&[class, edges]), None);
+    assert_eq!(asked(&[class, edges, ("BODIES", "whole")]), None);
+    let nvme = [
+        class,
+        edges,
+        fragments,
+        ("WORKLOAD", workload.to_str().unwrap()),
+        ("TURN", "plan"),
+    ];
+    let (batch, copy_bytes) = binding::arrival_turn("nvme").expect("the plan's turn");
+    let (jobs, threaded) = binding::body_checks("nvme").expect("the plan's checks");
+    let turn = Turn {
+        fragments: batch,
+        copy_bytes,
+        jobs,
+        threaded,
+        edged: super::cell::arrival::EDGED,
+    };
+    assert_eq!(asked(&nvme), Some((turn, 0)));
+    let paced = [&nvme[..], &[("ARRIVAL_US", "250")]].concat();
+    assert_eq!(asked(&paced), Some((turn, 250)));
+
+    let refused = |changes: &[(&str, &str)]| check(changes).map(drop).unwrap_err();
+    let named = |rule: &str| format!("KESTRIKE_CELL_BODIES: fragments: {rule}");
+    assert_eq!(refused(&[class, fragments]), named(POOLED));
+    assert_eq!(
+        refused(&[class, edges, fragments]),
+        named(PLANNED),
+        "the host plans no turn for the fixture's kind"
+    );
+    for sealed in ["baseline", "noise"] {
+        assert_eq!(refused(&[("CLASS", sealed), fragments]), named(SEALED));
+    }
+    assert_eq!(
+        refused(&[class, ("BODIES", "pieces")]),
+        format!("KESTRIKE_CELL_BODIES: pieces: {}", Word::RULE)
+    );
+    assert_eq!(
+        refused(&[class, ("ARRIVAL_US", "5")]),
+        format!("KESTRIKE_CELL_ARRIVAL_US: 5: {PACE_WHOLE}")
+    );
+}
+
 super::cell::binding::head_form! {
     #[test]
     fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_record_for_each_put_and_the_attach_runs_it()
