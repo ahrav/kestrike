@@ -1516,7 +1516,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let processors = 2 + crate::storage::AttachShape::body_checkers(DeviceKind::Nvme) as u64;
     let budgets = ENGINE_BYTES + 2 * BUDGET as u64;
     let heap = |owners: u64| crate::bind::PROBE_HEAP + owners * crate::bind::PORT_HEAP;
-    let several = [2, 4].map(|owners: u64| {
+    let several = [2, 4, 8].map(|owners: u64| {
         [
             owners + 1,
             owners + 1,
@@ -1537,16 +1537,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
     .into_iter()
     .enumerate()
     {
-        let [two, four] = several.map(|figures| grouped(figures[row]));
-        page.states(&format!("| {name} | {two} | {four} |"));
+        let [two, four, eight] = several.map(|figures| grouped(figures[row]));
+        page.states(&format!("| {name} | {two} | {four} | {eight} |"));
     }
     page.states(&format!(
         "The native environment's heap takes {} bytes for its probe and {} for each owner's port: {} pages for \
-         2 owners and {} for 4.",
+         2 owners, {} for 4 and {} for 8.",
         grouped(crate::bind::PROBE_HEAP),
         grouped(crate::bind::PORT_HEAP),
         heap(2).div_ceil(huge),
-        heap(4).div_ceil(huge)
+        heap(4).div_ceil(huge),
+        heap(8).div_ceil(huge)
     ));
     for (size, interfaces, vcpus, drives) in [
         ("2xlarge", 4_u64, 8_u64, 1),

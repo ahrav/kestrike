@@ -912,7 +912,7 @@ impl AttachShape {
         Self::owners_most(kind) > 1
     }
 
-    pub(crate) const NVME_OWNERS: u8 = 4;
+    pub(crate) const NVME_OWNERS: u8 = 8;
 
     pub(crate) const fn owners_most(kind: DeviceKind) -> u8 {
         match kind {
