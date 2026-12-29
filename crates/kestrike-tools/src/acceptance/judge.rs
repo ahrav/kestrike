@@ -515,15 +515,23 @@ fn judged(result: Result<Value, Refusal>) -> Result<Value, Refusal> {
 ///
 /// # Errors
 ///
-/// `evidence` returns [`Refusal::unfit`] where [`judged`] returns it, and where the copy that a
-/// class takes of a shared comparison finds no room.
+/// `evidence` returns [`Refusal::unfit`] where [`judged`] returns it, where the roster of the
+/// lanes or the copy of a lane's job or module finds no room, and where the copy that a class
+/// takes of a shared comparison finds no room.
 fn evidence(checked: &Checked<'_>, judges: &mut dyn Judges) -> Result<Evidence, Refusal> {
+    let unfit = |_| Refusal::unfit();
     let revision = checked.revision;
-    let mut lanes = Vec::with_capacity(checked.lanes.len());
+    let mut lanes = Vec::new();
+    lanes
+        .try_reserve_exact(checked.lanes.len())
+        .map_err(unfit)?;
     for lane in &checked.lanes {
         lanes.push(LaneEntry {
-            job: lane.job.clone(),
-            module: lane.module.cloned(),
+            job: lane.job.try_clone().map_err(unfit)?,
+            module: match lane.module {
+                Some(module) => Some(module.try_clone().map_err(unfit)?),
+                None => None,
+            },
             entry: judged(judges.lane(lane.job, lane.module, lane.evidence, revision))?,
         });
     }

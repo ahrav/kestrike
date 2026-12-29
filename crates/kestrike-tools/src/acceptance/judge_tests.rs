@@ -2301,3 +2301,36 @@ fn a_shared_comparison_whose_copy_finds_no_room_is_the_marked_fault() {
     assert_eq!(found.comparisons.get("first"), Some(&shared));
     assert_eq!(found.comparisons.get("second"), Some(&shared));
 }
+
+/// The roster of the lanes and the copy of each lane's job and module are made by requests that
+/// can fail, ahead of the lane's judge. The lane here names a job and a module of 1,000 and 2,000
+/// bytes: under a limit of 0 the roster finds no room, under 999 bytes the job's copy, and under
+/// 1,999 bytes the module's, and `evidence` returns the marked fault behind that one refused
+/// request with no judge called. A roster reserved by a request that cannot fail ends the
+/// executable under the first limit.
+#[test]
+fn a_lane_roster_or_a_lane_s_name_that_finds_no_room_is_the_marked_fault() {
+    let (revision, place) = (Text::from("revision"), Text::from("evidence"));
+    let (job, module) = (Text::from("j".repeat(1_000)), Text::from("m".repeat(2_000)));
+    let checked = Checked {
+        revision: &revision,
+        lanes: vec![Lane {
+            job: &job,
+            module: Some(&module),
+            evidence: &place,
+        }],
+        packages: Vec::new(),
+        comparisons: Vec::new(),
+        sizing: None,
+        classes: Vec::new(),
+    };
+    assert!(size_of::<LaneEntry>() < 1_000);
+    for (name, limit) in [("the roster", 0), ("the job", 999), ("the module", 1_999)] {
+        let mut judges = Handing(None);
+        let (found, refused) = limited(limit, || {
+            crate::heap::refusals(|| evidence(&checked, &mut judges))
+        });
+        assert!(found.is_err_and(|fault| fault.is_unfit()), "{name}");
+        assert_eq!(refused, 1, "{name}: refused requests");
+    }
+}
