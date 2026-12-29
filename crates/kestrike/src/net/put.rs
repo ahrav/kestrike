@@ -28,8 +28,8 @@ use crate::storage::{
 use super::data_hash::DataHash;
 use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PeerId};
 use super::frame::{
-    DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, put_body_at, put_placed, raw_body_crc,
-    raw_index,
+    DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, PUT_AHEAD, Status, put_body_at, put_placed,
+    raw_body_crc, raw_index,
 };
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::{Cached, Operation, Refusal, Route};
@@ -77,6 +77,7 @@ pub struct PutConfig {
     pub copy_bytes: usize,
     pub publish_tries: usize,
     pub publish_work: usize,
+    pub ahead: u32,
 }
 
 impl PutConfig {
@@ -137,6 +138,7 @@ impl PutConfig {
                 <= u64::from(data_cap)
             && self.publish_tries > 0
             && self.publish_work > 0
+            && self.ahead <= 1
             && (self.commands > 0 || !joins)
             && (self.puts == 0
                 || self.commands > 0
@@ -180,7 +182,8 @@ impl Fingerprint {
         header.key == self.key
             && match header.kind {
                 Kind::PutPrepare => {
-                    serial && self.shape.is_none_or(|shape| shape == Shape::of(header))
+                    let named = serial || header.flags & PUT_AHEAD != 0;
+                    named && self.shape.is_none_or(|shape| shape == Shape::of(header))
                 }
                 Kind::PutCancel => header.allocation == 0 || serial,
                 Kind::PutBegin => begin_version(header) == self.version,
@@ -211,6 +214,14 @@ enum Terminal {
 pub struct PutRow {
     fingerprint: Fingerprint,
     terminal: Terminal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ahead {
+    Unasked,
+    Open { until_us: u64 },
+    Taken,
+    Shut,
 }
 
 enum Stage<'s, 'a, P: Platform> {
@@ -288,6 +299,7 @@ pub struct Put<'s, 'a, P: Platform> {
     /// Stores the `SuffixShort` reported at PREPARE or at the latest claim check. `None` means the check admitted the PUT, including when the capture mutex was busy.
     journal: Option<SuffixShort>,
     class: Option<PutClass>,
+    ahead: Ahead,
     stage: Option<Stage<'s, 'a, P>>,
 }
 
@@ -303,7 +315,7 @@ impl<P: Platform> Put<'_, '_, P> {
         let manifest = self.fingerprint.manifest();
         self.epoch == epoch
             && header.key == self.fingerprint.key
-            && header.allocation == self.fingerprint.serial
+            && self.names(header)
             && matches!(self.stage, Some(Stage::Ready(_)))
             && header.total == manifest.total()
             && header.metadata_len == manifest.metadata_len
@@ -311,6 +323,32 @@ impl<P: Platform> Put<'_, '_, P> {
             && header.index < self.granted
             && header.count == self.count()
             && self.cuts(header)
+    }
+
+    fn names(&self, header: &Header) -> bool {
+        if header.flags & PUT_AHEAD == 0 {
+            return header.allocation == self.fingerprint.serial;
+        }
+        matches!(self.ahead, Ahead::Open { .. } | Ahead::Taken) && header.index == 0
+    }
+
+    fn holds(&self, epoch: u64, header: &Header) -> bool {
+        let waits = matches!(
+            self.stage,
+            Some(Stage::Claiming(..) | Stage::Placing(_) | Stage::Priming(_))
+        );
+        let manifest = self.fingerprint.manifest();
+        matches!(self.ahead, Ahead::Open { .. })
+            && waits
+            && self.epoch == epoch
+            && header.key == self.fingerprint.key
+            && self.names(header)
+            && header.total == manifest.total()
+            && header.metadata_len == manifest.metadata_len
+            && header.body_len == manifest.body_len
+            && header.index == 0
+            && header.count == 1
+            && put_placed(header.offset).is_some_and(|(first, _)| first == FRAGMENT_LEN)
     }
 
     fn count(&self) -> u32 {
@@ -354,6 +392,10 @@ impl<P: Platform> Put<'_, '_, P> {
             Kind::PutAck => (self.count(), mask),
             _ => (manifest.count(), mask),
         };
+        let flags = match (kind, self.ahead) {
+            (Kind::PutReady, Ahead::Taken) => PUT_AHEAD,
+            _ => 0,
+        };
         let put = PutReply {
             kind,
             manifest,
@@ -362,6 +404,7 @@ impl<P: Platform> Put<'_, '_, P> {
             status: status.map_or(0, |status| status as u16),
             index,
             offset,
+            flags,
         };
         // The fill's own PUT RESULT is its first; a replay of the retained terminal queues through `replay`.
         if kind == Kind::PutResult {
@@ -412,6 +455,7 @@ fn answer(
         status: status as u16,
         index: 0,
         offset: 0,
+        flags: 0,
     };
     serve.queue_put(
         table,
@@ -451,6 +495,7 @@ fn replay(
         status,
         index: 0,
         offset: 0,
+        flags: 0,
     };
     serve.queue_put(
         table.filter(|_| kind == Kind::PutError),
@@ -493,6 +538,7 @@ pub(super) enum Claim<'m> {
     Resent(PacketLease<'m>),
     /// [`PutCore::claim_place`] releases the packet and preserves the lane's state.
     Dropped,
+    Held,
 }
 
 impl<'m> Lane<'m> {
@@ -705,6 +751,10 @@ pub struct PutReport {
     pub begin_to_ready_us: u64,
     pub ready_to_published_us: u64,
     pub lends: bool,
+    pub ahead_unbegun: u64,
+    pub ahead_held: u64,
+    pub ahead_dropped: u64,
+    pub ahead_returned: u64,
 }
 
 pub(super) struct PutCore<'m> {
@@ -789,6 +839,8 @@ pub(super) struct PutCore<'m> {
     acks_pending: u32,
     ends_seen: u64,
     counted_whole: bool,
+    ahead_floor_us: u64,
+    ahead_ready: Vec<Place>,
     /// Validated fragments in validation order.
     #[cfg(test)]
     validated: Vec<Validation>,
@@ -888,7 +940,12 @@ impl<'m> PutCore<'m> {
             .checked_add((slots as usize).checked_mul(size_of::<u32>())?)?
             .checked_add(ranks.checked_mul(size_of::<u32>())?)?
             .checked_add(3 * ranks.div_ceil(u64::BITS as usize) * size_of::<u64>())?
-            .checked_add(Deadlines::bytes(config.puts, slots))
+            .checked_add(Deadlines::bytes(config.puts, slots))?
+            .checked_add(
+                (config.puts as usize)
+                    .checked_mul(config.ahead as usize)?
+                    .checked_mul(size_of::<Place>())?,
+            )
     }
 
     pub(super) fn new<C, F>(
@@ -974,6 +1031,8 @@ impl<'m> PutCore<'m> {
             acks_pending: 0,
             ends_seen: 0,
             counted_whole: false,
+            ahead_floor_us: u64::MAX,
+            ahead_ready: Vec::with_capacity(config.puts as usize * config.ahead as usize),
             #[cfg(test)]
             validated: Vec::new(),
             #[cfg(test)]
@@ -1023,6 +1082,14 @@ impl<'m> PutCore<'m> {
     pub(super) fn room_waiting(&self) -> Option<(u32, u64)> {
         let waiters = self.report.room_waiters;
         (waiters != 0).then_some((waiters, self.room_began_us))
+    }
+
+    pub(super) fn ahead(&self) -> u32 {
+        self.config.ahead
+    }
+
+    pub(super) fn take_ahead(&mut self) -> Option<Place> {
+        self.ahead_ready.pop()
     }
 
     /// Whether this turn lends: a PUT takes any write command the volume admits, where a turn that lends nothing gives a PUT a command only while its peer holds fewer than its share.
@@ -1597,10 +1664,11 @@ impl<'m> PutCore<'m> {
         session: Admitted,
         header: &Header,
         now_us: u64,
-    ) {
+    ) -> bool {
         let id = RequestId::from_wire(header.request);
         if u32::from(id.slot()) >= session.caps.slots {
-            return refuse(serve, session, header, Status::InvalidRequest);
+            refuse(serve, session, header, Status::InvalidRequest);
+            return true;
         }
         match requests.route(session.peer, id, Operation::Put) {
             Route::Outside => refuse(serve, session, header, Status::InvalidRequest),
@@ -1664,6 +1732,11 @@ impl<'m> PutCore<'m> {
                     }
                 }
             }
+            Route::Fresh if header.flags & PUT_AHEAD != 0 => {
+                // Returning before `requests.settle` keeps the request ID fresh for the matching BEGIN.
+                self.report.ahead_unbegun += 1;
+                return false;
+            }
             Route::Fresh => {
                 // The rowless slot answers the identity's late BEGIN
                 // `UnknownOutcome` whatever cache version that BEGIN names.
@@ -1675,6 +1748,7 @@ impl<'m> PutCore<'m> {
             }
             Route::Older => refuse(serve, session, header, Status::UnknownOutcome),
         }
+        true
     }
 
     /// Caches `status` for the refused BEGIN's fresh request identity so
@@ -1799,6 +1873,7 @@ impl<'m> PutCore<'m> {
             recording: false,
             journal: None,
             class: None,
+            ahead: Ahead::Unasked,
             stage: Some(Stage::Authority(attempt)),
         };
         let table = requests
@@ -1906,6 +1981,11 @@ impl<'m> PutCore<'m> {
         };
         let shape = Shape::of(header);
         put.fingerprint.shape = Some(shape);
+        if self.config.ahead != 0 && header.grant == 1 && header.count == 1 && header.offset == 0 {
+            let until_us = now_us.saturating_add(self.config.run_wait_us);
+            put.ahead = Ahead::Open { until_us };
+            self.ahead_floor_us = self.ahead_floor_us.min(until_us);
+        }
         self.report.begin_to_prepare_us += now_us.saturating_sub(put.begun_us);
         put.prepared_turn = self.turn_number;
         let queued = behind || (1..self.config.run_waiters).contains(&self.report.run_waiters);
@@ -2225,10 +2305,25 @@ impl<'m> PutCore<'m> {
                         .filter(|_| put.class != Some(PutClass::Small))
                         .filter(|&first| {
                             FragmentGeometry::cut_fragments(first, total) <= u64::from(LENT)
-                        });
+                        })
+                        .filter(|_| put.ahead == Ahead::Unasked);
                     put.first = lent.unwrap_or(FRAGMENT_LEN);
                     put.granted = put.count().min(put.window);
                     put.stage = Some(Stage::Ready(fill));
+                    if let Ahead::Open { until_us } = put.ahead {
+                        let lane = &mut self.lanes[usize::from(put.lane)];
+                        if now_us < until_us {
+                            put.ahead = Ahead::Taken;
+                            let held = lane.ring.iter().flatten();
+                            self.ahead_ready.extend(held.map(|held| Place {
+                                table,
+                                index: raw_index(held.bytes()),
+                            }));
+                        } else {
+                            self.report.ahead_returned += u64::from(put.held);
+                            Self::shut(put, lane);
+                        }
+                    }
                 }
                 if put.consumed < put.count() && put.commands == 0 {
                     self.settle(table.slot());
@@ -2287,7 +2382,22 @@ impl<'m> PutCore<'m> {
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
         (opened, header): (Opened, &Header),
+        lease: PacketLease<'m>,
+        now_us: u64,
+    ) -> Claim<'m> {
+        let claim = self.claim_frame(requests, (opened, header), lease, now_us);
+        if header.flags & PUT_AHEAD != 0 && matches!(claim, Claim::Dropped) {
+            self.report.ahead_dropped += 1;
+        }
+        claim
+    }
+
+    fn claim_frame<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        (opened, header): (Opened, &Header),
         mut lease: PacketLease<'m>,
+        now_us: u64,
     ) -> Claim<'m> {
         let id = RequestId::from_wire(header.request);
         let Route::Same {
@@ -2301,6 +2411,24 @@ impl<'m> PutCore<'m> {
         let Some(put) = requests.put_mut(table) else {
             return Claim::Dropped;
         };
+        if put.holds(opened.epoch, header) {
+            let lane = &mut self.lanes[usize::from(put.lane)];
+            let at = (header.index % window) as usize;
+            let open = matches!(put.ahead, Ahead::Open { until_us } if now_us < until_us);
+            if open && lane.ring[at].is_some() {
+                return Claim::Dropped;
+            }
+            if open && lease.retain_as_data().is_ok() {
+                lane.ring[at] = Some(lease);
+                lane.owed[at / 64] |= 1 << (at % 64);
+                put.held += 1;
+                self.report.ahead_held += 1;
+                return Claim::Held;
+            }
+            self.report.ahead_returned += u64::from(put.held);
+            Self::shut(put, lane);
+            return Claim::Dropped;
+        }
         if !put.takes(opened.epoch, header) {
             return Claim::Dropped;
         }
@@ -2717,6 +2845,9 @@ impl<'m> PutCore<'m> {
         serve: &mut ServeCore,
         now_us: u64,
     ) {
+        if now_us >= self.ahead_floor_us {
+            self.shut_due(requests, now_us);
+        }
         while let Some(slot) = self.deadlines.pop_due(now_us) {
             let Some((table, put)) = requests.live_put(u32::from(slot)) else {
                 continue;
@@ -2740,6 +2871,37 @@ impl<'m> PutCore<'m> {
             };
             self.fail(requests, serve, table, status, now_us);
         }
+    }
+
+    fn shut<P: Platform>(put: &mut Put<'_, '_, P>, lane: &mut Lane<'m>) {
+        put.ahead = Ahead::Shut;
+        lane.ring.iter_mut().for_each(|entry| *entry = None);
+        lane.owed.fill(0);
+        put.held = 0;
+    }
+
+    fn shut_due<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        now_us: u64,
+    ) {
+        let (mut from, mut floor) = (0, u64::MAX);
+        while let Some(slot) = next_set(&self.occupied, from) {
+            from = slot + 1;
+            let Some((_, put)) = requests.live_put(slot) else {
+                continue;
+            };
+            let Ahead::Open { until_us } = put.ahead else {
+                continue;
+            };
+            if now_us < until_us {
+                floor = floor.min(until_us);
+                continue;
+            }
+            self.report.ahead_returned += u64::from(put.held);
+            Self::shut(put, &mut self.lanes[usize::from(put.lane)]);
+        }
+        self.ahead_floor_us = floor;
     }
 
     #[inline]
@@ -3574,6 +3736,26 @@ impl<'m> PutCore<'m> {
             return;
         };
         if !put.lends() || !matches!(put.stage, Some(Stage::Ready(_))) {
+            return;
+        }
+        self.observe(put, volume);
+        self.consume(requests, serve, volume, receive, table, now_us);
+        self.idle(requests, table);
+    }
+
+    pub(super) fn offer_ahead<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        receive: &PacketPool<'a>,
+        table: RequestId,
+        now_us: u64,
+    ) {
+        let Some(put) = requests.put_mut(table) else {
+            return;
+        };
+        if put.ahead != Ahead::Taken || !matches!(put.stage, Some(Stage::Ready(_))) {
             return;
         }
         self.observe(put, volume);
