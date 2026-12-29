@@ -64,6 +64,7 @@ mod starting;
 #[cfg(target_os = "linux")]
 mod stepped;
 pub(crate) mod suffix;
+mod tail;
 pub mod tenure;
 mod traces;
 pub(crate) mod visit;

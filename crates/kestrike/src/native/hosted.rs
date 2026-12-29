@@ -8,8 +8,8 @@
 //! order at [`Runtime::stop`]. A [`Handle`] submits gets, puts and
 //! invalidates from any thread and reads one [`Completion`] for each.
 //! `docs/agents/hosted-client.md` states what a service may rely on, and
-//! the modules `config`, `handle`, `lock` and `runtime` own the library's
-//! invariants.
+//! the modules `config`, `handle`, `lock`, `runtime` and `worded` own the
+//! library's invariants.
 //!
 //! The program is the module's second part: one start of a hosted
 //! client's dataplane through [`start`]'s own path, held until the service
@@ -487,6 +487,9 @@ pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
 pub(crate) mod trust;
+mod worded;
+#[cfg(all(test, not(loom)))]
+mod worded_tests;
 mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;
@@ -2445,54 +2448,25 @@ fn failed_at(refused: &StartError) -> String {
     }
 }
 
-pub(crate) fn file_fault(error: &MappingsError) -> String {
-    match error {
-        MappingsError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            match Misplaced::of(error) {
-                Some(cause) => format!("the file cannot be read: {cause}"),
-                None => "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"
-                    .to_owned(),
-            }
-        }
-        MappingsError::Io(error) => format!("the file cannot be read: {error}"),
-        MappingsError::Format(field) => {
-            format!("the file's `{field}` is missing, repeated, unknown or malformed")
-        }
-        MappingsError::Version => {
-            "the file holds no line of a format this build reads".to_owned()
-        }
-        MappingsError::OtherVersion { record, build } => {
-            let formats = MappingsError::formats(*record, *build);
-            let crossing = crate::bind::CROSSING;
-            format!(
-                "the file {formats}; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; {crossing} states the crossing, in which the build that wrote the record releases it"
-            )
-        }
-        MappingsError::Instance => "the file was written on another instance".to_owned(),
-        MappingsError::Boot => {
-            "the boot identity the record names differs from the one this host reads now".to_owned()
-        }
-    }
-}
-
 fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let StartError::Config(ConfigError::Mappings(said)) = refused else {
         return None;
     };
     let file = &words.mappings;
-    let told =
-        |tag: &'static str| *said == format!("{file:?}: {:?}", DataplaneError::Inventory(tag));
+    // The hosted start words its refusal of another instance's or another boot's file, and this reads those words.
+    let told = |tag: &'static str| {
+        let words = runtime::unheld(&DataplaneError::Inventory(tag));
+        *said == format!("{file:?}: {words}")
+    };
     if told("instance") {
-        let written = file_fault(&MappingsError::Instance);
+        let written = MappingsError::Instance;
         return Some(format!(
             "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
         ));
     }
     if told("boot") {
-        let differs = file_fault(&MappingsError::Boot);
-        return Some(format!(
-            "the mappings: {file:?}: {differs}; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
-        ));
+        let (differs, clears) = (MappingsError::Boot, runtime::CLEARS_NOTHING);
+        return Some(format!("the mappings: {file:?}: {differs}; {clears}: "));
     }
     told("host").then(|| {
         format!(
@@ -3190,8 +3164,7 @@ pub(crate) fn admitted_on(
             "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
         ));
     }
-    let mappings =
-        mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
+    let mappings = mappings.map_err(|error| format!("the mappings: {named:?}: {error}"))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
     client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
     let run = identity(Path::new(RUN))?;

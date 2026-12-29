@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 286] = [
+const CITED: [(&str, &str, &str); 311] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1663,6 +1663,16 @@ const CITED: [(&str, &str, &str); 286] = [
     ),
     (
         "displaced-owner-late-write-model",
+        "displaced-mutant-settled-by-a-write-with-no-answer",
+        "violation NamedSlotIsNotWritten",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-settled-to-the-other-slot",
+        "violation NamedSlotIsNotWritten",
+    ),
+    (
+        "displaced-owner-late-write-model",
         "displaced-mutant-room-behind-the-bad-end-of-another-block",
         "violation SecondUseIsGated",
     ),
@@ -2005,6 +2015,121 @@ const CITED: [(&str, &str, &str); 286] = [
         "rewrite-of-a-much-read-object-in-place-model",
         "rewrite-control-no-count-ends-the-hold",
         "violation holdEnds",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-unit-freed-at-the-first-member-s-removal",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-unit-freed-at-the-last-removal-s-flush",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-page-count-from-the-installed-owners-alone",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-last-owner-s-wait-taken-for-every-owner",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-owner-of-a-misread-INSERT-forgotten",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-count-at-zero-behind-a-damaged-checkpoint-unit",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-header-s-name-not-compared",
+        "violation HitServesItsOwnBytes",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-row-s-allocation-word-not-compared",
+        "violation HitServesItsOwnBytes",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-early-publication-behind-the-first-page-alone",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-early-publication-behind-the-tail-page-alone",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-ended-fill-published",
+        "violation EndedFillIsUnlisted",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-failed-tail-page-given-back",
+        "violation FailedPageIsKept",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-failed-tail-page-s-first-pages-given-back",
+        "violation FailedPageIsKept",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-ended-fill-s-first-page-back-ahead-of-its-terminal",
+        "violation UnitWaitsForItsWrites",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-row-added-behind-the-seal",
+        "violation TailIsWrittenOnce",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-tail-page-written-again-for-an-owner-that-left",
+        "violation TailIsWrittenOnce",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-lost-page-s-first-pages-handed-out",
+        "violation LostPageIsHeld",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-lost-page-takes-another-page-s-owners",
+        "violation LostPageLosesItsOwnersAlone",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-lost-page-s-owners-stay-listed",
+        "violation LostPageLosesItsOwnersAlone",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-removal-takes-the-page-s-other-owners",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-page-waits-as-long-as-the-device-is-busy",
+        "violation PageWaitsOneTurnAtMost",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-units-back-under-an-open-hit",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-page-waits-for-a-second-fill",
+        "violation progress",
     ),
     (
         "b-shell-protocol-ends-every-request",

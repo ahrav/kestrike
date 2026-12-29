@@ -12,6 +12,7 @@
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
 //! - Journal room: At PREPARE, the read of the suffix log above, and at each claim in a progress pass, [`journal_admits`], check for one widest-body suffix record per grant-holding PUT plus one for the requesting PUT. The pass counts grant holders at its first claim and increments the count for each grant. After a journal refusal, a single-extent PUT waits for a pass that admits it and claims a free run. A multi-extent PUT ends at PREPARE; a single-extent waiter ends at its deadline if its latest check reported a shortage. Both refusals precede the grant and return `Contended` if the tenure requires a log that has never opened, or `ObjectPressure` otherwise. BEGIN grants zero bytes; clients send DATA only after a byte grant. A publication first calls [`Storage::suffix_short`](crate::storage::Storage::suffix_short). While that call returns a room stamp, the PUT keeps `Stage::Ready` and its fill, leaves the waiting set, and counts in [`PutReport::record_waiters`]. When [`Storage::suffix_room`](crate::storage::Storage::suffix_room) changes, `record` calls `publish` for each such PUT in rank order and stops at the first that still waits. A PUT that reaches `publish` while `record_waiters` is nonzero joins them. `tick` ends a waiting PUT at its deadline with `ObjectPressure`.
 //! - Run waiters: `report.run_waiters` counts the PUTs whose claim or builder waits for a free run. `start_run_wait` admits a waiter only while the count is below `config.run_waiters`, and otherwise ends the PUT in the same turn. A waiter's retry that clears the wait and `end` on an admitted waiter each lower the count once.
+//! - Repeated PREPARE: a PREPARE that arrives again for a live PUT draws one answer in its turn. In `Stage::Ready` the answer is PUT READY while the receipt base is zero and an owed PUT ACK above it. In `Stage::Claiming`, `Stage::Placing` and `Stage::Priming` it is PUT AUTHORITY with the PUT's serial, which changes nothing of the PUT. The client restarts its resend count on each of the three, so that count runs out only against an owner whose answers stop arriving.
 
 use subtle::ConstantTimeEq;
 
@@ -1852,15 +1853,24 @@ impl<'m> PutCore<'m> {
             };
             return Err(BeginRefusal::Admission(status));
         }
-        let attempt = volume
-            .storage()
-            .begin_fill(
+        let storage = volume.storage();
+        let begin = || {
+            storage.begin_fill(
                 &header.key,
                 version,
                 self.tries,
                 &mut WorkBudget::new(self.work),
             )
-            .map_err(BeginRefusal::Fill)?;
+        };
+        let mut begun = begin();
+        if matches!(begun, Err(BeginError::FillSlotsFull)) {
+            let mut work = WorkBudget::new(self.work.saturating_mul(2));
+            let served = storage.service_fills_of(&header.key, self.tries, &mut work);
+            if served.is_ok_and(|served| served.released > 0) {
+                begun = begin();
+            }
+        }
+        let attempt = begun.map_err(BeginRefusal::Fill)?;
         let deadline_us = now_us.saturating_add(self.wait_us(header));
         let put = Put {
             peer: session.peer,
@@ -1959,15 +1969,17 @@ impl<'m> PutCore<'m> {
             Kind::PutPrepare if put.fingerprint.shape.is_none() => {
                 self.prepare(requests, serve, volume, table, session, header, now_us);
             }
-            Kind::PutPrepare => {
-                if let Some(Stage::Ready(_)) = put.stage {
-                    if put.base == 0 {
-                        put.reply(serve, None, Kind::PutReady, None, 0);
-                    } else {
-                        self.owe_ack(table.slot());
-                    }
+            Kind::PutPrepare => match put.stage {
+                Some(Stage::Ready(_)) if put.base == 0 => {
+                    put.reply(serve, None, Kind::PutReady, None, 0);
                 }
-            }
+                Some(Stage::Ready(_)) => self.owe_ack(table.slot()),
+                // Before PUT READY, PUT AUTHORITY confirms to the client that the owner still holds the PUT.
+                Some(Stage::Claiming(..) | Stage::Placing(_) | Stage::Priming(_)) => {
+                    put.reply(serve, None, Kind::PutAuthority, None, 0);
+                }
+                _ => {}
+            },
             Kind::PutCancel => {
                 let cancel = Status::from_wire(header.status).unwrap_or(Status::Cancelled);
                 let status = put.ending(cancel);
@@ -3606,7 +3618,7 @@ impl<'m> PutCore<'m> {
                 }
                 let mut taken = 0;
                 let result = {
-                    let mut pieces = run.iter_mut().map_while(|slot| {
+                    let mut pieces = run[..gathered].iter_mut().map_while(|slot| {
                         let packet = slot.as_mut()?;
                         let (at, end) = (put_body_at(packet.bytes()), packet.len());
                         let checksum = raw_body_crc(packet.bytes());
