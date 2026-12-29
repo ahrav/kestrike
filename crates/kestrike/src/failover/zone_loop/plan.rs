@@ -519,7 +519,8 @@ impl ShardPlan {
                 | Blocker::Placement
                 | Blocker::PerHostCap
                 | Blocker::StandbySilent
-                | Blocker::StandbyStalled,
+                | Blocker::StandbyStalled
+                | Blocker::OwnerRetired,
             ) => true,
             Some(
                 Blocker::ControlPlaneUnavailable
@@ -2054,7 +2055,7 @@ impl<'a> Zone<'a> {
     }
 
     /// The blocker of a `Protected` shard: under QUORUM-PREMISE the standby's own `SelfSuspect`, else
-    /// `QuorumUnreachable`, so a lost owner's last held entry gives no label; otherwise the host-side blocker.
+    /// `QuorumUnreachable`.
     fn protected_blocker(
         &self,
         records: &ShardRecords,
@@ -2068,7 +2069,13 @@ impl<'a> Zone<'a> {
         if self.orphaned(records) {
             return Some(Blocker::StandbyStalled);
         }
-        host_side
+        host_side.or_else(|| self.owner_retired(record))
+    }
+
+    fn owner_retired(&self, record: &ShardRecord) -> Option<Blocker> {
+        let owner = self.hosts.get(&record.owner);
+        let retired = owner.is_some_and(|view| view.entry.state == DirectoryState::Retired);
+        (record.reach != Reach::Shared && retired).then_some(Blocker::OwnerRetired)
     }
 
     fn orphaned(&self, records: &ShardRecords) -> bool {
@@ -2185,7 +2192,7 @@ impl<'a> Zone<'a> {
         );
         let (state, blocker) = match (read, record.attempts) {
             (true, _) => (assessed.state, assessed.blocker),
-            (false, 0) => (ShardState::Initial, None),
+            (false, 0) => (ShardState::Initial, self.owner_retired(record)),
             (false, _) => {
                 let host_side = self.host_side(records, Self::owner_entry(records));
                 match protected {
@@ -2290,10 +2297,12 @@ impl<'a> Zone<'a> {
         let fresh_us = self.bounds.fresh_us();
         let answers = (self.hosts.get(&record.owner)).is_some_and(|view| fresh(view, fresh_us));
         if record.reach != Reach::Shared && !answers && !self.warming {
-            return done(ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+            let blocker = self.owner_retired(record);
+            let blocker = blocker.unwrap_or(Blocker::LossUnconfirmed);
+            return done(ShardState::LossUnconfirmed, Some(blocker));
         }
         if record.attempts == 0 {
-            return done(ShardState::Initial, None);
+            return done(ShardState::Initial, self.owner_retired(record));
         }
         let host_side = self.host_side(records, owner);
         let Some(need) = self.need(records) else {
