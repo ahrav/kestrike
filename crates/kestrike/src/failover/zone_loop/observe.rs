@@ -105,7 +105,6 @@ pub enum Source {
 /// Each flag measures source completeness for one tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Completeness {
-    /// Every zone host's report read answered, as [`HostView::answered`] counts answers.
     pub reports: bool,
     /// The instance listing was whole and named each instance of the zone's hosts in one form.
     pub instances: bool,
