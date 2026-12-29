@@ -33,8 +33,9 @@
 //! `supervise` and `status` and of the exercise's four words (`supervise_tests`).
 //! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
-//! `reset` each load the configuration their command line names and work on the files and the store records that
-//! the lab module's documentation lists, and `format-set` prints the format set the build declares, under the
+//! `reset` each load the configuration their command line names and work on the files that the lab module's
+//! documentation lists, `reset --config FILE fresh` seeds a fresh volume's records in the configuration's table
+//! behind its reset, and `format-set` prints the format set the build declares, under the
 //! SHA-256 of the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel
 //! started, the program's executable where the program is started by that executable's path, on standard
 //! output and reads nothing else.

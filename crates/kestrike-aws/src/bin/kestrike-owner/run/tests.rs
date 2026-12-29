@@ -2818,7 +2818,8 @@ fn unanswered() {
         let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
         assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
     }
-    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n       \
+                 kestrike-owner reset --config FILE fresh\n";
     let answer = answered_over_a_pipe(&words(&["reset"]));
     assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
     let run: Vec<&str> = std::iter::once("run")

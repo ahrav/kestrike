@@ -38,8 +38,8 @@ use kestrike::failover::bounds::Bounds;
 use kestrike::failover::loss::{Cause, Phase, Receipt, Request};
 use kestrike::failover::reconcile::{Noted, ReconcileError, StandbyGate, Touched, Written};
 use kestrike::failover::records::{
-    CreationSource, Host as OwnerHost, Layout, Lineage, Namespace, Reach, Record, VolumeId,
-    VolumeRecord, VolumeState,
+    CreationSource, Host as OwnerHost, Layout, Lineage, Namespace, Reach, Record, ShardRecord,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
@@ -1486,18 +1486,23 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         let usage = (
             Some(REFUSED),
             String::new(),
-            "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n"
+            "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n       \
+             kestrike-owner reset --config FILE fresh\n"
                 .to_owned(),
         );
-        let lines: [&[&str]; 4] = [
+        // The one word a `reset` takes behind its file is `fresh`, and `init` takes none.
+        let lines: [&[&str]; 5] = [
             &[command],
             &[command, "--config"],
             &[command, "--state", config],
-            &[command, "--config", config, "fresh"],
+            &[command, "--config", config, "stale"],
+            &[command, "--config", config, "fresh", "fresh"],
         ];
         for line in lines {
             assert_eq!(invoked(line, Some(INSTANCE)), usage, "{line:?}");
         }
+        let seeds = ["init", "--config", config, "fresh"];
+        assert_eq!(invoked(&seeds, Some(INSTANCE)), usage, "{seeds:?}");
     }
     let unanswered = (None, String::new(), String::new());
     let run = [
@@ -1787,6 +1792,130 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     let opening = "kestrike-owner: reset: soak store: the entry \"below\" of the store directory";
     assert!(err.starts_with(opening), "{err}");
     for dir in [files, state, other_files, other_state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `reset --config FILE fresh` seeds a fresh volume's records in the configuration's table, here the double
+/// over the table of the case's state directory, behind its reset, and no other word seeds. `init` and
+/// `reset` open no table and leave no watermark log. Under a held lock the seed word fails with nothing
+/// changed and the table sent nothing, and over a table whose open is refused it fails ahead of the lock
+/// with the local record in its place. With both out of the way it removes the local record, prints the
+/// entries removed and the seed's line ([`SEEDED`]: host 7 of the configuration's `host` line, where the file
+/// store named every owner host 1), and leaves the watermark log and three records: the shard's, which
+/// names host 7 the owner of the mapped volume at generation 1 and attempt 0, its one coverage page, and the
+/// volume's, whose layout is the one a start plans from the configuration for the mapped device, so the
+/// layout read answers it and a session opens. A second seed word over the standing records removes the
+/// log, records a new one and leaves the shard's record at its version. Over a table whose shard record
+/// names another owner, as a second host's seed finds it, the word fails behind its reset with the seed's
+/// refusal: the local record is gone, a watermark log stands, and the table's records are the other
+/// host's.
+#[test]
+fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other_word_seeds() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("seed", None);
+    let config = path.to_str().expect("a path of text");
+    let (table, log, local) = (
+        tabled(&state),
+        state.join("watermark"),
+        state.join("authority"),
+    );
+    let fresh = || invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
+    let failed = |line: &str| {
+        (
+            Some(FAILED),
+            String::new(),
+            format!("kestrike-owner: reset: {line}\n"),
+        )
+    };
+    for word in ["init", "reset"] {
+        let (status, ..) = invoked(&[word, "--config", config], Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word}");
+    }
+    let unopened = (
+        table.opens(),
+        table.calls(),
+        table.keys().len(),
+        log.exists(),
+    );
+    assert_eq!(
+        unopened,
+        (0, (0, 0), 0, false),
+        "init and reset seed nothing"
+    );
+    std::fs::write(&local, b"a local record").expect("the local record");
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    let before = snapshot([&files, &state]);
+    let locked = failed("refused: the state directory's lock is held");
+    assert_eq!((fresh(), table.calls()), (locked, (0, 0)));
+    assert_eq!(snapshot([&files, &state]), before);
+    drop(held);
+    table.set_away(false, true);
+    assert_eq!(fresh(), failed(SHUT));
+    assert_eq!(
+        snapshot([&files, &state]),
+        before,
+        "a refused open removes nothing"
+    );
+    table.set_away(false, false);
+    let seeded = (
+        Some(DONE),
+        format!("reset: 1 entries removed; {SEEDED}\n"),
+        String::new(),
+    );
+    assert_eq!(fresh(), seeded);
+    assert!(
+        !local.exists() && own_file(&log),
+        "the reset's removal and the seed's log"
+    );
+    let keys = ["page#1#0", "shard#1", "volume#vol-0123456789abcdef0"];
+    assert_eq!(table.keys(), keys);
+    let nvme = mapping(DeviceKind::Ebs, 0x8061);
+    let mut store = Dynamo(table.clone());
+    let named = |store: &mut Dynamo<Tabled>| {
+        let held = store.read(&Key::Shard(shard(1))).expect("a read");
+        let held = held.expect("the shard's record");
+        let record = ShardRecord::decode(&held.value).expect("a shard record");
+        let owner = (record.owner.get(), record.generation.get(), record.attempts);
+        (held.version.get(), owner, record.active.as_str().to_owned())
+    };
+    assert_eq!(named(&mut store), (1, (7, 1, 0), SERVED.to_owned()));
+    let loaded = Config::load(&path).expect("the lab configuration loads");
+    let cpus = CpuSet::current().expect("the thread's affinity mask");
+    let planned = Plan::starting(&loaded, cpus, Some(&nvme)).expect("the configuration's plan");
+    assert_eq!(lab_layout(&mut store, &nvme), Ok(Some(planned.layout())));
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone())).map(drop);
+    assert_eq!(opened, Ok(()), "a session opens behind the seed");
+    drop(lock);
+    assert_eq!(fresh(), seeded, "a second seed over the standing records");
+    assert_eq!(
+        (table.keys(), named(&mut store).0),
+        (keys.map(str::to_owned).to_vec(), 1)
+    );
+    // Another host's record of the shard, as a second host's seed finds it: host 8 in host 7's place.
+    let held = store.read(&Key::Shard(shard(1))).expect("a read");
+    let held = held.expect("the shard's record");
+    let mut other = ShardRecord::decode(&held.value).expect("a shard record");
+    other.owner = OwnerHost::new(8).expect("a host number");
+    let moved = StoreWrite::Exact {
+        expect: held.version,
+        value: other.encode(),
+    };
+    let written = store.write(&Key::Shard(shard(1)), &moved);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    std::fs::write(&local, b"a local record").expect("the local record");
+    let (status, out, err) = fresh();
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let opening = "kestrike-owner: reset: 2 entries removed; the seed is refused: owner store: the seed of \
+                   shard 1 and of volume vol-0123456789abcdef0: ";
+    assert!(err.starts_with(opening), "{err}");
+    assert!(
+        !local.exists() && own_file(&log),
+        "what the refused seed leaves"
+    );
+    assert_eq!(named(&mut store).1.0, 8, "the other host's record stands");
+    for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }

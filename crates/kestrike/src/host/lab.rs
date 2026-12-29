@@ -26,9 +26,11 @@
 //! - [`lab_provision`]: the admission of a configuration's places and of its key file, ahead of the owner lock,
 //!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
-//!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
-//!   records, its watermark and the volume's local records, empties in place the supervisor's record and the
-//!   open file where they stand, keeps the host's identity and seeds nothing. A
+//!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it removes the store
+//!   session's watermark log and the volume's local records, empties the file store's directory, empties in
+//!   place the supervisor's record, the open file and the registrant file where they stand, keeps the
+//!   host's identity and seeds nothing; the seed is `lab_seed`, which the binary's `reset --config FILE
+//!   fresh` runs behind it under the same lock. A
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
 //!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. The
 //!   provision holds the admitted

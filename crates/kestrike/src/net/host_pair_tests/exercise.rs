@@ -167,13 +167,15 @@
 //! volume, a killed holder and a host that needs a boot. The first case stays open to such a
 //! configuration.
 //!
-//! Neither case has run on a host, and neither can pass at this revision of the tree. The lab build
-//! answers each command line a case sends, but the owner program has no word that seeds a fresh volume's
-//! records: `init` writes neither the volume's record nor the shard's, and `reset` seeds nothing. The
-//! first child of the unit ends ahead of its plan, refused at status 2, since its configuration's table
-//! holds no record of the volume, and the supervisor starts no child behind a refusal, so no child
-//! reaches `Serving`. `start` waits for a serving child only while its unit stays active and ends short
-//! where the unit reads `inactive` or `failed`, as it reads behind that end. The cases give `start` and
+//! Neither case has run on a host. The lab build answers each command line a case sends, and the owner
+//! program's `reset --config FILE fresh` seeds a fresh volume's records in the table its configuration
+//! names: the volume's record with the layout a start plans, and the shard's with the configuration's own
+//! host as the owner. `init` writes neither record, and `reset` with no word behind its file seeds
+//! nothing. The cases send neither: the seed is a step of the cell ahead of them, with the table, its key
+//! `pk` and the hosts' role for it. Over a table with no record of the volume the first child of the unit
+//! ends ahead of its plan, refused at status 2, the supervisor starts no child behind a refusal, and
+//! `start`, which waits for a serving child only while its unit stays active, ends short where the unit
+//! reads `inactive` or `failed`, as it reads behind that end. The cases give `start` and
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!
