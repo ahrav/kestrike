@@ -2370,10 +2370,13 @@ A field whose name ends in `_us` is a time in microseconds:
 serving-clock unit, microseconds in an owner's file, and the service checks
 them among themselves and `window` against `detach_settle_us`, as the row
 `owner` states. The
-checks hold the times to each other and hold three of them to a bound:
+checks hold the times to each other and hold four of them to a bound:
 `detach_settle_us` above 120 s plus `tick_us`, `report_period_us` above
-3000000, three seconds, and `tick_us` at 1000, one
-millisecond, or more. A `tick_us` of 10, ten seconds written as a count of seconds, is
+3000000, three seconds, `enroll_stuck_us` above 63000000, 63 s, and
+`tick_us` at 1000, one millisecond, or more. `stopped_dwell_us`,
+`impaired_dwell_us`, `detach_settle_us` and `create_settle_us` each stay
+below `standby_target_us`, so a settle time written in nanoseconds is
+refused. A `tick_us` of 10, ten seconds written as a count of seconds, is
 refused with `zone configuration refused: TickFloor`. A time written in
 milliseconds can pass every check: a `tick_us` of 10000 is admitted as
 10 ms. `init` prints one line of the times in force on standard output,
