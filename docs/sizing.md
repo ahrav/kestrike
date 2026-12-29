@@ -1455,7 +1455,12 @@ every reach:
   that often only with a store deadline of at most 16 ms (`Periods::new`
   in `crates/kestrike/src/host/duties.rs`), so beside a slower store an
   owner's steps wait behind fewer views than these runs' steps did, and
-  the row carries more than the runs show. A count of the log on another simulated drive, at 3,300 blocks a
+  the row carries more than the runs show. On an EBS volume the row of 2,048
+  bounds the store's time too: an owner of 1,532,000 objects at 2,400 blocks a
+  second, whose store slowed in the middle of a minute, refused none of
+  864,000 fills at calls of 100 ms, 2,790 at 150 ms and 63,708 at 200 ms, all
+  at these two ends and none for want of its region's room, one run each on a
+  simulated volume. A count of the log on another simulated drive, at 3,300 blocks a
   second, read up to 3.7 answers of the store from the head standing within
   the margin to the raised reserved end, in which the log sealed at most
   110 blocks at a store of 10 ms, 243 at 20 ms and 810 to 1,024 at 50 ms:

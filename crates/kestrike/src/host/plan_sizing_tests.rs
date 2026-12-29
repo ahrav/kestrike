@@ -2358,6 +2358,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
          and 2,031 at its uncertified bound. The row of 2,048 refused none at jobs of 20, 40 and 50 ms, 11,594 \
          at 60 ms and 30,964 at 80 ms.",
     );
+    page.states(&format!(
+        "On an EBS volume the row of {} bounds the store's time too: an owner of 1,532,000 objects at 2,400 blocks a \
+         second, whose store slowed in the middle of a minute, refused none of 864,000 fills at calls of 100 ms, \
+         2,790 at 150 ms and 63,708 at 200 ms, all at these two ends and none for want of its region's room, one \
+         run each on a simulated volume.",
+        grouped(crate::storage::AttachShape::suffix_uncertified(DeviceKind::Ebs))
+    ));
     page.states(
         "at 3,300 blocks a second, read up to 3.7 answers of the store from the head standing within the margin \
          to the raised reserved end, in which the log sealed at most 110 blocks at a store of 10 ms, 243 at 20 \
