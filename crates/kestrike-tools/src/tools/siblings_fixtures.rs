@@ -1,6 +1,3 @@
-//! The `siblings_fixtures` command writes one trace of `quint/siblings.qnt` for each directed run of the siblings
-//! family.
-
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;

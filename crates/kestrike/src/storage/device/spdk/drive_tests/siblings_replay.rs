@@ -1,8 +1,3 @@
-//! Each case drives a [`Drive`] and the drivers of its ranges through the committed traces of `quint/siblings.qnt`.
-//!
-//! The model holds writes alone. A range with no command open stops and gives up in one call, so each stop holds one
-//! read open until its `giveUp`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
