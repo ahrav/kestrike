@@ -16,7 +16,7 @@ const RECORD_WAITS: &str = "record_waits";
 /// A phase line that holds `waits` may hold this member as well: the count of its gets that missed a key the tape means held.
 const UNMEANT_MISSES: &str = "unmeant_misses";
 /// `CAUSES` lists the refusal causes a phase line may name: the words a run counts a refusal under, and the three calls of a start with each error of that call.
-pub const CAUSES: [&str; 40] = [
+pub const CAUSES: [&str; 44] = [
     "read",
     "invalidate",
     "publication",
@@ -27,6 +27,10 @@ pub const CAUSES: [&str; 40] = [
     "class",
     "run wait",
     "puts",
+    "journal queue",
+    "journal certificate",
+    "journal capacity",
+    "journal unread",
     "lookup Missing",
     "lookup Expired",
     "lookup Contended",
@@ -59,12 +63,16 @@ pub const CAUSES: [&str; 40] = [
     "reserve LeaseLimit",
 ];
 /// `PRESSURES` lists refusal causes as named on fills phase lines. The last two are a run's under the planned owner's turn: a fill that waited the plan's run wait for a free run, and a begin that found each fill record of its shard taken until the turn's maintenance call returns one.
-pub const PRESSURES: [&str; 7] = [
+pub const PRESSURES: [&str; 11] = [
     "reserve CleanReserve",
     "reserve PayloadFull",
     "reserve ObjectSlotsFull",
     "reserve RetiredPressure",
     "unrepeated",
+    "journal queue",
+    "journal certificate",
+    "journal capacity",
+    "journal unread",
     "run wait",
     "begin FillSlotsFull",
 ];

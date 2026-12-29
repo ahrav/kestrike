@@ -1696,7 +1696,7 @@ fn a_cause_that_the_reader_does_not_know_is_refused_in_a_sampled_phase_by_its_na
         ),
         ..files()
     };
-    let named = "the composed file names the cause \"weather\" in phase steady, and a phase counts these causes alone: read, invalidate, publication, revoked, unrepeated, staged, admission, class, run wait, puts, lookup Missing";
+    let named = "the composed file names the cause \"weather\" in phase steady, and a phase counts these causes alone: read, invalidate, publication, revoked, unrepeated, staged, admission, class, run wait, puts, journal queue, journal certificate, journal capacity, journal unread, lookup Missing";
     assert!(
         unknown.refusal().starts_with(named),
         "{}",
@@ -1718,6 +1718,20 @@ fn a_cause_that_the_reader_does_not_know_is_refused_in_a_sampled_phase_by_its_na
         "{}",
         known.refusal()
     );
+    for cause in [
+        "journal queue",
+        "journal certificate",
+        "journal capacity",
+        "journal unread",
+    ] {
+        let declined = format!("\"phase\":\"steady\",\"refused\":{{\"{cause}\":1}}");
+        let journaled = Files {
+            composed: changed(&files().composed, steady, &declined),
+            ..files()
+        };
+        let refusal = journaled.refusal();
+        assert!(!refusal.contains("names the cause"), "{cause}: {refusal}");
+    }
 }
 
 const FIVE_CAUSES: &str = "\"refused\":{\"reserve CleanReserve\":40,\"reserve ObjectSlotsFull\":2,\"reserve PayloadFull\":7,\"reserve RetiredPressure\":11,\"unrepeated\":5}";
@@ -1731,6 +1745,10 @@ fn each_cause_of_a_phase_of_fills_stands_in_the_record_under_its_name_and_anothe
         "reserve ObjectSlotsFull",
         "reserve RetiredPressure",
         "unrepeated",
+        "journal queue",
+        "journal certificate",
+        "journal capacity",
+        "journal unread",
         "run wait",
         "begin FillSlotsFull",
     ] {
@@ -1754,7 +1772,7 @@ fn each_cause_of_a_phase_of_fills_stands_in_the_record_under_its_name_and_anothe
         ),
         ..files()
     };
-    let refused = "the composed file names the cause \"begin InProgress\" in phase fills-load, and a phase of fills counts these causes alone: reserve CleanReserve, reserve PayloadFull, reserve ObjectSlotsFull, reserve RetiredPressure, unrepeated, run wait, begin FillSlotsFull";
+    let refused = "the composed file names the cause \"begin InProgress\" in phase fills-load, and a phase of fills counts these causes alone: reserve CleanReserve, reserve PayloadFull, reserve ObjectSlotsFull, reserve RetiredPressure, unrepeated, journal queue, journal certificate, journal capacity, journal unread, run wait, begin FillSlotsFull";
     assert_eq!(sixth.recorded(RECORD), Err(refused.to_owned()));
     assert_eq!(sixth.refusal(), refused);
 
