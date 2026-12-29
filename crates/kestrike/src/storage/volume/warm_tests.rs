@@ -1578,6 +1578,73 @@ fn units_a_load_left_out_return_one_hold_a_turn_behind_the_first_publish_and_eac
     );
 }
 
+#[test]
+fn a_kept_place_stays_taken_and_apart_from_the_units_a_load_left_out_which_the_first_publish_returns()
+ {
+    use super::super::super::conservation::Holdings;
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    use super::super::super::owner_fixture::{fill_holds, held_units, units_free};
+    use super::super::super::publish_tests::budget;
+    use super::super::super::writable_tests::reserve;
+    use crate::storage::FillReserveError;
+    let (store, entries, _) = written(5);
+    relaunch_covered(
+        &store,
+        &[key(1), key(3), key(5)],
+        whole(&entries),
+        |storage, volume, control| {
+            let judged = |case: &str| {
+                let (mut holdings, mut bindings) = (Holdings::default(), Vec::new());
+                storage.bindings_into(&mut bindings).unwrap();
+                storage.holdings_into(&mut holdings);
+                assert_eq!(holdings.judge(&bindings), Ok(()), "{case}");
+            };
+            let left = |volume: &TestVolume<'_, '_>| volume.fills_held().map(|held| held.units);
+            settle(volume, control);
+            replayed(storage, volume);
+            storage.readiness.opened();
+            assert_eq!((left(volume), storage.kept_units()), (Some(3), 0));
+            let free = units(storage).0;
+            fill_holds(storage, crate::storage::extent::HOLD_LIMIT);
+            let mut fill = reserve(storage, &key(9), 0, 40).expect("premise: the reservation");
+            let place = held_units(storage, fill.id());
+            let body = super::super::super::writable_tests::bytes(40, 9);
+            fill.receive(
+                volume,
+                &body,
+                &mut super::super::super::volume_fixture::ample_io(),
+            )
+            .expect("premise: the volume takes the bytes");
+            let (write, _) =
+                *(submitted(control, Operation::Write).last()).expect("premise: its write");
+            control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
+            for _ in 0..8 {
+                tick(volume, control);
+            }
+            assert!(fill.progress(volume).failed, "premise: the write failed");
+            fill.abort();
+            let _ = storage.service(&mut budget()).unwrap();
+            fill_holds(storage, 0);
+            assert_eq!(storage.kept_units(), u64::from(place.1));
+            assert_eq!((left(volume), units(storage).0), (Some(3), free - 1));
+            judged("one kept unit beside three left out");
+            volume.replaced();
+            for _ in 0..8 {
+                tick(volume, control);
+            }
+            assert_eq!((left(volume), units(storage).0), (None, free - 1 + 3));
+            assert_eq!(storage.kept_units(), u64::from(place.1));
+            assert!(!units_free(storage, place), "the kept place stays taken");
+            judged("the kept unit alone");
+            assert_eq!(
+                reserve(storage, &key(10), 0, 40).err(),
+                Some(FillReserveError::WritesFailed)
+            );
+        },
+    );
+}
+
 /// A chunk that dropped its first entry, as a seal drops a superseded one, names each entry it holds by the entry's
 /// place in the run: the places skip the dropped one and each reads its own entry back. The load installs the held
 /// entries from those places, so the dropped key misses at `Live` and each held key serves its own bytes.

@@ -156,6 +156,7 @@ pub enum FillReserveError {
     /// The retired charge reached the volume's allowance `T`; the attempt
     /// claimed no slot or extent, and an incumbent stays current.
     RetiredPressure,
+    WritesFailed,
     /// The decision was made for other lengths or under another record format, the key's fingerprint routes to a shard other than the record's or to no enabled shard, or the record no longer carries this attempt's unrevoked serial and key.
     /// An installation-state mismatch (`index.hasher.installed() != record.installed`) supersedes the attempt.
     Superseded,
@@ -183,6 +184,7 @@ impl From<ReserveError> for FillReserveError {
             ReserveError::PayloadFull => Self::PayloadFull,
             ReserveError::CleanReserve => Self::CleanReserve,
             ReserveError::RetiredPressure => Self::RetiredPressure,
+            ReserveError::WritesFailed => Self::WritesFailed,
             ReserveError::Bootstrapping => Self::Bootstrapping,
             ReserveError::Withdrawn => Self::Withdrawn,
         }

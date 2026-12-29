@@ -719,6 +719,7 @@ pub struct PutReport {
     pub reserve_refused_clean_reserve: u64,
     /// Reservations refused with [`FillReserveError::RetiredPressure`] because the retired charge had reached the retired allowance.
     pub reserve_refused_retired: u64,
+    pub reserve_refused_writes_failed: u64,
     /// PUT reservations return [`FillReserveError::Bootstrapping`] while the volume's readiness is below `Live`.
     pub reserve_refused_bootstrapping: u64,
     /// Reservations refused with [`FillReserveError::HistoryUnready`], ahead of any payload write, at the shard hold of a placement of several extents alone: the tenure's suffix log was required and unopened, or the widest record for the fill's count of extents would have ended at or past a reserved or certified end below the capacity, which a store step raises while the tenure's open reads opened. A PREPARE counts none here: it reads each of those states as the journal's room. They end `Contended` and count in no part of ordinary contention. A volume that is closed, withdrawn or below `Live` is not asked for the log: its refusal counts under its own cause.
@@ -3870,7 +3871,7 @@ impl<'m> PutCore<'m> {
         receive_status(error)
     }
 
-    /// Tallies the refusal in `reserve_refused` and in its pressure, bootstrap or history part, if any, and returns its status; the caller ends the PUT with that status in the same turn. This method is the only writer of the eight counters.
+    /// Tallies the refusal in `reserve_refused` and in its pressure, bootstrap or history part, if any, and returns its status; the caller ends the PUT with that status in the same turn. This method is the only writer of the nine counters.
     pub(super) fn reserve_status(&mut self, refusal: ReserveRefusal) -> Status {
         self.report.reserve_refused += 1;
         match refusal {
@@ -3885,6 +3886,9 @@ impl<'m> PutCore<'m> {
             }
             ReserveRefusal::Fill(FillReserveError::RetiredPressure) => {
                 self.report.reserve_refused_retired += 1;
+            }
+            ReserveRefusal::Fill(FillReserveError::WritesFailed) => {
+                self.report.reserve_refused_writes_failed += 1;
             }
             ReserveRefusal::Fill(FillReserveError::Bootstrapping) => {
                 self.report.reserve_refused_bootstrapping += 1;
@@ -4496,7 +4500,8 @@ fn reserve_status(error: FillReserveError) -> Status {
         FillReserveError::ObjectSlotsFull
         | FillReserveError::PayloadFull
         | FillReserveError::CleanReserve
-        | FillReserveError::RetiredPressure => Status::StoragePressure,
+        | FillReserveError::RetiredPressure
+        | FillReserveError::WritesFailed => Status::StoragePressure,
         FillReserveError::TornDown | FillReserveError::Corrupt => Status::OwnerUnavailable,
         FillReserveError::LeaseLimit => Status::LeasePressure,
         FillReserveError::IndexFull | FillReserveError::HistoryFull => Status::ObjectPressure,
