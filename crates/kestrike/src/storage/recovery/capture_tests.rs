@@ -929,6 +929,16 @@ fn a_refused_visit_carries_the_side_list_mark_its_guard_read() {
 }
 
 #[test]
+fn a_pass_starts_while_another_holder_keeps_the_pool_gate() {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    (completed(&s, key(0)).publish(TRIES, &mut budget())).unwrap();
+    let held = s.pool().try_lock_quiet().unwrap();
+    let started = s.start_capture(4, true, 4);
+    held.release();
+    assert_eq!(started.map(|_| ()), Ok(()), "the start takes no pool gate");
+}
+
+#[test]
 fn a_removal_behind_a_finished_walk_leaves_the_mark_of_a_full_side_list_clear() {
     let s = storage(4, &index_config(&[4], (1, 1), 2));
     let ids: Vec<_> = (0..3)

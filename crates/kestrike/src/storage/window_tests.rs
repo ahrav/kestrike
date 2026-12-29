@@ -26,7 +26,7 @@ use super::portable::PortableExpiry;
 use super::publish_tests::{RETRIES, TRIES, index_config, storage_config};
 use super::reserve::{ReserveError, Restored};
 use super::seeded::SplitMix64;
-use super::tables::{SlotIndex, Turn, release_extent};
+use super::tables::{SlotIndex, release_extent};
 use super::test_platform::TestPlatform;
 use super::window::{PASS, REST_CALLS, ROUND, Stepped, rotor_span, span_around};
 use super::word;
@@ -1498,7 +1498,7 @@ fn a_volume_of_one_place_makes_its_runs_from_the_queue_s_tail_and_opens_no_windo
     let _ = storage.certify(&mut work()).unwrap();
     storage.service(&mut work()).unwrap();
     refuse_the_largest(&storage);
-    evicted_by(&storage, 60);
+    evicted_by(&storage, 400);
     let (rested, totals) = (storage.domain_report().unwrap(), storage.maintain_totals());
     assert_eq!(totals.placed, 0, "{totals:?}");
     assert!(
@@ -2145,7 +2145,7 @@ fn loaded(from: &Storage<TestPlatform>, into: &Storage<TestPlatform>, n: usize) 
     let mut lane = tables.lanes(live, &capture, slots, &[1]).next().unwrap();
     lane.install(&restored, writer).unwrap();
     let folds = vec![lane.done()];
-    tables.fold_lanes(live, &capture, folds, Some(Turn { writer, hand: None }));
+    tables.fold_lanes(live, &capture, folds, Some(writer));
 }
 
 #[test]

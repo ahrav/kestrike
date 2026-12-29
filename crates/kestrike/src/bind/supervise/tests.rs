@@ -94,6 +94,7 @@ case $act in
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
     serve 'exit 0' ;;
   parked) echo "retirement volume=vol-0a request=flip target=3.7.2"; serve 'exit 0' ;;
+  held) echo "open volume=vol-0a incarnation=$n refused LoadRefusal::Unreadable unread_units=1"; began; exit 4 ;;
   exit-*) began; exit "${act#exit-}" ;;
   *,*)
     IFS=,
@@ -1249,6 +1250,66 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 .collect();
             names.sort();
             assert_eq!(names, [OPEN_NAME, RECORD_NAME]);
+        },
+    );
+}
+
+/// A held incarnation's refused open line stands in the open file alone, and there until the next open line.
+/// The first child prints the line and ends held. With the second child started and silent, the open file
+/// still holds the line, and the reading that `status` prints holds the second start and the first end with
+/// no line of it. The third child's open line then replaces it. A shell that wrote an open line into the
+/// record would leave a `line` of the first start, and one that emptied the open file at a start would lose
+/// the held incarnation's line while its successor runs.
+#[test]
+fn a_held_incarnation_s_refused_open_line_stands_in_the_open_file_until_the_next_open_line_and_in_no_reading()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_held_incarnation_s_refused_open_line_stands_in_the_open_file_until_the_next_open_line_and_in_no_reading",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-held-open");
+            let open = stage.state.join(OPEN_NAME);
+            let acts = ["held", "t,b,w=go,x=4", "serve"];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let first = stage.starts()[0].clone();
+                let refused = format!(
+                    "open volume=vol-0a incarnation={} refused LoadRefusal::Unreadable unread_units=1\n",
+                    first.incarnation
+                );
+                assert_eq!(fs::read_to_string(&open).unwrap(), refused);
+                let of = |kind: &str, began: &Began| {
+                    let head = format!("{kind} volume=vol-0a incarnation={} ", began.incarnation);
+                    stage.recorded(&head, "")
+                };
+                let (end, start) = (of("end", &first), of("start", &second));
+                let printed = format!(
+                    "start volume=vol-0a incarnation={} at_us={} pid={} phase=none\n\
+                     end volume=vol-0a incarnation={} at_us={} exit=4 label=held withdrawal=none\n",
+                    second.incarnation,
+                    field(&start, "at_us="),
+                    second.pid,
+                    first.incarnation,
+                    field(&end, "at_us="),
+                );
+                assert_eq!(newest(&stage.state).unwrap().to_string(), printed);
+                assert!(
+                    !stage.record().iter().any(|line| line.starts_with("line ")),
+                    "the record keeps no line of a child that printed its open line alone"
+                );
+                assert_eq!(fs::read_to_string(&open).unwrap(), refused);
+                stage.make("go");
+                let third = until("the third start", || stage.starts().get(2).cloned());
+                let cold = format!(
+                    "open volume=vol-0a incarnation={} opened-cold tenure=1.1\n",
+                    third.incarnation
+                );
+                until("the third child's open line", || {
+                    (fs::read_to_string(&open).ok()? == cold).then_some(())
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
         },
     );
 }
