@@ -1560,12 +1560,12 @@ behind such a write:
   | 3.0 million | 2,350 | 3.4 s |
   | 4.4 million | 1,650 | 4.9 s |
 
-  A pass on a device can take longer. On one volume at nine tenths of its rate,
-  which took 2,809 MB of fills a second beside the pass, a pass over 1.53
-  million objects took 2.57 s, and the edge there is about 3,000 blocks a
-  second: in ten minutes at 3,036 in the mean the journal had no room for 1,613
-  tries beside 24.7 million PUTs that it took. At a lighter load, 18.7 million
-  PUTs in ten minutes, none was refused. Those are one run each on one volume.
+  A pass on a device can take longer. On one volume that took 2,809 MB of fills
+  a second beside the pass, two thirds of its rate, a pass over 1.53 million
+  objects took 2.57 s, and the edge there is about 3,000 blocks a second: in ten
+  minutes at 3,036 in the mean the journal had no room for 1,613 tries beside
+  24.7 million PUTs that it took. At half of its rate, 18.7 million PUTs in ten
+  minutes, none was refused. Those are one run each on one volume.
   The journal of an `ebs` owner sends one block a command, and no run on a
   device took more than 3,400 blocks a second.
 

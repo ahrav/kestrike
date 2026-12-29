@@ -2378,10 +2378,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
          | 2.0 million | 3,340 | 2.4 s | | 3.0 million | 2,350 | 3.4 s | | 4.4 million | 1,650 | 4.9 s |",
     );
     page.states(
-        "On one volume at nine tenths of its rate, which took 2,809 MB of fills a second beside the pass, a pass \
-         over 1.53 million objects took 2.57 s, and the edge there is about 3,000 blocks a second: in ten minutes \
-         at 3,036 in the mean the journal had no room for 1,613 tries beside 24.7 million PUTs that it took. At a \
-         lighter load, 18.7 million PUTs in ten minutes, none was refused.",
+        "On one volume that took 2,809 MB of fills a second beside the pass, two thirds of its rate, a pass over \
+         1.53 million objects took 2.57 s, and the edge there is about 3,000 blocks a second: in ten minutes at \
+         3,036 in the mean the journal had no room for 1,613 tries beside 24.7 million PUTs that it took. At half \
+         of its rate, 18.7 million PUTs in ten minutes, none was refused.",
     );
     page.states(
         "8,000 large PUTs a second over a full table asked for 3,500 blocks a second on a device",
