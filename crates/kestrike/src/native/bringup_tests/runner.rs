@@ -469,9 +469,9 @@ const EDGED: &str = concat!(
     "the_page_edge_wrapper_hands_the_bring_up_its_role_s_refused_claim_ahead_of_every_stage",
 );
 
-/// The runner through the page-edge wrapper, as the hardware cases' roles start it, with a stage that claims its controller, as an owner's stage does, over an owner's inventory. Another device took the recorded address: the PCI pair that the host of the stage's claim shows there is not the recorded one. The stage's claim refuses, and the wrapper hands the bring-up that refusal: the runner's call ends with the start's error of a refused claim and a release of no stage. No stage of the script ran, so the environment's stage was given no address; no stop of the network function is asked, and its command register reads as the fixture made it; nothing was reserved; and the stage holds no claim. With the recorded pair at the address the same start passes its claim and ends where the script refuses it, at the registration, behind the one ask for the network function's stop, which reads back, and the stage holds its claim: the first start's refusal is the pair's and not the scene's. Each start runs on the child's own thread, over a fresh scripted process.
+/// The runner through the page-edge wrapper, as the hardware cases' roles start it, with a stage that claims its controller, as an owner's stage does, over an owner's inventory. Another device took the recorded address: the PCI pair that the host of the stage's claim shows there is not the recorded one. The stage's claim refuses, and the wrapper hands the bring-up that refusal: the runner's call ends with the start's error of a refused claim and a release of no stage. No stage of the script ran, so the environment's stage was given no address; no stop of the network function is asked, and its command register reads as the fixture made it; nothing was reserved; and the stage holds no claim. With the recorded pair at the address the same start passes its claim and ends where the script refuses it, at the registration, behind the one ask for the network function's stop, which reads back, and the stage holds its claim: the first start's refusal is the pair's and not the scene's. Through the wrapper that second start's stage also hears of the arena's and the environment's stages, each behind its completion and in that order, gets its one call between the finish and the arena's release, which tells it of no view, and answers that it holds the recorded controller. Each start runs on the child's own thread, over a fresh scripted process.
 ///
-/// The case rejects a wrapper that keeps the trait's default claim, which claims nothing: the first start then runs the arena's and the environment's stages and ends with the registration's refusal in the claim's place, and the second start's stage holds no claim. It rejects a wrapper that asks the stage's claim and drops its refusal, and one that asks the stage's claim at its attach, behind the arena, the environment and the registration: under each the first start ends with the registration's refusal.
+/// The case rejects a wrapper that keeps the trait's default claim, which claims nothing: the first start then runs the arena's and the environment's stages and ends with the registration's refusal in the claim's place, and the second start's stage holds no claim. It rejects a wrapper that asks the stage's claim and drops its refusal, and one that asks the stage's claim at its attach, behind the arena, the environment and the registration: under each the first start ends with the registration's refusal. It rejects a wrapper that keeps one of the trait's three other defaults: the second start's stage then hears of no completed stage, gets no call ahead of the arena's release, or answers through the wrapper that it holds nothing.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -530,7 +530,7 @@ fn the_page_edge_wrapper_hands_the_bring_up_its_role_s_refused_claim_ahead_of_ev
         );
         assert!(!process.latched(), "the start reserved nothing");
         assert!(process.caller.claimed.is_none(), "the stage holds no claim");
-        let (ended, process, _owner) = edged(nvme.pci);
+        let (ended, mut process, _owner) = edged(nvme.pci);
         let released = "Ok(ReleaseReport { stages: [PortStop, EnvironmentFinish, ArenaRelease] })";
         let refusal = planted(Stage::Registration);
         let refused = format!("the start failed at {refusal:?}: {released}");
@@ -547,6 +547,20 @@ fn the_page_edge_wrapper_hands_the_bring_up_its_role_s_refused_claim_ahead_of_ev
         assert!(
             process.caller.claimed.is_some(),
             "the stage holds its claim"
+        );
+        assert_eq!(
+            process.script.reached.take(),
+            [Stage::Arena, Stage::Environment],
+            "the stage hears of each stage that completed, in the start's order"
+        );
+        assert_eq!(
+            process.script.arena_next.take(),
+            [false],
+            "the stage's one call ahead of the arena's release, told of no view"
+        );
+        assert!(
+            Edges(&mut process.caller).holds(&nvme.bdf),
+            "the stage's hold of the recorded controller, asked through the wrapper"
         );
     });
 }
