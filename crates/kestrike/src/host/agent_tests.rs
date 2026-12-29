@@ -7681,6 +7681,46 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
 }
 
 #[test]
+fn a_status_of_an_owner_that_states_the_tenure_s_counts_seals_its_volume_without_them() {
+    use crate::failover::report::{ENTRY_13, TENURE_SCHEMA};
+    use crate::host::link::{LinkError, Message, STATUS_LEN, VERSION, decode, encode_status};
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let stated = reporting_status(2);
+    let mut sent = [0; STATUS_LEN];
+    encode_status(&stated, &mut sent).unwrap();
+    let behind = STATUS_LEN - 8;
+    assert_eq!(behind, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + ENTRY_13);
+    let counts: Vec<u8> = (1..=16).flat_map(|at| [0, 0, 1, at]).collect();
+    let mut later = [&sent[..behind], &[0; 9], &counts[..], &sent[behind..]].concat();
+    for version in VERSION + 1..TENURE_SCHEMA + 1 {
+        later[..2].copy_from_slice(&version.to_be_bytes());
+        assert_eq!(decode(&later), Err(LinkError::Version));
+    }
+    later[..2].copy_from_slice(&(TENURE_SCHEMA + 1).to_be_bytes());
+    let Ok(Message::Status(read)) = decode(&later) else {
+        panic!("a status of the newest link version read");
+    };
+    let entry = read.entry.unwrap();
+    let last = entry.tenure_counts.rewrites_abandoned;
+    assert_eq!(
+        (entry.tenure_counts.put_refusals.journal, last),
+        (Some(0x0101), Some(0x0110))
+    );
+    let mut agent = synced(&records, &[reporting_status(1), *read]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    assert_eq!((out.seal_refused, out.entries_refused), (None, 0));
+    let sealed = out.report.as_ref().expect("a report");
+    let report = Reader::default().accept(sealed, reader_key).unwrap();
+    let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
+    assert_eq!((report.schema, shards), (13, vec![1, 2]));
+    let carried = VolumeEntry {
+        phase: Some(stated.phase),
+        ..stated.entry.unwrap()
+    };
+    assert_eq!(report.entries[1], carried);
+}
+
+#[test]
 fn a_waiting_standby_s_takeover_age_counts_from_the_clock_reading_it_was_sampled_at() {
     let records = [record(1, 11, Some(OWN))];
     let target = Target::of(&records[0]);

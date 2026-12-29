@@ -789,6 +789,7 @@ mod verification {
             holds_refused: None,
             holdings: crate::failover::report::Holdings::UNAVAILABLE,
             connect_us: None,
+            tenure_counts: crate::failover::report::TenureCounts::UNAVAILABLE,
         }
     }
 

@@ -3170,6 +3170,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             holdings: (self.volume.storage().domain_report())
                 .map_or(Holdings::UNAVAILABLE, |domain| Holdings::of(&domain)),
             connect_us: None,
+            tenure_counts: crate::failover::report::TenureCounts::UNAVAILABLE,
         })
     }
 

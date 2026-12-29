@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-the-tenure-s-counts",
+  "kind": "contract-change",
+  "changed": "The invariant spoke of a schema-15 entry of 620 bytes and a longest report of 79,714 bytes inside 81,920, one fifth of the store's item limit. The entry is now 684 bytes: 64 bytes of sixteen counts of the tenure stand behind the connect time. A longest report is 87,906 bytes inside 90,112, under one quarter of that limit. Three tests join that hold the counts, the gate's order and an agent beside a later owner. The writer stands at schema 13 and link version 14.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "A build that reads the tenure's counts lands ahead of the build that writes them, so a zone's loop, an agent and a rollback target read what the later build wrote."
+  }
+}

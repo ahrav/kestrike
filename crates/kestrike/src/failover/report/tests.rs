@@ -135,6 +135,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         holds_refused: None,
         holdings: crate::failover::report::Holdings::UNAVAILABLE,
         connect_us: None,
+        tenure_counts: TenureCounts::UNAVAILABLE,
     }
 }
 
@@ -2730,6 +2731,7 @@ mod field_by_field {
                 slots_floor,
             },
             connect_us: None,
+            tenure_counts: TenureCounts::UNAVAILABLE,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -4400,6 +4402,7 @@ fn largest(at: usize) -> VolumeEntry {
         holds_refused: None,
         holdings: crate::failover::report::Holdings::UNAVAILABLE,
         connect_us: None,
+        tenure_counts: TenureCounts::UNAVAILABLE,
     }
 }
 
@@ -4504,6 +4507,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 ..kept
             }),
             connect_us: Some(u64::MAX),
+            tenure_counts: TenureCounts::of([Some(COUNT_MOST); 16]),
             ..*entry
         })
         .collect();
@@ -4515,7 +4519,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         &widest,
         (u64::MAX - 1, u64::MAX),
     );
-    assert_eq!((newest.len(), MAX_LEN), (79_714, 79_714));
+    assert_eq!((newest.len(), MAX_LEN), (87_906, 87_906));
     let report = Reader::default().accept(&newest, key_of).unwrap();
     let expected = HostReport {
         schema: TENURE_SCHEMA,

@@ -806,6 +806,41 @@ fn the_written_table_holds_this_build_s_rows_in_the_families_order() {
 }
 
 #[test]
+fn a_build_that_writes_the_tenure_s_counts_stands_beside_this_build_and_beside_no_build_that_reads_to_schema_13()
+ {
+    let current = FormatSet::current();
+    let with = |link: Versions, report: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::Link.position()] = link;
+        rows[Family::Report.position()] = report;
+        FormatSet::new(rows).unwrap()
+    };
+    let ranged = |low: u32, high: u32, written: u32| Versions {
+        reads: (low, high),
+        writes: (written, written),
+    };
+    let writer = with(
+        ranged(10, NEWEST + 1, NEWEST + 1),
+        ranged(9, NEWEST, NEWEST),
+    );
+    let former = with(ranged(10, 14, 14), ranged(9, 13, 13));
+    for rollback in [false, true] {
+        assert_eq!(compatible(&current, &writer, rollback), Ok(()));
+        assert_eq!(compatible(&writer, &current, rollback), Ok(()));
+        assert_eq!(compatible(&former, &current, rollback), Ok(()));
+        assert_eq!(compatible(&current, &former, rollback), Ok(()));
+    }
+    assert_eq!(
+        compatible(&former, &writer, false),
+        Err(FormatRefusal::PresentReads(Family::Report))
+    );
+    assert_eq!(
+        compatible(&writer, &former, true),
+        Err(FormatRefusal::TargetReads(Family::Report))
+    );
+}
+
+#[test]
 fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
     let without: Vec<Row> = (LANDED.iter().copied())
         .filter(|row| row.0 != "Probe")

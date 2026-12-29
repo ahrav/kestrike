@@ -175,7 +175,7 @@ pub const ENTRY_10: usize = ENTRY_9 + ENDED_EXIT;
 pub const ENTRY_11: usize = ENTRY_10 + DISPUTED;
 pub const ENTRY_12: usize = ENTRY_11 + OWNER_COUNTS;
 pub const ENTRY_13: usize = ENTRY_12 + VOLUME_COUNTS;
-pub const TENURE_ENTRY: usize = ENTRY_13 + CONNECT;
+pub const TENURE_ENTRY: usize = ENTRY_13 + CONNECT + TENURE_COUNTS;
 pub const ENTRY_LEN: usize = match entry_len(SCHEMA) {
     Some(len) => len,
     None => panic!("the sealed schema has an entry length"),
@@ -188,6 +188,7 @@ const OWNER_COUNTS: usize = 2 * 9 + 5 + 2;
 const VOLUME_COUNTS: usize = 5 * 4 + GAUGE + 1;
 /// One flagged 8-byte time.
 const CONNECT: usize = 9;
+const TENURE_COUNTS: usize = 16 * 4;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -299,22 +300,22 @@ const _: () = assert!(
         && ENTRY_11 == 548
         && ENTRY_12 == 573
         && ENTRY_13 == 611
-        && TENURE_ENTRY == 620
+        && TENURE_ENTRY == 684
         && HOST_10 == 256
         && HOST_11 == 265
         && HOST_LEN == 274
-        && MAX_LEN == 79_714
+        && MAX_LEN == 87_906
 );
 const _: () = assert!(
-    MAX_LEN <= 81_920
-        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 5
+    MAX_LEN <= 90_112
+        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 4
         && MAX_ENTRIES <= u8::MAX as usize
         && READS.0 <= SCHEMA
         && SCHEMA <= READS.1
 );
 const _: () = assert!(
-    81_920 - MAX_LEN == 2_206 && MAX_ENTRIES == 128,
-    "REPORT-BOUNDED leaves 2,206 bytes at 128 entries, 17 an entry, and stands at one fifth of the store's \
+    90_112 - MAX_LEN == 2_206 && MAX_ENTRIES == 128,
+    "REPORT-BOUNDED leaves 2,206 bytes at 128 entries, 17 an entry, and stands inside one quarter of the store's \
      item limit, so an entry that grows past them needs another form"
 );
 
@@ -936,6 +937,7 @@ pub struct VolumeEntry {
     pub holds_refused: Option<u32>,
     pub holdings: Holdings,
     pub connect_us: Option<u64>,
+    pub tenure_counts: TenureCounts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -944,6 +946,31 @@ pub struct Holdings {
     pub free_slots: Option<u32>,
     pub free_units: Gauge,
     pub slots_floor: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TenureCounts {
+    pub put_refusals: PutRefusals,
+    pub puts_late: Option<u32>,
+    pub fills_waiting: Option<u32>,
+    pub longest_fill_wait_ms: Option<u32>,
+    pub store_silent: Option<u32>,
+    pub store_asked_again: Option<u32>,
+    pub hits_unhashed: Option<u32>,
+    pub rewritten: Option<u32>,
+    pub rewrites_abandoned: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PutRefusals {
+    pub journal: Option<u32>,
+    pub class: Option<u32>,
+    pub slots: Option<u32>,
+    pub runs: Option<u32>,
+    pub retired: Option<u32>,
+    pub lock: Option<u32>,
+    pub client: Option<u32>,
+    pub other: Option<u32>,
 }
 
 /// The last recovery attempt's status. `kind` is present whenever a field other than `attempts` is, and `check`,
@@ -1150,6 +1177,52 @@ impl Holdings {
         free_units: Gauge::Unavailable,
         slots_floor: None,
     };
+}
+
+impl TenureCounts {
+    pub const UNAVAILABLE: Self = Self::of([None; TENURE_COUNTS / 4]);
+
+    /// `counts` lists the members in wire order.
+    const fn of(counts: [Option<u32>; TENURE_COUNTS / 4]) -> Self {
+        let [
+            journal,
+            class,
+            slots,
+            runs,
+            retired,
+            lock,
+            client,
+            other,
+            puts_late,
+            fills_waiting,
+            longest_fill_wait_ms,
+            store_silent,
+            store_asked_again,
+            hits_unhashed,
+            rewritten,
+            rewrites_abandoned,
+        ] = counts;
+        Self {
+            put_refusals: PutRefusals {
+                journal,
+                class,
+                slots,
+                runs,
+                retired,
+                lock,
+                client,
+                other,
+            },
+            puts_late,
+            fills_waiting,
+            longest_fill_wait_ms,
+            store_silent,
+            store_asked_again,
+            hits_unhashed,
+            rewritten,
+            rewrites_abandoned,
+        }
+    }
 }
 
 impl RecoveryIo {
@@ -1829,6 +1902,7 @@ impl VolumeEntry {
             holds_refused: None,
             holdings: Holdings::UNAVAILABLE,
             connect_us: None,
+            tenure_counts: TenureCounts::UNAVAILABLE,
         }
     }
 
@@ -2186,6 +2260,28 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
     }
     if N == TENURE_ENTRY {
         w.count(e.connect_us);
+        let t = e.tenure_counts;
+        let p = t.put_refusals;
+        for count in [
+            p.journal,
+            p.class,
+            p.slots,
+            p.runs,
+            p.retired,
+            p.lock,
+            p.client,
+            p.other,
+            t.puts_late,
+            t.fills_waiting,
+            t.longest_fill_wait_ms,
+            t.store_silent,
+            t.store_asked_again,
+            t.hits_unhashed,
+            t.rewritten,
+            t.rewrites_abandoned,
+        ] {
+            w.u32(count.map_or(u32::MAX, |count| count.min(COUNT_MOST)));
+        }
     }
     debug_assert!(w.at == N, "the fields cover the entry");
 }
@@ -2883,6 +2979,12 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
     }
     if N == TENURE_ENTRY {
         out.connect_us = f.count()?;
+        let mut counts = [None; TENURE_COUNTS / 4];
+        for count in &mut counts {
+            let read = f.u32();
+            *count = (read != u32::MAX).then_some(read);
+        }
+        out.tenure_counts = TenureCounts::of(counts);
     }
     debug_assert!(f.at == N, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)

@@ -672,9 +672,9 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
         48 + 265 + 9 + 128 * (548 + 9 + 9 + 5 + 1 + 1) + 32
     );
     assert_eq!(
-        (20 * 4_096 - bytes.len(), 20 * 4_096 - MAX_LEN),
-        (8_222, 2_206),
-        "REPORT-BOUNDED's 81,920 bytes"
+        (22 * 4_096 - bytes.len(), 22 * 4_096 - MAX_LEN),
+        (16_414, 2_206),
+        "REPORT-BOUNDED's 90,112 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, &report.entries), (12, &entries));
@@ -1001,14 +1001,14 @@ fn an_entry_carries_the_connect_time_behind_the_611_bytes_of_schema_13_and_the_e
         ..plain
     };
     let bytes = waited.encode_as::<TENURE_ENTRY>().unwrap();
-    assert_eq!(bytes.len(), 620);
-    assert_eq!(bytes[611..], [1, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(bytes.len(), 684);
+    assert_eq!(bytes[611..620], [1, 1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(VolumeEntry::decode_as(&bytes), Ok(waited));
     let thirteen = waited.encode_as::<ENTRY_13>().unwrap();
     assert_eq!(bytes[..611], thirteen);
     assert_eq!(VolumeEntry::decode_as(&thirteen), Ok(plain));
     let absent = plain.encode_as::<TENURE_ENTRY>().unwrap();
-    assert_eq!(absent[611..], [0; 9]);
+    assert_eq!(absent[611..620], [0; 9]);
     assert_eq!(VolumeEntry::decode_as(&absent), Ok(plain));
     for count in [0, 118_000, 2_000_001, u64::MAX] {
         let entry = VolumeEntry {
@@ -1017,7 +1017,7 @@ fn an_entry_carries_the_connect_time_behind_the_611_bytes_of_schema_13_and_the_e
         };
         let bytes = entry.encode_as::<TENURE_ENTRY>().unwrap();
         assert_eq!(bytes[611], 1, "{count}");
-        assert_eq!(bytes[612..], count.to_be_bytes(), "{count}");
+        assert_eq!(bytes[612..620], count.to_be_bytes(), "{count}");
         assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry), "{count}");
     }
     for (at, value) in [(611, 2), (612, 1), (619, 1)] {
@@ -1028,7 +1028,7 @@ fn an_entry_carries_the_connect_time_behind_the_611_bytes_of_schema_13_and_the_e
     }
     let id = (host(1), &KEY, [9; 16]);
     let sealed = sealed_as::<TENURE_ENTRY>(TENURE_SCHEMA, id, &state(), &[waited], (1, 0));
-    assert_eq!(sealed.len(), 354 + 620);
+    assert_eq!(sealed.len(), 354 + 684);
     let report = Reader::default().accept(&sealed, key).unwrap();
     assert_eq!(
         (report.schema, report.entries),
@@ -1047,6 +1047,118 @@ fn an_entry_carries_the_connect_time_behind_the_611_bytes_of_schema_13_and_the_e
     let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
     let report = Reader::default().accept(&written, key).unwrap();
     assert_eq!((report.schema, report.entries), (13, vec![plain]));
+}
+
+fn behind_the_entry(sealed: &[u8], schema: u16, counts: &[u8]) -> Vec<u8> {
+    let mut body = sealed[..sealed.len() - TAG_LEN].to_vec();
+    body[4..6].copy_from_slice(&schema.to_be_bytes());
+    body.extend_from_slice(counts);
+    let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &body);
+    body.extend_from_slice(&tag);
+    body
+}
+
+#[test]
+fn the_tenure_s_counts_stand_in_an_entry_s_last_64_bytes_and_each_reads_zero_its_most_and_unknown()
+{
+    let plain = kept(Some(5), Some(3), Some(3));
+    let id = (host(1), &KEY, [9; 16]);
+    let thirteen = sealed_as::<ENTRY_13>(13, id, &state(), &[plain], (1, 0));
+    let read = |counts: &[u8]| {
+        let bytes = behind_the_entry(&thirteen, TENURE_SCHEMA, &[&[0; 9], counts].concat());
+        assert_eq!(bytes.len(), 354 + 684);
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, report.entries.len()), (TENURE_SCHEMA, 1));
+        assert_eq!(
+            sealed_as::<TENURE_ENTRY>(TENURE_SCHEMA, id, &state(), &report.entries, (1, 0)),
+            bytes
+        );
+        report.entries[0]
+    };
+    let counts: Vec<u8> = (1..=16).flat_map(|at| [0, 0, 1, at]).collect();
+    let stated = TenureCounts {
+        put_refusals: PutRefusals {
+            journal: Some(0x0101),
+            class: Some(0x0102),
+            slots: Some(0x0103),
+            runs: Some(0x0104),
+            retired: Some(0x0105),
+            lock: Some(0x0106),
+            client: Some(0x0107),
+            other: Some(0x0108),
+        },
+        puts_late: Some(0x0109),
+        fills_waiting: Some(0x010A),
+        longest_fill_wait_ms: Some(0x010B),
+        store_silent: Some(0x010C),
+        store_asked_again: Some(0x010D),
+        hits_unhashed: Some(0x010E),
+        rewritten: Some(0x010F),
+        rewrites_abandoned: Some(0x0110),
+    };
+    let counted = VolumeEntry {
+        tenure_counts: stated,
+        ..plain
+    };
+    assert_eq!(read(&counts), counted);
+    assert_eq!(read(&[255; 64]), plain);
+    let members = |entry: VolumeEntry| {
+        let t = entry.tenure_counts;
+        let p = t.put_refusals;
+        [
+            p.journal,
+            p.class,
+            p.slots,
+            p.runs,
+            p.retired,
+            p.lock,
+            p.client,
+            p.other,
+            t.puts_late,
+            t.fills_waiting,
+            t.longest_fill_wait_ms,
+            t.store_silent,
+            t.store_asked_again,
+            t.hits_unhashed,
+            t.rewritten,
+            t.rewrites_abandoned,
+        ]
+    };
+    for at in 0..16 {
+        for (bytes, value) in [([0; 4], 0), ([255, 255, 255, 254], 4_294_967_294)] {
+            let mut one = [255; 64];
+            one[4 * at..4 * at + 4].copy_from_slice(&bytes);
+            let mut expected = [None; 16];
+            expected[at] = Some(value);
+            assert_eq!(members(read(&one)), expected, "count {at}");
+        }
+    }
+    let over = VolumeEntry {
+        tenure_counts: TenureCounts {
+            store_silent: Some(u32::MAX),
+            ..TenureCounts::UNAVAILABLE
+        },
+        ..plain
+    };
+    let bytes = over.encode_as::<TENURE_ENTRY>().unwrap();
+    assert_eq!(bytes[620 + 44..620 + 48], [255, 255, 255, 254]);
+    assert_eq!(
+        counted.encode_as::<ENTRY_13>(),
+        plain.encode_as::<ENTRY_13>()
+    );
+    assert_eq!(
+        counted.encode_as::<ENTRY_12>(),
+        plain.encode_as::<ENTRY_12>()
+    );
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), thirteen);
+    let report = Reader::default().accept(&thirteen, key).unwrap();
+    assert_eq!((report.schema, report.entries), (13, vec![plain]));
+    for found in (SCHEMA + 1..TENURE_SCHEMA).chain([TENURE_SCHEMA + 1]) {
+        let later = behind_the_entry(&thirteen, found, &[&[0; 9], &counts[..]].concat());
+        let refused = Reader::default().accept(&later, |_| panic!("{found}: the key is read"));
+        assert_eq!(refused, Err(ReportError::Schema { found }));
+    }
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
