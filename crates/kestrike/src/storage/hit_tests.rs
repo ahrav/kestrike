@@ -1528,7 +1528,8 @@ fn a_volume_dropped_before_quiescence_frees_nothing() {
                 (PoolKind::Maintenance, 0),
                 (PoolKind::PacketReceive, 0),
                 (PoolKind::PacketHeader, 0),
-                (PoolKind::Reservation, 0)
+                (PoolKind::Reservation, 0),
+                (PoolKind::ReceiveSmall, 0)
             ],
             "dropped {dropped}, closes {closes}"
         );

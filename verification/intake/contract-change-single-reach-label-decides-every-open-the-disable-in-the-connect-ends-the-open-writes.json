@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-label-decides-every-open-the-disable-in-the-connect-ends-the-open-writes",
+  "kind": "contract-change",
+  "changed": "The reference of single-reach-label-decides-every-open names the premise of each road under its LIMITS where it named END-self and END-foreign, and the record's invariant keeps every word. The clause as the base holds it: \"the late landing itself stays admitted under END-self and END-foreign of docs/storage-assumptions.md, which no claim reads as established\"; and as this change leaves it: \"the late landing itself stays admitted, since no claim reads the premise that ends it as established: of docs/storage-assumptions.md, STOPPED-ENDS-LANDING at a same-host restart, whose connect disables the controller, FENCE-EXCLUSION with END-foreign beside it at a takeover, and END-foreign at a planned transfer\". Runs of 2026-12-28 on volumes of the kind io2 with one host attached measured END-self false: open writes went on landing behind the completion of a preempt of the own key. What ends the earlier incarnation's open writes at a same-host restart is the disable of the controller in the start's connect, ahead of the preempt. No test, control, model or rule text changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The invariant of the record stands word for word. The change is in the reference, which says which external assumption a late root landing falls under on each road to a new tenure."
+  }
+}
