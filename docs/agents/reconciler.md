@@ -3201,6 +3201,27 @@ owner's host beside one further host leaves a standby its quorum where,
 among the partitions other than the owner's, three hold a possible prober,
 or two hold two each.
 
+A standby that probes a silent owner also asks, in each window, every host
+outside the owner's partition what that host hears itself (`Watch::asks` and
+`Watch::hear` in `crates/kestrike/src/failover/detect/host.rs`). A host
+answers HEARD while its own detector reads the owner alive on a healthy
+heartbeat at most a window and the jitter old, or, where its detector does
+not track the owner, while a verified heartbeat reached it that recently.
+One HEARD answer withholds the standby's naming of that owner for as long as
+a DEAD vote counts, and leaves its probe cycle, its votes and its count of
+suspects as they were. So no standby that such an answer reaches names an
+owner that a host outside its partition hears, also where the eight hosts it
+sent its requests to are others. The DEAD votes still decide a naming: a
+host that sends no answer holds nothing, and a quorum that forms in a
+cycle's first window counts at that window's close, which gives the first
+answers one window. A standby that is cut from every host that hears an
+owner names it on the votes it gets, and the takeover's fence keeps the
+shard to one owner. Three more limits hold. A standby asks the hosts that
+its own directory version places, so it asks a host that a newer version
+adds once it holds that version. An answer that is still on its way when the
+quorum counts stops nothing. And an asked host answers by its own detector
+bounds, so the hosts of a zone run with one set of bounds.
+
 Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
 and it recovers the loss of a whole partition by itself: two lost peers
@@ -3210,7 +3231,10 @@ whatever the count of partitions: three lost peers reach the threshold, each
 survivor that watches them suspects itself, and the shards of that partition
 wait for a person. That holds where three of the lost hosts own a shard: the
 loop names another standby in place of a lost one, and a lost host that no
-record names counts for nobody. So a zone that has to recover the loss of a
+record names counts for nobody. One placement group gives seven
+partitions, so a zone of more than fourteen hosts in one placement group
+holds a partition of three hosts, and the loss of that partition leaves its
+shards to a person. So a zone that has to recover the loss of a
 partition by itself grows by a partition of two hosts and keeps two hosts in
 each. Such a zone recovers one partition and no host beside it: while a
 further host is down that a shard's record still names, the loss of a
