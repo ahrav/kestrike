@@ -358,10 +358,11 @@ fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_bes
 }
 
 #[test]
-fn a_start_runs_one_body_check_thread_for_a_named_cpu_and_none_for_an_empty_list() {
+fn a_start_runs_a_body_check_thread_for_each_named_cpu_and_none_for_an_empty_list() {
     let permitted = CpuSet::current().expect("the thread's CPUs");
     let cpu = permitted.cpus().next().expect("one CPU");
-    for (cpus, threads) in [(vec![cpu], 1), (Vec::new(), 0)] {
+    let second = permitted.cpus().nth(1).unwrap_or(cpu);
+    for (cpus, threads) in [(vec![cpu, second], 2), (vec![cpu], 1), (Vec::new(), 0)] {
         let gate = HostGate::serving();
         let registry = shared_table(Vec::new());
         let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
@@ -379,7 +380,7 @@ fn a_start_runs_one_body_check_thread_for_a_named_cpu_and_none_for_an_empty_list
         let attached = attachment(&storage, EBS.table_depth);
         let owner = brought_up(&gate, tenure, attached, wide, turns(&control));
         assert_eq!(owner.body_check_threads(), threads);
-        assert_eq!(owner.hits_checked_apart(), threads == 1);
+        assert_eq!(owner.hits_checked_apart(), threads > 0);
         let stop = AtomicBool::new(true);
         stopped(serve(
             &gate,

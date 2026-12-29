@@ -20,7 +20,9 @@ use super::claim_exit_tests::{
 };
 use super::config::StorageConfig;
 use super::device::sim::{Event, Fault, QuiesceMode, SimControl, Unwind};
-use super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, RefusalReason, SubmitRefusal};
+use super::device::{
+    CommandToken, DeviceStatus, IO_UNIT, Operation, RefusalReason, SMALL_EXTENT, SubmitRefusal,
+};
 use super::extent::ExtentLocator;
 use super::fill::Record;
 use super::finalize::{Blockers, Finalization, FinalizeError};
@@ -29,6 +31,7 @@ use super::ledger::SlotPartition;
 use super::lookup_tests::lookup;
 use super::owner::{Pool, Storage};
 use super::owner_fixture::write_tokens;
+use super::placed_claim_hint_tests::{Hinted, logged};
 use super::prefetch::{RMW_WAITS_FOR_HINTS, WRITE_HINTS};
 use super::probe;
 use super::publish_tests::{
@@ -43,8 +46,8 @@ use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::{TestPlatform, blocked, finalize};
 use super::volume_fixture::{
-    BUFFER, Device, SESSION, ample_io, arena, arena_with, attach_with, extent, place, record_bytes,
-    settle, step,
+    BUFFER, Device, SESSION, ample_io, arena, arena_classed, arena_with, attach_with, extent,
+    place, record_bytes, settle, step,
 };
 use super::word::ABANDONED;
 use super::writable::INTERPOSE_BEFORE_REVALIDATION;
@@ -1349,6 +1352,61 @@ fn the_take_observer_equals_quarantine_delta_plus_the_issued_slot_at_every_budge
 }
 
 #[test]
+fn the_submit_of_a_fill_s_first_segment_requests_the_lines_its_publication_stores() {
+    let storage = ready(2);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let mut fill = reserve(&storage, &key(1), 4, 20).unwrap();
+    let slot = fill.id().slot_index();
+    let pool = storage.live_pool().unwrap();
+    let ((), mut expected) = logged(|| {
+        pool.prefetch_retirement(slot);
+        pool.prefetch_slot(slot);
+    });
+    expected.sort_unstable();
+    expected.dedup();
+    assert_eq!(
+        expected.len(),
+        10,
+        "premise: a publication requests eight naming lines, the record and the policy link of its slot"
+    );
+    let of_the_slot = |hinted: &[Hinted]| {
+        let mut lines: Vec<_> = (hinted.iter().copied())
+            .filter(|hint| expected.contains(hint))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    };
+    let (received, early) = logged(|| fill.receive(&mut dev.volume, &[7; 20], &mut ample_io()));
+    assert_eq!(received, Ok(20));
+    assert_eq!(
+        fill.progress(&dev.volume).submitted_units,
+        0,
+        "premise: a record short of its last bytes has submitted no unit"
+    );
+    assert_eq!(
+        of_the_slot(&early),
+        Vec::new(),
+        "a receive that submits no command requests none of the slot's lines"
+    );
+    let (received, hinted) = logged(|| fill.receive(&mut dev.volume, &[7; 4], &mut ample_io()));
+    assert_eq!(received, Ok(4));
+    let progress = fill.progress(&dev.volume);
+    assert_eq!(
+        progress.submitted_units, progress.len_units,
+        "premise: the record's last bytes submit its first segment, and every unit is out"
+    );
+    assert_eq!(
+        of_the_slot(&hinted),
+        expected,
+        "the submit of a fill's first segment requests the ten lines its publication stores, a device \
+         write ahead of the bind; the wrong form leaves them to the publication's own start"
+    );
+    fill.abort();
+}
+
+#[test]
 fn a_fill_hints_its_placement_window_and_its_bucket_before_revalidation() {
     const CLAIM_HINTS: usize = 5;
     const BUCKET_HINTS: usize = 3;
@@ -1647,7 +1705,7 @@ fn received_records_read_back_equal_at_unit_window_and_buffer_boundaries() {
 
 /// The payload offset where the first chunk of a `len`-byte payload ends: the first record window less the header.
 /// Later chunks end at that offset plus `n * CHUNK`, up to the payload's length. A segment holds two windows, so the chunk ends at odd `n` are segment ends.
-fn first_chunk_end(len: usize) -> usize {
+pub(super) fn first_chunk_end(len: usize) -> usize {
     (CHUNK - header_bytes(len as u64, CHUNK)) as usize
 }
 
@@ -1788,7 +1846,7 @@ fn verified_inputs_store_the_record_the_encoder_builds_wherever_chunk_ends_fall(
 
 type Place = fn(usize) -> usize;
 
-fn cut(len: usize, first: usize) -> Vec<std::ops::Range<usize>> {
+pub(super) fn cut(len: usize, first: usize) -> Vec<std::ops::Range<usize>> {
     let mut fragments = Vec::new();
     let mut at = 0;
     while at < len {
@@ -3201,7 +3259,7 @@ pub(super) fn lend_frames<'s, 'a>(
 }
 
 /// PUT DATA frames reserve `IO_UNIT` bytes before each payload fragment. The first frame of a multi-frame record also reserves space for the record header.
-fn frames<'a>(
+pub(super) fn frames<'a>(
     buffers: &'a super::device::BufferArena<TestPlatform>,
     payload: &[u8],
     first: usize,
@@ -4633,6 +4691,75 @@ fn a_body_whose_first_or_last_frame_another_reference_holds_keeps_the_order_of_i
 }
 
 #[test]
+fn a_piece_of_another_arena_at_the_first_a_middle_or_the_last_place_of_a_run_is_copied_and_the_pieces_ahead_stay_lent()
+ {
+    // (whether the first piece is lent alone, so that the rest takes the second segment first; the foreign piece)
+    let rows = [
+        (false, 17),
+        (false, 23),
+        (false, 30),
+        (true, 16),
+        (true, 24),
+        (true, SIXTEEN.2 - 1),
+    ];
+    for (alone, n) in rows {
+        let (storage, buffers) = sixteen_chunk_storage();
+        let other = arena_with(SIXTEEN.2 as u32, 1);
+        let mut dev = Device::granting(&storage, &buffers, (SIXTEEN.1, 8));
+        dev.volume.lend_ahead(true);
+        let payload = bytes(SIXTEEN.0, 44);
+        let mut fill = reserve(&storage, &key(1), 0, SIXTEEN.0).unwrap();
+        let first = fill.lends(&dev.volume).unwrap();
+        let fragments = cut(SIXTEEN.0, first);
+        let (mut packets, mut pieces) = frames(&buffers, &payload, first, AROUND);
+        let (mut foreign, mut elsewhere) = frames(&other, &payload, first, AROUND);
+        packets[n] = foreign.swap_remove(n);
+        pieces[n] = elsewhere.swap_remove(n);
+        drop((foreign, elsewhere));
+        let mut pieces = pieces.into_iter();
+        let (lent, before) = (
+            super::writable::LENT.get(),
+            super::volume_fixture::writes(&dev.control),
+        );
+        if alone {
+            let (piece, checksum) = pieces.next().unwrap();
+            let one = fill.lend(&mut dev.volume, piece, checksum, &mut ample_io());
+            assert!(one.is_ok(), "premise: the first piece is lent alone");
+        }
+        let rings = dev.control.rung().len();
+        let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+        assert_eq!(
+            offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+            Ok(SIXTEEN.2 - usize::from(alone)),
+            "piece {n}, first piece alone: {alone}"
+        );
+        let after = super::writable::LENT.get();
+        // A piece copied where its segment's run is empty goes ahead of the list in the segment's buffer, and the pieces behind it are lent.
+        let (copied, in_place): (usize, usize) = match n {
+            16 => (fragments[n].len(), SIXTEEN.2 - 1),
+            _ => (fragments[n..].iter().map(|range| range.len()).sum(), n),
+        };
+        assert_eq!(
+            (after.0 - lent.0, after.1 - lent.1),
+            (copied, in_place),
+            "piece {n}, first piece alone: {alone}: the bytes copied and the pieces lent in place"
+        );
+        let rung: Vec<usize> = dev.control.rung()[rings..]
+            .iter()
+            .map(|writes| writes - before)
+            .collect();
+        assert_eq!(
+            rung,
+            [2],
+            "piece {n}, first piece alone: {alone}: both commands leave in the last flush"
+        );
+        settle(&mut dev.volume, &dev.control);
+        sixteen_stored(&storage, dev, fill, &payload);
+        drop(packets);
+    }
+}
+
+#[test]
 fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its_own_place() {
     let (storage, buffers) = sixteen_chunk_storage();
     let (mut dev, mut fill, payload, packets, mut pieces) =
@@ -5937,23 +6064,12 @@ fn a_write_set_refuses_the_tag_65_535_and_names_the_tag_65_534_at_its_write_s_en
     assert_eq!(ended, [65_534]);
 }
 
-fn arena_classed(receive: (u32, u32), small: u32) -> super::device::BufferArena<TestPlatform> {
-    use super::volume_fixture::{arena_of, maintenance_len, specs_with};
-    let mut pools = specs_with((4, BUFFER), receive, maintenance_len(), 0);
-    pools.push(super::device::PoolSpec {
-        kind: super::device::PoolKind::ReceiveSmall,
-        count: small,
-        buffer_len: super::device::SMALL_EXTENT,
-    });
-    arena_of(TestPlatform::heap(4096), &pools)
-}
-
 #[test]
 fn a_fill_of_one_unit_stages_on_a_small_buffer_and_a_fill_of_five_units_on_a_receive_write_buffer()
 {
     use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
     let storage = wide(4, 8);
-    let buffers = arena_classed((3, BUFFER), 2);
+    let buffers = arena_classed((3, BUFFER), (2, SMALL_EXTENT));
     let mut dev = Device::new(&storage, &buffers);
     let free = |kind| buffers.report(kind).free;
     assert_eq!((free(ReceiveSmall), free(ReceiveWrite)), (2, 3));
@@ -6010,12 +6126,59 @@ fn a_fill_of_one_unit_stages_on_a_small_buffer_and_a_fill_of_five_units_on_a_rec
 }
 
 #[test]
+fn four_fills_of_three_segments_stand_still_over_three_receive_write_buffers_and_two_of_them_end() {
+    use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
+    let (large, small) = (2 * BUFFER as usize + 100, 1_000);
+    for (lens, staged, ends) in [
+        ([large; 4], [true, true, true, false], false),
+        ([large, large, small, small], [true; 4], true),
+    ] {
+        let storage = wide(4, 8);
+        let buffers = arena_classed((3, BUFFER), (2, SMALL_EXTENT));
+        let mut dev = Device::new(&storage, &buffers);
+        let payloads = lens.map(|len| bytes(len, 5));
+        let mut fills: Vec<_> = (1..=4)
+            .map(|n| reserve(&storage, &key(n), 0, lens[usize::from(n) - 1]).unwrap())
+            .collect();
+        let mut taken = [0; 4];
+        let mut out = Vec::with_capacity(16);
+        for _ in 0..256 {
+            for ((fill, taken), payload) in fills.iter_mut().zip(&mut taken).zip(&payloads) {
+                let end = (*taken + IO_UNIT).min(payload.len());
+                let piece = &payload[*taken..end];
+                if let Ok(count) = fill.receive(&mut dev.volume, piece, &mut ample_io()) {
+                    *taken += count;
+                }
+            }
+            step(&mut dev.volume, &dev.control, &mut out);
+            out.clear();
+        }
+        assert_eq!(taken.map(|taken| taken > 0), staged, "{lens:?}: {taken:?}");
+        let ready: Vec<_> = fills
+            .iter()
+            .map(|fill| fill.is_ready(&dev.volume))
+            .collect();
+        assert_eq!(ready, [ends; 4], "{lens:?}: {taken:?}");
+        let free = [ReceiveWrite, ReceiveSmall].map(|kind| buffers.report(kind).free);
+        if ends {
+            assert_eq!(free, [3, 2]);
+        } else {
+            assert_eq!(free, [0, 2], "a later segment takes no small buffer");
+            assert!(
+                taken.iter().all(|&taken| taken < BUFFER as usize),
+                "{taken:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn two_small_fills_side_by_side_leave_in_one_joined_command_on_a_receive_write_buffer() {
     use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
     let mut config = wide_config(8, 128);
     config.volume.write_join = 2 * BUFFER;
     let storage = wide_from(2, &config);
-    let buffers = arena_classed((2, 2 * BUFFER), 2);
+    let buffers = arena_classed((2, 2 * BUFFER), (2, SMALL_EXTENT));
     let (volume, control) = attach_with(&storage, &buffers, 2 * BUFFER);
     let mut dev = Device { volume, control };
     let free = |kind| buffers.report(kind).free;
