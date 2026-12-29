@@ -1,6 +1,6 @@
 # Value rules for the `io2` rows of a tenure whose own duties run the capture pass
 
-This file fixes what the row `io2.hit-latency-p99-duties-capture` measures, what its run holds and does not hold, and how its value is judged. The kind's own rule file, `value-rules-io2.md`, stays as it is sealed: it names four parts that its capture arm does not measure, and asks for the fuller composition when a change touches one of them. This file is that composition's. It is no input of `workload-io2.json`, it changes no sealed row, and the row enters `targets-io2.json` by an append of its own.
+This file fixes what the rows `io2.hit-latency-p99-duties-capture` and `io2.fill-latency-p99-duties-capture` measure, what their run holds and does not hold, and how their values are judged. The kind's own rule file, `value-rules-io2.md`, stays as it is sealed: it names four parts that its capture arm does not measure, and asks for the fuller composition when a change touches one of them. This file is that composition's. It is no input of `workload-io2.json`, it changes no sealed row, and the row enters `targets-io2.json` by an append of its own.
 
 The run is the ignored case `measure` of the module `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_duties/`, on the kind's cell and under the kind's sealed workload. The case's usage text states its variables.
 
@@ -12,7 +12,7 @@ One tenure of a cache owner, built from the product's parts over the bound volum
 - **The store lane.** The Publish runs on the lane's own thread, beside the suffix steps and the record views.
 - **The datagram path.** The tape's requests go through the product's wire client and the owner's endpoint, with up to 8 in flight.
 
-The run zeroes the volume's metadata, opens cold, loads the workload's population in a closed loop through that path, and then plays the hit span. The span plays the tape's steady rows whose key lies below the population, each at its intended time. It plays no miss and sends no fill.
+The run zeroes the volume's metadata, opens cold, loads the workload's population in a closed loop through that path, and then plays the hit span. The span plays the tape's steady rows whose key lies below the population, each at its intended time. It plays no miss and sends no fill. Behind it plays the fill span, which "The fill row" states.
 
 ## What the composition does not hold
 
@@ -42,15 +42,15 @@ A run prints the row only where a pass of the duties stood in flight for 95 perc
 
 ## The lines of a run and its `RECORD`
 
-A run that prints the row prints two lines and its `RECORD`, and exits with 0. Every other run behind the bind prints no line of a measure, exits with 1, and publishes a `RECORD` that says why.
+The hit row prints two lines and the fill row three. A run that prints a row, either one, exits with 0 and prints its `RECORD` behind the lines. Every other run behind the bind prints no line of a measure, exits with 1, and publishes a `RECORD` that says why. `RECORD` holds an entry for each span, which says whether its row was printed and why not.
 
 - **The row's line** is the judge's own line under the row's id, with the build's install tick behind its figures.
 - **The line `SPAN`** states what the row was measured under: the bound and the time seen in percent, whether the gaps were kept, the captures named inside the span, the duties' counts of refused and abandoned captures, and the span's counts of refused and failed requests.
 - **The words of a withheld row**, in `RECORD`: `cut`, a span that did not run to its end; `requests`, a refused or a failed one; `passes`, reads that bound no share, as those of duties with no capture policy; `share`, a bound under 95 percent; `witness`, a time seen under 95 percent; and `judge`, a judge that gave no line of the row or did not run, since the run was not whole behind the span.
 
-The judge runs once, over the workload file and a sealed copy of the samples file, and is handed no targets file in a run of any class. It prints lines for other measures of the kind as well. Those are relayed under no id. `io2.first-recovered-hit` among them reads the workload's restart span from an empty phase and measures nothing. `RECORD` states the digest of the judge's whole output, the measure whose line was relayed, and the relayed line. A candidate's run reads the targets file for the row's own entry alone, and is refused ahead of the bind where the file holds none: a row's id that a run printed ahead of its append is refused for good.
+The judge runs once for each span, over the workload file and a sealed copy of that span's samples file, and is handed no targets file in a run of any class. It prints lines for other measures of the kind as well. Those are relayed under no id. `io2.first-recovered-hit` among them reads the workload's restart span from an empty phase and measures nothing. `RECORD` states the digest of the judge's whole output, the measure whose line was relayed, and the relayed line. A candidate's run reads the targets file for the entries of this file's two rows alone, and is refused ahead of the bind where the file lacks one: a row's id that a run printed ahead of its append is refused for good.
 
-The samples file is one file for the span, `cell-samples` in the state directory. The span stands in it as the phase `steady`. The phases `load`, `saturation`, `restart` and `refill` stand there for the judge's form alone and hold no sample.
+Each span has a samples file of its own in the state directory, `cell-samples` for the hit span and `cell-samples-capture` for the fill span. The span stands in it as the phase `steady`. The phases `load`, `saturation`, `restart` and `refill` stand there for the judge's form alone and hold no sample.
 
 ## The fill row
 
@@ -171,7 +171,7 @@ No ceiling is measured with this file, and no fraction of it is ruled here.
 | Time ceiling of the capture policy | 100 ms of the turn clock | It spaces the starts of the passes, and it is the longest gap between two that the bound allows for |
 | Side list | the pool's slots | A full pool can start a pass, and no removal during a pass ends it at the list's bound |
 | Pace of a pass | 100 microseconds between two unit writes | The tenure's own. The first run on the cell shows the count of namings and the bound at this pace |
-| Passes planned | the most that the plan admits on the volume beside the population | A tenure writes each checkpoint slot once and ends at a start that finds none. `RECORD` states the passes used beside them |
+| Passes planned | the most that the plan admits on the volume beside the population and the new keys of the fill span | A tenure writes each checkpoint slot once and ends at a start that finds none. `RECORD` states the passes used beside them |
 | `small_puts`, `peer_small_puts` | 0 and 0 where the tree's owner has them, else null | They keep the start commit's admission. `refused_class` counts what they refuse, and a fill refused for its class voids its span as any other |
 | `rest_ns` | 50,000,000 where the tree's log has it, else null | It keeps the start commit's pacing |
 
