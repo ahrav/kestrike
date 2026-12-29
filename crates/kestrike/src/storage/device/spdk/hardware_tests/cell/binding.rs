@@ -2515,6 +2515,11 @@ pub(crate) fn maintain_work(storage: &Storage<TestPlatform>, multiple: u32) -> u
     crate::host::plan::maintain_work(storage, multiple)
 }
 
+#[cfg(test)]
+pub(crate) fn window_rests(report: &crate::storage::MaintainReport) -> Option<bool> {
+    report.headroom.ran.then_some(report.window_resting)
+}
+
 /// `config` with the watermarks the host's plan gives an owner of `puts` PUTs and `requests` request slots over
 /// `keys` keys, validated, and those watermarks' members as a record states them.
 #[cfg(test)]

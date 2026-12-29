@@ -2344,6 +2344,11 @@ pub(crate) fn maintain_work(_storage: &Storage<TestPlatform>, _multiple: u32) ->
 }
 
 #[cfg(test)]
+pub(crate) fn window_rests(_report: &crate::storage::MaintainReport) -> Option<bool> {
+    None
+}
+
+#[cfg(test)]
 pub(crate) fn plan_marked(
     _config: crate::storage::StorageConfig,
     _keys: usize,

@@ -393,6 +393,71 @@ fn the_planned_turn_refuses_by_name_a_workload_whose_largest_object_takes_more_t
     assert!(refused.starts_with(named), "{refused}");
 }
 
+#[test]
+fn a_later_waiter_makes_no_claim_once_the_first_has_waited_half_its_run_wait_and_claims_ahead_of_that()
+ {
+    let waits: [Play; 60] = [Play::Kept; 60];
+    let second: [Play; 2] = [Play::Kept, Play::Later(1, Outcome::Acked)];
+    let plays: [(u64, &[Play]); 2] = [(1, &waits), (2, &second)];
+    let claims = |driven: &Driven, key: u64| {
+        let claim = format!("claim {key}");
+        driven
+            .ops
+            .ops
+            .log
+            .iter()
+            .filter(|line| **line == claim)
+            .count()
+    };
+    driven(Some(TURN), &plays, |driven| {
+        driven.turn(200, &[]);
+        driven.turn(300, &[request(Op::Fill, 1)]);
+        for at_us in (400..2_900).step_by(100) {
+            driven.turn(at_us, &[]);
+        }
+        assert_eq!(driven.turn(2_900, &[request(Op::Fill, 2)]), [None]);
+        for at_us in (3_000..5_300).step_by(100) {
+            driven.turn(at_us, &[]);
+            assert_eq!(
+                claims(driven, 2),
+                0,
+                "{at_us}: key 1 has waited 2,600 us or more"
+            );
+            assert_eq!(driven.ended, [], "{at_us}");
+        }
+        driven.turn(5_300, &[]);
+        assert_eq!(driven.ended, [(1, Outcome::Refused)]);
+        assert_eq!(claims(driven, 2), 0, "the pass of the first waiter's end");
+        driven.turn(5_400, &[]);
+        assert_eq!(claims(driven, 2), 1, "key 2 is the first waiter");
+        driven.turn(5_500, &[]);
+        assert_eq!(driven.ended.last(), Some(&(2, Outcome::Acked)));
+    });
+    driven(Some(TURN), &plays, |driven| {
+        driven.turn(200, &[]);
+        driven.turn(300, &[request(Op::Fill, 1)]);
+        driven.turn(400, &[request(Op::Fill, 2)]);
+        driven.turn(500, &[]);
+        assert_eq!(claims(driven, 2), 1, "key 1 has waited 200 us");
+        driven.turn(600, &[]);
+        assert_eq!(driven.ended, [(2, Outcome::Acked)]);
+    });
+}
+
+#[test]
+fn the_first_waiter_holds_from_half_its_run_wait_and_not_while_the_window_rests() {
+    let mut shipped = Shipped::over(TURN, idle(Some(&TURN)), 0);
+    let until_us = 300 + TURN.run_wait_us;
+    assert!(shipped.due(2_700));
+    assert!(!shipped.holds(until_us), "2,400 us of 5,000");
+    shipped.due(2_800);
+    assert!(shipped.holds(until_us), "2,500 us of 5,000");
+    shipped.window_rests(true);
+    assert!(!shipped.holds(until_us), "no run is being made");
+    shipped.window_rests(false);
+    assert!(shipped.holds(until_us));
+}
+
 fn largest_units() -> u64 {
     let (_, config, _) = shape().plan(false).unwrap();
     config.largest_geometry().total_units()
@@ -1280,7 +1345,7 @@ super::cell::binding::head_form! {
         held
     }
 
-    fn owner_history() -> Vec<Seen> {
+    fn owner_history(starts: &[(u64, usize)]) -> Vec<Seen> {
         let shape = crate::storage::owner_fixture::Shape {
             units: 1000,
             slots: 64,
@@ -1325,7 +1390,7 @@ super::cell::binding::head_form! {
                 scene.inject(peer, &header);
             };
             for at in 0..TURNS {
-                for &(_, fill) in STARTS.iter().filter(|&&(turn, _)| turn == at) {
+                for &(_, fill) in starts.iter().filter(|&&(turn, _)| turn == at) {
                     match fill {
                         4 => {
                             let further = scene.frame(0, Kind::PutBegin, slot(3, 1), 14, |_| {});
@@ -1362,7 +1427,10 @@ super::cell::binding::head_form! {
     }
 
     /// When `pool` is `Some`, fills draw their bodies from that pool.
-    fn cell_history(pool: Option<&Pool>) -> (Vec<Seen>, Vec<(u64, Outcome)>) {
+    fn cell_history(
+        pool: Option<&Pool>,
+        starts: &[(u64, usize)],
+    ) -> (Vec<Seen>, Vec<(u64, Outcome)>) {
         let shape = Shape {
             bytes: 8 << 20,
             keys: 80,
@@ -1431,7 +1499,7 @@ super::cell::binding::head_form! {
             ops.turn(now.get());
             ops.poll();
             let called = made(&ops) > before;
-            for &(_, fill) in STARTS.iter().filter(|&&(turn, _)| turn == at) {
+            for &(_, fill) in starts.iter().filter(|&&(turn, _)| turn == at) {
                 let request = Request {
                     op: Op::Fill,
                     key: 100 + fill as u64,
@@ -1494,7 +1562,7 @@ super::cell::binding::head_form! {
     #[test]
     fn an_owner_and_the_cell_s_planned_turn_make_the_same_maintenance_calls_waits_and_refusals_for_one_script_of_fills()
      {
-        let (owner, (cell, _)) = (owner_history(), cell_history(None));
+        let (owner, (cell, _)) = (owner_history(&STARTS), cell_history(None, &STARTS));
         assert!(cell[0].called, "premise: the cell's first turn calls");
         for at in 0..TURNS as usize {
             let shown = |seen: &Seen| (seen.run_waits, seen.waiters, seen.capped, seen.failed);
@@ -1524,8 +1592,8 @@ super::cell::binding::head_form! {
         let stride = HEADER_LEN + FRAGMENT;
         let pool = arrival::over(Some(pool), &classes, stride, Some((turn, 0)));
         let pool = pool.unwrap().expect("a pool");
-        let (whole, mut whole_ended) = cell_history(None);
-        let (fragments, mut ended) = cell_history(Some(&pool));
+        let (whole, mut whole_ended) = cell_history(None, &STARTS);
+        let (fragments, mut ended) = cell_history(Some(&pool), &STARTS);
         assert_eq!(fragments, whole);
         whole_ended.sort_unstable_by_key(|&(id, _)| id);
         ended.sort_unstable_by_key(|&(id, _)| id);

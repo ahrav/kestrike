@@ -103,6 +103,7 @@ pub(super) struct Shipped {
     /// `now_us` holds the current turn's reading.
     now_us: u64,
     rest_until_us: Option<u64>,
+    window_resting: bool,
     /// `waiting` pairs each waiting fill's id with its deadline, in wait order.
     waiting: Vec<(u64, u64)>,
 }
@@ -114,6 +115,7 @@ impl Shipped {
             work: binding::maintain_work(storage, plan.maintain),
             now_us,
             rest_until_us: None,
+            window_resting: false,
             waiting: Vec::new(),
         }
     }
@@ -137,6 +139,16 @@ impl Shipped {
 
     pub(super) fn work(&self) -> WorkBudget {
         WorkBudget::new(self.work)
+    }
+
+    pub(super) fn window_rests(&mut self, resting: bool) {
+        self.window_resting = resting;
+    }
+
+    pub(super) fn holds(&self, until_us: u64) -> bool {
+        let began_us = until_us.saturating_sub(self.plan.run_wait_us);
+        let waited_us = self.now_us.saturating_sub(began_us);
+        !self.window_resting && waited_us >= self.plan.run_wait_us / 2
     }
 
     /// `rested` starts the rest after the current turn's call reported no more work.

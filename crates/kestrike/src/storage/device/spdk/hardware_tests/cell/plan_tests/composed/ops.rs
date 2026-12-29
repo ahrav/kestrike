@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use super::cell::binding::{OwnerTurn, membership};
+use super::cell::binding::{OwnerTurn, membership, window_rests};
 use super::cell::ops::{
     Claimed, Class, Local, Op, Ops, Outcome, Request, TRIES, Unbegun, budget, key_bytes, unreserved,
 };
@@ -401,10 +401,13 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         if let Ok(Maintained::Open(report)) = &result {
             self.maintained |= report.evicted > 0 || report.expired > 0 || report.operations > 0;
         }
-        if let (Some(turn), Ok(Maintained::Open(report))) = (&mut self.turn, &result)
-            && !report.more_work
-        {
-            turn.rested();
+        if let (Some(turn), Ok(Maintained::Open(report))) = (&mut self.turn, &result) {
+            if let Some(resting) = window_rests(report) {
+                turn.window_rests(resting);
+            }
+            if !report.more_work {
+                turn.rested();
+            }
         }
         let label = match result {
             Ok(Maintained::Open(_)) => "open",
@@ -429,7 +432,18 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             return;
         };
         let now_us = turn.now_us();
-        for (id, until_us) in turn.waited() {
+        let waiting = turn.waited();
+        let first_holds = waiting
+            .first()
+            .is_some_and(|&(_, until_us)| turn.holds(until_us));
+        for (at, (id, until_us)) in waiting.into_iter().enumerate() {
+            if at > 0 && first_holds && now_us < until_us {
+                self.waited();
+                if let Some(turn) = &mut self.turn {
+                    turn.still(id, until_us);
+                }
+                continue;
+            }
             let (outcome, cause) = match (now_us >= until_us).then(|| self.ops.unclaim(id)) {
                 Some(()) => (Outcome::Refused, Some(turn::RUN_WAIT.to_owned())),
                 None => match self.ops.claim(id) {
