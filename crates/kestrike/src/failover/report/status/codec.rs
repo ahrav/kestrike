@@ -611,7 +611,7 @@ pub(super) mod tests {
 
     /// `sealed_at` and `sealed_part` each refuse a status of another schema at the schema field, ahead of the
     /// key's lookup. The bytes are a sealed status whose schema field, the two bytes behind the magic, is set to
-    /// 10 and to 12, one below and one above the 11 this build seals. Each refuses as `Schema` with the number
+    /// 11 and to 13, one below and one above the 12 this build seals. Each refuses as `Schema` with the number
     /// found under the status's own writer and key, under a writer the lookup holds no key for and under another
     /// key. The sealed bytes themselves show the order: their lookup refuses the other writer as `Writer` and
     /// their tag refuses the other key as `Tag`, so a function that reached either check ahead of the schema
@@ -628,12 +628,12 @@ pub(super) mod tests {
         let sealed = fixed(writer, [0x3C; 16], key, period)
             .seal(core::slice::from_ref(&part), 1_750_000_000_000_000, 0)
             .unwrap();
-        assert_eq!(&sealed[..6], b"RSTS\x00\x0b");
+        assert_eq!(&sealed[..6], b"RSTS\x00\x0c");
         assert_eq!(key.sealed_at(writer, &sealed), Ok(1_750_000_000_000_000));
         assert_eq!(key.sealed_part(writer, Zone(1), &sealed), Ok(Some(part)));
         assert_eq!(key.sealed_at(other, &sealed), Err(ReportError::Writer));
         assert_eq!(forged.sealed_at(writer, &sealed), Err(ReportError::Tag));
-        for found in [10_u16, 12] {
+        for found in [11_u16, 13] {
             let mut bytes = sealed.clone();
             bytes[4..6].copy_from_slice(&found.to_be_bytes());
             for (host, key) in [(writer, key), (other, key), (writer, forged)] {
