@@ -9433,3 +9433,52 @@ fn a_state_directory_that_a_call_makes_is_synced_into_its_parent_and_one_that_st
     levels.expect("two missing levels");
     assert_eq!(steps(reached), [synced, synced].concat(), "a sync a level");
 }
+
+/// Rejects a release that gives a device's lock back, and a next release that answers an absent record with no
+/// sync asked, behind an unlink whose directory sync failed: a power cut can then bring the record back beside
+/// another owner's record of the device.
+#[test]
+fn a_release_whose_directory_sync_failed_keeps_its_device_lock_until_a_later_release_s_sync_answers()
+ {
+    use super::record_step::{Scripted, scripted_run};
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let locks = fixture.device_locks();
+    let taken = || {
+        DeviceLock::acquire(&locks, BDF)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let kept = Err(io::ErrorKind::WouldBlock);
+    let fails = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+
+    let (first, _) = scripted_run(&fails, |_| {}, || binder.release(&[]));
+    let unlinked = !mappings_path(&fixture.state_dir()).exists();
+    let failed = matches!(
+        first,
+        Err(BindError::Step {
+            step: "mappings",
+            ..
+        })
+    );
+    assert!(failed && unlinked, "{first:?}, unlinked {unlinked}");
+    assert_eq!(taken(), kept, "behind the sync that failed");
+
+    let (second, _) = scripted_run(&fails, |_| {}, || binder.release_found(&[]).0);
+    assert!(
+        matches!(&second, Err(BindError::Mappings(MappingsError::Io(error)))
+            if error.kind() != io::ErrorKind::NotFound),
+        "an absent record behind a sync that failed is no release: {second:?}"
+    );
+    assert_eq!(taken(), kept, "behind the second sync that failed");
+
+    let (third, reached) = scripted_run(&[], |_| {}, || binder.release_found(&[]).0);
+    let asked: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+    assert!(matches!(third, Ok(None)), "{third:?}");
+    assert!(
+        asked.ends_with(&[RecordStep::DirectoryOpen, RecordStep::DirectorySync]),
+        "{asked:?}"
+    );
+    assert_eq!(taken(), Ok(()), "behind the sync that answered");
+}
