@@ -179,15 +179,19 @@ pub(super) unsafe fn poll_out<N: Native>(
         if unsafe { slots.staging() }.out(pair) == 0 {
             continue;
         }
+        // SAFETY: no native call is in progress, and the caller alone uses the cell.
+        unsafe { slots.staging() }.poll(Some(pair));
         // SAFETY: the caller alone polls the pair, and its callbacks reach the cell alone.
         let rc = unsafe { N::process_completions(handle.as_ptr(), depth) };
         // SAFETY: `ctrlr` remains attached during the flag read.
         let failed = rc >= 0 && unsafe { N::is_failed(ctrlr.as_ptr()) };
-        if !certify::certifies(rc, failed) {
+        // SAFETY: the poll returned, so no callback runs.
+        let staging = unsafe { slots.staging() };
+        staging.poll(None);
+        if !certify::certifies(rc, failed) || staging.crossed != 0 {
             return Err((rc < 0).then_some(-rc));
         }
-        // SAFETY: the poll returned, so no callback runs.
-        unsafe { slots.staging() }.certify();
+        staging.certify();
     }
     Ok(())
 }

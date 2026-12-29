@@ -1337,3 +1337,61 @@ fn a_stopped_driver_dropped_beside_its_range_s_next_tenure_gives_its_proof_while
         "the serving tenure's lease stays with its driver"
     );
 }
+
+#[test]
+fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_the_drive() {
+    for dropped in [false, true] {
+        let mut drive = lender(&format!("crossed-{dropped}"));
+        let mut stopping = owner(&mut drive, 0);
+        stall();
+        assert_eq!(stopping.submit(true, 0, 0), Ok(()));
+        assert_eq!(stopping.submit(false, 1, 5), Ok(()));
+        assert!(stopping.pick(4).is_empty());
+        assert_eq!(
+            pairs_of(Call::Submit, 0),
+            [0, 1],
+            "premise: the write is out on the first pair and the read on the second"
+        );
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.clear();
+            script.queued.retain(|&submission| submission != 1);
+            script.replay.push_back((1, Some(0)));
+        });
+        let from = calls().len();
+        let Owner {
+            mut disk, pages, ..
+        } = stopping;
+        match dropped {
+            false => {
+                assert_eq!(
+                    disk.quiesce(),
+                    QuiesceStatus::Pending,
+                    "the stop certifies no callback of another pair"
+                );
+                assert!(disk.stop_proof().is_none());
+            }
+            true => drop(disk),
+        }
+        assert_eq!(drive.turn(0), Turn::Closing, "dropped {dropped}");
+        assert_eq!(
+            pairs_of(Call::Poll, from),
+            [0],
+            "dropped {dropped}: the first pair's poll ran both callbacks"
+        );
+        assert_eq!(
+            drive.shared.phase(0),
+            SeatPhase::Quiet,
+            "dropped {dropped}: the range is not free"
+        );
+        assert!(
+            drive.ended_proof(0).is_none(),
+            "dropped {dropped}: no proof ahead of the controller's disable"
+        );
+        assert_eq!(
+            drive.lend(0, HeadSlots::Zeros).err(),
+            Some(LendRefusal::Closed),
+            "dropped {dropped}"
+        );
+        drop(pages);
+    }
+}
