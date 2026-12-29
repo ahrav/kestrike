@@ -188,6 +188,7 @@ pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     },
     step: 64,
     margin: 32,

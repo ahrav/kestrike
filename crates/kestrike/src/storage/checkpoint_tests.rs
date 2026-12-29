@@ -4280,6 +4280,7 @@ fn open_bounds() -> SuffixBounds {
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,
+            rest_ns: 50_000_000,
         },
         step: 4,
         margin: 1,

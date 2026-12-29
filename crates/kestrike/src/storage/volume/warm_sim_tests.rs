@@ -71,6 +71,7 @@ pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits 
     queue_blocks: 8,
     oldest_ns: 1 << 40,
     uncertified: 16,
+    rest_ns: 50_000_000,
 };
 
 /// A cold tenure of the predecessor's session over fresh media whose suffix never opened, attached under an
@@ -1086,6 +1087,7 @@ pub(crate) fn append_suffix_to(
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let mut log = SuffixLog::default();
     log.seals(write);

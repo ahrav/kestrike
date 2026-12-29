@@ -84,6 +84,8 @@ pub struct SuffixLimits {
     /// Most blocks above the certified end: an append whose last block would lie at or past the certified end plus
     /// this is refused, so the acknowledged records a replay could count as an unflushed tail stay bounded.
     pub uncertified: u64,
+    /// `rest_ns` caps the pacing deadline in nanoseconds from the open block's first record.
+    pub rest_ns: u64,
 }
 
 impl SuffixLimits {
@@ -105,10 +107,6 @@ pub fn widest_span() -> u64 {
 pub const BOUND_VERSION: u32 = 2;
 
 const SPARE: u64 = 4;
-
-/// `REST_MOST_NS` caps the pacing deadline relative to the first record, in nanoseconds on the clock shared by
-/// `record` and `flush_due`.
-pub const REST_MOST_NS: u64 = 50_000_000;
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
 /// record on the clock the log's appends read: 0 when every block is durable, `None` when the clock sample failed or
@@ -542,7 +540,8 @@ impl SuffixLog {
         let (cost, lead) = self.pace;
         match self.ring == Ring::Turns && cost > 0 {
             true => {
-                let rested = opened.saturating_add(cost.min(REST_MOST_NS));
+                let rest = self.open.map_or(0, |(limits, _)| limits.rest_ns);
+                let rested = opened.saturating_add(cost.min(rest));
                 (self.paid_to.saturating_sub(lead)).min(rested)
             }
             false => 0,

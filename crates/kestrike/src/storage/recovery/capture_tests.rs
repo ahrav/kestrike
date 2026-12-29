@@ -3025,6 +3025,7 @@ fn open_suffix(log: &mut super::suffix::SuffixLog) {
         queue_blocks: 8,
         oldest_ns: 2,
         uncertified: 1 << 20,
+        rest_ns: 50_000_000,
     };
     let suffix = crate::failover::records::Suffix {
         session: SUFFIX_SESSION,

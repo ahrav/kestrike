@@ -6653,6 +6653,7 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
         queue_blocks: 8,
         oldest_ns: 2,
         uncertified: 1 << 20,
+        rest_ns: 50_000_000,
     };
     let suffix = crate::failover::records::Suffix {
         session,

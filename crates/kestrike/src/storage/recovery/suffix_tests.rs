@@ -31,6 +31,7 @@ const LIMITS: SuffixLimits = SuffixLimits {
     queue_blocks: 4,
     oldest_ns: 1_000_000_000,
     uncertified: 1 << 40,
+    rest_ns: 50_000_000,
 };
 
 /// The next block `log` hands its writer, encoded as a write attempt carries it. The buffer starts out filled with
@@ -2178,6 +2179,7 @@ fn a_tenure_s_records_fill_each_block_of_its_region_to_the_last() {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     assert_eq!(room(), 3_980);
     let insert = |serial: u64| Record::Insert(wide(serial as usize, 8 * serial, 1));
@@ -2242,6 +2244,7 @@ fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end_an
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     assert_eq!((widest_span(), room()), (5, 3_980));
     // A record's last block lies five blocks past the head at the most and below the reserved end, so five blocks
@@ -2325,6 +2328,7 @@ fn a_put_is_refused_ahead_of_its_grant_where_the_queue_refuses_a_widest_record_a
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let (step, margin) = (256, 128);
     let pending = |log: &mut SuffixLog, lsn: u64| {
@@ -2396,6 +2400,7 @@ fn a_put_short_of_the_reserved_end_makes_a_step_due_ahead_of_the_margin_where_on
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     };
     // A shared volume's bounds: a step records 64 blocks past the head and is due 32 blocks ahead of the
     // reserved end. Twelve widest records and a block are 61 blocks and thirteen are 66.
@@ -2652,6 +2657,7 @@ fn the_most_a_tenure_records_above_a_settled_cut_stands_beside_its_version() {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     assert_eq!(room(), 3_980);
     let written = |log: &mut SuffixLog| {
@@ -2695,6 +2701,7 @@ fn kind_limits() -> SuffixLimits {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     }
 }
 
@@ -2738,7 +2745,7 @@ fn a_paced_log_seals_at_the_flush_interval_within_its_lead_and_one_block_a_charg
 
 #[test]
 fn a_block_of_a_paced_log_rests_one_charge_behind_its_first_record_whatever_sealed_ahead_of_it() {
-    for (pass_ns, rest_ns) in [(PASS_NS, CHARGE_NS), (20 * PASS_NS, REST_MOST_NS)] {
+    for (pass_ns, rest_ns) in [(PASS_NS, CHARGE_NS), (20 * PASS_NS, LIMITS.rest_ns)] {
         let mut log = paced(pass_ns);
         for at in 0..300 {
             log.append(FIRST_NS, &insert(at, 8 * at as u64)).unwrap();
@@ -2753,6 +2760,75 @@ fn a_block_of_a_paced_log_rests_one_charge_behind_its_first_record_whatever_seal
         log.flush_due(appended + rest_ns);
         assert_eq!(log.head(), 301, "{pass_ns}");
     }
+}
+
+const VOLUME_NS: u64 = 2_000_000;
+const VOLUME_REST_NS: u64 = 10_000_000;
+
+fn paced_on_a_volume(pass_ns: u64) -> SuffixLog {
+    let limits = SuffixLimits {
+        flush_ns: VOLUME_NS,
+        rest_ns: VOLUME_REST_NS,
+        ..kind_limits()
+    };
+    let mut log = opened((limits, 1_632), (0, 1_632), 0);
+    log.turns();
+    log.paces(pass_ns, 32);
+    for at in 0..300 {
+        log.append(FIRST_NS, &insert(at, 8 * at as u64)).unwrap();
+        assert_eq!(log.seal_cut(), at as u64 + 1, "a cut seals at once");
+        write_sealed(&mut log);
+    }
+    log
+}
+
+#[test]
+fn a_paced_block_on_a_volume_rests_its_charge_from_its_first_record_no_less_than_two_and_no_more_than_ten_milliseconds()
+ {
+    let charges = [
+        (PASS_NS / 5, VOLUME_NS, "a charge of 1 ms rests the interval"),
+        (PASS_NS, CHARGE_NS, "a charge of 5 ms rests the charge"),
+        (20 * PASS_NS, VOLUME_REST_NS, "a charge of 100 ms rests the cap"),
+    ];
+    for (pass_ns, rest_ns, row) in charges {
+        let mut log = paced_on_a_volume(pass_ns);
+        let appended = FIRST_NS + 1_000_000;
+        log.append(appended, &insert(300, 2_400)).unwrap();
+        assert_eq!(log.due(), Some(appended + rest_ns), "{row}");
+        log.append(appended + rest_ns - 1, &insert(301, 2_408))
+            .unwrap();
+        assert_eq!(
+            log.due(),
+            Some(appended + rest_ns),
+            "{row}: a later record leaves the block's time"
+        );
+        log.flush_due(appended + rest_ns - 1);
+        assert_eq!(log.head(), 300, "{row}");
+        log.flush_due(appended + rest_ns);
+        assert_eq!(
+            (log.head(), log.queued()),
+            (301, (1, 0)),
+            "{row}: the block goes with both records"
+        );
+    }
+}
+
+#[test]
+fn a_block_that_fills_under_a_pace_on_a_volume_is_queued_at_the_record_that_fills_it() {
+    let mut log = paced_on_a_volume(20 * PASS_NS);
+    let appended = FIRST_NS + 1_000_000;
+    let mut records = 0_usize;
+    while log.head() == 300 {
+        let at = 300 + records;
+        log.append(appended, &insert(at, 8 * at as u64)).unwrap();
+        records += 1;
+    }
+    assert!(records > 2, "premise: a block holds several records: {records}");
+    assert_eq!(
+        (log.head(), log.due()),
+        (301, Some(0)),
+        "the block is queued at the instant of its first record, {VOLUME_REST_NS} ns ahead of its rest's end"
+    );
 }
 
 #[test]

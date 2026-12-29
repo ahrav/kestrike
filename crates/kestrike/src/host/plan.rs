@@ -369,6 +369,7 @@ pub const SUFFIX: SuffixBounds = SuffixBounds {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 256,
+        rest_ns: 50_000_000,
     },
     step: 256,
     margin: 128,
@@ -388,7 +389,7 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
 /// the row when `held <= region`, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
 /// arithmetic. A smaller region takes [`SUFFIX`] from [`SUFFIX_REGION`] blocks and [`SUFFIX_SMALL`] below it. Every
 /// result carries `flush_ns`.
-fn suffix_bounds(flush_ns: u64, (uncertified, queue): (u64, usize), region: u64) -> SuffixBounds {
+fn suffix_bounds((flush_ns, rest_ns): (u64, u64), (uncertified, queue): (u64, usize), region: u64) -> SuffixBounds {
     let (step, margin) = (uncertified, uncertified / 2);
     let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
     let bounds = match (held <= region, SUFFIX_REGION <= region) {
@@ -407,6 +408,7 @@ fn suffix_bounds(flush_ns: u64, (uncertified, queue): (u64, usize), region: u64)
     SuffixBounds {
         limits: SuffixLimits {
             flush_ns,
+            rest_ns,
             ..bounds.limits
         },
         ..bounds
@@ -1015,7 +1017,8 @@ impl Plan {
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
-        let suffix = suffix_bounds(flush_ns, kept, region);
+        let aged = (flush_ns, AttachShape::suffix_rest_ns(kind));
+        let suffix = suffix_bounds(aged, kept, region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
