@@ -403,8 +403,9 @@ fn the_withheld_attach_refuses_a_locked_record_that_states_no_mark_under_a_claim
     let bdf = "0000:b9:07.0";
     let rig = unmarked(bdf);
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
-    let inventory = rig.setup.lock.mappings().unwrap();
+    let mut inventory = rig.setup.lock.mappings().unwrap();
     assert_eq!(inventory.marks.nvme, None, "premise: a record of format 4");
+    inventory.marks.nvme = Some(InstanceMark::of(MARK));
     let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
     let (host, lock) = (rig.setup.host(), &rig.setup.lock);
     let claimed = (limits(), claim);
