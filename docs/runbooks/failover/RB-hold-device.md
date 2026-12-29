@@ -621,7 +621,7 @@ restart's entry shows that request as `entries.recovery.check` `not-holding`, `e
 - **Target proof:** the volume record of the shard's active volume ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** read the device's registrants: `TBD - BLOCKS EXECUTION` (no production command reads a
   reservation). That read is a Reservation Report and no other reservation command, as in step F0's Action: a
-  Register from another host ends a serving owner `retire`. Group the registrants by key and put each key through
+  Register from another host can end a serving owner `retire`. Group the registrants by key and put each key through
   the four tests of `EndedPreempt::target`
   (`storage/device/reservation.rs`). The tests read the key, whatever pairs the record lists under it:
   1. No registrant under the key holds the reservation.
