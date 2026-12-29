@@ -65,6 +65,7 @@ impl<'e> Rigged<'e> {
                 probe: "",
                 supervisor: contained.clone(),
                 lines: None,
+                contained: false,
             },
             records,
             config: config(),

@@ -186,6 +186,7 @@ where
             standing: self.parts.standing,
             controller: self.parts.controller,
             arena: planned.plan.backing()?,
+            checks: planned.plan.body_checkers(),
             bind: self.parts.bind,
         };
         let (name, bytes) = (planned.config.state.as_path(), planned.plan.budgets());
@@ -199,7 +200,9 @@ where
         let recovery: Vec<usize> = seat.recovery().iter().map(|cpu| *cpu as usize).collect();
         let recovery = CpuSet::from_cpus(&recovery);
         let recovery = recovery.ok_or("a recovery CPU is beyond the affinity mask")?;
-        slot.plan = Some(planned.plan.clone().seated(recovery, seat.node())?);
+        let checks: Vec<usize> = seat.checks().iter().map(|cpu| *cpu as usize).collect();
+        let checks = (checks.as_slice(), seat.shares());
+        slot.plan = Some(planned.plan.clone().seated(recovery, checks, seat.node())?);
         Ok(owner)
     }
 

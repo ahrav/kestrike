@@ -37,6 +37,7 @@ pub fn fits(
         standing,
         controller: drive.map(|drive| drive.bdf.as_str()),
         arena: plan.backing()?,
+        checks: plan.body_checkers(),
         bind: &|_| Ok(None),
     };
     OwnerBudgets::admits(host, locks, config.owners, plan.budgets(), &seating)

@@ -13,6 +13,7 @@ use super::{
 use crate::bind::Mappings;
 use crate::host::several::Ports;
 use crate::native::dataplane::owner_pools;
+use crate::native::dma::{DmaObserved, NativeDma};
 use crate::native::ena::EnaPort;
 use crate::native::env::{Lcore, Registrations};
 use crate::native::handoff::Handoff;
@@ -93,6 +94,7 @@ pub(crate) struct Shared<'e> {
     pub(crate) probe: &'e str,
     pub(crate) supervisor: Arc<dyn Supervisor>,
     pub(crate) lines: Option<&'e Handoff>,
+    pub(crate) contained: bool,
 }
 
 pub(crate) struct Raised<'e, 't, S> {
@@ -128,7 +130,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
             of.mappings,
             of.config.receive,
             &shared.supervisor,
-            shared.lines,
+            (shared.lines, shared.contained),
         );
         let mut port = match attached {
             Ok(port) => port,
@@ -288,6 +290,7 @@ impl<'e> OwnerPorts<'e> {
                 probe,
                 supervisor,
                 lines,
+                contained: DmaObserved::read(&NativeDma).frames() == Some(false),
             },
             owners,
             said,

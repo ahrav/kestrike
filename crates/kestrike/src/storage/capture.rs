@@ -1109,6 +1109,11 @@ impl<P: Platform> Storage<P> {
         self.is_live() && self.returns.asks.load(Ordering::Relaxed)
     }
 
+    /// Returns `true` when the request reported by [`asks_certified`](Self::asks_certified) serves a claim.
+    pub(crate) fn presses_certified(&self) -> bool {
+        self.is_live() && self.returns.presses.load(Ordering::Relaxed)
+    }
+
     /// Whether a retired slot awaits its return, so a claim refused for room may find that room behind the next
     /// certified end.
     pub fn awaits_certified(&self) -> bool {

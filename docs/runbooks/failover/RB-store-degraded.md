@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 76 |
+| Revision | 81 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -102,7 +102,7 @@
   page has no outcome. A full ring refuses
   the INVALIDATED and counts no drop (`queue_invalidated` in `net/serve.rs`), and the owner keeps the answer of an
   asker whose session is still its peer's active one: it offers the answer again on every turn, until the ring
-  takes it or the asker's session ends (`Owner::cover_end` and `offer_kept` in `net/owner.rs`). The kept answers
+  takes it or the asker's session ends (`Owner::cover_answers` and `offer_kept` in `net/owner.rs`). The kept answers
   take the slots a send frees ahead of the next turn's replies: a ring's room for a client's other replies in a
   turn is its capacity less the answers kept for that client, and where none is left the ring drops and counts
   them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). The INVALIDATED of a
@@ -122,31 +122,63 @@
   untaken acknowledgments (`INVALIDATED_INBOX` in `net/client.rs`) and drops the next. So a wire caller cannot
   tell four cases apart: a hold refused at 4,096 pairs, a held pair waiting for its page write, a committed pair
   whose answer waits for room in the reply ring, and a committed pair whose acknowledgment was dropped.
-- A page write carries at most 64 held entries of its page, the ones held first (`CARRIED` in `net/owner.rs`),
-  and one store call carries the writes of at most 16 pages (`AT_ONCE` in `storage/store/contract.rs`). While
-  the store throttles no page write, a shard of `P` pages therefore takes up to `P / 16` store calls, rounded
-  up, to write each page that holds an entry once; behind throttled writes a call carries down to one page, and
-  the round takes up to `P` calls and the waits between them. An entry waits for its page's next write, or one
-  such round longer for each 64 entries held ahead of it on its page. A write that commits its page saturated
-  answers every pair held on that page
-  (`Owner::cover_end`). A change costs its page's size in kilobytes, rounded up, in write units, shared among the
-  entries that its write carries: one entry on a page of 100 KB costs 100 units, and each of 64 entries on that
-  page under 2. The provider's public figures bound those writes at 1,000 write units a second for the
+- A page write carries every entry held on its page when it starts, up to the first one behind 64 whose key the
+  write already carries (`REPEATED_KEYS` in `net/held.rs`), and one store call carries the writes of at most 16
+  pages (`AT_ONCE` in `storage/store/contract.rs`). While the store throttles no page write, a shard of `P` pages
+  therefore takes up to `P / 16` store calls, rounded up, to write each page that holds an entry once; behind throttled writes a call carries down to one page, and
+  the round takes up to `P` calls and the waits between them. An entry waits for its page's next write.
+  Behind the commit the owner answers at most 256 pairs a turn (`ANSWERS_A_TURN` in `net/owner.rs`), and each
+  pair keeps its place in the gauge until its answer. A write that commits its page saturated answers every pair
+  held on that page (`Owner::cover_commit`). A change costs its page's size in kilobytes, rounded up, in write
+  units, shared among the entries that its write carries: one entry on a page of 100 KB costs 100 units, and each
+  of 64 entries on that page under 2. The provider's public figures bound those writes at 1,000 write units a second for the
   partition that holds a page and, as the default quota of a table in on-demand mode, at 40,000 a second for
   the table's pages together; a write above either is throttled: the owner writes that page again a
   thirty-second of the view period later, and its other pages' writes go on (`Done::Page` in `host/duties.rs`).
   A start costs every page's size again, whatever changed: the starting owner reads and then writes each
   coverage page of its shard whole (`Fencing::fenced` in `storage/cache/coverage.rs`), a page write at one
-  write unit for each started kilobyte and a page read at one read unit for each started 4 KB. An owner
-  starts once for each region of delta blocks that its changes fill: the capture ceiling starts a pass only
-  once a restart would replay more than a quarter of the region from the tenure's checkpoint, and four such
-  passes span it. At 4,096 keys or more a tenure ends 16,258 blocks behind its open, 2,709.7 s at 6 blocks a
-  second, 31 times a day. So a table is paid for the entries that
+  write unit for each started kilobyte and a page read at one read unit for each started 4 KB. An owner's
+  changes set no count of its starts: a tenure takes each journal block and each checkpoint slot again
+  ([How a tenure ends](../../sizing.md#how-a-tenure-ends)), and an owner starts where a restart is asked of
+  it, where a standby takes over, where its process ends, and once behind a write of its metadata area that
+  ended without a success the device posted. So a table is paid for the entries that
   stand in it and not for the changes alone: a shard of 2,752,430 entries on 430 pages takes 132.1 MB, 129,430
-  write units and 32,680 read units at each start, which is 4.1 GB and 4.0 million write units a day at that pace
-  ([the sizing page](../../sizing.md#invalidated-keys) gives the rule and three rows more). An owner of
-  more blocks a second starts more often, 286 times a day at 54 blocks a second: up to 1,728
-  times a day on a shard of shared reach with no standby named, 56 times these figures.
+  write units and 32,680 read units at each start
+  ([the sizing page](../../sizing.md#invalidated-keys) gives the rule, three rows more, and what a device
+  costs that fails such a write in every tenure).
+- **A purge of many keys takes the table from a start and from a serving owner.** Nothing holds an owner to a
+  part of what the table admits, so owners that purge at once keep it at its limit for the purge's length. In
+  runs of another session on a model of a table of 40,000 write units a second, a start of 430 pages of 110 KB
+  inside a purge of 27 owners took 95 s where the model admits a write once it holds the write's whole cost,
+  and 31 s where it admits a write while it holds anything; on pages of 27 KB it took 11 s and 23 s; with no
+  purge it took under 0.7 s, and the bar is 30 s. The two figures of the second rule ran with a wait of 100 ms
+  behind a throttled pass, where this build waits 1 ms. This runbook does not know which rule a provider's
+  table follows. Such a start fenced a page inside every 15.9 s, so it does not end refused: it publishes
+  `Recovering` while it gains, and `entries.recovery.check` reads no `coverage`. A serving owner whose pages
+  are several times its neighbours' (`entries.coverage.largest`) can starve in the same purge under the first rule. Its
+  `entries.invalidations` stands at 4,096, and `entries.store.unknown` tells it from an owner that the table
+  admits: in those runs the count rose by 1.1 to 1.3 a second on the starved owner and by 68 to 76 on a
+  purging neighbour whose gauge read the same. Ask the service to run one purge of the zone at a time and to
+  send it to one owner after the other: with one owner purging, the start of 110 KB pages took 13 s under the
+  first rule ([the order of a purge](../../agents/hosted-client.md#a-store-that-goes-back)).
+- **A table that throttles single writes: the owner sends the same write again before it takes the outcome for
+  unknown.** It always did for a coverage page. For the shard record it does so inside the first request's deadline
+  (AGAIN-BEHIND-THROTTLE in `storage/store/client.rs`): a restart's bump and its closing write up to eight times
+  more, behind pauses of 1 ms to 100 ms, and a tenure's opening writes, its journal step and its checkpoint writes up
+  to three times more, behind pauses of a thirty-second to an eighth of the view period. In another session's simulated runs 0 of
+  30 restarts ended `held` where the store refused 22 and 33 in 100 of those writes. A restart still ends `held`
+  where each of them was throttled, or where a later one got no answer. The page is
+  `unknown-recovery-write`, and the owner's entry reads `entries.phase` `held`, `entries.recovery.store`
+  `unknown` and `entries.recovery.check` `bump` or `confirm`. No report of this tree says that the reply was a
+  throttle: read the table's throttled writes with its provider. Write nothing to the record, take the page by
+  [RB-unknown-write](RB-unknown-write.md) and leave the supervisor running. Its next start sends a bump of its
+  own. Where start after start ends
+  so, raise the table's write capacity or have the service hold its purge back. A named standby on another host
+  can take the shard over meanwhile ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)).
+  An owner that serves beside such a table answers its GETs. In those runs it refused none of 330 PUTs a second at
+  22 to 39 in 100, and at 735 PUTs a second at most 3 in 1,000. The caller sends a refused PUT again. A throttled
+  write of a tenure holds the owner's store lane in pauses for up to 7/32 of the view period, so its next view of the
+  record can come that much later.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). Behind an outage that holds a third or later such start more than one restart grace behind the first, the shards of a host whose owner process kept restarting can move to their standbys once the store answers again: that is the host health rule and no second fault, and the new owner's entry at the record's tenure shows it by `entries.recovery.kind` `takeover` ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). A bump whose
   reply is unknown pages `unknown-recovery-write`, and a bump that failed with another class pages `hold-store`
@@ -533,7 +565,7 @@
   model of [the reconciler guide](../../agents/reconciler.md#store-reads), which gives the tenth its margin
   at a store call of 10 ms and states what a slower store adds, three shapes pass the 30 s at a table of
   4,000 write units a second: 1,024 pages of 400 KB, which end fenced inside 104 s, 2,400 pages of 400 KB
-  and 1,024 pages of 205 KB. A zone's owners restart once a tenure, so the table takes their rent beside
+  and 1,024 pages of 205 KB. The table takes what the zone's owners ask while they serve beside
   the capacity of one start, as that guide states it. No
   check refuses such a start ahead of its first write, and the row names no cause: unavailable reads and
   writes of unknown outcome end a fence the same way. Name the entry, the record's `pages` and `page_cap`

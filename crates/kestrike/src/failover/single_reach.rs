@@ -87,7 +87,8 @@ use crate::failover::records::{
     ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
-    self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
+    self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, THROTTLE_HOLDS, bump_target,
+    exhausted,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::host::Acquired;
@@ -368,7 +369,8 @@ impl Restart<'_> {
         }
         connect(device, own, record.reach).map_err(refuse)?;
         let binding = binding(&self.holder, self.execution);
-        let (session, committed) = bump(client, &shard, binding, read)?;
+        let (session, committed) =
+            client.again(THROTTLE_HOLDS, |client| bump(client, &shard, binding, read))?;
         let target = session.target();
         let bumped = |check| Refused {
             check,

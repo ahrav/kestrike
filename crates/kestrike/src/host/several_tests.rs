@@ -255,6 +255,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         standing: 64,
         controller: None,
         arena: 0,
+        checks: 0,
         bind: &unbound,
     };
     let own = crate::bind::OWNER_PROCESSORS;
@@ -333,6 +334,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         standing: 64,
         controller: None,
         arena: 1,
+        checks: 0,
         bind: &bind,
     };
     let four = seating(&[0, 1, 2, 3]);
@@ -1062,6 +1064,7 @@ fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_proce
             standing: u32::MAX,
             controller: None,
             arena: 1,
+            checks: 0,
             bind: &unbound,
         };
         let name = PathBuf::from(format!("/var/lib/kestrike/owner.{owner}"));

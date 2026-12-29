@@ -20,7 +20,10 @@ const EBS: AttachShape = AttachShape {
     write_join: 0,
 };
 
-const NVME: AttachShape = below(131_072);
+const NVME: AttachShape = AttachShape {
+    write_join: 131_072,
+    ..below(131_072)
+};
 
 const fn below(buffer_bytes: u32) -> AttachShape {
     AttachShape {
@@ -211,14 +214,27 @@ fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() 
     let gp3 = ebs(192, &host(Some(3_000), Some(125 * MIB))).expect("a gp3 volume");
     assert_eq!(
         row(&gp3),
-        [18, 10, 5, 0, 10, 5],
+        [18, 10, 5, 3, 10, 5],
         "131,072,000 / 262,144 = 500 commands a second end 22 in the 45 ms, and 3,000 operations end 18 in \
-         the 6 ms: 15 slots, 5 for the writes, 10 for the reads, 5 PUTs"
+         the 6 ms: 15 slots, 5 for the writes, 10 for the reads, 5 PUTs; 3,000 x 262,144 / 131,072,000 = 6 \
+         commands a buffer, so four, three of them ahead"
     );
+    assert_eq!((gp3.read_buffers, gp3.read_buffer_bytes), (1_024, 65_536));
     let by_operations = ebs(192, &host(Some(3_000), None)).expect("its operations alone");
+    let whole = Shaped {
+        shape: AttachShape {
+            read_ahead: 0,
+            ..gp3.shape
+        },
+        read_buffers: 256,
+        read_buffer_bytes: 262_144,
+        open_writes: 5,
+        ..gp3
+    };
     assert_eq!(
-        by_operations, gp3,
-        "3,000 operations alone end the same 18 in the 6 ms, and 135 in the 45 ms"
+        by_operations, whole,
+        "3,000 operations alone end the same 18 in the 6 ms, and 135 in the 45 ms, and read a buffer in \
+         one command"
     );
     let by_bytes = ebs(192, &host(None, Some(125 * MIB))).expect("its bytes alone");
     assert_eq!(
@@ -368,6 +384,7 @@ fn an_ebs_volume_s_result_at_each_queue_and_at_no_rate_holds_48_puts_over_96_fre
         },
         write_commands: writes,
         read_buffers: 256,
+        read_buffer_bytes: 262_144,
         write_buffers: 96,
         gets: reads,
         get_bytes: None,
@@ -411,6 +428,7 @@ fn an_ebs_volume_s_result_at_each_queue_and_at_no_rate_holds_48_puts_over_96_fre
         },
         write_commands: 5,
         read_buffers: 64,
+        read_buffer_bytes: 262_144,
         write_buffers: 8,
         gets: 8,
         get_bytes: None,
@@ -460,10 +478,11 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
             buffer_bytes: 131_072,
             table_depth: 96,
             metadata_commands: 1,
-            write_join: 0,
+            write_join: 131_072,
         },
         write_commands: 23,
         read_buffers: 288,
+        read_buffer_bytes: 131_072,
         write_buffers: 64,
         gets: 72,
         get_bytes: Some(7_300_000),
@@ -480,6 +499,7 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
         },
         write_commands: 39,
         read_buffers: 64,
+        read_buffer_bytes: 262_144,
         write_buffers: 96,
         gets: 8,
         get_bytes: None,
@@ -518,13 +538,17 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_commands_a_second_hold_45_c
     let slow = by_commands(1_000).expect("1,000 commands a second");
     assert_eq!(
         row(&slow),
-        [45, 32, 10, 0, 32, 10],
+        [45, 32, 10, 3, 32, 10],
         "bytes of 1,000 commands a second end 45 in the 45 ms: 42 slots beside the metadata command and \
          the two reservation commands, 10 for the writes and 32 for the reads, a GET and a PUT for each; \
-         the 64,000 operations stated beside them end 384 in the 6 ms of the need, above the queue; a \
+         the 64,000 operations stated beside them end 384 in the 6 ms of the need, above the queue, and \
+         are 64 for each buffer of the bytes, so a read holds three commands ahead; a \
          bound with the constant left out gives 50"
     );
-    assert_eq!(slow.open_writes, 10);
+    assert_eq!(
+        slow.open_writes, 11,
+        "10 PUTs of four commands each ask 40, and the 10 write slots and the metadata slot are 11"
+    );
     let io2 = Shaped {
         shape: AttachShape {
             read_ops: 128,
@@ -537,6 +561,7 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_commands_a_second_hold_45_c
         },
         write_commands: 61,
         read_buffers: 256,
+        read_buffer_bytes: 262_144,
         write_buffers: 96,
         gets: 128,
         get_bytes: None,
@@ -579,21 +604,23 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_commands_a_second_hold_45_c
     let rows = |commands| by_commands(commands).map(|shaped| row(&shaped));
     assert_eq!(
         rows(4_267),
-        Ok([192, 128, 61, 0, 128, 32]),
-        "4,267 commands a second end 192.015 in the 45 ms, the driver's queue"
+        Ok([192, 128, 61, 3, 128, 32]),
+        "4,267 commands a second end 192.015 in the 45 ms, the driver's queue; the 64,000 operations are \
+         15 for each buffer of the bytes, so a read holds three commands ahead"
     );
     assert_eq!(
         rows(4_266),
-        Ok([191, 128, 60, 0, 128, 32]),
+        Ok([191, 128, 60, 3, 128, 32]),
         "4,266 commands a second end 191.97: of 191 commands 188 stand beside the three, the writes keep \
          47, the 128 GETs take 128 and the writes the 60 left"
     );
     let gp3 = ebs(192, &host(Some(4_000), Some(125 << 20))).expect("the bytes of a gp3 volume");
     assert_eq!(
         row(&gp3),
-        [22, 14, 5, 0, 14, 5],
+        [22, 14, 5, 3, 14, 5],
         "131,072,000 bytes a second are 500 commands, 22 in the 45 ms, under the 24 that 4,000 operations \
-         end in the 6 ms of the need"
+         end in the 6 ms of the need; eight operations for each buffer of the bytes read it in four \
+         commands"
     );
     let under = |deadline_us, operations| {
         let report = ReportShare {
@@ -735,20 +762,22 @@ fn a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_e
     );
     assert_eq!(
         by(Some(3_000), Some(131_072_000)),
-        Ok([18, 10, 5, 0, 10, 5]),
-        "the bytes end 500 commands a second, 22 in the 45 ms, and the need of 3,000 operations is 18"
+        Ok([18, 10, 5, 3, 10, 5]),
+        "the bytes end 500 commands a second, 22 in the 45 ms, and the need of 3,000 operations is 18; \
+         six operations for each buffer of the bytes read it in four commands"
     );
     assert_eq!(
         by(Some(4_000), Some(131_072_000)),
-        Ok([22, 14, 5, 0, 14, 5]),
+        Ok([22, 14, 5, 3, 14, 5]),
         "the need of 4,000 operations is 24 and the bound 22; a need taken from the lesser rate, 500 \
          commands a second, gives 3 and so the 16 of the ebs shape"
     );
     assert_eq!(
         by(Some(64_000), Some(4_194_304_000)),
-        Ok(full),
+        Ok([192, 128, 61, 3, 128, 32]),
         "the bytes end 16,000 commands a second, 720 in the 45 ms, and the need of 64,000 operations \
-         is 384; a need taken from the lesser rate gives 96"
+         is 384; a need taken from the lesser rate gives 96; four operations for each buffer of the \
+         bytes read it in four commands, in the table of whole buffers"
     );
     assert_eq!(
         by(None, Some(4_194_304_000)),
@@ -865,6 +894,7 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
                     shape,
                     write_commands,
                     read_buffers: 64,
+                    read_buffer_bytes: shape.buffer_bytes,
                     write_buffers: 8,
                     gets: 8,
                     get_bytes: None,
@@ -906,7 +936,9 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
 
 /// The open writes of a result, lent read slots counted, each worked by hand. A PUT of one extent writes one
 /// command of 262,144 bytes, so the io2 row's 32 PUTs hold 32 writes open of the 189 its lending would give
-/// them, and the gp3 row's 5 PUTs hold 5 of 22. A caller's bound of 20 holds 20 and changes no other member.
+/// them. The gp3 row states both rates and writes a large object in four commands, so its 5 PUTs ask 20 and hold
+/// the 5 write slots and the metadata slot, and at 256,000 operations 32 PUTs ask 128 and hold 61 and one. Neither
+/// holds a read slot. A caller's bound of 20 holds 20 and changes no other member.
 /// With no rate stated the `ebs` shape keeps the 13 its lending gives, a bound of 6 holds 6 and one of 46
 /// leaves 13. A bound of zero is refused, since a PUT needs one write. A local drive writes an extent in two
 /// commands of 131,072 bytes and keeps its read slots.
@@ -915,7 +947,8 @@ fn the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_ca
     let open = |host: &HostGrant| ebs(192, host).map(|shaped| shaped.open_writes);
     let io2 = host(Some(64_000), None);
     assert_eq!(open(&io2), Ok(32));
-    assert_eq!(open(&host(Some(4_000), Some(125 * MIB))), Ok(5));
+    assert_eq!(open(&host(Some(4_000), Some(125 * MIB))), Ok(6));
+    assert_eq!(open(&host(Some(256_000), Some(4_000 * MIB))), Ok(62));
     let capped = |host: HostGrant, most| HostGrant {
         open_writes: Some(most),
         ..host
@@ -1104,6 +1137,7 @@ fn under_every_shorter_queue_the_gate_s_result_holds_no_count_above_the_one_it_a
             receive_buffer: shape.buffer_bytes,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
+            write_cut: 0,
             chunk: CHUNK,
         };
         let geometry = DeviceGeometry {
@@ -1311,7 +1345,26 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             shaped.write_commands + shaped.puts <= shaped.write_buffers,
             "{context}"
         );
-        assert!(u64::from(shaped.read_buffers) * u64::from(shape.buffer_bytes) <= host.read_bytes);
+        let part = u64::from(shaped.read_buffer_bytes);
+        assert!(
+            u64::from(shaped.read_buffers) * part <= host.read_bytes,
+            "{context}"
+        );
+        let parts = shape.buffer_bytes / shaped.read_buffer_bytes;
+        assert_eq!(
+            (parts * shaped.read_buffer_bytes, part % u64::from(CHUNK)),
+            (shape.buffer_bytes, 0),
+            "{context}"
+        );
+        assert!(parts == 1 || kind == DeviceKind::Ebs, "{context}");
+        match (kind, host.operations, host.bytes) {
+            (DeviceKind::Ebs, Some(operations), Some(bytes)) => {
+                let (afforded, stated) = (u128::from(operations) * u128::from(part), bytes);
+                assert!(parts == 1 || u128::from(stated) <= afforded, "{context}");
+                assert!(parts == 4 || afforded < 2 * u128::from(stated), "{context}");
+            }
+            _ => assert_eq!(parts, 1, "{context}"),
+        }
         assert!(
             u64::from(shaped.write_buffers) * u64::from(shape.buffer_bytes) <= host.write_bytes
         );
@@ -1323,6 +1376,9 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         // An object writes the commands of one extent for each of its extents.
         let commands = (262_144 / shape.buffer_bytes) * host.extents.max(1);
         let put = shaped.puts.saturating_mul(commands);
+        // Several commands a large object take the slots of the write and metadata shares, and no read slot.
+        let shares = shaped.write_commands + shape.metadata_commands;
+        let put = put.max(put.saturating_mul(parts).min(shares));
         assert!(
             (1..=lending.min(most).min(put)).contains(&shaped.open_writes),
             "{context}"
@@ -1331,6 +1387,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         let (join, reads) = match (kind, floor.buffer_bytes) {
             (DeviceKind::Hdd, 262_144) => (262_144, 8),
             (DeviceKind::Ebs, 262_144) => (262_144, u32::MAX),
+            (DeviceKind::Nvme, 131_072) => (131_072, u32::MAX),
             _ => (0, u32::MAX),
         };
         assert!(shape.read_commands <= reads, "{context}");
@@ -1388,6 +1445,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         },
         write_commands: 39,
         read_buffers: 256,
+        read_buffer_bytes: 262_144,
         write_buffers: 96,
         gets: 8,
         get_bytes: None,
@@ -1429,6 +1487,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
             shape: below(transfer),
             write_commands: 7,
             read_buffers: 64,
+            read_buffer_bytes: transfer,
             write_buffers: 8,
             gets: 8,
             get_bytes: None,
@@ -1444,6 +1503,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         shape: joined,
         write_commands: 5,
         read_buffers: 64,
+        read_buffer_bytes: 262_144,
         write_buffers: 8,
         gets: 8,
         get_bytes: None,
@@ -1529,4 +1589,130 @@ fn a_drive_of_two_queue_pairs_holds_168_gets_and_divides_7_300_000_bytes_among_i
         (192, 48),
         "the rows of ebs and hdd ask their own queues"
     );
+}
+
+/// Each row is worked by hand: the operations stated for each 262,144 bytes of the stated bytes, rounded down to
+/// 1, 2 or 4, with the table of whole buffers beside it. A rule that counted the GETs from the shorter buffers
+/// gives the row of 64,000 operations 142 reads and 47 writes, a rule that rounded 3 up gives 48,000 operations
+/// four commands, and a rule that read one rate gives the last two rows four.
+#[test]
+fn two_stated_rates_read_a_buffer_in_the_commands_their_operations_afford_up_to_four() {
+    const IO2: u64 = 16_000 * 262_144;
+    let full = |ahead| [192, 128, 61, ahead, 128, 32];
+    let rows = [
+        (
+            Some(16_000),
+            Some(4_000_000_000),
+            [96, 70, 23, 0, 70, 23],
+            1,
+        ),
+        (Some(15_625), Some(IO2), [93, 68, 22, 0, 68, 22], 1),
+        (Some(16_000), Some(IO2), [96, 70, 23, 0, 70, 23], 1),
+        (Some(31_999), Some(IO2), [191, 128, 60, 0, 128, 32], 1),
+        (Some(32_000), Some(IO2), full(1), 2),
+        (Some(48_000), Some(IO2), full(1), 2),
+        (Some(63_999), Some(IO2), full(1), 2),
+        (Some(64_000), Some(IO2), full(3), 4),
+        (Some(256_000), Some(4_000_000_000), full(3), 4),
+        (Some(256_000), None, full(0), 1),
+        (None, Some(64_000 * 65_536), [96, 70, 23, 0, 70, 23], 1),
+    ];
+    for (operations, bytes, held, parts) in rows {
+        let shaped = ebs(192, &host(operations, bytes)).expect("the rates plan");
+        assert_eq!(
+            (row(&shaped), shaped.read_buffers, shaped.read_buffer_bytes),
+            (held, 256 * parts, 262_144 / parts),
+            "{operations:?} operations and {bytes:?} bytes a second"
+        );
+    }
+}
+
+/// A read buffer holds whole chunks and the first command's windows: 8,192 bytes at a chunk of 4,096 and one
+/// chunk at a longer one. A rule that cut every buffer in four gives the chunks of 131,072 and 262,144 bytes a
+/// buffer of half and of a quarter of a chunk.
+#[test]
+fn a_read_buffer_shorter_than_the_attach_shape_s_holds_whole_chunks_of_the_record() {
+    let host = host(Some(256_000), Some(4_000_000_000));
+    let driver = driver(192, 262_144, REPORT);
+    for (chunk, part) in [
+        (4_096, 65_536),
+        (8_192, 65_536),
+        (65_536, 65_536),
+        (131_072, 131_072),
+        (262_144, 262_144),
+    ] {
+        let shaped = AttachShape::derive(Some(DeviceKind::Ebs), &driver, chunk, &host);
+        let shaped = shaped.expect("the rates plan");
+        assert_eq!(
+            (shaped.read_buffer_bytes, shaped.shape.read_ahead),
+            (part, (262_144 / part - 1) as u8),
+            "a chunk of {chunk} bytes"
+        );
+    }
+}
+
+/// The gate compares an arena's read buffers with the length of the derived read commands and its receive
+/// buffers with the attach shape's. A gate that held both pools to the attach shape's length admits the arena of
+/// whole buffers on the volume of 256,000 operations, whose reads would then leave in one command each.
+#[test]
+fn the_gate_holds_an_arena_s_read_buffers_to_the_length_the_stated_rates_give_a_read_command() {
+    let row = DriverGrant::expected(DeviceKind::Ebs, None);
+    let geometry = DeviceGeometry {
+        capacity: MEDIA,
+        max_transfer: row.transfer,
+        block_size: 4096,
+        queue_depth: row.queue,
+    };
+    for (operations, part, other) in [(256_000, 65_536, 262_144), (16_000, 262_144, 65_536)] {
+        let host = host(Some(operations), Some(4_000_000_000));
+        let asked = AttachShape::derive(Some(DeviceKind::Ebs), &row, CHUNK, &host);
+        let asked = asked.expect("the rates plan");
+        let shape = asked.shape;
+        let gate = |read_buffer, write_cut| {
+            let held = ShapeHeld {
+                read_ops: shape.read_ops,
+                read_commands: shape.read_commands,
+                read_ahead: shape.read_ahead,
+                read_buffer,
+                receive_buffer: shape.buffer_bytes,
+                metadata_commands: shape.metadata_commands,
+                write_join: shape.write_join,
+                write_cut,
+                chunk: CHUNK,
+            };
+            let granted = (geometry, None);
+            AttachShape::admit_derived(
+                &held,
+                granted,
+                Some(DeviceKind::Ebs),
+                shape.table_depth,
+                &host,
+            )
+        };
+        let whole = if part == 262_144 { 0 } else { part };
+        for cut in [part, whole] {
+            assert_eq!(
+                gate(part, cut),
+                Ok(asked),
+                "{operations} operations a second"
+            );
+        }
+        let departs = |member| {
+            Err(ShapeRefusal::Departs {
+                member,
+                held: other,
+                shape: part,
+            })
+        };
+        assert_eq!(
+            gate(other, part),
+            departs(ShapeMember::ReadBuffer),
+            "{operations} operations a second"
+        );
+        assert_eq!(
+            gate(part, other),
+            departs(ShapeMember::WriteCut),
+            "{operations} operations a second: the write commands of a large record have the read commands' length"
+        );
+    }
 }

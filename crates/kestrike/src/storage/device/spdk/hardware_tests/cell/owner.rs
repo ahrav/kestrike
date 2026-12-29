@@ -407,6 +407,7 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
+        volume.write_cut = values.read_buffer_bytes.unwrap_or(0);
         (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;

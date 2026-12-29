@@ -48,7 +48,7 @@ pub(super) fn attached<'e, P: Platform, S: Stages<P>>(
     mappings: &Mappings,
     receive: u32,
     supervisor: &Arc<dyn Supervisor>,
-    lines: Option<&'e Handoff>,
+    (lines, contained): (Option<&'e Handoff>, bool),
 ) -> Result<EnaPort<'e>, DataplaneError> {
     let mut own = PortReading::Failed;
     let attached = stages.attach_port(
@@ -64,6 +64,7 @@ pub(super) fn attached<'e, P: Platform, S: Stages<P>>(
     if let Some(lines) = lines {
         port.replay_to(lines);
     }
+    port.contained(contained);
     Ok(port)
 }
 

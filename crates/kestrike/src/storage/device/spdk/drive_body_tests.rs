@@ -1322,6 +1322,7 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         standing: 64,
         controller: None,
         arena: 0,
+        checks: 0,
         bind: &bind,
     };
     let admitted = several.admitted(host, &locks, &seating);
@@ -1374,16 +1375,18 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
     let mut told = lines.lock().unwrap().clone();
     told.sort();
     let seated = [
+        "owner 0: body checks: 3 of 3 threads on processors of their own, [4, 6, 8]",
         "owner 0: the owner takes processor 10,",
+        "owner 1: body checks: 3 of 3 threads on processors of their own, [5, 7, 9]",
         "owner 1: the owner takes processor 11,",
     ];
     assert!(
-        told.len() == 2
+        told.len() == seated.len()
             && told
                 .iter()
                 .zip(seated)
                 .all(|(line, seat)| line.starts_with(seat)),
-        "each owner says its seat once and nothing else: {told:?}"
+        "each owner says its seat and its check processors once and nothing else: {told:?}"
     );
     let allowance = several.owners()[0].plan.allowance();
     let mut seen = serves.seen.lock().unwrap().clone();

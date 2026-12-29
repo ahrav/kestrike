@@ -5,6 +5,7 @@ use super::super::device::sim::{Captured, Fault, SimControl};
 use super::super::failed_read_leaves_tests::{UNRECOVERED, held, reads, run};
 use super::super::hit_tests::published;
 use super::super::lease::ExtentLease;
+use super::super::ledger::EngineBudget;
 use super::super::maintain_tests::{generous, watermarks};
 use super::super::owner::Storage;
 use super::super::publish_tests::{TRIES, budget, key};
@@ -68,6 +69,16 @@ fn crossed_by_start(control: &SimControl) -> Vec<(u64, u64)> {
         .collect()
 }
 
+pub(super) fn turn_on(dev: &mut Device<'_, '_>) -> bool {
+    let turned = (dev.volume).rewrite_in_place(true, &mut EngineBudget::unlimited());
+    turned.expect("an unlimited budget holds the table")
+}
+
+pub(super) fn turn_off(dev: &mut Device<'_, '_>) {
+    let mut nothing = EngineBudget::new(0);
+    assert_eq!(dev.volume.rewrite_in_place(false, &mut nothing), Ok(false));
+}
+
 pub(super) fn count(dev: &Device<'_, '_>, lease: &ExtentLease<'_, TestPlatform>) -> u16 {
     let touches = dev.volume.touches.as_ref().expect("a kind that counts");
     touches.count(lease.id().slot_index())
@@ -75,13 +86,19 @@ pub(super) fn count(dev: &Device<'_, '_>, lease: &ExtentLease<'_, TestPlatform>)
 
 #[test]
 fn a_read_command_counts_each_block_its_range_crosses_and_a_repeat_counts_again() {
+    const ONE_PAGE_READS: u64 = 60;
     let storage = storage();
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
     let leases: Vec<_> = (1..=7)
         .map(|n| publish(&storage, &mut dev, n, THREE_UNITS))
         .collect();
+    let small = publish(&storage, &mut dev, 8, 3_000);
+    for _ in 0..ONE_PAGE_READS {
+        assert_eq!(dev.read(&small), bytes(3_000, 8));
+    }
     dev.control.clear_capture();
     for (at, lease) in leases.iter().enumerate() {
         for _ in 0..=at {
@@ -112,11 +129,73 @@ fn a_read_command_counts_each_block_its_range_crosses_and_a_repeat_counts_again(
     );
     let total: u64 = commands.iter().map(|(_, blocks)| *blocks).sum();
     let report = dev.volume.read_count().expect("nvme counts");
+    let total = total + ONE_PAGE_READS;
     assert_eq!(
         (report.blocks, report.stretch, report.earlier),
         (total, total, Some(0))
     );
-    drop(leases);
+    assert_eq!(
+        (report.eligible, report.rewrites),
+        (false, 0),
+        "premise: a volume of mostly one-page hits, so no rewrite began a count anew"
+    );
+    drop((leases, small));
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_volume_on_nvme_counts_no_read_while_its_rewrites_are_off_and_counts_from_the_call_that_turns_them_on()
+ {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let lease = publish(&storage, &mut dev, 1, 3_000);
+    for _ in 0..3 {
+        assert_eq!(dev.read(&lease), bytes(3_000, 1));
+    }
+    assert_eq!(dev.volume.read_count(), None);
+    assert!(dev.volume.touches.is_none(), "no table stands");
+    assert!(turn_on(&mut dev));
+    for _ in 0..2 {
+        assert_eq!(dev.read(&lease), bytes(3_000, 1));
+    }
+    let on = dev.volume.read_count().expect("nvme counts");
+    assert_eq!(
+        (count(&dev, &lease), on.blocks, on.bytes, on.earlier),
+        (2, 2, 8_192, None),
+        "two reads of one page, and the three ahead of them unknown"
+    );
+    turn_off(&mut dev);
+    assert_eq!(dev.read(&lease), bytes(3_000, 1));
+    assert_eq!(dev.volume.read_count(), None);
+    assert!(dev.volume.touches.is_none(), "the table went");
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn the_count_s_table_is_charged_where_the_rewrites_are_turned_on_and_a_budget_one_byte_short_leaves_them_off()
+ {
+    const SLOTS: usize = 8;
+    const TABLE: usize = 2 * SLOTS + 8;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let mut short = EngineBudget::new(TABLE - 1);
+    let refused = dev.volume.rewrite_in_place(true, &mut short);
+    assert_eq!(
+        refused.map_err(|refused| refused.requested),
+        Err(TABLE),
+        "two bytes a slot and one sum for the volume's one stretch"
+    );
+    assert_eq!((dev.volume.read_count(), short.used()), (None, 0));
+    let mut exact = EngineBudget::new(TABLE);
+    for _ in 0..2 {
+        assert_eq!(dev.volume.rewrite_in_place(true, &mut exact), Ok(true));
+        assert_eq!(exact.used(), TABLE, "the table is charged once");
+    }
     settle(&mut dev.volume, &dev.control);
 }
 
@@ -126,6 +205,7 @@ fn the_volume_s_second_read_of_a_failed_command_counts_into_the_object_s_slot() 
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, 3_000);
     let from = reads(&dev.control).len();
     dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
@@ -155,6 +235,11 @@ fn a_volume_on_ebs_or_hdd_keeps_no_count() {
         let buffers = arena();
         let _kind = held(kind);
         let mut dev = Device::new(&storage, &buffers);
+        assert_eq!(
+            dev.volume.rewrite_in_place(true, &mut EngineBudget::new(0)),
+            Ok(false),
+            "{kind}: no table to charge"
+        );
         let lease = publish(&storage, &mut dev, 1, 3_000);
         assert_eq!(dev.read(&lease), bytes(3_000, 1));
         assert_eq!(dev.volume.read_count(), None, "{kind}");
@@ -170,6 +255,7 @@ fn a_fill_that_lays_a_slot_anew_begins_its_count_at_zero() {
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
     let first = publish(&storage, &mut dev, 1, 3_000);
     for _ in 0..3 {
         assert_eq!(dev.read(&first), bytes(3_000, 1));
@@ -357,6 +443,7 @@ fn a_three_unit_object_s_hit_falls_due_at_its_bar_and_a_one_page_object_s_never_
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
     let large = publish(&storage, &mut dev, 1, THREE_UNITS);
     for _ in 0..3 * PAGE_TOUCHES {
         assert_eq!(dev.read(&large), bytes(THREE_UNITS, 1));
@@ -387,6 +474,7 @@ fn a_volume_of_one_page_hits_is_not_eligible_and_none_of_its_hits_falls_due() {
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
     let small = publish(&storage, &mut dev, 1, 3_000);
     for _ in 0..2 * PAGE_TOUCHES {
         assert_eq!(dev.read(&small), bytes(3_000, 1));
@@ -404,4 +492,37 @@ fn a_volume_of_one_page_hits_is_not_eligible_and_none_of_its_hits_falls_due() {
     assert!(report.past_bar >= u64::from(PAGE_TOUCHES), "{report:?}");
     drop(small);
     settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn behind_a_failed_or_an_abandoned_rewrite_no_hit_is_due_and_none_is_a_source() {
+    let session = 9 << 32 | 4;
+    for abandoned in [false, true] {
+        let mut touches = Touches::new(4, 1 << 30);
+        for _ in 0..2 * PAGE_TOUCHES {
+            touches.read(Some((0, 2)), session, 0, 8_192);
+        }
+        assert!(touches.report().eligible, "premise");
+        assert!(
+            touches.due_now((0, 2), session, true, 8_192),
+            "premise: two units stand at their whole bar of 28 blocks"
+        );
+        assert!(touches.source(true, true, 8_192), "premise");
+        match abandoned {
+            true => touches.abandoned(3),
+            false => touches.failed(3),
+        }
+        assert!(
+            !touches.due_now((0, 2), session, true, 8_192),
+            "abandoned: {abandoned}"
+        );
+        assert!(!touches.source(true, true, 8_192), "abandoned: {abandoned}");
+        touches.read(Some((0, 2)), session, 0, 8_192);
+        let report = touches.report();
+        assert_eq!(
+            (report.due, report.blocks),
+            (1, u64::from(2 * PAGE_TOUCHES) + 1),
+            "the count goes on and no further hit is a source"
+        );
+    }
 }

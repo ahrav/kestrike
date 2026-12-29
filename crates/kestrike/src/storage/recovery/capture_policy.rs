@@ -60,6 +60,7 @@ pub struct CapturePolicy {
     run_units: u32,
     walk_slots: u32,
     defer_blocks: u64,
+    stated_blocks: u64,
 }
 impl CaptureConfig {
     /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
@@ -142,6 +143,7 @@ impl CapturePolicy {
             run_units: 1,
             walk_slots: UNIT_ENTRIES as u32,
             defer_blocks: 0,
+            stated_blocks: 0,
         })
     }
     /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
@@ -162,6 +164,11 @@ impl CapturePolicy {
     }
     pub fn deferring(mut self, defer_blocks: u64) -> Self {
         self.defer_blocks = defer_blocks;
+        self
+    }
+    /// `carrying` sets the most journal blocks a second that the volume's stated rates carry. A policy from `new` holds 0, for a volume that states none.
+    pub fn carrying(mut self, stated_blocks: u64) -> Self {
+        self.stated_blocks = stated_blocks;
         self
     }
     /// Adds `bytes` toward `byte_trigger`, saturating. Bytes changed during a pass count toward the next one.
@@ -222,8 +229,15 @@ impl CapturePolicy {
     pub fn graded(&self) -> bool {
         self.config.fast_unit_ns.saturating_mul(2) < self.config.paced_unit_ns
     }
+    pub fn presses_once(&self) -> bool {
+        self.config.fast_unit_ns < self.config.paced_unit_ns && !self.graded()
+    }
     pub fn pressed(&self) -> bool {
         self.in_flight && self.boosted
+    }
+    /// A pass keeps two unit commands outstanding while a graded policy stands pressed or half pressed.
+    pub fn pairs(&self) -> bool {
+        self.graded() && self.unit_price().is_some()
     }
     /// During a graded pass, the first `press_half` before `press` sets the unit interval to `2 * fast_unit_ns`
     /// and makes a unit due immediately.
@@ -283,6 +297,11 @@ impl CapturePolicy {
     }
     pub fn paced_unit_ns(&self) -> u64 {
         self.config.paced_unit_ns
+    }
+    /// For a graded policy on a volume that states a rate, the fast unit interval and the journal blocks a second that the rate carries.
+    pub fn stepped(&self) -> Option<(u64, u64)> {
+        let stated = self.graded() && self.stated_blocks > 0;
+        stated.then_some((self.config.fast_unit_ns, self.stated_blocks))
     }
     pub fn run_units(&self) -> u32 {
         self.run_units

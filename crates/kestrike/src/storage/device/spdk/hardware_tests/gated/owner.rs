@@ -2085,6 +2085,7 @@ where
         instance: &unbound,
         execution: Execution::new([0; EXECUTION]),
         client,
+        state: local.lock.state_dir(),
         local: &mut local,
         plane: &mut plane,
         refusals: &mut refusals,
@@ -2112,7 +2113,12 @@ where
             capture: Some((
                 captured,
                 EngineBudget::unlimited(),
-                (1, crate::failover::records::UNIT_ENTRIES as u32, 0),
+                incarnation::PassShape {
+                    run_units: 1,
+                    walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
+                    defer_blocks: 0,
+                    stated_blocks: 0,
+                },
             )),
             roll: None,
             spaced: false,

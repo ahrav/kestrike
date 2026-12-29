@@ -228,15 +228,18 @@ pub(super) fn scene_roomy_over(
     });
 }
 
-/// [`scene_roomy_over`] whose client 0 opens its session with the owner's window.
-pub(super) fn scene_roomy_windowed(
+/// Client 0 uses the owner's `caps` when opening its session.
+pub(super) fn scene_roomy_capped(
     storage: Storage<TestPlatform>,
     config: OwnerConfig,
+    drawn: Option<Drawn<'_>>,
     put: &[u32],
     body: impl FnOnce(Scene<'_, '_>),
 ) {
-    let mut client = client_config(0);
-    client.caps.window = config.caps.window;
+    let client = ClientConfig {
+        caps: config.caps,
+        ..client_config(0)
+    };
     ROOMY.set(true);
     scene_built(
         storage,
@@ -244,12 +247,33 @@ pub(super) fn scene_roomy_windowed(
         client,
         SOURCES,
         put,
-        None,
+        drawn,
         |scene| {
             ROOMY.set(false);
             body(scene);
         },
     );
+}
+
+/// [`scene_roomy`] over a volume on the attach shape `shape`, whose largest object is one whole extent.
+pub(super) fn scene_roomy_on(
+    shape: AttachShape,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let drawn = Drawn {
+        nonces: [1, 2, 3].map(|actor| [16 + actor; 16]),
+        draws: &draws,
+        links: [5, 6],
+    };
+    let storage = crate::storage::owner_fixture::storage_of_extents(shape);
+    ROOMY.set(true);
+    scenes_drawn(vec![(storage, Some(shape), drawn)], config, put, |scenes| {
+        ROOMY.set(false);
+        body(scenes.next().expect("the one scene"));
+    });
 }
 
 /// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records.
@@ -1495,8 +1519,12 @@ impl<'s, 'm> Scene<'s, 'm> {
             .unwrap();
         let mut bytes = Vec::new();
         let (mut outcome, mut left) = (None, 0);
-        for _ in 0..4_000 {
+        for round in 0..4_000 {
             self.read_round(reader);
+            // A checking thread of the owner may still wait for its processor.
+            if outcome.is_none() && round >= 500 {
+                std::thread::sleep(std::time::Duration::from_micros(50));
+            }
             if outcome.is_some() {
                 left -= 1;
                 if left == 0 {
@@ -1851,6 +1879,114 @@ fn a_prepare_whose_end_lies_ahead_is_granted() {
             "the PREPARE is granted"
         );
         assert_eq!(scene.live(), 1, "the upload stays live");
+    });
+}
+
+/// Two PREPAREs of one turn count their lives from one sample. The clock reads 9.9995 s at the first and 10.0005 s behind it, and each asks for 5 s. By hand: 14.9995 s rounds down to an end of 14 s for both, ahead of the 15.0005 s to which the second one's life runs. A reservation that reads the clock at each PREPARE ends the second at 15 s and serves it at 14 s.
+#[test]
+fn the_prepares_of_a_turn_count_their_lives_from_one_sample() {
+    scene(&PRINCIPALS, |mut scene| {
+        let prepares = [(0, 5), (1, 6)].map(|(peer, name)| {
+            let at = request(1, 1);
+            let serial = scene.begin(peer, at, name);
+            let edit = prepare(serial, 0, 5_000);
+            (peer, scene.frame(peer, Kind::PutPrepare, at, name, edit))
+        });
+        set_clock(scene.storage, &[Some(9_999_500_000), Some(10_000_500_000)]);
+        for (peer, header) in &prepares {
+            scene.inject(*peer, header);
+        }
+        scene.turns(8);
+        assert_eq!(scene.owner.put_report().published, 2, "premise");
+        for (clock, live) in [(13_999_999_999, true), (14_000_000_000, false)] {
+            set_clock(scene.storage, &[Some(clock)]);
+            let found = [5, 6].map(|name| scene.visible(name));
+            assert_eq!(found, [live; 2], "the clock at {clock}");
+        }
+    });
+}
+
+/// A life that ends within a second is judged on a sample taken for its own PREPARE, behind another PREPARE of the turn. By hand: 400 ms from 2.6005 s end at 3 s, which lies ahead, so the upload is granted, where the turn's sample of 2.5995 s gives an end of 2 s that has passed. 1 ms from 3.0005 s ends at 3 s, which has passed, so the upload is refused, where the turn's sample of 2.9995 s gives an end of 3 s that lies ahead.
+#[test]
+fn a_life_that_ends_within_a_second_is_judged_on_its_own_sample() {
+    let cases = [
+        ([2_599_500_000, 2_600_500_000], 400, None),
+        ([2_999_500_000, 3_000_500_000], 1, Some(Status::Expired)),
+    ];
+    for (clocks, ttl_ms, refusal) in cases {
+        scene(&PRINCIPALS, |mut scene| {
+            let prepares = [(0, 5, 60_000), (1, 6, ttl_ms)].map(|(peer, name, ttl_ms)| {
+                let at = request(1, 1);
+                let serial = scene.begin(peer, at, name);
+                let edit = prepare(serial, 100, ttl_ms);
+                (peer, scene.frame(peer, Kind::PutPrepare, at, name, edit))
+            });
+            set_clock(scene.storage, &clocks.map(Some));
+            for (peer, header) in &prepares {
+                scene.inject(*peer, header);
+            }
+            scene.turns(4);
+            let told = [0, 1].map(|peer| {
+                let replies = scene.replies(peer);
+                replies.iter().map(error).collect::<Vec<_>>()
+            });
+            assert_eq!(told, [vec![None], vec![refusal]], "{clocks:?}");
+        });
+    }
+}
+
+/// The publications of one turn judge the age of the volume's wall-clock reading on one sample. The reading's own sample stands at 5 s. In a turn whose first sample reads 999,999 ns past it and whose later ones read 1,000,001 ns past it, two uploads publish. By hand: the reading is under its millisecond at the turn's sample, so it serves both, and the report keeps 5 s. A publication that reads the clock for the age takes a new reading for the second. The next turn's sample reads past the millisecond, so its publication takes a new reading.
+#[test]
+fn the_publications_of_a_turn_judge_the_wall_clock_reading_s_age_on_one_sample() {
+    const READ_AT: u64 = 5_000_000_000;
+    const PAST: u64 = READ_AT + 1_000_001;
+    scene(&PRINCIPALS, |mut scene| {
+        let trusted_at = |scene: &Scene<'_, '_>| scene.owner.volume_report().clock.last_trusted_at;
+        let prepared = |scene: &mut Scene<'_, '_>, peer: usize, generation: u64| {
+            let (at, name) = (
+                request(1, generation),
+                10 * peer as u8 + generation as u8 + 10,
+            );
+            scene.replies(peer);
+            let serial = scene.begin(peer, at, name);
+            scene.frame(peer, Kind::PutPrepare, at, name, prepare(serial, 0, 60_000))
+        };
+        set_clock(scene.storage, &[Some(READ_AT)]);
+        let header = prepared(&mut scene, 1, 1);
+        scene.inject(1, &header);
+        scene.turns(8);
+        assert_eq!(
+            (scene.owner.put_report().published, trusted_at(&scene)),
+            (1, Some(READ_AT)),
+            "premise: the first publication takes the reading"
+        );
+        let headers = [(0, 1), (1, 2)]
+            .map(|(peer, generation)| (peer, prepared(&mut scene, peer, generation)));
+        for (peer, header) in &headers {
+            scene.inject(*peer, header);
+        }
+        let mut counts = Vec::new();
+        for _ in 0..8 {
+            set_clock(scene.storage, &[Some(READ_AT + 999_999), Some(PAST)]);
+            scene.turns(1);
+            counts.push(scene.owner.put_report().published);
+        }
+        counts.dedup();
+        assert_eq!(counts, [1, 3], "premise: both publish in one turn");
+        assert_eq!(
+            trusted_at(&scene),
+            Some(READ_AT),
+            "the reading serves both publications of the turn"
+        );
+        set_clock(scene.storage, &[Some(PAST)]);
+        let header = prepared(&mut scene, 1, 3);
+        scene.inject(1, &header);
+        scene.turns(8);
+        assert_eq!(
+            (scene.owner.put_report().published, trusted_at(&scene)),
+            (4, Some(PAST)),
+            "a later turn takes a new reading"
+        );
     });
 }
 
@@ -5446,7 +5582,7 @@ fn a_peer_takes_the_write_commands_an_idle_peer_leaves() {
 }
 
 /// `Feeding` tracks one upload's fragments across calls. `grant` starts at `total.min(4)` and grows when an ACK advertises a higher limit.
-struct Feeding<'o> {
+pub(super) struct Feeding<'o> {
     peer: usize,
     at: u64,
     upload: (u64, u8),
@@ -5457,7 +5593,7 @@ struct Feeding<'o> {
 }
 
 impl<'o> Feeding<'o> {
-    fn new(peer: usize, at: u64, upload: (u64, u8), object: &'o [u8]) -> Self {
+    pub(super) fn new(peer: usize, at: u64, upload: (u64, u8), object: &'o [u8]) -> Self {
         let total = FragmentGeometry::fragments(object.len() as u64) as u32;
         Self {
             peer,
@@ -5471,7 +5607,7 @@ impl<'o> Feeding<'o> {
     }
 
     /// `fill_to` returns if the upload has at least `held` outstanding write commands before a step. Each step sends at most one granted fragment, then calls `scene.polls(1)`. If every pre-step check falls short, `fill_to` panics immediately after step `4 * total + 1`.
-    fn fill_to(&mut self, scene: &mut Scene<'_, '_>, held: usize) {
+    pub(super) fn fill_to(&mut self, scene: &mut Scene<'_, '_>, held: usize) {
         for _ in 0..=4 * self.total {
             let outstanding = written_by(scene, self.upload.0)
                 .iter()
@@ -5488,7 +5624,7 @@ impl<'o> Feeding<'o> {
         );
     }
 
-    fn feed(&mut self, scene: &mut Scene<'_, '_>, steps: u32) {
+    pub(super) fn feed(&mut self, scene: &mut Scene<'_, '_>, steps: u32) {
         for _ in 0..steps {
             self.step(scene);
         }
@@ -5520,7 +5656,7 @@ pub(super) fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage
 }
 
 /// Fragments of peer 1's upload in the freed-command scene, whose segments outnumber the write commands the idle volume admits.
-const LENDING_FRAGMENTS: usize = 28;
+pub(super) const LENDING_FRAGMENTS: usize = 28;
 
 #[test]
 fn a_feeder_takes_the_put_acks_of_its_own_upload_alone() {
@@ -7285,7 +7421,7 @@ struct Batch {
 }
 
 /// The replay window's size in sequences under the owner's caps.
-fn replay_window() -> u64 {
+pub(super) fn replay_window() -> u64 {
     super::session::Sessions::words(OWNER.caps.window) as u64 * 64
 }
 
@@ -8909,9 +9045,10 @@ pub(super) fn run_wait_scene(
 }
 
 /// On a fragmented volume a three-extent PREPARE keeps its promise and waits:
-/// no reply over many polls, one run wait per poll in `run_waits` and none in
-/// `place_waits`, the escrow at the charge and one run waiter; a resent
-/// PREPARE changes none of it. Once three pins return, their holes join into
+/// one run wait per poll in `run_waits` and none in `place_waits`, the escrow
+/// at the charge and one run waiter. A resent PREPARE draws the PUT AUTHORITY
+/// and changes none of it; every other poll sends the client nothing. Once
+/// three pins return, their holes join into
 /// runs that hold the extents, and the PUT reaches READY with the escrow and
 /// the waiter counter back to zero. No poll counts a refusal or a failure,
 /// and the PUT is the one live request throughout.
@@ -8953,7 +9090,21 @@ fn a_fragmented_prepare_waits_for_a_run_and_reaches_ready_once_runs_form() {
                 scene.inject(1, &resent);
             }
             scene.polls(1);
-            assert!(scene.replies(1).is_empty());
+            let replies = scene.replies(1);
+            let drawn: Vec<_> = replies
+                .iter()
+                .map(|reply| (reply.kind, reply.allocation))
+                .collect();
+            let owed = if poll == 5 {
+                vec![(Kind::PutAuthority, serial)]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                drawn, owed,
+                "{poll}: the placement's PREPARE that comes again draws the PUT's AUTHORITY, and a poll with no \
+                 frame of its client draws nothing; the wrong form leaves that PREPARE unanswered"
+            );
             let report = scene.owner.put_report();
             assert_eq!(
                 (report.run_waits, report.place_waits),
@@ -9524,8 +9675,8 @@ fn resting() -> (Storage<TestPlatform>, OwnerConfig) {
     (storage, config)
 }
 
-/// Turns until the maintenance stage rests.
-fn rested(scene: &mut Scene<'_, '_>) {
+/// Turns until the maintenance stage rests through the scene's next two turns.
+pub(super) fn rested(scene: &mut Scene<'_, '_>) {
     for _ in 0..400 {
         if scene
             .owner
@@ -11465,7 +11616,7 @@ fn serving_and_fill_paths_hold_no_store_client() {
 
 impl Scene<'_, '_> {
     /// The frames of `kind` the owner sent toward `peer`, taken off the link undelivered.
-    fn sent_of(&mut self, peer: usize, kind: Kind) -> Vec<Header> {
+    pub(super) fn sent_of(&mut self, peer: usize, kind: Kind) -> Vec<Header> {
         let crc = Crc32c::detect();
         let mut sent = Vec::new();
         self.nets[peer]
@@ -12200,10 +12351,9 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
     });
 }
 
-/// ACK-ON-COMMIT: The owner acknowledges the first 64 same-page entries in held order when the first write commits. It holds the remaining six until the next write commits them.
 #[test]
 fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_page_held() {
-    use crate::storage::page_coverage::{decode_entries, page_of};
+    use crate::storage::page_coverage::{Cover, decode_entries, page_of};
     use crate::storage::store_tests::{page, record};
     scene(&PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
@@ -12214,12 +12364,14 @@ fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_p
             .take(70)
             .map(|n| (wide_key(n), versions(1, 1)))
             .collect();
-        for (key, interval) in &entries {
-            let mut budget = WorkBudget::new(1 << 12);
-            (scene.owner)
-                .invalidate_interval(key, *interval, 4, &mut budget)
-                .unwrap();
-        }
+        let hold = |scene: &mut Scene<'_, '_>, entries: &[(_, _)]| {
+            for (key, interval) in entries {
+                let mut budget = WorkBudget::new(1 << 12);
+                (scene.owner)
+                    .invalidate_interval(key, *interval, 4, &mut budget)
+                    .unwrap();
+            }
+        };
         let stored = || {
             let page = page(&store, 0);
             assert!(!page.saturated);
@@ -12233,9 +12385,12 @@ fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_p
             sorted
         };
         let mut acknowledged = Vec::new();
-        (scene.owner)
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
+        hold(&mut scene, &entries[..64]);
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        hold(&mut scene, &entries[64..]);
+        let reply = write.run(&mut client);
+        let ended = scene.owner.cover_end(reply, &mut acknowledged, 0);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
         assert_eq!(acknowledged, entries[..64], "the 64 held first, in order");
         assert_eq!(scene.owner.held_invalidations(), 6);
         assert_eq!(
@@ -12253,7 +12408,7 @@ fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_p
 }
 
 fn pairs_of_one_page_behind_its_saturated_write() -> (usize, usize, [usize; 2], usize) {
-    use crate::storage::page_coverage::page_of;
+    use crate::storage::page_coverage::{Cover, page_of};
     use crate::storage::store::Key;
     use crate::storage::store_tests::{PAGE_CAP, page, record, shard};
     let bound = super::owner::INVALIDATIONS;
@@ -12267,12 +12422,17 @@ fn pairs_of_one_page_behind_its_saturated_write() -> (usize, usize, [usize; 2], 
         let mut on_page_0 = (2..=u16::MAX).filter(|n| page_of(&wide_key(*n), pages) == 0);
         let shared = on_page_0.next().expect("half of the names are on page 0");
         let shared = u8::try_from(shared).expect("the first name on page 0 is below 256");
-        for name in on_page_0.take(bound - 2) {
-            let mut budget = WorkBudget::new(1 << 12);
-            (scene.owner)
-                .invalidate_interval(&wide_key(name), versions(1, 1), 4, &mut budget)
-                .unwrap();
-        }
+        let mut hold = |scene: &mut Scene<'_, '_>, count: usize| {
+            for name in on_page_0.by_ref().take(count) {
+                let mut budget = WorkBudget::new(1 << 12);
+                (scene.owner)
+                    .invalidate_interval(&wide_key(name), versions(1, 1), 4, &mut budget)
+                    .unwrap();
+            }
+        };
+        hold(&mut scene, bound - 10);
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        hold(&mut scene, 8);
         for peer in [0, 1] {
             let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), shared, |header| {
                 header.allocation = 3;
@@ -12285,9 +12445,13 @@ fn pairs_of_one_page_behind_its_saturated_write() -> (usize, usize, [usize; 2], 
         let commits = || store.0.borrow().commit_count(&Key::Page(shard(), 0));
         let fenced = commits();
         let mut acknowledged = Vec::new();
-        (scene.owner)
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
+        let reply = write.run(&mut client);
+        let ended = scene.owner.cover_end(reply, &mut acknowledged, 0);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(acknowledged.len(), 256, "one turn's answers");
+        for _ in 1..bound / 256 {
+            scene.owner.cover_answers(&mut acknowledged);
+        }
         assert!(page(&store, 0).saturated, "the first write passes the cap");
         let first = (acknowledged.len(), scene.owner.held_invalidations());
         scene.turns(4);
@@ -12314,14 +12478,14 @@ fn a_page_written_saturated_answers_every_pair_held_on_it_with_that_one_write() 
 }
 
 #[test]
-fn control_an_owner_that_holds_the_rows_of_a_saturated_page_writes_the_page_64_times() {
+fn control_an_owner_that_holds_the_rows_of_a_saturated_page_writes_the_page_twice() {
     use super::owner_drain_tests::{Plant, with_plant};
     assert_eq!(
         with_plant(
             Plant::SaturatedRowsHeld,
             pairs_of_one_page_behind_its_saturated_write
         ),
-        (64, 4032, [0, 0], 64),
+        (4086, 10, [0, 0], 2),
         "entries acknowledged and pairs held behind the first write, INVALIDATED sent to each peer, page commits"
     );
 }
@@ -12429,35 +12593,137 @@ fn a_page_write_acknowledges_each_carried_entry_once_in_held_order() {
     });
 }
 
-/// A session that holds an entry while the page write carrying that entry is in flight is acknowledged by that
-/// write's commit: the entry is acknowledged once, no entry stays held, and each session receives its INVALIDATED.
 #[test]
 fn a_session_that_holds_a_carried_entry_in_flight_is_acknowledged_by_its_write() {
-    use crate::storage::page_coverage::Cover;
+    use crate::storage::page_coverage::{Cover, page_of};
+    use crate::storage::store_tests::record;
     scene(&PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
-        let invalidate = |scene: &mut Scene<'_, '_>, peer: usize| {
-            let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), 5, |header| {
+        let pages = record().pages;
+        let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let [first, second, third] = [(); 3].map(|()| names.next().unwrap());
+        let invalidate = |scene: &mut Scene<'_, '_>, peer: usize, slot: u16, name: u8, high| {
+            let frame = scene.frame(peer, Kind::Invalidate, request(slot, 1), name, |header| {
                 header.allocation = 3;
-                header.offset = 5;
+                header.offset = high;
             });
             scene.inject(peer, &frame);
             scene.turns(4);
         };
-        invalidate(&mut scene, 0);
-        let request = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
-        invalidate(&mut scene, 1);
-        assert_eq!(scene.owner.held_invalidations(), 2);
+        invalidate(&mut scene, 0, 1, first, 5);
+        invalidate(&mut scene, 0, 2, second, 5);
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        invalidate(&mut scene, 0, 3, third, 5);
+        invalidate(&mut scene, 1, 1, first, 5);
+        invalidate(&mut scene, 0, 4, first, 9);
+        assert_eq!(scene.owner.held_invalidations(), 5);
         let mut acknowledged = Vec::new();
-        let ended = (scene.owner).cover_end(request.run(&mut client), &mut acknowledged, 0);
+        let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, 0);
         assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
-        assert_eq!(acknowledged, [(key(5), versions(3, 5))]);
-        assert_eq!(scene.owner.held_invalidations(), 0);
+        let carried = [(key(first), versions(3, 5)), (key(second), versions(3, 5))];
+        assert_eq!(acknowledged, carried);
+        assert_eq!(scene.owner.held_invalidations(), 2);
         scene.turns(4);
-        assert_eq!(scene.sent_of(0, Kind::Invalidated).len(), 1);
-        assert_eq!(scene.sent_of(1, Kind::Invalidated).len(), 1);
+        let answered = |scene: &mut Scene<'_, '_>, peer: usize| -> Vec<u64> {
+            let sent = scene.sent_of(peer, Kind::Invalidated);
+            sent.iter().map(|header| header.request).collect()
+        };
+        assert_eq!(answered(&mut scene, 0), [request(1, 1), request(2, 1)]);
+        assert_eq!(answered(&mut scene, 1), [request(1, 1)]);
+        acknowledged.clear();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        let behind = [(key(third), versions(3, 5)), (key(first), versions(3, 9))];
+        assert_eq!(acknowledged, behind);
+        scene.turns(4);
+        assert_eq!(answered(&mut scene, 0), [request(3, 1), request(4, 1)]);
+    });
+}
+
+#[test]
+fn committed_pairs_hold_their_places_until_their_turn_and_outlive_a_drain() {
+    use super::owner::DrainStage;
+    use crate::storage::InvalidateError;
+    use crate::storage::page_coverage::{Cover, page_of};
+    use crate::storage::store_tests::{PAGE_CAP, record};
+    let bound = super::owner::INVALIDATIONS;
+    PAGE_CAP.with(|cap| cap.set(409_600));
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let mut on_page_0 = (2..=u16::MAX).filter(|n| page_of(&wide_key(*n), pages) == 0);
+        let mut hold = |scene: &mut Scene<'_, '_>| {
+            let name = on_page_0.next().expect("half of the names are on page 0");
+            let mut budget = WorkBudget::new(1 << 12);
+            (scene.owner)
+                .invalidate_interval(&wide_key(name), versions(1, 1), 4, &mut budget)
+                .map(|_| (wide_key(name), versions(1, 1)))
+        };
+        let committed: Vec<_> = (0..bound).map(|_| hold(&mut scene).unwrap()).collect();
+        let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+        let mut acknowledged = Vec::new();
+        let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, 0);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(acknowledged, committed[..256]);
+        for _ in 0..256 {
+            hold(&mut scene).expect("a place an answered pair left");
+        }
+        assert_eq!(hold(&mut scene), Err(InvalidateError::Contended));
+        assert_eq!(scene.owner.held_invalidations(), 256);
+        scene.owner.drain(DrainStage::Mutations, 0);
+        assert_eq!(scene.owner.held_invalidations(), 0);
+        for _ in 0..15 {
+            scene.owner.cover_answers(&mut acknowledged);
+        }
+        assert_eq!(
+            acknowledged, committed,
+            "each committed pair, once, in order"
+        );
+    });
+}
+
+#[test]
+fn a_write_carries_at_most_64_pairs_whose_key_it_already_carries() {
+    use crate::storage::page_coverage::{Cover, ENTRIES_READ, page_of};
+    use crate::storage::store_tests::{PAGE_CAP, record};
+    let bound = super::owner::INVALIDATIONS;
+    PAGE_CAP.with(|cap| cap.set(409_600));
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let on_page_0 = (0..=u16::MAX).filter(|n| page_of(&wide_key(*n), pages) == 0);
+        let names: Vec<u16> = on_page_0.take(bound / 2).collect();
+        let mut held = Vec::new();
+        for version in [1, 9] {
+            for name in &names {
+                let entry = (wide_key(*name), versions(version, version));
+                let mut budget = WorkBudget::new(1 << 12);
+                (scene.owner)
+                    .invalidate_interval(&entry.0, entry.1, 4, &mut budget)
+                    .unwrap();
+                held.push(entry);
+            }
+        }
+        let mut acknowledged = Vec::new();
+        for ends in [bound / 2 + 64, bound] {
+            let before = ENTRIES_READ.get();
+            let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
+            let read = ENTRIES_READ.get() - before;
+            assert!(read <= 64 * bound, "the merge read {read} entries");
+            let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, 0);
+            assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+            for _ in 1..bound / 256 {
+                scene.owner.cover_answers(&mut acknowledged);
+            }
+            assert_eq!(acknowledged, held[..ends], "in held order");
+        }
     });
 }
 
@@ -13045,7 +13311,7 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
             .unwrap();
         assert_eq!(acknowledged.len(), 24, "one page write covers each");
         let kept_of = |scene: &Scene<'_, '_>, peer: u16| {
-            let kept = scene.owner.kept_invalidated().iter();
+            let kept = scene.owner.kept_invalidated().into_iter();
             kept.filter(|(asker, _)| asker.peer == PeerId(peer)).count()
         };
         assert_eq!((kept_of(&scene, 0), kept_of(&scene, 1)), (11, 11));
@@ -13063,7 +13329,7 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
             scene.turn - start + 1 < 9,
             "answers of peer 1 were still kept at its retirement"
         );
-        let kept = scene.owner.kept_invalidated().iter();
+        let kept = scene.owner.kept_invalidated().into_iter();
         let kept: Vec<u64> = kept.map(|(asker, _)| asker.request).collect();
         assert!(!kept.is_empty(), "peer 0's answers outlast the replacement");
         assert_eq!(
@@ -13123,9 +13389,9 @@ fn two_peers_that_ask_for_one_entry_each_keep_their_own_refused_invalidated() {
             (3, 1),
             "the shared entry is acknowledged once"
         );
-        let kept = scene.owner.kept_invalidated().iter();
+        let kept = scene.owner.kept_invalidated().into_iter();
         let kept: Vec<_> = kept
-            .map(|(asker, entry)| (asker.peer, asker.request, *entry))
+            .map(|(asker, entry)| (asker.peer, asker.request, entry))
             .collect();
         assert_eq!(
             kept,
@@ -13214,7 +13480,7 @@ fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() 
                 "{row}: one write covers each"
             );
             assert_eq!(scene.owner.held_invalidations(), 0, "{row}");
-            let kept = scene.owner.kept_invalidated().iter();
+            let kept = scene.owner.kept_invalidated().into_iter();
             let kept: Vec<_> = kept.map(|(asker, _)| (asker.peer, asker.request)).collect();
             assert_eq!(kept, live, "{row}");
             scene.turns(4);
@@ -13811,7 +14077,10 @@ fn an_invalidate_while_a_cold_bootstrap_loads_holds_its_entry_and_queues_its_pai
 }
 
 /// The write commands upload `serial` has submitted, in device order.
-fn written_by(scene: &Scene<'_, '_>, serial: u64) -> Vec<crate::oracle::CommandEvidence> {
+pub(super) fn written_by(
+    scene: &Scene<'_, '_>,
+    serial: u64,
+) -> Vec<crate::oracle::CommandEvidence> {
     super::adapters::written_commands(scene.owner.volume_bound(), &scene.control.capture(), serial)
 }
 
@@ -16869,4 +17138,66 @@ fn a_recorded_upload_replayed_in_every_order_behind_each_end_begins_nothing_and_
             }
         }
     }
+}
+
+/// Fragments `storage` into four free runs of 20 units, each behind a one-unit pin, and holds every other unit
+/// that a claim of 40 units or fewer takes. Returns the pins and the fillers.
+fn holes_of_twenty(
+    storage: &Storage<TestPlatform>,
+) -> Vec<crate::storage::ExtentReservation<'_, TestPlatform>> {
+    let (mut held, mut cut) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        cut.push(claim(storage, 20).unwrap());
+        held.push(claim(storage, 1).unwrap());
+    }
+    for units in (1..=40).rev() {
+        while let Ok(filler) = claim(storage, units) {
+            held.push(filler);
+        }
+    }
+    for hole in cut {
+        hole.cancel().unwrap();
+    }
+    held
+}
+
+#[test]
+fn a_body_under_half_of_the_kept_run_that_waits_for_units_is_no_upload_waiting_for_a_run() {
+    run_wait_scene(fragmentable_storage(), capped(2), |mut scene| {
+        let held = holes_of_twenty(scene.storage);
+        let large = request(1, 1);
+        let serial = scene.begin(1, large, 10);
+        let header = scene.frame(1, Kind::PutPrepare, large, 10, one_extent(serial, 50));
+        scene.inject(1, &header);
+        scene.polls(2);
+        assert_eq!(
+            (
+                run_waiters(&scene),
+                scene.owner.waits_for_runs(),
+                scene.storage.domain_report().unwrap().kept_run,
+            ),
+            (1, 1, 50),
+            "premise: the body of 50 units finds no run among the holes of 20 and the volume keeps a run of 50"
+        );
+        let small = request(1, 1);
+        let serial = scene.begin(0, small, 12);
+        let header = scene.frame(0, Kind::PutPrepare, small, 12, one_extent(serial, 24));
+        scene.inject(0, &header);
+        scene.polls(3);
+        assert!(
+            scene.replies(0).is_empty() && scene.replies(1).is_empty(),
+            "premise: both PREPAREs wait"
+        );
+        assert_eq!(
+            run_waiters(&scene),
+            2,
+            "premise: the body of 24 units finds no run either"
+        );
+        assert_eq!(
+            scene.owner.waits_for_runs(),
+            1,
+            "a kept run of 50 units holds two bodies of 24, so the second waiter waits for units"
+        );
+        drop(held);
+    });
 }
