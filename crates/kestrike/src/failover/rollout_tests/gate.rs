@@ -1168,13 +1168,14 @@ fn a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_
  {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let report = current.versions(Family::Report);
-    let ahead = |low: u32| Versions {
-        reads: (low, low + 1),
-        writes: (low + 1, low + 1),
+    let ahead = Versions {
+        reads: (link, next),
+        writes: (next, next),
     };
-    let sealing = with_row(current, Family::Link, ahead(link));
-    let apart = with_row(current, Family::Link, Versions::one(link + 1));
+    let sealing = with_row(current, Family::Link, ahead);
+    let apart = with_row(current, Family::Link, Versions::one(next));
     let earlier = Versions {
         reads: report.reads,
         writes: (report.writes.0 - 1, report.writes.0 - 1),
@@ -1301,13 +1302,14 @@ fn a_rollback_whose_target_leaves_the_present_link_unread_is_refused_while_a_hos
  {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
-    let both = (link, link + 1);
+    let next = current.versions(Family::Link).reads.1 + 1;
+    let both = (link, next);
     let sealing = with_row(
         current,
         Family::Link,
         Versions {
             reads: both,
-            writes: (link + 1, link + 1),
+            writes: (next, next),
         },
     );
     let bridge = with_row(
@@ -1374,9 +1376,10 @@ fn a_rollback_whose_target_leaves_the_present_link_unread_is_refused_while_a_hos
 fn a_restart_is_admitted_beside_a_standby_that_reports_the_other_build_of_a_link_read_one_way() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = Versions {
-        reads: (link, link + 1),
-        writes: (link + 1, link + 1),
+        reads: (link, next),
+        writes: (next, next),
     };
     let sealing = with_row(current, Family::Link, later);
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
@@ -1406,9 +1409,10 @@ fn a_restart_is_admitted_beside_a_standby_that_reports_the_other_build_of_a_link
 fn a_restart_s_target_is_read_by_the_wave_s_command_where_the_install_s_format_check_is_unread() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = Versions {
-        reads: (link, link + 1),
-        writes: (link + 1, link + 1),
+        reads: (link, next),
+        writes: (next, next),
     };
     let sealing = with_row(current, Family::Link, later);
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
@@ -1438,9 +1442,10 @@ fn an_installed_wave_reads_a_later_host_s_build_by_the_kind_of_the_command_that_
     const THIRD: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = Versions {
-        reads: (link, link + 1),
-        writes: (link + 1, link + 1),
+        reads: (link, next),
+        writes: (next, next),
     };
     let third = with_row(current, Family::Link, later);
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
@@ -4250,7 +4255,7 @@ fn an_abandoned_action_frees_its_slot() {
 }
 
 #[test]
-fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
+fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_or_hold_alarm_bound_within_the_window() {
     assert_eq!(
         Bounds::new(0, 1, 1, 2, 1, 1, 0, u64::MAX),
         Err(BoundsError::Hosts)
@@ -4269,6 +4274,10 @@ fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window()
     );
     assert_eq!(
         Bounds::new(1, 1, 1, 2, 0, 1, 0, u64::MAX),
+        Err(BoundsError::HoldAlarm)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 2, 3, 1, 1, 0, u64::MAX),
         Err(BoundsError::HoldAlarm)
     );
     assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0, 0), Err(BoundsError::Retry));

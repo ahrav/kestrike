@@ -22,12 +22,13 @@
 
 use std::ffi::CString;
 use std::marker::PhantomData;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use spdk_sys as sys;
 
+use super::pin::{PinError, PinStep};
 use super::watchdog::{Disarm, Watchdog};
 use crate::bind::HeldStart;
 
@@ -66,25 +67,26 @@ pub(crate) enum Files {
     Named,
 }
 
-pub(crate) fn placed<'a>(
-    config: &EnvConfig<'a>,
-    held: Option<&'a HeldStart>,
-) -> Result<(EnvConfig<'a>, Files), EnvError> {
+/// Every initialization uses `placed` to select its hugepage directory. For `held: None`, `placed` checks that `config.hugepage_dir` can form a C string, then returns the resolved path from [`apart`](crate::bind::apart). For `Some(held)`, `placed` uses `held.directory()`.
+pub(crate) fn placed(
+    config: &EnvConfig<'_>,
+    held: Option<&HeldStart>,
+) -> Result<(PathBuf, Files), EnvError> {
     match held.map(HeldStart::directory) {
-        None => Ok((config.clone(), Files::Unlinked)),
-        Some(Ok(made)) => {
-            let named = EnvConfig {
-                hugepage_dir: made.path(),
-                ..config.clone()
-            };
-            Ok((named, Files::Named))
+        None => {
+            hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
+            match crate::bind::apart(config.hugepage_dir) {
+                Ok(resolved) => Ok((resolved, Files::Unlinked)),
+                Err(refused) => Err(EnvError::Directory(refused.to_string())),
+            }
         }
+        Some(Ok(made)) => Ok((made.path().to_owned(), Files::Named)),
         Some(Err(_)) => Err(EnvError::Config),
     }
 }
 
 /// A refused or failed initialization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvError {
     /// The process already initialized an environment, live, failed or
     /// finished, or a start that has yet to initialize holds the latch by
@@ -94,11 +96,22 @@ pub enum EnvError {
     /// The hugepage directory is invalid UTF-8 or contains a NUL byte, or
     /// `core` is at least `RTE_MAX_LCORE`.
     Config,
+    /// For an unheld start, directory resolution failed or the resolved path names a held start's directory or
+    /// one of its descendants.
+    Directory(String),
     /// When the caller requests the native log, capture stream failure aborts initialization before the first
     /// native step.
     Capture,
     /// A pre-init hook failed with this code; SPDK's environment init never ran.
     PreInit(i32),
+    /// The pin of device memory refused. Ahead of SPDK's environment init,
+    /// which then never ran: the host's posture could not be read
+    /// ([`PinStep::Posture`], ahead of the latch, which stays as it was), or
+    /// the ring or the EAL's page hold failed. Behind it
+    /// ([`PinStep::Page`]): the pin refused a page the EAL mapped. Where the
+    /// init had returned 0 the environment stays live with its timers not
+    /// initialized, and no finalizer ran.
+    Pin(PinError),
     /// SPDK's environment init failed with this code.
     Init(i32),
     /// The timer subsystem failed with this code; the environment was finalized.
@@ -110,9 +123,14 @@ pub enum EnvError {
 
 impl EnvError {
     /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
-    pub(crate) fn probed(self) -> bool {
+    pub fn probed(&self) -> bool {
         match self {
-            Self::AlreadyInitialized | Self::Config | Self::Capture | Self::PreInit(_) => false,
+            Self::AlreadyInitialized
+            | Self::Config
+            | Self::Directory(_)
+            | Self::Capture
+            | Self::PreInit(_) => false,
+            Self::Pin(refused) => refused.step == PinStep::Page,
             Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
         }
     }
@@ -193,6 +211,9 @@ pub(crate) enum Finalizer {
     Timers,
     /// `spdk_env_fini`.
     Environment,
+    /// The end of the pin's ring, for an environment whose own
+    /// initialization made it.
+    Ring,
 }
 
 /// The process's initialization latch. Only [`Native`] lends it, so only
@@ -275,6 +296,17 @@ trait EnvSteps {
     fn latch(&self) -> &AtomicBool;
     /// Runs the pre-init hooks in order and returns the first failure.
     fn pre_init(&mut self) -> Result<(), i32>;
+    /// Whether a registration on this host gives a device frames; `None`
+    /// where a reading that would decide is missing.
+    fn posture(&mut self) -> Option<bool>;
+    /// Makes the pin's ring and gives the EAL its page hold, ahead of
+    /// [`init`](Self::init) and so of the EAL's first mapped page. `true`
+    /// tells that this call made the ring; `false` that a ring stood.
+    fn pin(&mut self) -> Result<bool, PinError>;
+    /// The first page hold that the pin refused, read behind
+    /// [`init`](Self::init): the EAL failed that page's allocation and may
+    /// have gone on with another.
+    fn unpinned(&mut self) -> Option<PinError>;
     /// Runs SPDK's environment init with `opts` and returns its result
     /// with the native log it wrote.
     ///
@@ -305,7 +337,8 @@ trait EnvSteps {
     /// only after [`init_timers`](Self::init_timers) returned 0 or
     /// `-EALREADY`; [`Finalizer::Environment`] runs only after
     /// [`init`](Self::init) returned 0 and the timers are finalized or
-    /// failed to initialize.
+    /// were not initialized; [`Finalizer::Ring`] runs only behind
+    /// [`Finalizer::Environment`], for a ring [`pin`](Self::pin) made.
     unsafe fn finalize(&mut self, finalizer: Finalizer);
 }
 
@@ -322,6 +355,18 @@ impl EnvSteps for Native {
 
     fn pre_init(&mut self) -> Result<(), i32> {
         PRE_INIT.iter().try_for_each(|hook| hook())
+    }
+
+    fn posture(&mut self) -> Option<bool> {
+        super::pin::posture()
+    }
+
+    fn pin(&mut self) -> Result<bool, PinError> {
+        super::pin::install()
+    }
+
+    fn unpinned(&mut self) -> Option<PinError> {
+        super::pin::refused()
     }
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
@@ -356,6 +401,7 @@ impl EnvSteps for Native {
             Finalizer::Timers => unsafe { sys::rte_timer_subsystem_finalize() },
             // SAFETY: the caller's contract.
             Finalizer::Environment => unsafe { sys::spdk_env_fini() },
+            Finalizer::Ring => super::pin::end(),
         }
     }
 }
@@ -371,7 +417,15 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 }
 
 /// Extra native arguments: the ENA driver logs its transmit placement policy and LLQ entry size at this level.
-const PROBE_LOG_LEVEL: &std::ffi::CStr = c"--log-level=pmd.net.ena.driver:info";
+const PROBE_LOG_LEVEL: &std::ffi::CStr =
+    c"--log-level=pmd.net.ena.driver:info --log-level=bus.pci:info";
+
+/// `probed` treats an empty log as inconclusive and returns `true`.
+pub(crate) fn probed(log: &str, bdf: &str) -> bool {
+    let device = format!("device: {bdf} ");
+    let called = |line: &str| line.contains("Probe PCI driver: ") && line.contains(&device);
+    log.is_empty() || log.lines().any(called)
+}
 
 unsafe extern "C" {
     static mut stderr: *mut libc::FILE;
@@ -651,6 +705,18 @@ impl<S: EnvSteps> EnvSteps for Held<S> {
         self.0.pre_init()
     }
 
+    fn posture(&mut self) -> Option<bool> {
+        self.0.posture()
+    }
+
+    fn pin(&mut self) -> Result<bool, PinError> {
+        self.0.pin()
+    }
+
+    fn unpinned(&mut self) -> Option<PinError> {
+        self.0.unpinned()
+    }
+
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: `Held::init`'s caller meets the contract of `S::init`.
         let (rc, captured) = unsafe { self.0.init(opts) };
@@ -688,6 +754,12 @@ impl<S: EnvSteps> EnvSteps for Held<S> {
 pub struct Environment {
     registrations: Registrations,
     probe_log: String,
+    /// Whether this environment's initialization made the pin's ring, which
+    /// its finish then ends.
+    ring: bool,
+    /// The page hold the pin refused inside an initialization that returned
+    /// 0. Such an environment is live with its timers not initialized.
+    unheld: Option<PinError>,
     _owner_thread: PhantomData<*mut ()>,
 }
 
@@ -772,8 +844,14 @@ impl Environment {
     ///
     /// [`EnvError`] naming the step that refused or failed:
     ///
-    /// - `Config` and `AlreadyInitialized` return before any native step.
+    /// - `Config`, `Directory` and `AlreadyInitialized` return before any native step.
     /// - `PreInit` returns before SPDK's environment init.
+    /// - `Pin` returns before SPDK's environment init, and at
+    ///   [`PinStep::Posture`] before the latch is set. At
+    ///   [`PinStep::Page`] it returns behind that init with no finalizer
+    ///   run: where the init had returned 0 the environment stays live for
+    ///   the life of the process, since this caller proves no device
+    ///   stopped.
     /// - `Timers` returns after the environment is finalized.
     /// - `Core` returns after the timers and then the environment are
     ///   finalized.
@@ -849,9 +927,13 @@ impl Environment {
     /// latch itself where the caller holds none, and a latch already set
     /// refuses with `AlreadyInitialized` before any step. A refused
     /// configuration leaves the caller's reservation in its slot.
-    /// The steps run in order: pre-init, environment init, timer init, core
-    /// identity. A timer failure finalizes the environment, and a wrong
-    /// core finalizes the timers and then the environment. Behind the
+    /// The posture is read ahead of the latch. The steps then run in
+    /// order: pre-init, the pin's ring on a posture that gives frames,
+    /// environment init, timer init, core identity. A page hold the pin
+    /// refused is read at the environment init's return and ends the
+    /// attempt there by its name. A timer failure finalizes the
+    /// environment, and a wrong core finalizes the timers and then the
+    /// environment. Behind the
     /// environment init, whatever it returned, its native log is echoed to
     /// the stream the native libraries log to, or appended to `kept` where
     /// the caller gives one, with no echo.
@@ -861,7 +943,12 @@ impl Environment {
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        Self::initialize_files(config, steps, reserved, kept, Files::Unlinked)
+        let env = Self::initialize_files(config, None, steps, reserved, kept)?;
+        // A caller of this road has no stop to prove ahead of a finalizer. An environment that a refused hold left unready stays live for the life of the process, with its ring and its pins, and the refusal counts as probed.
+        match env.unheld {
+            Some(refused) => Err(EnvError::Pin(refused)),
+            None => Ok(env),
+        }
     }
 
     pub(crate) fn initialize_placed(
@@ -870,19 +957,20 @@ impl Environment {
         reservation: &mut Option<Reservation<'static>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let (config, files) = placed(config, held)?;
-        Self::initialize_files(&config, &mut Native, Some(reservation), kept, files)
+        Self::initialize_files(config, held, &mut Native, Some(reservation), kept)
             .inspect_err(|_| super::log::written())
     }
 
+    /// `initialize_files` passes the directory from [`placed`] to the native steps. If `placed` returns an error, `initialize_files` propagates it before setting the latch or calling the first native step.
     fn initialize_files(
         config: &EnvConfig<'_>,
+        held: Option<&HeldStart>,
         steps: &mut impl EnvSteps,
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
-        files: Files,
     ) -> Result<Self, EnvError> {
-        let dir = hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
+        let (placed, files) = placed(config, held)?;
+        let dir = hugedir(&placed).ok_or(EnvError::Config)?;
         if config.core >= sys::RTE_MAX_LCORE {
             return Err(EnvError::Config);
         }
@@ -891,6 +979,15 @@ impl Environment {
         if kept.is_some() && !steps.captures() {
             return Err(EnvError::Capture);
         }
+        // THE POSTURE IS READ AHEAD OF THE LATCH: a posture that cannot be read refuses here, with the caller's reservation left in its slot and the latch as it was, so the process can start again once the host reads. An environment that is allowed no device gives no device a frame, so an unread posture pins nothing for it.
+        let frames = match steps.posture() {
+            Some(frames) => frames,
+            None if config.allowed.is_empty() => false,
+            None => {
+                let step = PinStep::Posture;
+                return Err(EnvError::Pin(PinError { step, code: 0 }));
+            }
+        };
         let reservation = match reserved.and_then(Option::take) {
             Some(reservation) => {
                 // The unsafe init below rests on the reservation being of the latch these steps initialize under.
@@ -904,6 +1001,7 @@ impl Environment {
         };
         reservation.spend();
         steps.pre_init().map_err(EnvError::PreInit)?;
+        let ring = frames && steps.pin().map_err(EnvError::Pin)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config
             .allowed
             .iter()
@@ -942,8 +1040,20 @@ impl Environment {
             Some(kept) => kept.push_str(&probe_log),
             None => steps.replay(&probe_log),
         }
+        // THE FIRST REFUSED HOLD IS TAKEN AT THE LIBRARY'S RETURN: it names the failure ahead of every later step, so no timer's or core's refusal stands in its place.
+        let unheld = steps.unpinned();
         if rc != 0 {
-            return Err(EnvError::Init(rc));
+            return Err(unheld.map_or(EnvError::Init(rc), EnvError::Pin));
+        }
+        if unheld.is_some() {
+            // The init returned 0, so its probe ran and a device may write the library's pages. No finalizer runs here: the environment goes back live, with its timers not initialized, to a caller that proves its devices stopped ahead of the finish.
+            return Ok(Self {
+                registrations: Registrations::new(),
+                probe_log,
+                ring,
+                unheld,
+                _owner_thread: PhantomData,
+            });
         }
         // SAFETY: `init` returned 0 on this thread; nothing has used the
         // environment yet, so no timer or memory user is live when a timer
@@ -969,8 +1079,19 @@ impl Environment {
         Ok(Self {
             registrations: Registrations::new(),
             probe_log,
+            ring,
+            unheld: None,
             _owner_thread: PhantomData,
         })
+    }
+
+    /// The page hold the pin refused inside this environment's
+    /// initialization, which returned 0: the environment is live and not
+    /// ready, with its timers not initialized. Its holder makes no
+    /// registration through it, proves the devices it was allowed stopped
+    /// and then finishes it. `None` for a ready environment.
+    pub(crate) fn unheld(&self) -> Option<PinError> {
+        self.unheld
     }
 
     /// The native log initialization wrote, including each probed driver's report.
@@ -989,7 +1110,18 @@ impl Environment {
         Self {
             registrations: Registrations::new(),
             probe_log: String::new(),
+            ring: false,
+            unheld: None,
             _owner_thread: PhantomData,
+        }
+    }
+
+    /// A [`detached`](Self::detached) environment that the refused hold `unheld` left unready.
+    #[cfg(test)]
+    pub(crate) fn unready(unheld: PinError) -> Self {
+        Self {
+            unheld: Some(unheld),
+            ..Self::detached()
         }
     }
 
@@ -1009,6 +1141,21 @@ impl Environment {
     /// [`initialize`](Self::initialize) with a valid configuration returns
     /// `AlreadyInitialized`.
     ///
+    /// THE STOP OF A FUNCTION THAT LEASED NO REGISTRATION IS THE CALLER'S TO
+    /// PROVE: this call reads the count of live registrations and nothing of
+    /// a device. A registration's undo proves the stop of each device that
+    /// leased it. A function the environment was allowed that leased none,
+    /// as each allowed function of a caller that registered nothing, can
+    /// stand enabled by the initialization's probe, and the finalizers give
+    /// back the libraries' memory and end the pins of a ring this
+    /// environment made. So the caller shows each such function stopped
+    /// ahead of this call. The bring-up does at
+    /// [`ReleaseStage::PortStop`](super::bringup::ReleaseStage::PortStop),
+    /// by its stop of the functions the environment was allowed. The
+    /// acceptance mode of `kestrike-soak` states at its step
+    /// (`soak::acceptance::opened`) why its one allowed function stands
+    /// unopened wherever it finishes with nothing registered.
+    ///
     /// # Errors
     ///
     /// - [`Unfinished::Registered`] while a registration made through the
@@ -1018,7 +1165,7 @@ impl Environment {
     /// - [`Unfinished::Contained`] when the watchdog expired after the timer
     ///   finalizer: found before the environment finalizer, only the timer
     ///   finalizer ran; found once the environment finalizer returned, both
-    ///   ran.
+    ///   ran, and a ring this environment made stands with its pins.
     pub fn finish(self, watchdog: &Watchdog) -> Result<(), Unfinished> {
         self.finish_with(
             watchdog,
@@ -1045,13 +1192,25 @@ impl Environment {
         if watchdog.due() {
             return Err(Unfinished::Expired(self));
         }
-        finalize(Finalizer::Timers);
+        // An environment that a refused hold left unready never initialized its timers.
+        if self.unheld.is_none() {
+            finalize(Finalizer::Timers);
+        }
         if watchdog.due() {
             return Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
             }));
         }
         finalize(Finalizer::Environment);
+        // WHO LAID THE RING ENDS IT: the ring this environment's initialization made ends here, behind the environment's finalizer, which the caller reached behind its devices' proven stop. A ring that stood at that initialization is its maker's to end. The deadline is asked ahead of the ring as ahead of the environment: behind an expiry the supervisor was asked to contain, and the pins stand with the pages they hold.
+        if self.ring {
+            if watchdog.due() {
+                return Err(Unfinished::Contained(Contained {
+                    _owner_thread: PhantomData,
+                }));
+            }
+            finalize(Finalizer::Ring);
+        }
         // `Ok` lets the caller go on to its later teardown steps, which an
         // expiry skips, so a finish whose deadline had passed by the time
         // the environment finalizer returned ends contained: the disarm
@@ -1178,18 +1337,32 @@ mod tests {
 
     /// A watchdog that expires while the environment finalizer runs has
     /// expired after the timers were finalized, so the finish ends contained,
-    /// with both finalizers run.
+    /// with both finalizers run. A ring the environment's initialization made
+    /// then stands: the finish asks the deadline ahead of the ring's end, so
+    /// no pin is given back behind the word that the supervisor was asked to
+    /// contain. The same environment under a deadline with time left ends its
+    /// ring behind the environment's finalizer.
+    ///
+    /// The case rejects a finish that ends the ring behind the environment's
+    /// finalizer whatever the deadline reads.
     #[test]
     fn an_expiry_inside_the_environment_finalizer_ends_contained() {
-        let (outcome, calls) = finish(
-            Environment::detached(),
-            Expiry::During(Finalizer::Environment),
-        );
-        assert_eq!(calls, [Finalizer::Timers, Finalizer::Environment]);
-        assert!(
-            matches!(outcome, Err(Unfinished::Contained(_))),
-            "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
-        );
+        let made = || Environment {
+            ring: true,
+            ..Environment::detached()
+        };
+        let down = [Finalizer::Timers, Finalizer::Environment];
+        for env in [Environment::detached(), made()] {
+            let (outcome, calls) = finish(env, Expiry::During(Finalizer::Environment));
+            assert_eq!(calls, down);
+            assert!(
+                matches!(outcome, Err(Unfinished::Contained(_))),
+                "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
+            );
+        }
+        let (outcome, calls) = finish(made(), Expiry::Never);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(calls, [down[0], down[1], Finalizer::Ring]);
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub(crate) struct JournalWords {
     pub(crate) applied: AtomicU64,
     /// Set once the open volume's metadata halts; service then counts no retired slot as awaiting.
     pub(crate) halted: AtomicBool,
+    /// `returned` records that room came back to the pool.
+    pub(crate) returned: AtomicBool,
     /// Set by the claim of the words' one publication ([`JournalWords::claim`]) and never cleared.
     claimed: AtomicBool,
     /// `strayed` stays true after the first metadata-area write whose terminal result differs from `Written`.
@@ -59,6 +61,30 @@ pub(crate) struct JournalWords {
     layout_units: AtomicU64,
     /// That layout's slot count `K`, slot units `S` and entry cap `N_max`.
     layout_shape: [std::sync::atomic::AtomicU32; 3],
+    /// The suffix log's [`room_stamp`](super::suffix::SuffixLog::room_stamp), stored by `Pool::suffix_wake`.
+    pub(crate) room: std::sync::atomic::AtomicU16,
+}
+
+/// The words of the return rule, read without the gate. They stand in the pool outside every mapping, so the
+/// control mapping keeps its size, and they start all zero.
+#[derive(Debug, Default)]
+pub(crate) struct ReturnWords {
+    /// One past the LSN of the highest recorded removal whose slot service returned, raised with `fetch_max`.
+    pub(crate) freed: AtomicU64,
+    /// The certified end of the tenure's suffix that the store acknowledged, raised with `fetch_max` and release
+    /// from each adopted record. Service loads it with acquire and returns no slot whose removal's block lies at
+    /// or above it while admission is open.
+    pub(crate) certain: AtomicU64,
+    /// Whether the storage asks the store for a certified end. Service sets and clears it under the pool gate, and a
+    /// claim refused for room sets it there while a slot is retired.
+    pub(crate) asks: AtomicBool,
+    /// `presses` is true when the request reported by `asks` serves a claim.
+    pub(crate) presses: AtomicBool,
+    /// Whether a retired slot awaits its return: a retirement sets it under the pool gate, and service clears it
+    /// there once no slot is retired.
+    pub(crate) awaited: AtomicBool,
+    /// `fills` records whether an owner fill waits for room.
+    pub(crate) fills: AtomicBool,
 }
 
 const ATOMIC: u8 = 1;

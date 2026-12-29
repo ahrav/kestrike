@@ -82,6 +82,8 @@ const NO_TOTALS: MaintainTotals = MaintainTotals {
     short_stages: 0,
     evicted_units: 0,
     placed: 0,
+    refused: 0,
+    hand_backs: 0,
 };
 
 /// The readiness word and the calls made in one state: `None` stands for a call that returned no open report.

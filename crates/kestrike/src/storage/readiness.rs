@@ -191,6 +191,28 @@ impl Word {
         self.0.load(Ordering::SeqCst) & (7 | REPLACING) == State::Live as u64
     }
 
+    pub(crate) fn holds_past_open(&self) -> bool {
+        let held = UNCONFIRMED | PAST_OPEN;
+        self.0.load(Ordering::SeqCst) & held == held
+    }
+
+    pub(crate) fn awaits_publish(&self) -> bool {
+        let (word, held) = (self.0.load(Ordering::SeqCst), UNCONFIRMED | PAST_OPEN);
+        word & held == held || word & LEFT_OUT != 0
+    }
+
+    pub(crate) fn fill_hold(&self) -> Option<bool> {
+        let word = self.0.load(Ordering::SeqCst);
+        (word & UNCONFIRMED != 0).then_some(word & PAST_OPEN != 0)
+    }
+
+    pub(crate) fn leave_out(&self, left: bool) {
+        match left {
+            true => self.0.fetch_or(LEFT_OUT, Ordering::SeqCst),
+            false => self.0.fetch_and(!LEFT_OUT, Ordering::SeqCst),
+        };
+    }
+
     pub(crate) fn replacing(&self) -> bool {
         self.0.load(Ordering::SeqCst) & REPLACING != 0
     }
@@ -200,6 +222,28 @@ impl Word {
             true => self.0.fetch_or(REPLACING, Ordering::SeqCst),
             false => self.0.fetch_and(!REPLACING, Ordering::SeqCst),
         };
+    }
+
+    /// While the hold is set, [`fill_refusal`](Self::fill_refusal) returns `Some(ReserveError::Bootstrapping)` for a fill it would otherwise admit. Clearing the hold also clears `PAST_OPEN`.
+    pub(crate) fn hold_fills(&self, held: bool) {
+        match held {
+            true => self.0.fetch_or(UNCONFIRMED, Ordering::SeqCst),
+            false => (self.0).fetch_and(!(UNCONFIRMED | PAST_OPEN | LEFT_OUT), Ordering::SeqCst),
+        };
+    }
+
+    pub(crate) fn hold_past_open(&self, holds: bool) {
+        match holds {
+            true => self.0.fetch_or(PAST_OPEN, Ordering::SeqCst),
+            false => self.0.fetch_and(!PAST_OPEN, Ordering::SeqCst),
+        };
+    }
+
+    /// The suffix log's open clears the hold on fills while `PAST_OPEN` is clear.
+    pub(crate) fn opened(&self) {
+        if self.0.load(Ordering::SeqCst) & PAST_OPEN == 0 {
+            self.0.fetch_and(!UNCONFIRMED, Ordering::SeqCst);
+        }
     }
 
     pub(crate) fn lineage(&self) -> u32 {
@@ -218,7 +262,7 @@ impl Word {
             } << 8);
         let mut current = self.0.load(Ordering::SeqCst);
         loop {
-            let moved = (current & (7 | REPLACING)) | bits;
+            let moved = (current & (7 | REPLACING | UNCONFIRMED | PAST_OPEN | LEFT_OUT)) | bits;
             if current == moved {
                 return;
             }
@@ -250,12 +294,12 @@ impl Word {
 
     /// The refusal a new fill or builder takes, judged from one load of the word; `None` admits it. The first matching rule decides:
     ///
-    /// 1. `None` when the word's readiness, replacing and authority fields read `Live`, clear and `SERVING`.
+    /// 1. `None` when the word's readiness, replacing, fill-hold and authority fields read `Live`, clear, clear and `SERVING`.
     /// 2. `Closed` while readiness reads `Withheld` or `Closed`, under any authority.
     /// 3. `Withdrawn` under `WITHDRAWN`.
     /// 4. `Bootstrapping` under `RECOVERING`, or while an attached volume's gate runs.
     /// 5. Under `INACTIVE`, which `set_authority` writes for `PreBoundary` and `Closed`: `Bootstrapping` while the load or replay is unfinished, else `Closed`.
-    /// 6. Under `UNPUBLISHED` or `SERVING`, `Loading`, `Loaded`, and `Replaying` yield `Bootstrapping`.
+    /// 6. Under `UNPUBLISHED` or `SERVING`, `Loading`, `Loaded`, and `Replaying` yield `Bootstrapping`, and so does `Live` while the replacing field or the fill hold is set.
     // Forced inline so the serving reader's one compare stays in the caller's registers; the other rules run out of line.
     #[inline(always)]
     pub(crate) fn fill_refusal(&self) -> Option<ReserveError> {
@@ -288,7 +332,7 @@ impl Word {
             });
         }
         match decode(word).fill_refusal() {
-            None if word & REPLACING != 0 => Some(ReserveError::Bootstrapping),
+            None if word & (REPLACING | UNCONFIRMED) != 0 => Some(ReserveError::Bootstrapping),
             refusal => refusal,
         }
     }
@@ -348,9 +392,15 @@ const SERVING: u64 = 3;
 /// The authority code `set_authority` writes for `Recovering`.
 const RECOVERING: u64 = 4;
 
-const FIELDS: u64 = 0xF0F;
+const FIELDS: u64 = 0xF1F;
 
 const REPLACING: u64 = 1 << 3;
+
+const UNCONFIRMED: u64 = 1 << 4;
+
+const PAST_OPEN: u64 = 1 << 5;
+
+const LEFT_OUT: u64 = 1 << 6;
 
 /// Whether `word` reads `Detached` with a nonzero authority field, which only an attach sets.
 const fn awaiting_gate(word: u64) -> bool {

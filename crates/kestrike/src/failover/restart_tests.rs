@@ -1698,8 +1698,8 @@ fn crash_at_each_step() {
         let commits = store.0.borrow().commit_count(&Key::Shard(shard()));
         assert_eq!(
             commits as u32,
-            1 + final_attempts - n,
-            "{crash:?}: every commit after the creation raised E by one"
+            1 + final_attempts - n + activated.len() as u32,
+            "{crash:?}: every commit after the creation raised E by one or closed a start that took its tenure"
         );
     }
 }
@@ -2696,10 +2696,8 @@ fn preempts_the_standby_through_the_arm(volume: VolumeRecord) {
     assert_eq!(card.log, ARM);
     assert_eq!(card.preempted, [standby_pair().key]);
     let (version, record) = crate::storage::store_tests::stored(&store);
-    assert_eq!(
-        (version, record),
-        (before.0.next().unwrap(), shard_record(5))
-    );
+    let closed = before.0.next().and_then(|bumped| bumped.next());
+    assert_eq!((Some(version), record), (closed, shard_record(5)));
 }
 
 /// The lineage arm requires the volume record to list the pair holding the reservation at Report #1: an unrecorded
@@ -4186,6 +4184,42 @@ fn an_end_of_the_own_entry_seen_at_a_report_reread_refuses_with_no_flip() {
     }
 }
 
+/// Report #1 alone establishes `DuplicateOwnRecord` when it lists a second record under the own host ID.
+/// Ending the own entry after Report #1 preserves both the `DuplicateOwnRecord` refusal and its flip target.
+#[test]
+fn a_second_own_record_keeps_its_flip_beside_an_end_of_the_own_entry_behind_the_report() {
+    let store = store(shard_record(4), volume_record());
+    let mut card = Card::new();
+    card.entries.push(Registrant {
+        cntlid: 2,
+        pair: own(),
+        holder: false,
+    });
+    let writer = store.clone();
+    card.on_report = Some(Box::new(move || {
+        let mut writer = client(&writer);
+        let read = writer
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap();
+        let mut next = read.value().clone();
+        next.events[0].kind = EventKind::Ended;
+        writer.replace(&read, next).unwrap();
+    }));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            Check::NotHolding(NotSole::DuplicateOwnRecord),
+            Some(Target::of(&shard_record(4))),
+            None
+        )
+    );
+    assert_eq!(card.log, FULL[..4]);
+    assert_eq!(shard_now(&store).attempts, 4);
+}
+
 /// OWNER-EVENTS at the restart over a live attach of another host with no enrolled pair and no caller-bound peer: an
 /// entry that binds its instance passes and reaches the fencing boundary; the twin entry that binds none refuses
 /// `Volume(Events)` with the flip before any device command.
@@ -4844,7 +4878,6 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
 
 #[test]
 fn a_restart_of_a_record_with_no_checkpoint_takes_its_tenure_from_a_second_write_of_its_own() {
-    let _switch = crate::failover::fresh::resume::Resuming::set();
     let named = crate::failover::records::NamedCheckpoint {
         slot: 1,
         session: crate::net::ownership::session_of(shard_of().generation.get() as u32, 4),

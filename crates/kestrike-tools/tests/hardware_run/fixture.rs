@@ -27,7 +27,8 @@ use crate::restart::{Start, bounded, executable, started_again};
 use crate::scratch_support::scratch_root;
 
 const ROLE: &str = "HARDWARE_RUN_LANE_START";
-const STATE: &str = "HARDWARE_RUN_LANE_STATE";
+/// The variable by which [`State::lane`] gives the role its state directory.
+pub const STATE: &str = "HARDWARE_RUN_LANE_STATE";
 const ROLE_TEST: &str = "hardware_run::fixture::lane_role";
 const LIMIT: Duration = Duration::from_secs(120);
 pub const ROW: &str = "x86_64-nitro-ebs";
@@ -68,6 +69,10 @@ pub struct State {
     pub manifest: Object,
     pub revision: String,
     pub environment: Vec<(String, String)>,
+    /// Whether [`State::lane`] starts the role's process with SIGTERM blocked. The role's thread
+    /// unblocks the signal where the lane records it, and each other thread of the process
+    /// inherits the block, so a SIGTERM sent to the process reaches the role's thread alone.
+    pub term_blocked: bool,
 }
 
 impl Drop for State {
@@ -242,6 +247,7 @@ impl State {
         row.insert("envelope", Value::Object(envelope));
         let mut state = Self {
             environment: vec![("KESTRIKE_MAPPINGS".to_owned(), format!("{root}/mappings"))],
+            term_blocked: false,
             path,
             manifest,
             revision,
@@ -328,7 +334,8 @@ impl State {
     /// `lane` runs the role `owner` of `profile` in the checkout with `more` behind the fixture's
     /// own arguments. `lane` clears the inherited environment, prepends the fixture's `bin` to
     /// `/usr/bin:/bin`, sets `HOME` and `STATE` to `self.path`, disables system and global Git
-    /// configuration, and applies `self.environment` last.
+    /// configuration, and applies `self.environment` last. With `self.term_blocked` it starts the
+    /// role through `env --block-signal=TERM`.
     pub fn lane(&mut self, profile: &str, more: &[&str]) -> Lane {
         let manifest = self.manifest_path();
         let root = self
@@ -363,7 +370,15 @@ impl State {
         for name in ["code", "out", "err"] {
             let _ = fs::remove_file(self.at(name));
         }
-        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        let executable = std::env::current_exe().expect("the test executable");
+        let mut command = match self.term_blocked {
+            true => {
+                let mut command = Command::new("/usr/bin/env");
+                command.arg("--block-signal=TERM").arg(executable);
+                command
+            }
+            false => Command::new(executable),
+        };
         command
             .args(["--exact", ROLE_TEST, "--test-threads", "1"])
             .current_dir(self.at("checkout"))
