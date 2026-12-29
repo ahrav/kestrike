@@ -153,6 +153,44 @@ fn an_unsent_restart_whose_owner_moved_on_keeps_its_place_until_that_owner_serve
 }
 
 #[test]
+fn a_sent_restart_whose_next_tenure_read_a_fault_ends_once_its_owner_serves_at_any_later_one() {
+    let fault = Some(Ended::Fault);
+    let rerun = Some(Ended::Rerun);
+    for (first, handed, ends) in [
+        (fault, false, true),
+        (fault, true, true),
+        (rerun, false, false),
+        (None, false, false),
+    ] {
+        let name = format!("{first:?}, handed {handed}");
+        let (mut world, mut gate, action) = admitted();
+        gate.sent(action.id);
+        moves_on(&mut world, 1, first);
+        let entry = world.entry(1);
+        (entry.serving, entry.phase) = (None, Some(Phase::Recovering));
+        let loading = unattended(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&loading), [], "{name}");
+        let mut commands = Vec::new();
+        if handed {
+            let mut heir = Gate::new(bounds());
+            heir.rebuild(gate.logged(), [], gate.handover(), world.now_us)
+                .unwrap();
+            gate = heir;
+            commands.push(renewal(A, release(1, NEW), 1));
+        }
+        moves_on(&mut world, 1, rerun);
+        let read = unattended(&mut gate, &mut world, commands);
+        let standing = gate.unreleased().any(|row| row.id == action.id);
+        assert_eq!(standing, !ends, "{name}");
+        assert_eq!(
+            admitted_pairs(&read),
+            [(1, 1)][..usize::from(ends)],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_restart_that_ended_so_is_delivered_by_no_later_gate() {
     let (mut world, mut gate, action) = admitted();
     let log = gate.logged();
