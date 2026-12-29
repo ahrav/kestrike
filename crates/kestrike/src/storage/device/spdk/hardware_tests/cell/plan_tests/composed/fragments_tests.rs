@@ -468,6 +468,7 @@ fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_recor
         }
         now.set(now.get() + 100);
         ops.turn(now.get());
+        ops.tend();
         ops.step(&mut ended);
     }
     ended.sort_unstable_by_key(|&(id, _)| id);

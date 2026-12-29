@@ -23,11 +23,13 @@ use super::run_tests::{
     FULL_RATE, FULL_SEED, STEP_US, full_plan, full_tape, full_workload, phased, ruled,
 };
 use super::tape::Taped;
-use super::turn::{Shipped, named, stated};
+use super::turn::{MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, Shipped, named, stated};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::Rig;
-use crate::storage::{BeginError, FillReserveError, Storage, WorkBudget};
+use crate::storage::{
+    BeginError, DomainReport, FillReserveError, MaintainReport, Maintained, Storage, WorkBudget,
+};
 
 const TURN: OwnerTurn = OwnerTurn {
     maintain: 1,
@@ -168,19 +170,21 @@ impl Driven<'_, '_> {
         maintained.map(|&(calls, _)| calls).sum()
     }
 
-    /// `turn` polls and settles once at `at_us`, and starts `starts` between the two.
     fn turn(&mut self, at_us: u64, starts: &[Request]) -> Vec<Option<Outcome>> {
         self.now.set(at_us);
         let before = self.made();
+        let started = starts.iter().map(|&request| {
+            self.ids += 1;
+            self.ops.prepare(request);
+            self.ops.start(self.ids, request)
+        });
+        let started = started.collect();
+        self.ops.turn(at_us);
+        self.ops.tend();
         self.ops.poll();
         if self.made() > before {
             self.calls.push(at_us);
         }
-        let started = starts.iter().map(|&request| {
-            self.ids += 1;
-            self.ops.start(self.ids, request)
-        });
-        let started = started.collect();
         self.ops.settle(&mut self.ended);
         started
     }
@@ -197,7 +201,16 @@ fn driven_lagging(
     lag_us: u64,
     history: impl FnOnce(&mut Driven),
 ) {
-    let storage = idle(turn.as_ref());
+    driven_over(idle(turn.as_ref()), turn, plays, lag_us, history);
+}
+
+fn driven_over(
+    storage: &'static Storage<TestPlatform>,
+    turn: Option<OwnerTurn>,
+    plays: &[(u64, &[Play])],
+    lag_us: u64,
+    history: impl FnOnce(&mut Driven),
+) {
     let now = Cell::new(0u64);
     let read = Cell::new(None);
     let mut clock = || {
@@ -241,7 +254,7 @@ fn the_planned_stage_calls_again_behind_work_left_rests_behind_none_and_ends_its
     };
     driven(Some(TURN), &plays, |driven| {
         history(driven);
-        assert_eq!(driven.calls, [100, 200, 1_200, 1_400, 1_600]);
+        assert_eq!(driven.calls, [100, 200, 1_200, 1_400, 1_500]);
     });
     driven(None, &plays, |driven| {
         history(driven);
@@ -265,7 +278,7 @@ fn a_fill_with_no_free_run_waits_ends_the_rest_and_is_acknowledged_behind_the_ne
         assert_eq!(driven.turn(300, &[request(Op::Fill, 1)]), [None]);
         assert_eq!((driven.ops.tally.waits, driven.ended.len()), (Some(1), 0));
         driven.turn(400, &[]);
-        assert_eq!(driven.calls, [100, 200, 400]);
+        assert_eq!(driven.calls, [100, 200, 300]);
         assert_eq!(driven.ended, [(1, Outcome::Acked)]);
         let tally = &driven.ops.tally;
         assert_eq!((tally.waits, tally.refused.len()), (Some(1), 0));
@@ -331,20 +344,25 @@ fn a_wait_s_end_is_judged_by_the_reading_that_started_its_turn_and_not_by_the_on
     });
 }
 
-/// A fill's record returns at a maintenance call, and the loop offers an ended fill's place again ahead of that call, so a start can find every fill record held. Under the planned turn such a fill stays in flight, starts again behind the next turn's stage and is acknowledged, with one record wait and no refusal. A loop that hands the storage's answer on ends the fill refused in the turn of its start, as the cell's turn does.
+/// The loop can reuse an ended fill's place before maintenance releases its record. When every record is held, the planned turn keeps the fill in flight, counts one record wait, and retries after maintenance in the same turn. The cell's turn reports a refusal on the first start.
 #[test]
-fn a_fill_whose_start_finds_every_fill_record_held_starts_again_in_the_next_turn_and_counts_one_record_wait()
+fn a_fill_whose_start_finds_every_fill_record_held_starts_again_behind_its_turn_s_call_and_counts_one_record_wait()
  {
-    let plays: [(u64, &[Play]); 1] = [(1, &[Play::Recordless])];
+    let again: [Play; 2] = [Play::Recordless, Play::Later(2, Outcome::Acked)];
+    let plays: [(u64, &[Play]); 1] = [(1, &again)];
     driven(Some(TURN), &plays, |driven| {
         driven.turn(200, &[]);
         assert_eq!(driven.turn(300, &[request(Op::Fill, 1)]), [None]);
         let tally = &driven.ops.tally;
         assert_eq!((tally.record_waits, tally.waits), (Some(1), Some(0)));
+        assert_eq!(driven.ops.ops.log, ["start 1", "start 1"]);
+        assert_eq!(
+            driven.calls,
+            [300],
+            "the second start stands behind the call"
+        );
         assert_eq!(driven.ended, [], "no outcome in the turn of the start");
         driven.turn(400, &[]);
-        assert_eq!(driven.ops.ops.log, ["start 1", "start 1"]);
-        driven.turn(500, &[]);
         assert_eq!(driven.ended, [(1, Outcome::Acked)]);
         let tally = &driven.ops.tally;
         assert_eq!((tally.record_waits, tally.refused.len()), (Some(1), 0));
@@ -371,8 +389,187 @@ fn a_fill_that_waits_for_a_fill_record_counts_among_the_plan_s_puts() {
         let started = driven.turn(300, &fills);
         assert_eq!(started, [None, None, Some(Outcome::Refused)]);
         assert_eq!(driven.ops.tally.refused.get("puts"), Some(&1));
-        assert_eq!(driven.ops.ops.log, ["start 1", "start 2"]);
+        assert_eq!(driven.ops.ops.log, ["start 1", "start 2", "start 1"]);
     });
+}
+
+fn calls_from(first_us: u64, step_us: u64, turns: u64, held: Option<(u64, Play)>) -> Vec<u64> {
+    let script = held.map(|(_, play)| [play]);
+    let plays = held
+        .zip(script.as_ref())
+        .map(|((at, _), script)| (100 + at, script.as_slice()));
+    let plays: Vec<(u64, &[Play])> = plays.into_iter().collect();
+    let mut calls = Vec::new();
+    driven(Some(TURN), &plays, |driven| {
+        for at_us in [100, 200, first_us - 100] {
+            driven.turn(at_us, &[]);
+        }
+        for at in 0..turns {
+            driven.turn(first_us + at * step_us, &[request(Op::Fill, 100 + at)]);
+        }
+        calls.extend(driven.calls.iter().filter(|&&at_us| at_us >= first_us));
+    });
+    calls
+}
+
+#[test]
+fn under_an_offer_in_every_turn_the_planned_stage_runs_at_the_fifth_turn_or_15_us_behind_the_last_turn_that_reached_it()
+ {
+    assert_eq!(MAINTAIN_PASS_TURNS, 4);
+    assert_eq!(MAINTAIN_PASS_US, 15);
+    let storage = idle(Some(&TURN));
+    let domain = storage.domain_report().expect("a domain");
+    let wide = DomainReport {
+        retired_limit: domain.retired_limit * 16,
+        ..domain
+    };
+    let reached = |step_us: u64, turns: u64| -> Vec<u64> {
+        let mut turn = Shipped::over(TURN, storage, 0);
+        let report = MaintainReport {
+            domain: Some(wide),
+            ..MaintainReport::default()
+        };
+        turn.reported(storage, &Ok(Maintained::Open(report)));
+        assert!(
+            !turn.passes(1_000, 0, false),
+            "a quiet turn reaches the stage"
+        );
+        let offered = (1..=turns).map(|at| 1_000 + at * step_us);
+        let reached = offered.filter(|&at_us| {
+            turn.began();
+            !turn.passes(at_us, 1, false)
+        });
+        reached.collect()
+    };
+    assert_eq!(reached(1, 12), [1_005, 1_010], "the fifth turn");
+    assert_eq!(reached(5, 8), [1_015, 1_030], "15 us");
+    assert_eq!(reached(3, 12), [1_015, 1_030], "15 us at the fifth turn");
+    assert_eq!(reached(20, 3), [1_020, 1_040, 1_060], "each turn");
+    assert_eq!(calls_from(2_100, 1, 3, None), [2_101], "2,102 passes");
+}
+
+#[test]
+fn a_fill_that_waits_for_a_run_or_a_record_and_a_domain_short_of_a_mark_bring_the_planned_stage_in_their_turn()
+ {
+    assert_eq!(calls_from(2_100, 1, 3, None), [2_101], "control");
+    let kept = calls_from(2_100, 1, 3, Some((2, Play::Kept)));
+    assert_eq!(kept, [2_101, 2_102]);
+    let recordless = calls_from(2_100, 1, 3, Some((2, Play::Recordless)));
+    assert_eq!(recordless, [2_101, 2_102]);
+
+    let storage = idle(Some(&TURN));
+    let domain = storage.domain_report().expect("a domain");
+    let reported = |turn: &mut Shipped, domain: DomainReport, more_work: bool| {
+        let report = MaintainReport {
+            more_work,
+            domain: Some(domain),
+            ..MaintainReport::default()
+        };
+        turn.reported(storage, &Ok(Maintained::Open(report)));
+    };
+    let mut turn = Shipped::over(TURN, storage, 0);
+    reported(&mut turn, domain, false);
+    assert!(
+        !turn.passes(1_000, 0, false),
+        "a quiet turn reaches the stage"
+    );
+    turn.began();
+    assert!(turn.passes(1_001, 0, false), "control: at its marks");
+    let short = DomainReport {
+        members: 1,
+        free_slots: 0,
+        filling_slots: 0,
+        in_flight: 0,
+        min_free_slots: 1,
+        ..domain
+    };
+    reported(&mut turn, short, false);
+    turn.began();
+    assert!(!turn.passes(1_002, 0, false), "short of its slot mark");
+    reported(&mut turn, domain, true);
+    turn.began();
+    assert!(!turn.passes(1_003, 0, false), "the call left work");
+    reported(&mut turn, domain, false);
+    turn.began();
+    assert!(
+        !turn.passes(1_004, u64::MAX, false),
+        "no room above the fills"
+    );
+    turn.began();
+    assert!(!turn.passes(1_005, 0, true), "a fill waits for a record");
+    turn.began();
+    assert!(
+        turn.passes(1_006, 0, false),
+        "control: the same turn at its marks"
+    );
+    turn.ended();
+    assert!(
+        turn.passes(1_007, 0, false),
+        "an ended fill passes as a begun one"
+    );
+}
+
+#[test]
+fn a_planned_turn_that_takes_an_offer_makes_its_maintenance_call_behind_the_offer_s_start_and_the_cell_s_ahead_of_it()
+ {
+    for planned in [true, false] {
+        let (shape, scratch) = (shape(), Scratch::new());
+        let arena = shape.cell_arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &shape);
+        let storages = Storages::default();
+        let (record, tenure) = {
+            let mut rig = Composed::over(&mut sim, &shape, member(ENGINE_BUDGET));
+            rig.turn = Some(TURN);
+            open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()))
+        };
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let storage = tenure.volume().storage();
+        let now = Cell::new(1_000u64);
+        let mut clock = || Some(now.get());
+        let words = Ended::default();
+        let local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
+        let of = (storage, shape.classes.as_slice(), u64::MAX);
+        let ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
+        let mut ops = ops.under(planned.then_some(TURN));
+        let made = |ops: &Counted<'_, '_, _>| -> u64 {
+            let maintained = ops.tally.maintained.values();
+            maintained.map(|&(calls, _)| calls).sum()
+        };
+        let mut ended = Vec::new();
+        ops.turn(now.get());
+        ops.tend();
+        ops.step(&mut ended);
+        now.set(now.get() + 100);
+        let fill = request(Op::Fill, 1);
+        let mut order = vec![made(&ops)];
+        ops.prepare(fill);
+        order.push(made(&ops));
+        assert_eq!(ops.start(1, fill), None);
+        order.push(made(&ops));
+        assert_eq!(ops.begins(1, now.get()), now.get());
+        ops.turn(now.get());
+        ops.tend();
+        order.push(made(&ops));
+        ops.step(&mut ended);
+        order.push(made(&ops));
+        let expected = match planned {
+            true => [0, 0, 0, 1, 1],
+            false => [0, 1, 1, 1, 1],
+        };
+        assert_eq!(order, expected, "planned: {planned}");
+        for _ in 0..4_096 {
+            if !ended.is_empty() {
+                break;
+            }
+            now.set(now.get() + 100);
+            ops.turn(now.get());
+            ops.tend();
+            ops.step(&mut ended);
+        }
+        assert_eq!(ended, [(1, Outcome::Acked)]);
+        drop(ops);
+        stop(&mut sim, tenure).unwrap();
+    }
 }
 
 /// The owner places an object of several extents one extent at a time, and the cell's claim waits for one run of the whole object, so the planned turn takes a workload whose largest object is of one extent and refuses another by name. The full workload's largest body, 241,011 bytes, lies under one extent's 262,144; a body of 300,000 takes two. A check that left the rule out takes both.
@@ -1167,25 +1364,22 @@ super::cell::binding::head_form! {
             maintained.map(|&(calls, _)| calls).sum()
         };
         let (mut ended, mut held, mut seen) = (Vec::new(), Vec::new(), Vec::new());
-        // The history begins with a turn whose call begins a rest.
         let mut at_us = 0;
         for _ in 0..6 {
             at_us += 1_000;
             now.set(at_us);
             ops.turn(at_us);
+            ops.tend();
             ops.poll();
             ops.settle(&mut ended);
         }
-        at_us += 1_000;
+        at_us += 100;
         for at in 0..=TURNS {
             now.set(at_us + at * 100);
             if at == FREED {
                 pins.remove(0).cancel().unwrap();
             }
             let before = made(&ops);
-            ops.turn(now.get());
-            ops.poll();
-            let called = made(&ops) > before;
             for &(_, fill) in STARTS.iter().filter(|&&(turn, _)| turn == at) {
                 let request = Request {
                     op: Op::Fill,
@@ -1193,11 +1387,19 @@ super::cell::binding::head_form! {
                     version: 1,
                     class: fill % FILLS.len(),
                 };
+                ops.prepare(request);
                 match ops.start(fill as u64, request) {
                     Some(outcome) => ended.push((fill as u64, outcome)),
                     None => assert_eq!(ops.begins(fill as u64, now.get()), now.get()),
                 }
             }
+            ops.turn(now.get());
+            ops.tend();
+            let submitted = control.ready(Stage::Execute);
+            submitted.iter().for_each(|&token| control.hold(token));
+            held.extend(submitted);
+            ops.poll();
+            let called = made(&ops) > before;
             ops.settle(&mut ended);
             let ready = control.ready(Stage::Execute);
             ready.iter().for_each(|&token| control.hold(token));
@@ -1234,6 +1436,7 @@ super::cell::binding::head_form! {
                 }
                 now.set(now.get() + 100);
                 ops.turn(now.get());
+                ops.tend();
                 ops.step(&mut ended);
             }
             assert_eq!(ops.ops.in_flight(), 0, "{ended:?}");
@@ -1244,17 +1447,12 @@ super::cell::binding::head_form! {
     }
 
     /// One history over a volume with no free run of more than 41 units, in turns of 100 us with a run wait of 2,000 us. Fills of 60, 20, 50 and 45 units start in turns 2, 3, 4 and 4: the first waits, the second queues behind it and begins in turn 4, and the other two wait. A fifth fill starts in turn 6 while four are open. A run of 60 units returns ahead of turn 9 and the first fill takes it. The last two fills end refused in turn 24.
-    ///
-    /// The owner makes its maintenance call at the end of a turn and the cell's loop at the start of the next, so the owner's call of turn `k` is the cell's of turn `k + 1`.
     #[test]
     fn the_cell_s_planned_turn_and_an_owner_s_make_the_same_calls_waits_and_refusals_over_one_history()
      {
         let (owner, (cell, _)) = (owner_history(), cell_history(None));
-        assert!(cell[0].called, "premise: the cell's first turn calls");
         for at in 0..TURNS as usize {
-            let shown = |seen: &Seen| (seen.run_waits, seen.waiters, seen.capped, seen.failed);
-            assert_eq!(shown(&owner[at]), shown(&cell[at]), "turn {at}");
-            assert_eq!(owner[at].called, cell[at + 1].called, "the call behind turn {at}");
+            assert_eq!(owner[at], cell[at], "turn {at}");
         }
         let calls: Vec<usize> = (0..TURNS as usize).filter(|&at| owner[at].called).collect();
         assert_eq!(calls, [2, 3, 4, 14, 24, 34], "a call behind each new wait and each refusal, and at each rest's end");

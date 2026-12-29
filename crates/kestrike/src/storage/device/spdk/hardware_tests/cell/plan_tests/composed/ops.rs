@@ -83,7 +83,7 @@ pub(super) struct Tally {
     pub(super) writes_failed: u64,
     /// Under the planned turn, `waits` counts the claims that found no free run: one when a wait begins and one for each later turn's claim that leaves the fill waiting, a contended claim excepted. It is `None` under the cell's turn.
     pub(super) waits: Option<u64>,
-    /// Under the planned turn, `record_waits` counts the starts that found every fill record held and left their fill in flight for the next turn (RECORD). It is `None` under the cell's turn.
+    /// Under the planned turn, `record_waits` counts the starts that found every fill record held and left their fill in flight (RECORD). It is `None` under the cell's turn.
     pub(super) record_waits: Option<u64>,
 }
 
@@ -215,6 +215,7 @@ pub(super) struct Counted<'c, 's, O> {
     versions: Vec<(u64, u64)>,
     replaced: BTreeMap<u64, u64>,
     turn: Option<Shipped>,
+    turn_us: Option<u64>,
     /// `met` holds the cause of a refusal that the planned turn found at the fill's own start. `unstarted` takes it in place of a second ask.
     met: Option<String>,
     until_us: Option<u64>,
@@ -240,6 +241,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             versions: ops.hit_versions(),
             replaced: BTreeMap::new(),
             turn: None,
+            turn_us: None,
             met: None,
             until_us: None,
             free_units: 0,
@@ -292,9 +294,22 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     /// Under the planned turn, `capped` returns whether `word` is a fill or a replace and the plan's PUTs are in flight (PUTS). A fill counts from its start to its end, and while it waits for its next start.
     fn capped(&self, word: Word) -> bool {
         let fill = |word| matches!(word, Word::Fill | Word::Replace);
-        let held = |flight: &&Flight| fill(flight.word) && !self.again.contains(&flight.id);
         let puts = self.turn.as_ref().map(|turn| turn.plan.puts as usize);
-        fill(word) && puts.is_some_and(|puts| self.flights.iter().filter(held).count() >= puts)
+        fill(word) && puts.is_some_and(|puts| self.filling() >= puts)
+    }
+
+    fn filling(&self) -> usize {
+        let fill = |word| matches!(word, Word::Fill | Word::Replace);
+        let held = |flight: &&Flight| fill(flight.word) && !self.again.contains(&flight.id);
+        self.flights.iter().filter(held).count()
+    }
+
+    fn passes(&mut self) -> bool {
+        let (live, recordless) = (self.filling() as u64, !self.recordless.is_empty());
+        match (self.turn.as_mut(), self.turn_us) {
+            (Some(turn), Some(now_us)) => turn.passes(now_us, live, recordless),
+            _ => false,
+        }
     }
 
     /// `begun` starts `request` on the wrapped operations. Under the planned turn a capped fill ends refused unstarted, a claim that kept its attempt stays in flight and waits, a start that found every fill record held stays in flight for [`resumed`](Self::resumed), and every other refused fill records the cause its start met.
@@ -305,6 +320,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         }
         let started = self.ops.start(id, request);
         let fill = matches!(word, Word::Fill | Word::Replace);
+        if let (Some(turn), true) = (self.turn.as_mut(), fill) {
+            turn.reserved();
+        }
         let (Some(turn), true, Some(outcome)) = (self.turn.as_mut(), fill, started) else {
             return started;
         };
@@ -334,7 +352,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     /// `maintained` runs the turn's maintenance stage and returns the reading behind it: one storage call between two readings of the run's clock, counted under its result. Under the planned turn the call takes the plan's work, a resting stage makes no call and returns `from`, and a call that reports no more work starts the rest (REST).
     fn maintained(&mut self, from: Option<u64>) -> Option<u64> {
         let mut work = match (&mut self.turn, from) {
-            (Some(turn), Some(now_us)) => match turn.due(now_us) {
+            (Some(turn), Some(_)) => match turn.due() {
                 true => turn.work(),
                 false => return from,
             },
@@ -342,6 +360,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         };
         let result = self.storage.maintain(&mut work);
         let to = (self.clock)();
+        if let Some(turn) = &mut self.turn {
+            turn.reported(self.storage, &result);
+        }
         if let (Some(turn), Ok(Maintained::Open(report))) = (&mut self.turn, &result)
             && !report.more_work
         {
@@ -364,13 +385,15 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         spent.and(to)
     }
 
-    /// `claimed` gives each waiting fill its turn, in wait order (WAIT): a fill whose deadline the turn's own reading has reached ends refused under `run wait`, and every other fill claims again.
-    fn claimed(&mut self) {
+    /// `claimed` processes the first `older` waiting fills in wait order (WAIT). If the turn's starting reading reaches a fill's `run_wait_us` deadline, `claimed` refuses the fill; otherwise the fill claims again.
+    fn claimed(&mut self, older: usize) {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         let now_us = turn.now_us();
-        for (id, until_us) in turn.waited() {
+        let mut waited = turn.waited();
+        let fresh = waited.split_off(older.min(waited.len()));
+        for (id, until_us) in waited {
             let (outcome, cause) = match (now_us >= until_us).then(|| self.ops.unclaim(id)) {
                 Some(()) => (Outcome::Refused, Some(turn::RUN_WAIT.to_owned())),
                 None => match self.ops.claim(id) {
@@ -402,6 +425,24 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             let handed = self.handed(flight, outcome, true);
             self.early
                 .extend(handed.map(|outcome| (id, outcome, word, key)));
+        }
+        if let Some(turn) = &mut self.turn {
+            for (id, until_us) in fresh {
+                turn.still(id, until_us);
+            }
+        }
+    }
+
+    fn reclaimed(&mut self, from: Option<u64>) -> Option<u64> {
+        let (Some(turn), Some(now_us)) = (self.turn.as_mut(), from) else {
+            return from;
+        };
+        match turn.turned(now_us) {
+            0 => from,
+            older => {
+                self.claimed(older);
+                (self.clock)()
+            }
         }
     }
 
@@ -571,6 +612,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         let fill = matches!(word, Word::Fill | Word::Replace);
         if fill && !started {
             self.changed();
+            if let Some(turn) = &mut self.turn {
+                turn.ended();
+            }
         }
         let revoked = fill && outcome == Outcome::Error && flight.invalidated;
         let outcome = match (word, outcome) {
@@ -626,6 +670,12 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     }
 
     fn called(&mut self) {
+        if self.turn.is_none() {
+            self.staged();
+        }
+    }
+
+    fn staged(&mut self) {
         if self.stopped || !std::mem::take(&mut self.owed) {
             return;
         }
@@ -633,11 +683,14 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         if self.late(from) {
             return;
         }
+        let from = self.reclaimed(from);
+        if self.late(from) {
+            return;
+        }
         let to = self.maintained(from);
         if self.late(to) {
             return;
         }
-        self.claimed();
         self.resumed();
         let again = std::mem::take(&mut self.again);
         let mut waiting = match again.is_empty() {
@@ -716,6 +769,9 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         let word = Word::of(&request);
         let issued = &mut self.tally.issued[word as usize];
         *issued = issued.saturating_add(1);
+        if let (Some(turn), Word::Fill | Word::Replace) = (self.turn.as_mut(), word) {
+            turn.began();
+        }
         let held = match self.probed.take() {
             Some((probed, held)) if probed == request => held,
             _ if word == Word::Invalidate => self.held(request.key).ok(),
@@ -730,7 +786,11 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             floor: self.replaced.get(&request.key).copied().unwrap_or(0),
             asked_us: None,
         };
+        let waiting = self.turn.as_ref().map_or(0, Shipped::waiting);
         let started = self.begun(id, request, word);
+        if let Some(turn) = self.turn.as_mut().filter(|turn| turn.waiting() > waiting) {
+            turn.offered();
+        }
         if word == Word::Invalidate && matches!(started, None | Some(Outcome::Acked)) {
             self.changed();
             let of_the_key = |held: &&mut Flight| held.request.key == request.key;
@@ -758,6 +818,7 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
     }
 
     fn turn(&mut self, at_us: u64) {
+        self.turn_us = Some(at_us);
         self.ops.turn(at_us);
     }
 
@@ -848,6 +909,9 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
 
     fn tend(&mut self) {
         self.ops.tend();
+        if self.turn.is_some() && self.owed && !self.stopped && !self.passes() {
+            self.staged();
+        }
     }
 
     fn begins_more(&self, begun: usize) -> bool {

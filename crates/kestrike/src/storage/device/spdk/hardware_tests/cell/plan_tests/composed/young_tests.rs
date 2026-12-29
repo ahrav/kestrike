@@ -144,7 +144,8 @@ fn an_evicting_run_in_fragments_under_the_planned_turn_that_asks_the_young_keys_
     assert_eq!(composed.young_keys(), Some(YOUNG));
     let mut plan = (composed.workload).plan("made-full-1", 64 << 20, 3_600_000_000);
     let record = plan.shape.record.take();
-    plan.shape.record = lending(record, &plan.shape.classes, plan.shape.concurrency);
+    let record = lending(record, &plan.shape.classes, plan.shape.concurrency);
+    plan.shape.record = record.map(|record| record.filling(TURN.puts));
     composed.turned(true);
     composed.spared(Fills::default(), 1).unwrap();
     let tape = Taped::read(&new_keys_tape(&text, YOUNG), None).unwrap();
