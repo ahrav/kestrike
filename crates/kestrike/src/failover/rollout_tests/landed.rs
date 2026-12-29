@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 4), (2, 2)),
+    ("SuffixRun", (0, 3), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
