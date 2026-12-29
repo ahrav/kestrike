@@ -139,6 +139,10 @@ buffers and 1,024 from there on. A pool of 2,048 buffers or more therefore
 takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is
 refused at the driver's stage as well.
 
+A short hit whose frames arrive behind the train of a large one waits in the
+client's receive ring: its wait is the bytes ahead of it, up to a whole object
+for each large hit, over the bytes a second that the client's thread reads.
+
 An owner whose configuration states its volume's rates gives a session more
 slots than these pools take
 ([Under a stated rate](sizing.md#under-a-stated-rate)): 80 for an io2 volume
