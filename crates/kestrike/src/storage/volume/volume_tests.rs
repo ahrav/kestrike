@@ -2908,8 +2908,12 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
         buffer.bytes_mut()[..len].copy_from_slice(&record.bytes[offset..offset + len]);
         let written = write(&mut volume, set, buffer, (offset / IO_UNIT) as u32)
             .map_err(|(_, refusal)| refusal);
-        let expected = (record.bytes.len() - offset).min(12288) as u32;
-        assert_eq!(written, Ok(expected));
+        let expected = (record.bytes.len() - offset).min(CHUNK as usize) as u32;
+        assert_eq!(
+            written,
+            Ok(expected),
+            "one window of a read command fits the 12,288 bytes"
+        );
         offset += expected as usize;
         turn_until(|| {
             turn(&mut volume, &control, 8, &mut out);
@@ -2921,7 +2925,7 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
     let delivered = drive(&mut volume, &control, op);
     assert_eq!(delivered.status, ReadStatus::Complete);
     assert_eq!(delivered.bytes, record.payload);
-    assert_eq!(delivered.ranges.len(), 4, "one chunk per 12 KiB command");
+    assert_eq!(delivered.ranges.len(), 4, "one chunk per read command");
 }
 
 /// Writes `buffer` on `set`, whose object's slot is `slot`, while the volume has no write room, and
