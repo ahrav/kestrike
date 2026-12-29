@@ -44,14 +44,14 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-struct Place {
+pub(in crate::soak) struct Place {
     setup: Setup,
     boot: String,
     pool: PathBuf,
 }
 
 impl Place {
-    fn new() -> Self {
+    pub(in crate::soak) fn new() -> Self {
         let setup = Setup::new();
         let boot = setup.lock.mappings().unwrap().boot;
         let user = fs::metadata("/proc/self").unwrap().uid();
@@ -67,7 +67,7 @@ impl Place {
         starts(&self.setup.state, &self.pool)
     }
 
-    fn files(&self) -> HeldStart {
+    pub(in crate::soak) fn files(&self) -> HeldStart {
         let files = self.setup.lock.held_start(&self.pool).unwrap();
         files.paged(PAGE)
     }
@@ -427,7 +427,7 @@ fn a_soak_that_does_not_show_its_controller_off_keeps_its_files_and_its_mark() {
     );
 }
 
-const HELD_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
+pub(in crate::soak) const HELD_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
 
 const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
 
