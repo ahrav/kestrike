@@ -8,15 +8,16 @@
 //!
 //! Invariants:
 //!
-//! - ONE-STRETCH: the time from the first answer that shows a capture in flight to the answer ahead of the last such one
-//!   is seen in flight, and no other time is. A start gives its pass a new counter, a pass that ended or was abandoned
-//!   never flies again, and so a capture is in flight in one stretch. The storage ends a pass at the owner's turn behind
-//!   the adoption of its Publish, so the last answer can stand behind the pass, and the one ahead of it cannot. That end
-//!   is one try of the capture mutex in each owner's turn. Where the lane holds the mutex the try is lost, and each turn
-//!   that it is lost for adds one turn to the time seen where the question of that turn finds the mutex free. No read
-//!   that both trees hold shows the adoption, so that rest stays.
-//! - NO-GUESS: the question is one try of the capture mutex. A try that finds the mutex held shows nothing. It is counted
-//!   apart, and what it costs shows in the time seen.
+//! - ONE-STRETCH: over a run of answers that each show one capture in flight, the time from the first to the one ahead of
+//!   the last is seen in flight, and no other time is. A start gives its pass a new counter, a pass that ended or was
+//!   abandoned never flies again, and so a capture is in flight in one stretch. The storage ends a pass at the owner's
+//!   turn behind the adoption of its Publish, so the last answer can stand behind the pass, and the one ahead of it
+//!   cannot. That end is one try of the capture mutex. Where the lane holds the mutex the try is lost to the next turn,
+//!   and a second turn in a row that loses it while its question finds the mutex free is seen in flight behind the pass.
+//!   No read that both trees hold shows the adoption, so that rest stays.
+//! - NO-GUESS: the question is one try of the capture mutex. A try that finds the mutex held shows nothing, and it ends
+//!   the run of answers, since the pass can have ended there. It is counted apart, and what it costs shows in the time
+//!   seen.
 //! - CARRIES-THE-ROW: a hit span whose time seen in flight reads the share or more prints its row whatever its bound reads,
 //!   and one whose time seen falls under the share prints none. So no time is counted here that a pass may not have flown,
 //!   but for the rest that ONE-STRETCH names.
@@ -101,7 +102,11 @@ impl Witness {
                 self.flying = Some(self.capture);
                 (self.seen_us, self.last_us) = (at_us, at_us);
             }
-            Err(CaptureError::Unavailable) => self.shown.held += 1,
+            // The pass can have ended behind the last answer, so the next one begins a stretch of its own.
+            Err(CaptureError::Unavailable) => {
+                self.shown.held += 1;
+                self.flying = None;
+            }
             // The capture asked was the last to start, and its pass ended.
             Err(CaptureError::Idle) => self.capture = self.capture.saturating_add(1),
             Err(CaptureError::Poisoned | CaptureError::Closed) => return answer,
