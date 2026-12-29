@@ -14,7 +14,7 @@ use regex::{Match, Regex};
 
 use crate::classes::{SPACE, WORD, compiled};
 use crate::control_text::outer_attributes;
-use crate::rust_text::{FUNCTION, IGNORE, code};
+use crate::rust_text::{IGNORE, code};
 use crate::text::words;
 
 use super::patterns::{REASON, SCOPE, text_of};
@@ -103,7 +103,7 @@ fn attributes(text: &str, view: &str, header: usize) -> Vec<Range<usize>> {
 
 pub fn declarations(text: &str) -> Declarations {
     let view = code(text);
-    let mut functions: Vec<(usize, String, Vec<String>)> = named(&view, &FUNCTION)
+    let mut functions: Vec<(usize, String, Vec<String>)> = named(&view, &HEADER)
         .into_iter()
         .map(|(header, name)| (header.end(), name, Vec::new()))
         .collect();

@@ -2,10 +2,11 @@
 //!
 //! The text names items of `std` alone, so it compiles in each tree that holds this directory. The
 //! bind module's test support (`bind/fixture.rs`) holds a second copy of the function, for the case
-//! that forks a copy of the process beside the writer. Two copies stand because this directory
-//! also builds in a second tree, whose bind module holds no stand-in writer, and because the
-//! tree's source scans refuse a file that two modules take in. A case of the bind module's
-//! fixture tests holds the two texts of the function equal.
+//! that forks a copy of the process beside the writer. The cell's cases cannot call that copy:
+//! the cell's directory also builds in the start commit's tree (`cell/start-commit-recipe.md`),
+//! whose bind module holds no such writer, and no code of the directory compiled there names an
+//! item of the bind module outside `cell/binding.rs`. A
+//! case of the bind module's fixture tests holds the two texts of the function equal.
 
 /// Writes `text` to a new file beside `path` through a child, gives that file mode 0755 and renames
 /// it to `path`, where it replaces an existing file.
