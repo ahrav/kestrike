@@ -784,7 +784,7 @@ fn controller_node(host: &Host, address: &str) -> Option<u32> {
 
 /// The memory node of `processor`: the one `nodeN` entry of the processor's sysfs directory. It returns `None`
 /// where the host lists no such entry or several.
-pub(crate) fn node_of(host: &Host, processor: u32) -> Option<u32> {
+pub fn node_of(host: &Host, processor: u32) -> Option<u32> {
     let directory = format!("devices/system/cpu/cpu{processor}");
     let directory = HeldDirectory::open(&host.sys.join(directory)).ok()?;
     let mut nodes = Vec::new();
