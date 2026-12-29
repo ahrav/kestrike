@@ -1,4 +1,4 @@
-//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. A fourth, `serial_shown`, the serial the kernel shows at a sysfs attribute, states the read itself, since the start commit's cell has no item for it; both forms keep it alike, to one signature and one answer for one attribute. A fifth, `removed_as_read`, the removal of an entry as the file whose bytes were read, makes the removal from that cell's steps with a second read between the move aside and the unlink, since that cell's `remove_read` reads once. A sixth, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, lists the error alone, since that cell ends a get whose read handed off other bytes as an error. Four leave out what this cell has no member for: `rig`, `bench`, `plan` and `refused_open`, which build the cell's rig and its bench of what the stand hands them, a plan of the cell's five phases and the open record of a refused open. `planned_in_flight`, the count of gets in flight that a run of the five phases took from its plan, answers none, since this cell's run states none. Four state the words of a refusal themselves, since that cell refuses an input by its variable's name alone: `refused`, `unresolved`, `path_of` and `fitted`. The type `AdmittedDevice`, what a rig answers for its device directory, is that cell's answer, the path alone. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the start commit's method of the pool for that try, which settles a poisoned mutex itself and returns the guard alone. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The rig and the bench built here are the measured run's, so a member that both cells hold is set alike in both forms.
+//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. A fourth, `serial_shown`, the serial the kernel shows at a sysfs attribute, states the read itself, since the start commit's cell has no item for it; both forms keep it alike, to one signature and one answer for one attribute. A fifth, `removed_as_read`, the removal of an entry as the file whose bytes were read, makes the removal from that cell's steps with a second read between the move aside and the unlink, since that cell's `remove_read` reads once. A sixth, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, lists the error alone, since that cell ends a get whose read handed off other bytes as an error. Four leave out what this cell has no member for: `rig`, `bench`, `plan` and `refused_open`, which build the cell's rig and its bench of what the stand hands them, a plan of the cell's five phases and the open record of a refused open. `planned_in_flight`, the count of gets in flight that a run of the five phases took from its plan, answers none, since this cell's run states none. Four state the words of a refusal themselves, since that cell refuses an input by its variable's name alone: `refused`, `unresolved`, `path_of` and `fitted`. `device`, the cell's probe of a run's volume, compares the serial that the caller admitted itself, since that cell reads no variable for it. The type `AdmittedDevice`, what a rig answers for its device directory, is that cell's answer, the path alone. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the start commit's method of the pool for that try, which settles a poisoned mutex itself and returns the guard alone. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The rig and the bench built here are the measured run's, so a member that both cells hold is set alike in both forms.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -7,7 +7,8 @@ use std::sync::MutexGuard;
 
 use super::super::cell::binding::{Files, Host, OwnerLock, Recorded};
 use super::super::cell::device::{Bound, Queued, Sessions, Spdk};
-use super::super::cell::measure::{self, Steps, Tenures};
+use super::super::cell::inputs::Inputs;
+use super::super::cell::measure::{self, Device, Reads, Steps, Tenures};
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::{Opened, Refused, Shape};
 use super::super::cell::phases::{Plan, Ran};
@@ -297,6 +298,24 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
     let rule = format!("at least 4096 bytes below the device's size, {size} bytes");
     let fits = measure::fits(bytes, size).then_some(());
     fits.ok_or_else(|| refused("BYTES", &bytes.to_string(), &rule))
+}
+
+/// The cell's probe of the run's volume under the owner lock, held to the serial that `KESTRIKE_CELL_ADMITTED_SERIAL` names where it is set: a node, or a bound volume of this boot, whose serial reads otherwise is refused, ahead of the identity record and of every bind. The start commit's cell knows no such variable, so this form reads it from `var` and compares the serial that the probe answers, which writes nothing.
+pub(super) fn device(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    inputs: &Inputs,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+) -> Result<Device, String> {
+    let device = measure::device(&inputs.base(), kind, lock)?;
+    let admitted = var("KESTRIKE_CELL_ADMITTED_SERIAL");
+    match admitted.is_none_or(|serial| serial == *device.serial) {
+        true => Ok(device),
+        false => Err(format!(
+            "the volume's serial reads {:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another",
+            device.serial
+        )),
+    }
 }
 
 /// What a rig of the start commit's cell answers for its device directory: its path alone. A rig of the module's cases names this type in the signature of its `device_dir` and hands on the answer of the cell's rig under it.

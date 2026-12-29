@@ -12,8 +12,8 @@ use super::super::cell::inputs::{Inputs, USAGE, Workload};
 use super::super::cell::json;
 use super::super::cell::measure::{
     Checked, MARK_PAUSE, Reads, Stopped as Custody, checked, clock_us, collides, custody_begun,
-    custody_ended, device, inside, mark_written, marked as mark_refused, node_serial, queued,
-    regular, sealing_inputs, settled, shown_attribute, state_rule, tagged,
+    custody_ended, inside, mark_written, marked as mark_refused, node_serial, queued, regular,
+    sealing_inputs, settled, shown_attribute, state_rule, tagged,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Binding, Ended, IDENTITY, LOAD_SOURCE, membered};
@@ -24,7 +24,7 @@ use super::super::cell::tools::{
     limits_as_errors, relayed, sha256_of, sha256_within, tool,
 };
 use super::admission::admitted;
-use super::cell_form::{fitted, path_of, refused, unresolved};
+use super::cell_form::{device, fitted, path_of, refused, unresolved};
 use super::measure::{
     AdmittedDir, GUARDED_ELSEWHERE, aliased_input, colliding_input, load, locked_input, reread,
     reserved, reserved_input, stepped, unmarked,
@@ -1398,7 +1398,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     // After the checks by path, `aliased` compares the shared inputs and fio's program by device and inode under the owner lock, which catches a hard link of a reserved entry in the held directory.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding. The stop mark is read through the lock's descriptor ahead of it, as the case `measure` reads it: over the start commit's cell the probe takes the mark at the path the lock resolved, which can lead to another directory by then.
-    let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));
+    let read = unmarked(binder.host(), |lock| device(var, &inputs, &binder, lock));
     let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
     // The node that `fio-run` is handed by its name is held to the probed volume ahead of every tool, and its number is kept for the receipt's device and for the check behind `fio-run`.

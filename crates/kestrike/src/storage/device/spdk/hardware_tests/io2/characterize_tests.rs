@@ -2731,6 +2731,39 @@ fn a_guarded_directory_beside_the_device_directory_gets_the_guard_and_the_lock()
     assert!(state.path().join("bind.lock").exists(), "the lock file");
 }
 
+/// The entry of the characterization holds the volume at the device's name to the serial its caller admitted, in its probe under the owner lock, ahead of the mark, of every tool and so of fio: another serial refuses the run by the device's variable, and the volume's own serial and an unset variable give the volume. The probe writes no entry whichever it answers. The driver's own line of the probe is held by its text in the case behind this one.
+#[test]
+fn the_characterization_entry_refuses_a_volume_of_another_serial_than_its_caller_admitted() {
+    use super::characterize::guarded_lock_beside;
+    use super::measure::unmarked;
+    use super::measure_tests::{ADMITTED_SERIALS, SHOWN, inputs_admitting, node_shown};
+    use std::os::unix::fs::MetadataExt;
+    for (serial, admits) in ADMITTED_SERIALS {
+        let (root, state) = (Dir::new(), Dir::new());
+        let host = Host::rooted(root.path(), INSTANCE, BOOT);
+        node_shown(&host);
+        let steps = admitted(&|_| None, host, state.path(), "io2");
+        let steps = steps.unwrap_or_else(|refused| panic!("{refused}"));
+        let inputs = inputs_admitting(state.path(), false, serial);
+        let var = |name: &str| -> Option<OsString> {
+            (serial.filter(|_| name == "KESTRIKE_CELL_ADMITTED_SERIAL")).map(Into::into)
+        };
+        let user = std::fs::metadata(state.path()).unwrap().uid();
+        let beside = root.path().join("no-device-directory");
+        let free = |_: &Path| Ok(());
+        let taken = guarded_lock_beside(state.path(), user, &beside, free, OwnerLock::acquire);
+        let (_guard, lock) = taken.expect("the guard and the lock");
+        let before = entries(state.path());
+        let read = unmarked(steps.host(), |lock| {
+            super::cell_form::device(&var, &inputs, &steps, lock)
+        });
+        let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"));
+        let shown = admits.map(|()| SHOWN.to_owned()).map_err(str::to_owned);
+        assert_eq!(device.map(|device| device.serial), shown, "{serial:?}");
+        assert_eq!(entries(state.path()), before, "{serial:?}");
+    }
+}
+
 /// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable and its path's walk for procfs, the limit's floor, the sums, the second read of the workload, its miss share and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory by their paths and then by device and inode, the stop mark through the lock's descriptor and the cell's probe inside that read, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
 #[test]
 fn the_admission_holds_each_refusal_once_and_in_its_order() {
@@ -2761,7 +2794,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));",
         "fio_placed(&held_inputs.state, &fio)?;",
         "aliased(var, &inputs, &binding::held_state(&lock), &fio)?;",
-        "let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));",
+        "let read = unmarked(binder.host(), |lock| device(var, &inputs, &binder, lock));",
         "read(&lock).map_err(|why| format!(\"KESTRIKE_CELL_DEVICE: {why}\"))?;",
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
         "node_of(&host, (&device.serial, &device.namespace), &node_opened)?;",

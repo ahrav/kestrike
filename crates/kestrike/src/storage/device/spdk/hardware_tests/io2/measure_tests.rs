@@ -120,6 +120,11 @@ pub(super) fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: Option<
 
 /// The inputs of a case, read by the cell's reader from the words a run is given. This module is laid over the start commit's cell, whose `Inputs` holds fewer members than a later one: the reader names no member, so a member that a later cell adds changes no line here.
 pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
+    inputs_admitting(state, targets, None)
+}
+
+/// [`inputs`] of a run whose caller admitted the volume by `serial`, or named no serial.
+pub(super) fn inputs_admitting(state: &Path, targets: bool, serial: Option<&str>) -> Inputs {
     let under = |name: &str| state.join(name).into_os_string();
     let class = if targets { "candidate" } else { "baseline" };
     let words = [
@@ -137,6 +142,7 @@ pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
         ("TOP", Some(under("top"))),
         ("CLASS", Some(class.into())),
         ("TARGETS", targets.then(|| under("targets.json"))),
+        ("ADMITTED_SERIAL", serial.map(Into::into)),
     ];
     let read = Inputs::read(&|name: &str| -> Option<std::ffi::OsString> {
         let short = name.strip_prefix("KESTRIKE_CELL_")?;
@@ -3565,6 +3571,74 @@ fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_t
     );
 }
 
+/// The serial of the volume that [`node_shown`] shows, and another volume's.
+pub(super) const SHOWN: &str = "vol0123456789abcdef0";
+const ANOTHER: &str = "vol0123456789abcdef1";
+
+/// The refusal of the volume that [`node_shown`] shows where the caller admitted another.
+const UNADMITTED: &str = "KESTRIKE_CELL_DEVICE: the volume's serial reads \"vol0123456789abcdef0\", and KESTRIKE_CELL_ADMITTED_SERIAL names another";
+
+/// The three words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, its own admits it, and an unset variable admits it as well.
+pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 3] = [
+    (Some(ANOTHER), Err(UNADMITTED)),
+    (Some(SHOWN), Ok(())),
+    (None, Ok(())),
+];
+
+/// Makes `host` show an EBS volume of the serial [`SHOWN`] on its kernel node `nvme1n1`, the device that [`inputs`] names, as the cell's probe reads one.
+pub(super) fn node_shown(host: &Host) {
+    let written = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let function = host.sys().join("bus/pci/devices/0000:00:1f.0");
+    written(function.join("vendor"), "0x1d0f\n");
+    written(function.join("device"), "0x8061\n");
+    let class = host.sys().join("class/nvme/nvme1");
+    written(class.join("serial"), &format!("{SHOWN}\n"));
+    written(class.join("model"), "Amazon Elastic Block Store\n");
+    std::os::unix::fs::symlink(&function, class.join("device")).unwrap();
+    let namespace = class.join("nvme1n1");
+    written(namespace.join("nsid"), "1\n");
+    written(namespace.join("size"), "134217728\n");
+    written(namespace.join("queue/logical_block_size"), "512\n");
+    let node = host.sys().join("block/nvme1n1/device/serial");
+    written(node, &format!("{SHOWN}\n"));
+}
+
+/// The entry of the measure case holds the volume at the device's name to the serial its caller admitted, inside the admission's probe: another serial refuses the run by the device's variable, with the lock files as the state directory's only entries, so ahead of the identity record and of the bind. The volume's own serial and an unset variable admit it, and the admission then writes the identity record.
+#[test]
+fn the_measure_entry_refuses_a_volume_of_another_serial_than_its_caller_admitted() {
+    use super::measure::{entered_with, unmarked};
+    use std::ffi::OsString;
+    device_dir_listed();
+    for (serial, admits) in ADMITTED_SERIALS {
+        let (root, state) = (Dir::new(), Dir::new());
+        let host = Host::rooted(root.path(), INSTANCE, BOOT);
+        node_shown(&host);
+        let steps = Io2::over(Binder::new(host, state.path().to_owned()));
+        let inputs = inputs_admitting(state.path(), false, serial);
+        let var = |name: &str| -> Option<OsString> {
+            (serial.filter(|_| name == "KESTRIKE_CELL_ADMITTED_SERIAL")).map(Into::into)
+        };
+        let (user, held) = (owner(state.path()), Cell::new(None));
+        let entry = || {
+            let read = unmarked(Reads::host(&steps), |lock| {
+                super::cell_form::device(&var, &inputs, &steps, lock)
+            });
+            let probe = probing(&var, &inputs, &held, read);
+            entered_with(&var, &inputs, user, probe).map(drop)
+        };
+        let entry = once_free(entry, lock_busy);
+        assert_eq!(entry, admits.map_err(str::to_owned), "{serial:?}");
+        assert_eq!(held.get(), None, "premise: no input is refused");
+        let left = entries(state.path());
+        let locks = |name: &Path| name.extension().is_some_and(|end| end == "lock");
+        let others = left.iter().filter(|(name, ..)| !locks(name)).count();
+        assert_eq!(others, usize::from(admits.is_ok()), "{serial:?}: {left:?}");
+    }
+}
+
 /// A device as the admission's probe reads one that fits `inputs` and is to be bound.
 fn probed(inputs: &Inputs) -> Device {
     Device {
@@ -3965,7 +4039,7 @@ fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retiremen
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
-    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered_with(var, &inputs, 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
+    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(var, &inputs, &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered_with(var, &inputs, 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
     let admission = "let (admitted, Admission { device, lock, left }) = match entry {";
     let check = "if let Some(name) = retired_input(var, &inputs, &lock, &left) {\n        return usage(name);\n    }";
     let retirement = "= retired_earlier(&held, ";
