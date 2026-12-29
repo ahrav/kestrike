@@ -30918,6 +30918,7 @@
         "storage::recovery::suffix_tests::a_used_log_refuses_to_reopen_and_keeps_its_blocks",
         "storage::recovery::suffix_tests::a_stale_completion_leaves_the_outstanding_write_in_place",
         "storage::recovery::suffix_tests::a_partly_filled_block_spills_a_fitting_record_and_the_lsn_limit_is_exhaustion",
+        "storage::recovery::suffix_tests::a_resend_is_the_failed_command_s_three_blocks_and_the_ten_sealed_since_go_in_the_command_behind_it",
         "storage::recovery::delta_replay_tests::a_superseded_entry_bars_its_units_and_slot_from_earlier_levels",
         "storage::recovery::delta_replay_tests::a_malformed_record_does_not_discard_a_record_opened_after_it_in_the_same_block",
         "storage::recovery::delta_replay_tests::an_oversized_or_misshapen_record_is_a_content_hole"
