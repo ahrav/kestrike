@@ -963,10 +963,9 @@ impl Plan {
         layout(config.keys_max, largest as u64, SPARE, most).ok()
     }
 
-    fn free(config: &Config, kind: crate::bind::DeviceKind) -> Option<u32> {
-        let layout = Self::laid(config, AttachShape::delta_region(kind))?;
+    fn free(config: &Config, share: usize, most: u64) -> Option<u32> {
+        let layout = Self::laid(config, most)?;
         let keys = usize::try_from(config.keys_max).ok()?;
-        let share = AttachShape::free_slot_share(kind);
         u32::try_from(free_slots(layout.entries as usize, keys, share)?).ok()
     }
 
@@ -1081,7 +1080,7 @@ impl Plan {
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             open_writes: OPEN_WRITES,
-            free_slots: Self::free(config, kind),
+            free_slots: Self::free(config, AttachShape::free_slot_share(kind), most),
             ..HostGrant::planned(kind)
         };
         let driver = DriverGrant::expected(kind, report);

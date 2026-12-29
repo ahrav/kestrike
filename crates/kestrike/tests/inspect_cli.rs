@@ -3396,7 +3396,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1713218123 headroom_bytes=1073741824 sum_bytes=3323830859"
+            "budgets start_bytes=1713218239 headroom_bytes=1073741824 sum_bytes=3323830975"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
