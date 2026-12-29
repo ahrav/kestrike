@@ -8999,6 +8999,8 @@
             "storage::sequence_write_tests::an_unmarked_sequence_returned_behind_a_dropped_range_is_held_nowhere",
             "storage::sequence_write_tests::duplicate_first_completions_never_stand_in_for_a_missing_final_write",
             "storage::sequence_write_tests::fills_share_the_write_share_and_a_read_keeps_its_own",
+            "storage::sequence_write_tests::negative_control_a_duplicate_credited_to_the_final_write_completes_the_fill",
+            "storage::sequence_write_tests::negative_control_a_failed_write_credited_as_written_makes_the_fill_ready",
             "storage::sequence_write_tests::negative_control_claims_left_behind_a_refused_hold_fail_by_the_name_of_each_reading",
             "storage::sequence_write_tests::outstanding_commands_count_each_partial_segment_across_an_extent_boundary",
             "storage::sequence_write_tests::service_reports_as_reclaimed_only_the_units_that_rejoin_the_free_set",

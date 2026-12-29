@@ -68,7 +68,6 @@
   "fault-scenarios-have-correlated-witnesses-soak",
   "fetch-close-leaves-no-fragment-in-the-slot-window",
   "fill-scan-finds-a-keys-attempt-behind-a-free-record",
-  "fills-write-every-extent-and-publish-only-complete-objects",
   "first-fit-descends-wide-summary-levels-to-the-lowest-free-run",
   "fleet-pinned-runs-report-one-digest-in-fresh-processes",
   "fleet-runs-pass-on-roots-1-to-16",

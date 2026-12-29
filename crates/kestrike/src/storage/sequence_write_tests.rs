@@ -425,14 +425,10 @@ fn extent_writes(storage: &Storage<TestPlatform>, len: usize) -> Vec<usize> {
         .collect()
 }
 
-/// A replacement of three extents whose write at the first, middle or final
-/// extent fails publishes nothing: publication refuses `Incomplete`, the
-/// incumbent's bytes still read back, and once the fill ends and service
-/// runs, the hold set retains the extent the failed command wrote if the
-/// unit cap admits it, and every other unit of the replacement is free again.
-#[test]
-fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
-    for failed in 0..3 {
+/// Replaces an object of two extents by one of three for each extent of `failing`, whose middle write ends with `status`,
+/// and judges the replacement as one whose write failed.
+fn a_replacement_whose_write_ends(failing: std::ops::Range<usize>, status: DeviceStatus) {
+    for failed in failing {
         let storage = storage();
         let buffers = arena_with(4, 4);
         let mut dev = Device::new(&storage, &buffers);
@@ -449,11 +445,13 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
         let mut fill = reserve(&storage, &key(1), &replacement);
         stream(&mut dev, &mut fill, &replacement, |dev, count, token| {
             if count == target {
-                dev.control
-                    .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                dev.control.fault(token, Fault::Status(status));
             }
         });
-        assert!(!fill.is_ready(&dev.volume), "extent {failed}");
+        assert!(
+            !fill.is_ready(&dev.volume),
+            "extent {failed}: a fill with a failed write is ready to publish"
+        );
         assert!(
             fill.progress(&dev.volume).failed,
             "extent {failed}: the set failed"
@@ -512,6 +510,24 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
         }
         drop(lease);
     }
+}
+
+/// A replacement of three extents whose write at the first, middle or final
+/// extent fails publishes nothing: publication refuses `Incomplete`, the
+/// incumbent's bytes still read back, and once the fill ends and service
+/// runs, the hold set retains the extent the failed command wrote if the
+/// unit cap admits it, and every other unit of the replacement is free again.
+#[test]
+fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
+    a_replacement_whose_write_ends(0..3, DeviceStatus::Kernel(-5));
+}
+
+/// The planted terminal reads as a success where the write moved no byte, as one would in a volume that credits a failed
+/// write.
+#[test]
+#[should_panic(expected = "extent 0: a fill with a failed write is ready to publish")]
+fn negative_control_a_failed_write_credited_as_written_makes_the_fill_ready() {
+    a_replacement_whose_write_ends(0..1, DeviceStatus::Kernel(BUFFER as i32));
 }
 
 #[test]
@@ -1021,17 +1037,15 @@ fn a_fill_write_in_a_lent_read_slot_lands_new_old_or_its_damage_row() {
     }
 }
 
-/// Duplicate completions of the first write stand in for a final write
-/// whose completion never comes: the volume counts them stale, the fill
-/// stays unready, and publication refuses `Incomplete`.
-#[test]
-fn duplicate_first_completions_never_stand_in_for_a_missing_final_write() {
+/// Completes the first write of a fill four times and its final write never. Where `credited`, a fifth completion comes in
+/// under the final write's token.
+fn a_fill_whose_final_write_never_completes(credited: bool) {
     let storage = storage();
     let buffers = arena_with(4, 4);
     let mut dev = Device::new(&storage, &buffers);
     let payload = payload(2, 3);
     let total: usize = extent_writes(&storage, payload.len()).iter().sum();
-    let mut first = None;
+    let (mut first, mut last) = (None, None);
     let mut fill = reserve(&storage, &key(1), &payload);
     let mut out = Vec::with_capacity(16);
     let mut taken = 0;
@@ -1053,6 +1067,7 @@ fn duplicate_first_completions_never_stand_in_for_a_missing_final_write() {
             }
             if count == total - 1 {
                 dev.control.fault(*token, Fault::DropCompletion);
+                last = Some(*token);
             }
         }
         step(&mut dev.volume, &dev.control, &mut out);
@@ -1075,6 +1090,17 @@ fn duplicate_first_completions_never_stand_in_for_a_missing_final_write() {
         step(&mut dev.volume, &dev.control, &mut out);
         out.clear();
     }
+    if credited {
+        dev.control.inject(
+            Completion {
+                token: last.unwrap(),
+                status: DeviceStatus::Nvme(0),
+            },
+            Injection::Duplicate,
+        );
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
     assert!(
         dev.volume.report().stale >= stale + 3,
         "{:?}",
@@ -1083,13 +1109,28 @@ fn duplicate_first_completions_never_stand_in_for_a_missing_final_write() {
     let progress = fill.progress(&dev.volume);
     assert!(
         progress.completed_units < progress.len_units,
-        "{progress:?}"
+        "a duplicate stands in for no missing write: {progress:?}"
     );
     assert_eq!(
         fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
             .err(),
         Some(FillPublishError::Incomplete)
     );
+}
+
+/// Duplicate completions of the first write stand in for a final write
+/// whose completion never comes: the volume counts them stale, the fill
+/// stays unready, and publication refuses `Incomplete`.
+#[test]
+fn duplicate_first_completions_never_stand_in_for_a_missing_final_write() {
+    a_fill_whose_final_write_never_completes(false);
+}
+
+/// The planted volume credits a duplicate to the final write, as one that counts completions and reads no token would.
+#[test]
+#[should_panic(expected = "a duplicate stands in for no missing write")]
+fn negative_control_a_duplicate_credited_to_the_final_write_completes_the_fill() {
+    a_fill_whose_final_write_never_completes(true);
 }
 
 /// Offers `fill` the buffer of `payload` from byte `at`.

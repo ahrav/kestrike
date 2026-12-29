@@ -12273,7 +12273,16 @@
         "storage::volume::write_join_tests::a_failed_terminal_fails_every_member_of_its_command",
         "storage::device::spdk::hardware_tests::cell::measure_tests::a_load_whose_segments_wait_together_records_more_members_than_payload_commands"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::sequence_write_tests::negative_control_a_failed_write_credited_as_written_makes_the_fill_ready",
+          "violation": "extent 0: a fill with a failed write is ready to publish"
+        },
+        {
+          "test": "storage::sequence_write_tests::negative_control_a_duplicate_credited_to_the_final_write_completes_the_fill",
+          "violation": "a duplicate stands in for no missing write"
+        }
+      ],
       "reference": "each extent record's units from the record format; the fixture's payload against the bytes the volume reads back; the device's accepted write tokens; the domain's free units before the replacement; the volume's stale count and the table's pending count"
     },
     {
