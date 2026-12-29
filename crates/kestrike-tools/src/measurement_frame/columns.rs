@@ -1,8 +1,9 @@
 //! The four evidence columns of a receipt, filled from its judged cells, and the gaps a frame and a
-//! campaign header leave open.
+//! campaign header leave open. The module owns the reading of the frame's `comparison.row_classes`,
+//! [`admits_class`], which the columns ask for their rows and [`cited`](super::cited) for a target.
 
 use super::cell::{contains, key_of, keys_of, label, member, object, platform_problem};
-use super::vocabulary::{CLASSES, EVIDENCE, IDENTITY, string};
+use super::vocabulary::{CLASSES, COLD, EVIDENCE, IDENTITY, WARM_ONLY, string};
 use crate::hit_gate::{Refusal, worst};
 use crate::json::{self, Object, Value};
 use crate::python::{equal, str_of, type_name};
@@ -135,6 +136,39 @@ fn terms(frame: &Value) -> Result<(&Object, &Object), Refusal> {
     Ok((section("fields")?, section("stages")?))
 }
 
+/// `admits_class` tells whether `only` admits `class` for the field or stage `name`. `only` is the
+/// frame's `comparison.row_classes`, which maps a name to the classes it has rows under: a name
+/// with no member there is admitted under every class, and a name with one under the classes its
+/// member holds alone. The answer states what the frame excludes. It does not show that the frame
+/// defines a field or a stage of that name, has a row for it or holds a bound on it.
+///
+/// It has two uses, and `for_target` tells them apart. [`columns`] asks with `false` for the class
+/// restriction of a column's rows, which the list alone decides. [`cited`](super::cited) asks with
+/// `true` whether the frame excludes the class for a target's field or stage, and then the cold
+/// class [`COLD`] also admits no field
+/// of [`WARM_ONLY`], on which no stratum of that class holds a bound
+/// ([`member_keys`](super::member_keys)), whatever the list states.
+///
+/// # Errors
+///
+/// A [`Refusal::fault`] where `only` is no object, and where the member of `name` is a number, a
+/// boolean or null, which holds no class. Both stand ahead of the cold class's test.
+pub(super) fn admits_class(
+    only: &Value,
+    name: &Text,
+    class: &Text,
+    for_target: bool,
+) -> Result<bool, Refusal> {
+    let only = object(only, "the comparison's row classes")?;
+    if let Some(classes) = only.get_text(name)
+        && !contains(classes, class, "a row's classes")?
+    {
+        return Ok(false);
+    }
+    let warm_only = name.to_str().is_some_and(|name| WARM_ONLY.contains(&name));
+    Ok(!(for_target && class.to_str() == Some(COLD) && warm_only))
+}
+
 fn unrun(
     kind: &str,
     (fields, stages): (&Object, &Object),
@@ -159,10 +193,7 @@ fn unrun(
             )? {
                 continue;
             }
-            let only = object(only, "the comparison's row classes")?;
-            if let Some(classes) = only.get_text(name)
-                && !contains(classes, &class_text, "a row's classes")?
-            {
+            if !admits_class(only, name, &class_text, false)? {
                 continue;
             }
             let mut add = |stratum: &Text| keys.insert(text!(name, "/", stratum), string("unrun"));

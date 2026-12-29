@@ -308,7 +308,12 @@
 //!   policy version above 6, the receipt's entry for that cell must also hold one of the four
 //!   evidence kinds, which a report writes for a cell whose field, class and kind it knows and
 //!   whose field admits that kind, and for no other cell, and the cell key must name the receipt's
-//!   campaign as a nonempty text. Under a
+//!   campaign as a nonempty text. The key's class must then be one that the judging frame does not
+//!   exclude for the key's field: a class that `comparison.row_classes` lists for the field, where
+//!   it lists the field, and never the cold class for the warm-only retained-hit recovery or held
+//!   capacity. These are conditions of the citation alone: an id that takes a target takes the
+//!   class, the field and the projected stratum of the key, as `campaign` above states, whether or
+//!   not the target resolves. Under a
 //!   policy version whose campaign id takes the target, the target must be named before the blocks
 //!   are scheduled, since the id that seeds their orders holds its class, field and posture
 //!   selection; that is what the frame requires, and nothing the seed proves. The campaign's
