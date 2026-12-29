@@ -2646,11 +2646,12 @@ fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
 }
 
 /// Histories that pass where a failure is due, each beside the nearest
-/// history that fails. They register what the check leaves
+/// history that takes its due verdict. They register what the check leaves
 /// ([`super::retention`]): a check that reads a label of the cut that a
 /// tenure above the capture publishes again once for the cut and once for
-/// that tenure, that asks one order over the activations of a cut, and that
-/// joins an omission with another label's use, turns the passing arms.
+/// that tenure, that asks one order over the activations of a cut, that
+/// joins an omission with another label's use, and that holds a publication
+/// open across a capture to land ahead of it, turns the passing arms.
 ///
 /// T0 attempts A at version one with the witness and at version three
 /// without it, and B at version two with the witness, and the cut captures
@@ -2679,6 +2680,16 @@ fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
 /// attempt. Behind a timed-out cover of versions three and four, which
 /// takes T1's attempt out where it removes A, `check` passes the history as
 /// well and the account leaves it undecided.
+///
+/// In the fifth history the cut captures B at version two without the
+/// witness. T0 attempts A at version one with the witness and opens an
+/// attempt at version three without it, sampled at second five, and the cut
+/// captures A while that attempt is open. A lookup behind the capture
+/// misses at second three, the attempt times out, and T1 restores and hits
+/// both labels. Version three cannot land ahead of a miss that samples an
+/// earlier second behind the capture, so the cut captured the witnessed
+/// version, and a failure at the restore of A is due. The history passes.
+/// It passes rightly with the miss sampled at second five.
 #[test]
 fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     use super::outcome::VisibilityCause::Expiry;
@@ -2765,6 +2776,26 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
         s.end_lookup(lookup, HIT, Some(B));
         s.finish()
     };
+    // The fifth history with the miss behind the capture sampled at `miss`.
+    let across_the_capture = |miss: u64| {
+        let mut s = Script::new();
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        witnessed_attempt(&mut s, None);
+        let mut open = s.begin_publish(K, A, BODY, None);
+        open.set_version(3);
+        open.set_clock(ClockSample::Seconds(5));
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(miss));
+        s.end_lookup(lookup, MISSING, None);
+        s.close_custody(open, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.restore(K, B, CUT);
+        s.restore(K, A, CUT);
+        hit(&mut s, K, B);
+        hit(&mut s, K, A);
+        s.finish()
+    };
     let shown = |history: &History| {
         let told = |verdict| match verdict {
             Verdict::Pass(_) => None,
@@ -2786,6 +2817,15 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
         ),
         ("two activations", activated_twice(TIMED_OUT)),
         ("an omission beside a use", omitted(true, None)),
+        (
+            "an attempt open across the capture, a miss ahead of its sample",
+            across_the_capture(3),
+        ),
+        // Due: the attempt may have landed ahead of the capture.
+        (
+            "an attempt open across the capture, a miss at its sample",
+            across_the_capture(5),
+        ),
     ];
     for (case, history) in &passes {
         assert_eq!(shown(history), None, "{case}");
@@ -4478,6 +4518,40 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
         let judged = judged_by(&paired(t1), &|a, _| a != Some(1));
         assert_eq!(judged, Ok(None), "{case}");
     }
+    // An eviction of A that a fill of B holds behind the restore of C, with
+    // a later cover of version one. Read as a refusal the eviction stands
+    // ahead of that restore in every order of A, so the order with the
+    // cover holds nothing, whether the scan's search stops or answers no.
+    // An instant eviction ahead of the restore is the refusal, and passes.
+    let held = |across: bool| {
+        use super::tenure_golden::{CUT, T1};
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        attempt(&mut s, 3, None);
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.publish(J, C, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        s.captured(RECOVERED, (J, C), CUT, (0, 3));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        let mut invalidation = s.begin_invalidate(K);
+        invalidation.set_covers(Cover::Range { lo: 2, hi: 3 });
+        s.close_custody(invalidation, TIMED_OUT);
+        s.ended(K, B, super::outcome::VisibilityCause::Expiry);
+        if across {
+            under_a_fill(&mut s, |s| s.begin_evict(K, A));
+        } else {
+            s.evict(K, A);
+            restore_c(&mut s);
+        }
+        invalidate_version(&mut s, 1, TIMED_OUT);
+        s.finish()
+    };
+    let stops = |a: Option<u64>, b: Option<u64>| a != Some(1) || b.is_some();
+    assert_eq!(judged_by(&held(true), &stops), Err(live_only));
+    assert_eq!(judged_by(&held(true), &|_, _| true), Err(live_only));
+    assert_eq!(judged_by(&held(false), &|_, _| true), Ok(None));
 }
 
 /// A cut record is no capture. A cold start after a cut record alone

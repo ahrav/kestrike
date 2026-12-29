@@ -223,7 +223,9 @@
 //!   legal order need join two omissions, or an omission and another
 //!   label's use or restore.
 //! - The key search holds no capture row, so a publication of the activated
-//!   tenure can explain a use of a label that the cut already holds.
+//!   tenure can explain a use of a label that the cut already holds, and a
+//!   publication that is open across a capture is not held to land ahead of
+//!   it.
 //! - A label that the cut holds and that a tenure above the capture
 //!   publishes again, acknowledged or not, is read once. Where the activated
 //!   tenure restores a label and attempts a publication of it too, the
@@ -3177,6 +3179,10 @@ fn judge_cut(
 /// stops without an answer lets the end stand, and `bound` keeps its reason
 /// where the entry is live-only. The orders that excuse another captured
 /// label are the joint order's to land, and its own search decides them.
+/// An eviction that is read as a refusal, by an answer or behind a stop,
+/// stands ahead of the first restore in each of those orders, one with a
+/// cover among them: behind the restore it selected a member, which no
+/// cover excuses.
 ///
 /// The use stands where a publication of the key and label that takes hold
 /// in the tenure can explain it, or where no such one is
@@ -3287,9 +3293,10 @@ fn judge_live_only(
             let beside = std::slice::from_ref(origin);
             refuses_at_recovery(live, log, row, first_restore, beside, &mut *search)
         }));
-        // A stop is the verdict's reason for a live-only entry. The orders
-        // of another captured label go to the joint order, whose own search
-        // lands them or stops.
+        // A stop is the verdict's reason for a live-only entry. For another
+        // captured label the row is read as a refusal, and the joint order
+        // holds an eviction at that place, ahead of the first restore, so
+        // its own search lands the orders or stops.
         let binds = live_only.iter().any(|known| std::ptr::eq(*known, entry));
         let refuses = refuses.unwrap_or_else(|reason| {
             if binds {
@@ -3300,6 +3307,15 @@ fn judge_live_only(
         refusals.extend(refuses.then_some(row));
     }
     let refusal = |row: &Row| refusals.iter().any(|&known| std::ptr::eq(known, row));
+    // The recovery's refusal `row` as the eviction that it is read as. An
+    // end by eviction that can only report takes nothing out, so the
+    // refusal is the eviction itself, ahead of the tenure's first restore.
+    let as_eviction = |row: &Row| {
+        let mut removal = row.clone();
+        (removal.kind, removal.cause) = (ActionKind::Evict, None);
+        removal.responded = row.responded.min(first_restore.or(row.responded));
+        removal
+    };
     // The orders that each land a witnessed publication of the cut beside
     // what took `entry` out ahead of all its ends in the tenure, the first of
     // which responds at `closed`.
@@ -3325,13 +3341,8 @@ fn judge_live_only(
                     };
                     segments.into_iter().filter_map(taken).collect()
                 } else if names(row, entry) && refusal(row) {
-                    // An end by eviction that can only report takes nothing
-                    // out, so the refusal is read as the eviction itself. It
-                    // selects a resident label, so every end follows it.
-                    let mut removal = row.clone();
-                    (removal.kind, removal.cause) = (ActionKind::Evict, None);
-                    removal.responded = row.responded.min(first_restore.or(row.responded));
-                    vec![removal]
+                    // It selects a resident label, so every end follows it.
+                    vec![as_eviction(row)]
                 } else {
                     Vec::new()
                 };
@@ -3395,7 +3406,19 @@ fn judge_live_only(
             break;
         }
         used.push(at);
-        let excusing = || orders.unwrap_or_else(|| excuses(closed, entry));
+        // An eviction that is read as a refusal selected the label ahead of
+        // the first restore, whether the scan's search placed it there or
+        // stopped. So it stands there in every order that explains the label
+        // by a publication of the cut, one with a cover among them, and an
+        // order in which it cannot stand holds nothing.
+        let excusing = || {
+            let evictions =
+                (refusals.iter()).filter(|row| row.kind == ActionKind::Evict && names(row, entry));
+            let ahead: Explanation<'_> = evictions.map(|&row| (row, as_eviction(row))).collect();
+            let orders = orders.unwrap_or_else(|| excuses(closed, entry));
+            let held = orders.iter().filter_map(|order| joined(order, &ahead));
+            held.collect::<Vec<_>>()
+        };
         excused.push(
             first
                 .filter(|_| at.is_none())
