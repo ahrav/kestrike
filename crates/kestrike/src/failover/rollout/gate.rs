@@ -900,7 +900,7 @@ impl Bounds {
         let checks = [
             (window_us > 0, BoundsError::Window),
             (progress_us > window_us, BoundsError::Progress),
-            (hold_alarm_us > window_us, BoundsError::HoldAlarm),
+            (hold_alarm_us >= window_us, BoundsError::HoldAlarm),
             (retry_us > 0, BoundsError::Retry),
             (authorization_us > 0, BoundsError::Authorization),
         ];
@@ -1617,6 +1617,7 @@ pub struct Gate {
     decided: Option<Decided>,
     actions: Vec<Admitted>,
     halt: Option<Reason>,
+    held_us: Option<u64>,
     still_us: Option<u64>,
     ticked_us: u64,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
@@ -1851,6 +1852,7 @@ impl Gate {
             decided: None,
             actions: Vec::new(),
             halt: None,
+            held_us: None,
             still_us: None,
             ticked_us: 0,
             owners: BTreeMap::new(),
@@ -1891,6 +1893,7 @@ impl Gate {
         gate.bounds = bounds;
         gate.rebuilt = false;
         gate.unsupplied = true;
+        gate.held_us = None;
         gate.still_us = None;
         gate.began = Began::default();
         gate.moves.values_mut().for_each(Move::lapse);
@@ -2035,6 +2038,7 @@ impl Gate {
             bounds: self.bounds,
             refused: self.refused,
             surveyed: self.surveyed,
+            held_us: self.held_us,
             still_us: self.still_us,
             began: self.began.clone(),
             named: self.named.clone(),
@@ -2073,6 +2077,7 @@ impl Gate {
             seeded: Some(now_us),
             refused: false,
             surveyed: false,
+            held_us: None,
             still_us: None,
             ticked_us: now_us,
             began: Began::default(),
@@ -2653,19 +2658,13 @@ impl Gate {
 
     fn alarm(&mut self, state: State, now_us: u64) -> bool {
         let unfinished = (self.wave.as_ref()).is_some_and(|started| !started.settled());
-        let stands = match state {
-            State::Held => true,
-            State::Verifying | State::Admitting => unfinished,
-            State::Idle | State::Halted | State::Done => false,
-        };
-        if std::mem::take(&mut self.began.stepped) || !stands {
-            self.still_us = None;
-        }
-        if !stands {
-            return false;
-        }
-        let since = *self.still_us.get_or_insert(now_us);
-        now_us.saturating_sub(since) >= self.bounds.hold_alarm_us
+        let waits = matches!(state, State::Held | State::Verifying | State::Admitting);
+        let stepped = std::mem::take(&mut self.began.stepped);
+        self.held_us = (state == State::Held).then(|| self.held_us.unwrap_or(now_us));
+        self.still_us =
+            (waits && unfinished).then(|| self.still_us.filter(|_| !stepped).unwrap_or(now_us));
+        let due = |since: u64| now_us.saturating_sub(since) >= self.bounds.hold_alarm_us;
+        self.held_us.is_some_and(due) || self.still_us.is_some_and(due)
     }
 
     /// Lapses the move of each host that the view reads as a shard's owner or does not list, and leaves the move
