@@ -381,6 +381,14 @@ fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_la
 /// The head that the inputs of the last of a drive's two ranges state for `slots`, over a store that holds
 /// the first range's record and its shard's, labelled `first` under `id` or with no label.
 pub(crate) fn stated(slots: HeadSlots, id: FormatId, first: Option<LabelState>) -> Option<Head> {
+    given(slots, id, first).expect("the store answers")
+}
+
+pub(crate) fn given(
+    slots: HeadSlots,
+    id: FormatId,
+    first: Option<LabelState>,
+) -> Result<Option<Head>, String> {
     use crate::failover::takeover::tests::{c_host, holder_of};
     use crate::storage::test_platform::TestPlatform;
     let first = first_shard(FIRST, first.map(|state| Label { state, id }));
@@ -395,9 +403,8 @@ pub(crate) fn stated(slots: HeadSlots, id: FormatId, first: Option<LabelState>) 
     let storage = plan.storage(TestPlatform::heap(4096)).unwrap();
     let range = entry(DeviceKind::Nvme, LAST);
     let own = (crate::storage::store_tests::shard(), holder_of(c_host()));
-    let given = inputs(&plan, &mut client(&store), own, (&storage, &range), slots);
-    let given = given.expect("the store answers");
-    given.expect("the plan's inputs").head()
+    let given = inputs(&plan, &mut client(&store), own, (&storage, &range), slots)?;
+    Ok(given.expect("the plan's inputs").head())
 }
 
 #[test]
