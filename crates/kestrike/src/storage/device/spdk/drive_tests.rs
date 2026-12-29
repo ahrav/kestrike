@@ -29,7 +29,7 @@ const NAMES: [&str; 2] = ["vol-0123456789abcde20", "vol-0123456789abcde21"];
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: DEPTH,
     queue_pairs: 4,
-    timeout_io_us: 1_000_000,
+    timeout_io_us: Some(1_000_000),
     timeout_admin_us: 1_000_000,
     slice: None,
 };
@@ -896,6 +896,19 @@ fn a_held_read_refused_for_want_of_a_request_ends_its_own_range_which_drains_and
     assert_eq!(next.submit(true, 0, 0), Ok(()));
     assert_eq!(next.pick(4), [(0, 0)]);
     assert_eq!(controller_calls(), 0);
+}
+
+#[test]
+fn a_drive_whose_configuration_names_no_report_threshold_registers_no_timeout_callback() {
+    let (disk, entry) = held("unreported", 4);
+    let config = SpdkConfig {
+        timeout_io_us: None,
+        ..CONFIG
+    };
+    let drive = Drive::over(disk, config, &entry, 2);
+    let drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    assert_eq!(drive.ranges.len(), 2);
+    assert_eq!(count(Call::RegisterTimeout), 0);
 }
 
 #[test]

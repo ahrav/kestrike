@@ -1797,7 +1797,9 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
             "a first Report that never completes",
             false,
             None,
-            Cause::Takeover(Check::FirstReport(restart::Failed(None))),
+            Cause::Late(Box::new(Cause::Takeover(Check::FirstReport(
+                restart::Failed(None),
+            )))),
         ),
         (
             "a failed connect",
@@ -2278,7 +2280,8 @@ fn an_unused_clock_whose_drop_unwinds_beside_a_withheld_report_leaves_the_table_
     let (exit, open, events, stopped, custody) = ends_with_an_unused_clock(withheld, false);
     let check = crate::failover::takeover::Check::FirstReport(restart::Failed(None));
     assert_eq!(exit, Exit::Rerun(Rerun::Takeover));
-    assert_eq!(open, Opening::Refused(Cause::Takeover(check)));
+    let late = Cause::Late(Box::new(Cause::Takeover(check)));
+    assert_eq!(open, Opening::Refused(late));
     assert_eq!(events, ["park", "told", "stop"]);
     assert_eq!(
         (stopped, custody),

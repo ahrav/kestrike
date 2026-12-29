@@ -247,3 +247,206 @@ fn a_prepare_after_every_begin_resend_is_sent_attempts_plus_one_times_before_the
  {
     the_prepare_gets_its_own_resends_after(ATTEMPTS as usize + 1);
 }
+
+const SERIAL: u64 = 5;
+
+/// A PUT AUTHORITY of fill serial `serial` for the episodes' upload.
+fn authority(wire: u64, serial: u64) -> Header {
+    Header {
+        allocation: serial,
+        ..header(Kind::PutAuthority, wire, key(6))
+    }
+}
+
+/// What a prepared upload did with the PUT AUTHORITY frames that arrived after its `prepare`.
+#[derive(Debug)]
+struct Held {
+    /// For each such frame: its time, the send count before it, whether the core took it, and the send count
+    /// after it.
+    answers: Vec<(u64, Option<u64>, bool, Option<u64>)>,
+    /// The times the PREPARE went out.
+    prepares: Vec<u64>,
+    /// The time of the first step after which the upload was decided, and its outcome then.
+    decided: Option<(u64, UploadOutcome)>,
+}
+
+/// Runs one upload of `body_len` bytes that waits `wait_us`. Its AUTHORITY of [`SERIAL`] arrives with the
+/// first BEGIN and `prepare` follows at once; with `ready`, the owner's READY arrives with the first PREPARE.
+/// In each later step for which `answers` holds, given the PREPAREs sent and the frames delivered so far, a
+/// PUT AUTHORITY of `serial` arrives.
+fn held_episode(
+    (body_len, ready): (u32, bool),
+    wait_us: u64,
+    serial: u64,
+    answers: impl Fn(usize, usize) -> bool,
+) -> Held {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut requests =
+        ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let config = UploadConfig {
+        retry_us: RETRY_US,
+        attempts: ATTEMPTS,
+    };
+    let mut core = UploadCore::new(config, Box::default(), &mut requests, &mut budget).unwrap();
+    let id = core
+        .put(&mut requests, SESSION, key(6), CacheVersion(0), 0, wait_us)
+        .unwrap();
+    let wire = requests.upload(id).unwrap().wire();
+    let mut sent = Vec::new();
+    core.tick(&mut requests, 0, &0);
+    poll(&mut core, &mut requests, wire, 0, &mut sent);
+    let begun = core.receive(&mut requests, SESSION, &authority(wire, SERIAL), 0);
+    let prepared = core.prepare(&mut requests, id, 0, body_len, 60_000);
+    assert_eq!(
+        (begun, prepared),
+        (true, Ok(())),
+        "premise: the upload is prepared"
+    );
+    poll(&mut core, &mut requests, wire, 0, &mut sent);
+    if ready {
+        let count = u32::from(body_len > 0);
+        let ready = Header {
+            allocation: SERIAL,
+            total: u64::from(body_len),
+            body_len,
+            count,
+            grant: count,
+            ..header(Kind::PutReady, wire, key(6))
+        };
+        assert!(
+            core.receive(&mut requests, SESSION, &ready, 0),
+            "premise: the core takes the READY"
+        );
+    }
+    let (mut seen, mut decided) = (Vec::new(), None);
+    let steps = (3 * u64::from(ATTEMPTS) + 6) * RETRY_US / STEP_US;
+    for step in 1..=steps {
+        let now_us = step * STEP_US;
+        core.tick(&mut requests, now_us, &0);
+        poll(&mut core, &mut requests, wire, now_us, &mut sent);
+        let prepares = sent
+            .iter()
+            .filter(|frame| frame.1 == Kind::PutPrepare)
+            .count();
+        if core.outcome(&requests, id).is_none() && answers(prepares, seen.len()) {
+            let before = UploadCore::sends(&requests, id);
+            let taken = core.receive(&mut requests, SESSION, &authority(wire, serial), now_us);
+            seen.push((now_us, before, taken, UploadCore::sends(&requests, id)));
+        }
+        if decided.is_none() {
+            decided = core.outcome(&requests, id).map(|outcome| (now_us, outcome));
+        }
+    }
+    drop(core);
+    Held {
+        answers: seen,
+        prepares: sent
+            .iter()
+            .filter(|frame| frame.1 == Kind::PutPrepare)
+            .map(|frame| frame.0)
+            .collect(),
+        decided,
+    }
+}
+
+const BUDGET: usize = ATTEMPTS as usize + 1;
+
+/// The times of `count` sends one retry interval apart, the first at time zero.
+fn each_interval(count: usize) -> Vec<u64> {
+    (0..count as u64).map(|nth| nth * RETRY_US).collect()
+}
+
+/// The owner answers a PREPARE it holds a PUT for, short of the PUT's READY, with the PUT's AUTHORITY. The
+/// frame arrives in the step of the last PREPARE the budget allows: the count begins again, the PREPARE goes
+/// out a whole budget more, and the upload ends `Unknown` one interval after the last of those.
+#[test]
+fn a_put_authority_of_the_upload_s_serial_after_prepare_restarts_the_resend_count() {
+    let held = held_episode((100, false), WAIT_US, SERIAL, |prepares, delivered| {
+        delivered == 0 && prepares == BUDGET
+    });
+    let last_us = u64::from(ATTEMPTS) * RETRY_US;
+    assert_eq!(
+        held.answers,
+        [(last_us, Some(BUDGET as u64), true, Some(0))],
+        "the core takes the AUTHORITY and counts from zero again; the wrong form drops it and keeps the \
+         count: {held:?}"
+    );
+    assert_eq!(
+        (held.prepares.as_slice(), held.decided),
+        (
+            each_interval(2 * BUDGET).as_slice(),
+            Some((2 * BUDGET as u64 * RETRY_US, UploadOutcome::Unknown))
+        ),
+        "the PREPARE goes out a second budget, on the times its retry already had, and the owner's silence \
+         after that ends the upload Unknown: {held:?}"
+    );
+}
+
+/// The same frame under another fill serial names another attempt: the core drops it and the count stands.
+#[test]
+fn a_put_authority_of_another_serial_after_prepare_leaves_the_resend_count() {
+    let held = held_episode((100, false), WAIT_US, SERIAL + 1, |prepares, delivered| {
+        delivered == 0 && prepares == BUDGET
+    });
+    let last_us = u64::from(ATTEMPTS) * RETRY_US;
+    assert_eq!(
+        held.answers,
+        [(last_us, Some(BUDGET as u64), false, Some(BUDGET as u64))],
+        "{held:?}"
+    );
+    assert_eq!(
+        (held.prepares.as_slice(), held.decided),
+        (
+            each_interval(BUDGET).as_slice(),
+            Some((BUDGET as u64 * RETRY_US, UploadOutcome::Unknown))
+        ),
+        "{held:?}"
+    );
+}
+
+/// Once the READY arrived, the READY and the ACK answer the PREPARE's resends: a PUT AUTHORITY that reaches
+/// an upload in `Ready`, with a fragment owed, or in `Received`, with none, is dropped and the count stands.
+#[test]
+fn a_put_authority_after_the_ready_leaves_the_resend_count() {
+    for body_len in [100, 0] {
+        let held = held_episode((body_len, true), WAIT_US, SERIAL, |prepares, delivered| {
+            delivered == 0 && prepares == 3
+        });
+        assert_eq!(
+            held.answers,
+            [(2 * RETRY_US, Some(2), false, Some(2))],
+            "a body of {body_len} bytes: {held:?}"
+        );
+        assert_eq!(
+            (held.prepares.as_slice(), held.decided),
+            (
+                each_interval(BUDGET + 1).as_slice(),
+                Some(((BUDGET as u64 + 1) * RETRY_US, UploadOutcome::Unknown))
+            ),
+            "a body of {body_len} bytes: the READY restarted the count once, and the AUTHORITY left it: \
+             {held:?}"
+        );
+    }
+}
+
+/// An owner that answers every step holds the count at zero, and the upload's own deadline ends it.
+#[test]
+fn an_upload_whose_owner_answers_each_prepare_with_its_authority_ends_at_its_deadline() {
+    let wait_us = 10 * RETRY_US;
+    let held = held_episode((100, false), wait_us, SERIAL, |_, _| true);
+    assert_eq!(
+        (held.prepares.as_slice(), held.decided),
+        (
+            each_interval((wait_us / RETRY_US) as usize).as_slice(),
+            Some((wait_us, UploadOutcome::Unknown))
+        ),
+        "the PREPARE goes out each interval to the deadline, which ends the upload Unknown; the wrong forms \
+         end it at the resend budget, or keep it past its deadline: {held:?}"
+    );
+    assert!(
+        held.answers.len() == (wait_us / STEP_US) as usize - 1
+            && held.answers.iter().all(|answer| answer.2),
+        "the core takes an AUTHORITY in every step ahead of the deadline: {held:?}"
+    );
+}

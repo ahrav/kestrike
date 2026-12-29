@@ -118,6 +118,8 @@ mod held_sequence;
 
 #[path = "incarnation_close_tests.rs"]
 mod close;
+#[path = "incarnation_refused_starts_tests.rs"]
+mod refused_starts;
 
 #[path = "incarnation_owners_tests.rs"]
 mod owners;
@@ -447,6 +449,12 @@ struct Drive<'d> {
     attached: Box<dyn FnMut() -> bool>,
     /// The code with which the arena's platform refuses `lock_program`.
     unlocked: Option<OsCode>,
+    /// The attach error of an install that refused on the attached driver: the connect hands the driver back
+    /// unready with it, in place of a connected pair.
+    unready: Option<SpdkAttachError>,
+    /// Makes the caller's stop prove the stop of a fencer's table that still owns a command, where it refuses
+    /// such a table otherwise.
+    stops_table: bool,
     /// When `word` is `Some`, the harness uses it as the incarnation's stop word.
     word: Option<&'d AtomicBool>,
 }
@@ -530,6 +538,8 @@ impl Drive<'_> {
             keyed: None,
             attached: Box::new(|| true),
             unlocked: None,
+            unready: None,
+            stops_table: false,
             word: None,
         }
     }
@@ -748,7 +758,8 @@ where
 /// One incarnation over `world` that publishes to `link`, through [`incarnate`], with the recovery helpers and
 /// the store lane inline. The caller's stop takes a driver, a transport alone or the custody of a refused connect
 /// as stopped and refuses every
-/// other custody; where the case sets `unproven` it refuses every custody. Every incarnation that ended is
+/// other custody but a fencer's table where the case sets `stops_table`, which it stops itself; where the case
+/// sets `unproven` it refuses every custody but that table. Every incarnation that ended is
 /// held to [`paired`]. Every run is
 /// held to [`one_line`] unless its case planted a second write of the open's line. The rule reads what the
 /// driver offered, so it holds a run over a writer that refuses as well; what such a writer took is its case's
@@ -826,6 +837,8 @@ fn incarnation_over(
         keyed,
         mut attached,
         unlocked,
+        unready,
+        stops_table,
         word,
     } = drive;
     let (disk, control) = world.driver();
@@ -927,9 +940,13 @@ fn incarnation_over(
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
-        match refused {
-            Some(error) => Err(ConnectError::Attach(error)),
-            None => Ok((disk, pair)),
+        match (refused, unready) {
+            (Some(error), _) => Err(ConnectError::Attach(error)),
+            (None, Some(error)) => {
+                let install = crate::storage::device::connect::Unready::Install(error);
+                Err(ConnectError::Unready(Box::new(disk), install))
+            }
+            (None, None) => Ok((disk, pair)),
         }
     };
     let incarnation = Composition {
@@ -1094,6 +1111,10 @@ fn incarnation_over(
             Held::Unwound(transport) => Handed::Unwound(transport.is_some(), device.driver_calls()),
         }));
         match held {
+            Held::Table { table, .. } if stops_table => {
+                drop(crate::host::fencer_tests::stop(table, &device));
+                Ok(())
+            }
             Held::Driver { .. } | Held::Transport(_) | Held::Refused(_) if !unproven => Ok(()),
             Held::Driver { .. }
             | Held::Table { .. }
@@ -2510,9 +2531,9 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         open_lines(&ran),
         [
             "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::FirstReport \
-          failed=Failed(None)"
+          failed=Failed(None) deadline=passed"
         ],
-        "the open line keeps the check's field behind its code"
+        "the open line keeps the check's field behind its code, and the passed deadline behind both"
     );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
@@ -2521,7 +2542,8 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         ending.exit
     );
     let check = restart::Check::FirstReport(restart::Failed(None));
-    assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
+    let late = Cause::Late(Box::new(Cause::Restart(check)));
+    assert_eq!(ending.open, Opening::Refused(late));
     assert_eq!(commands(&world.registry), ["report"]);
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(ran.custody, Some(Handed::Table));

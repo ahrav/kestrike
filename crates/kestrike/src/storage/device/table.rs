@@ -63,7 +63,8 @@ pub enum Refusal {
     ForeignArena,
     /// The range ends past the device's usable capacity.
     OutOfCapacity,
-    /// The range is longer than the device's maximum transfer.
+    /// A read exceeds the geometry's maximum transfer, or a write exceeds both that maximum and the driver's
+    /// `long_write()`.
     TooLong,
     /// The range is longer than the buffer.
     SpanTooLong,
@@ -98,6 +99,8 @@ pub enum Failure {
     Short {
         transferred: u32,
     },
+    /// The device took only a prefix of a long write's parts (POSTED-OR-UNSENT of `parts`).
+    Unsent,
 }
 
 /// Evidence of a successful read into this buffer.
@@ -356,14 +359,15 @@ struct ReservationSlot<'a> {
 
 /// What [`CommandTable::planned`] read of a driver, took of the arena and allocated for one table: every part
 /// of the table that is read, taken or allocated. It holds the arena's pools and the table's hold of its arena
-/// borrow, the validated geometry, the records, the free list and the completion scratch, and the reservation
-/// share and report size the driver states with the share's buffers. [`CommandTable::assembled`] moves these
-/// into the table beside the driver and sets the table's other fields to their starting values. A plan that
-/// drops unassembled returns its reservation buffers to the arena.
+/// borrow, the validated geometry, the bound of a long write, the records, the free list and the completion
+/// scratch, and the reservation share and report size the driver states with the share's buffers.
+/// [`CommandTable::assembled`] moves these into the table beside the driver and sets the table's other fields
+/// to their starting values. A plan that drops unassembled returns its reservation buffers to the arena.
 pub(crate) struct Planned<'a> {
     pools: &'a Pools,
     arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
+    long_write: u32,
     records: Box<[Record<'a>]>,
     free: Vec<u16>,
     scratch: Vec<Completion>,
@@ -554,6 +558,8 @@ pub struct CommandTable<'a, D: Disk> {
     /// Dropping the table uses its arena borrow, so the arena's release compiles only after the table drops.
     _arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
+    /// `long_write` is the larger of the driver's `long_write()` and the geometry's largest transfer, in bytes.
+    long_write: u32,
     records: Box<[Record<'a>]>,
     free: Vec<u16>,
     scratch: Vec<Completion>,
@@ -935,10 +941,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let reservation_bytes = disk
             .reservation_limits()
             .map_or(0, |limits| limits.report_bytes());
+        let long_write = disk.long_write().max(geometry.max_transfer());
         Ok(Planned {
             pools: arena.pools(),
             arena_use: BorrowUntilDrop::new(),
             geometry,
+            long_write,
             records: (0..depth)
                 .map(|slot| Record {
                     token: token_of(slot, 0),
@@ -964,6 +972,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             pools,
             arena_use,
             geometry,
+            long_write,
             records,
             free,
             scratch,
@@ -976,6 +985,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             pools,
             _arena_use: arena_use,
             geometry,
+            long_write,
             records,
             free,
             scratch,
@@ -1285,7 +1295,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let Ok(probe) = DeviceRange::new(device.start(), unit) else {
             return Err(Refusal::Unaligned);
         };
-        self.check(buffer, probe)?;
+        self.check(buffer, probe, false)?;
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
@@ -1532,7 +1542,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         true
     }
 
-    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange) -> Result<(), Refusal> {
+    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange, long: bool) -> Result<(), Refusal> {
         if !custody::admits_submit(self.admission) {
             return Err(match self.admission {
                 Admission::Closed => Refusal::Closed,
@@ -1551,7 +1561,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
-        if device.byte_len() > self.geometry.max_transfer() {
+        let most = match long {
+            true => self.long_write,
+            false => self.geometry.max_transfer(),
+        };
+        if device.byte_len() > most {
             return Err(Refusal::TooLong);
         }
         if device.byte_len() as usize > buffer.capacity() {
@@ -1601,7 +1615,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         } else {
             device
         };
-        if let Err(refusal) = self.check(&buffer, check_range) {
+        let long = !reservation && op == Operation::Write;
+        if let Err(refusal) = self.check(&buffer, check_range, long) {
             return Err(Rejected { buffer, refusal });
         }
         let full = if reservation {
@@ -1953,6 +1968,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 status,
                 failure: if status.deposes() {
                     Failure::Deposed
+                } else if status == DeviceStatus::Unsent {
+                    Failure::Unsent
                 } else {
                     Failure::Device
                 },
@@ -2068,6 +2085,16 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// One call makes at most one bounded pick and one driver quiesce before the device stops, and no driver call after.
     /// Only `Quiesced` ends the table's obligations. `Draining` and `Unproven` deliver nothing from the table's records, though the call's pick may deliver finished commands; every outstanding buffer stays owned.
     pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress {
+        self.quiesce_behind(out, false)
+    }
+
+    /// [`quiesce`](Self::quiesce) for a caller that `waits` for the terminals of its open commands: where the call's pick leaves a command outstanding on a device that shows no loss, the call returns `Draining` and asks no stop of the driver, which keeps running and ends its commands.
+    /// A call that does not wait, one whose pick leaves no command and one on a lost device act as `quiesce` does.
+    pub(crate) fn quiesce_behind(
+        &mut self,
+        out: &mut Vec<Terminal<'a>>,
+        waits: bool,
+    ) -> QuiesceProgress {
         self.close();
         if custody::reaches_driver(self.admission) {
             self.poll(out);
@@ -2076,6 +2103,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             }
             if !self.recorded_loss() {
                 self.gone = self.reported_loss();
+            }
+            if waits && !self.gone && !self.recorded_loss() {
+                return QuiesceProgress::Draining {
+                    outstanding: self.pending() + self.abandoned,
+                };
             }
             match self.disk.quiesce() {
                 QuiesceStatus::Pending => {

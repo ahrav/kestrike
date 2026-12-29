@@ -178,29 +178,8 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
 fn both_words_exit_3_with_one_line_where_standard_output_takes_no_byte() {
     let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
     let composed = golden("composed-sealed.jsonl");
-    let unwritable = |args: &[&str]| {
-        let full = fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .expect("/dev/full opens");
-        let output = Command::new("timeout")
-            .args(["-k", "5", "300", BINARY])
-            .arg(top())
-            .arg("measure-composed")
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(full)
-            .output()
-            .expect("the tools binary starts");
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
-    };
-    let unwritten = "No space left on device (os error 28)";
-    let tape = unwritable(&["tape", "--workload", named(&workload), "--seed", "34"]);
-    let said = format!("measure-composed: the tape is not written whole: {unwritten}\n");
-    assert_eq!(tape, (Some(3), said));
+    let before = text(&workload);
+    let tape = ["tape", "--workload", named(&workload), "--seed", "34"];
     let judge = [
         "judge",
         "--workload",
@@ -215,12 +194,38 @@ fn both_words_exit_3_with_one_line_where_standard_output_takes_no_byte() {
         written => panic!("the judgment prints no line: {written:?}"),
     };
     assert_eq!(code, Some(0), "{notes}");
-    let said = format!("{notes}measure-composed: the text is not written whole: {unwritten}\n");
-    assert_eq!(
-        unwritable(&judge),
-        (Some(3), said),
-        "the judgment's notes stand ahead of the line on the write"
-    );
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens");
+    let reading = fs::File::open(&workload).expect("the fixture opens");
+    for (stdout, error) in [(full, libc::ENOSPC), (reading, libc::EBADF)] {
+        let unwritten = std::io::Error::from_raw_os_error(error);
+        let unwritable = |args: &[&str]| {
+            let output = Command::new("timeout")
+                .args(["-k", "5", "300", BINARY])
+                .arg(top())
+                .arg("measure-composed")
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(stdout.try_clone().expect("the descriptor duplicates"))
+                .output()
+                .expect("the tools binary starts");
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        };
+        let said = format!("measure-composed: the tape is not written whole: {unwritten}\n");
+        assert_eq!(unwritable(&tape), (Some(3), said));
+        let said = format!("{notes}measure-composed: the text is not written whole: {unwritten}\n");
+        assert_eq!(
+            unwritable(&judge),
+            (Some(3), said),
+            "the judgment's notes stand ahead of the line on the write"
+        );
+    }
+    assert_eq!(text(&workload), before);
 }
 
 #[test]

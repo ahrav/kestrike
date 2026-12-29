@@ -219,6 +219,20 @@ fn or_none<T>(value: Option<T>, shown: impl FnOnce(T) -> String) -> String {
     value.map_or_else(|| "none".to_owned(), shown)
 }
 
+/// A stored session or fence, as its number and, behind it, the words `generation` and `epoch` with the quotient
+/// and the remainder of the number by 2^32: the `g` and the `a` of a session `g * 2^32 + a`, and the same two parts
+/// of a page's fence that is no session. Zero, which is no session and no fence yet, prints alone.
+fn parts(number: u64) -> String {
+    match number {
+        0 => "0".to_owned(),
+        _ => format!(
+            "{number} generation {} epoch {}",
+            number >> 32,
+            number & u64::from(u32::MAX)
+        ),
+    }
+}
+
 /// A layout `(M, K, S, N_max)` by its field names. `Layout` is packed, so each field is read by value.
 fn layout(layout: Layout) -> String {
     let Layout {
@@ -273,6 +287,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
             capture,
             units,
         } = named;
+        let session = parts(session);
         format!("slot {slot} session {session} capture {capture} units {units}")
     });
     line(out, "checkpoint", checkpoint);
@@ -289,6 +304,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         end,
     } in suffixes
     {
+        let session = parts(session);
         let shown = format!("session {session} start {start} certified {certified} end {end}");
         line(out, "suffix", shown);
     }
@@ -423,7 +439,7 @@ fn volume_lines(out: &mut String, record: &VolumeRecord) {
     line(out, "layout", layout(*shape));
     line(out, "next", next);
     line(out, "forced", forced);
-    line(out, "fence", fence);
+    line(out, "fence", parts(*fence));
     line(
         out,
         "shard",
@@ -445,7 +461,7 @@ fn page_lines(out: &mut String, page: &CoveragePage) {
         saturated,
         entries,
     } = page;
-    line(out, "fence", fence);
+    line(out, "fence", parts(*fence));
     line(out, "saturated", saturated);
     line(out, "entries", format!("{} bytes", entries.len()));
     for chunk in entries.chunks(BYTES_PER_LINE) {
@@ -959,7 +975,8 @@ mod tests {
         );
         assert_eq!(bytes[2], "404142434445");
         assert!(
-            lines.starts_with("fence: 5\nsaturated: true\nentries: 70 bytes\n"),
+            lines
+                .starts_with("fence: 5 generation 0 epoch 5\nsaturated: true\nentries: 70 bytes\n"),
             "{lines}"
         );
     }

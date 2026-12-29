@@ -321,6 +321,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         // SAFETY: the caller satisfies `submit_write_list`'s preconditions for the unchanged arguments.
         unsafe { self.0.submit_write_list(token, device, pieces) }
     }
+    fn long_write(&self) -> u32 {
+        self.live("long_write");
+        self.0.long_write()
+    }
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.live("reservation_limits");
         self.0.reservation_limits()
