@@ -19,8 +19,9 @@
 //! | `Recover` | the same attach where no `Replay` made it, then `complete_replay` |
 //! | `Reuse(u)` | one reservation, kept to the end |
 //!
-//! Behind a recovery the driver opens the tenure's suffix by hand, once, ahead of the first reservation, which the
-//! storage refuses until then. The model has no such step, and the replay shows nothing of when an owner opens.
+//! Behind a recovery the driver ends the storage's hold on fills by hand, once, ahead of the first reservation, which
+//! the storage refuses until then, and opens no suffix log. In production the open of the tenure's suffix log ends that
+//! hold. The model has no such step, and the replay shows nothing of when an owner opens.
 //!
 //! # What is compared
 //!
@@ -424,8 +425,8 @@ struct Tenure<'s, 'a> {
     /// Whether the tenure stands behind the death.
     second: bool,
     /// Whether the storage admits a reservation: from the attach in the first tenure, and in the second from the
-    /// driver's opening of the suffix.
-    opened: bool,
+    /// driver's end of the hold on fills.
+    admits: bool,
 }
 
 impl<'s, 'a> Tenure<'s, 'a> {
@@ -460,7 +461,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
             volume,
             control,
             second,
-            opened: !second,
+            admits: !second,
         };
         if !warm {
             bootstrap(&mut tenure.volume, &tenure.control);
@@ -522,7 +523,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
                 Ok(())
             }
             Step::Reuse(unit) => {
-                self.open_suffix()?;
+                self.end_hold()?;
                 let reserved = self.storage.reserve(Some(4), Some(40), &mut budget());
                 let reserved = reserved.map_err(|error| format!("reuse {error:?}"))?;
                 world.take(self.storage, unit, reserved.locator())?;
@@ -535,13 +536,14 @@ impl<'s, 'a> Tenure<'s, 'a> {
         }
     }
 
-    /// Opens the second tenure's suffix ahead of its first reservation. The warm load's commit holds every reservation
-    /// until then: the one made here ahead of the opening is refused, and the step's own, behind it, is admitted.
-    fn open_suffix(&mut self) -> Result<(), String> {
-        if !std::mem::replace(&mut self.opened, true) {
+    /// Ends the hold on the second tenure's fills ahead of its first reservation. The warm load's commit refuses every
+    /// reservation until then: the one made here ahead of that end is refused, and the step's own, behind it, is
+    /// admitted.
+    fn end_hold(&mut self) -> Result<(), String> {
+        if !std::mem::replace(&mut self.admits, true) {
             let held = self.storage.reserve(Some(4), Some(40), &mut budget());
             if held.as_ref().err() != Some(&ReserveError::Bootstrapping) {
-                return Err("a reservation ahead of the suffix's opening was not held".into());
+                return Err("a reservation ahead of the hold's end was not held".into());
             }
             self.storage.readiness.opened();
         }
@@ -550,7 +552,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
 
     /// Fills `write`'s record under its label's key and holds the commands that the fill submits.
     fn fill(&mut self, world: &mut World, write: Queued) -> Result<(), String> {
-        self.open_suffix()?;
+        self.end_hold()?;
         let (object, bytes) = (key(write.r.l), payload(write.r.l));
         let fill = reserved(self.storage, &object, &bytes[4..]);
         let mut fill = fill.map_err(|error| format!("fill {error:?}"))?;
