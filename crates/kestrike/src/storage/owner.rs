@@ -150,9 +150,6 @@ pub(super) struct Pool {
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
     pub(super) sweep_owed: AtomicUsize,
-    /// The count of pool gate holds this process took, wrapping at 65,536. Each taker adds one inside its hold,
-    /// and the volume's tables change only inside a hold. [`Storage::maintain_due`] compares the count with the
-    /// value the last maintenance call stored.
     pub(super) holds: std::sync::atomic::AtomicU16,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
