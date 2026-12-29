@@ -407,7 +407,7 @@ macro_rules! transfer_writes {
 }
 const MOVES_CUT: Pairs = &[(KEEPS_RECORD, transfer_writes!("chain", "lsnHead", "base"))];
 const DROPS_CHECKPOINT: Pairs = &[(KEEPS_RECORD, transfer_writes!("chain", "cut", "Set()"))];
-/// Wrong on the road of a standing checkpoint alone, and there only behind a recovery.
+/// In its recipe the write lowers a standing cut after recovery. It leaves the exit's own publish unchanged.
 const LOWERS_STANDING_CUT: Pairs = &[(
     KEEPS_RECORD,
     transfer_writes!(
@@ -416,7 +416,7 @@ const LOWERS_STANDING_CUT: Pairs = &[(
         "base"
     ),
 )];
-/// The dropped suffix ends at or below the cut, so the recovery behind the transfer reads no block of it.
+/// The dropped suffix ends at or below the cut, so a recovery would skip it even if kept and load the same membership.
 const DROPS_CHAIN: Pairs = &[(KEEPS_RECORD, transfer_writes!("[]", "cut", "base"))];
 
 #[rustfmt::skip]
