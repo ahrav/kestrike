@@ -1,4 +1,4 @@
-//! One session of the measuring cell's peer that lays each fill's body, digest and checksum before the fill's planned instant.
+//! One session of the measuring cell's peer that writes each fill's body, digest and checksum into the owner's buffers itself: under [`Form::Laid`] ahead of the fill's planned instant, and under [`Form::Unlaid`] once the owner granted the fill.
 //!
 //! The product's `Sessions`, `KeyRing` and frame encoders make every frame.
 
