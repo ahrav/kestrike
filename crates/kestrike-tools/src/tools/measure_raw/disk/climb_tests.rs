@@ -160,6 +160,19 @@ fn a_list_of_both_halves_ends_no_climb_with_a_further_queue_out_of_reach() {
 }
 
 #[test]
+fn a_doubling_that_rises_over_the_one_ahead_of_it_ends_no_climb_on_both_halves() {
+    let mut rungs = Vec::new();
+    let dips = |queues: u64| [1_000, 800, 1_000][u64::ilog2(queues) as usize];
+    let adds = |from: u64, to: u64| from < 3 && to > 2;
+    let bound = climbed(4, adds, adds, |depth, queues| {
+        rungs.push((depth, queues));
+        Ok::<_, ()>(dips(queues))
+    });
+    assert_eq!(bound, Ok(Bound::Unsettled("processors")));
+    assert_eq!(rungs, [(1, 1), (2, 1), (1, 2), (1, 4)]);
+}
+
+#[test]
 fn a_list_of_one_half_tries_its_further_queue_ahead_of_its_end() {
     let mut rungs = Vec::new();
     let queue = |depth: u64, queues: u64| 9_500 * depth.min(2) * if queues > 4 { 2 } else { 1 };

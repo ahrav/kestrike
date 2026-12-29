@@ -4906,9 +4906,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   reads another word than `none`. On the kernel's road it needs read and write access to the
   drive's node, and to read the record's directory, and no other right. Its `flock` lies on the
   node that `--drive` named, so a program that takes its lock on another node of the same drive
-  does not see it. On that road fio inherits the command's exclusive open of each drive and its lock, so a fio
-  that a killed command left keeps the drive held to its own end: a mount and a second command
-  are refused until then.
+  does not see it. On that road fio inherits the command's exclusive open of each drive and its
+  lock, so a fio that a killed command left keeps the drive held to its own end: a mount and a
+  second command are refused until then.
 - `--fio` names fio itself. A stop ends the one process that the command started, and no program
   that a launcher started behind it. The command holds that program open and starts it by the
   descriptor; a rewrite of the file in place is not covered. fio counts the processors online by
@@ -4934,7 +4934,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   stands on device queues of both parities and on a queue more. Else the count doubles again, and
   the climb ends behind two flat doublings one after the other, once a further queue of the list
   was tried or where the list has none. A list whose queues all have one parity can leave a further
-  queue untried.
+  queue untried. A doubling of the queues is flat where it reads under 2 percent above the doubling
+  ahead of it, and the first under 2 percent above the rung that it doubles.
 - With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws
   the sizes of that workload; `split` of the record lists them with their percents.
   `payload_bytes_per_s` is then an estimate by the mix asked. On the kernel's road a point at `--rate`

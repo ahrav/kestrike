@@ -1,4 +1,4 @@
-use super::super::drive::elf;
+use super::super::drive::{descriptors, elf};
 use super::*;
 use crate::measure::reader::{Value, parse};
 use crate::paths::tests::Scratch;
@@ -262,7 +262,7 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 33] = [
+    let cases: [(Edit, &str); 34] = [
         (
             |cell| {
                 cell.fact(0, "device/serial", "OTHER\n");
@@ -391,6 +391,10 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
         (
             |cell| cell.fact(0, "queue/zoned", "host-managed\n"),
             "its queue/zoned reads \"host-managed\" and not \"none\"",
+        ),
+        (
+            |cell| std::mem::forget(File::open(cell.at("drive0")).expect("a fourth descriptor")),
+            "4 descriptors of the command name the drive, and it holds 3",
         ),
         (
             |cell| cell.fact(0, "inflight", "18446744073709551615 1\n"),
@@ -967,6 +971,25 @@ fn a_child_that_outlives_the_command_keeps_the_drive_held_to_its_own_end() {
     take(60_000)
         .map(drop)
         .expect("a take behind the child's end");
+}
+
+#[test]
+fn a_descriptor_whose_lookup_fails_refuses_the_drive_and_one_that_is_gone_does_not() {
+    let cell = Cell::new("measure-raw-lookup");
+    let open = || File::open(cell.at("drive0")).expect("the drive");
+    let (pin, lock) = (open(), open());
+    let failed = descriptors("drive0", (&pin, &lock), |_| Err(io::Error::other("unread")));
+    assert_eq!(
+        failed.expect_err("a failed lookup"),
+        "\"drive0\": its descriptors do not read: unread"
+    );
+    let gone = descriptors("drive0", (&pin, &lock), |_| {
+        Err(io::ErrorKind::NotFound.into())
+    });
+    assert_eq!(
+        gone.expect_err("the pin and the lock alone"),
+        "\"drive0\": 2 descriptors of the command name the drive, and it holds 3"
+    );
 }
 
 #[test]

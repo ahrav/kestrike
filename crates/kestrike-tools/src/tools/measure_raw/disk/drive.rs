@@ -166,17 +166,38 @@ pub(super) fn kept(number: RawFd) -> io::Result<()> {
     }
 }
 
-fn named(pin: &File) -> io::Result<Vec<RawFd>> {
-    let (own, mut numbers) = (pin.metadata()?, Vec::new());
-    for entry in fs::read_dir("/proc/self/fd")? {
-        let entry = entry?;
+pub(super) fn descriptors(
+    path: &str,
+    (pin, lock): (&File, &File),
+    named: fn(&Path) -> io::Result<fs::Metadata>,
+) -> Result<Vec<RawFd>, String> {
+    let unread = |error: io::Error| format!("{path:?}: its descriptors do not read: {error}");
+    let own = pin.metadata().map_err(unread)?;
+    let mut numbers = vec![pin.as_raw_fd(), lock.as_raw_fd()];
+    for entry in fs::read_dir("/proc/self/fd").map_err(unread)? {
+        let entry = entry.map_err(unread)?;
         let name = entry.file_name();
         let number = name.to_str().and_then(|name| name.parse::<RawFd>().ok());
-        let held = fs::metadata(entry.path()).ok();
-        let held = held.filter(|held| (held.dev(), held.ino()) == (own.dev(), own.ino()));
-        numbers.extend(number.filter(|_| held.is_some()));
+        let Some(number) = number.filter(|number| !numbers.contains(number)) else {
+            continue;
+        };
+        match named(&entry.path()) {
+            Ok(named) if (named.dev(), named.ino()) == (own.dev(), own.ino()) => {
+                numbers.push(number);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == NotFound => {}
+            Err(error) => return Err(unread(error)),
+        }
     }
-    Ok(numbers)
+    match numbers.len() as u64 == Drive::HELD {
+        true => Ok(numbers),
+        false => Err(format!(
+            "{path:?}: {} descriptors of the command name the drive, and it holds {}",
+            numbers.len(),
+            Drive::HELD
+        )),
+    }
 }
 
 fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
@@ -334,7 +355,7 @@ impl Drive {
         let unopened = |error: io::Error| format!("{path:?} does not open: {error}");
         let pin = fs::canonicalize(path).and_then(|place| pinned(&place));
         let pin = pin.map_err(unopened)?;
-        let name = inherited(&pin).map_err(unopened)?;
+        let name = Path::new("/proc/self/fd").join(pin.as_raw_fd().to_string());
         let facts = Facts::of(host, path, &name)?;
         if facts.serial != serial {
             return Err(format!(
@@ -351,7 +372,7 @@ impl Drive {
             .open(&name)
             .map_err(unopened)?;
         locked(path, &file, end)?;
-        let held = named(&pin).map_err(unopened)?;
+        let held = descriptors(path, (&pin, &file), |name| fs::metadata(name))?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
