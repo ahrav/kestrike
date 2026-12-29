@@ -3394,6 +3394,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "Every hit of a volume whose reads move under 7,500 bytes for each block they touch",
     );
+    page.states(
+        "In a simulation of 58,300 objects with one put of a new object to 19 gets, a set of 95 in 100 that was read \
+         all the time missed 2.2 of 100 gets",
+    );
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();
