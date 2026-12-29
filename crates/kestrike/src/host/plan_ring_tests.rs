@@ -3142,9 +3142,8 @@ const EBS_REGION: u64 = 16_387;
 fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_second_where_it_has_doubled()
  {
     let _turn = super::one_of_two_at_400_mib();
-    // At the plan's two milliseconds 65,536 fills take fewer blocks than half the region, so no pass would start.
     // An age of one nanosecond seals a block a turn, and the case counts blocks.
-    let filled = filled_fresh(65_536, 8, Some(1));
+    let filled = filled_fresh(81_920, 8, Some(1));
     assert_eq!(delta_blocks(&filled.plan.layout()), EBS_REGION, "premise");
     let half = EBS_REGION - EBS_REGION / 2;
     let first = filled.cuts.first().copied().unwrap_or(u64::MAX);

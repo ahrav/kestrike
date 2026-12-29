@@ -4523,8 +4523,7 @@ fn a_put_behind_a_fresh_tenure_s_first_unit_write_waits_for_the_open_ahead_of_it
     let plan = planned(&config).expect("the configuration plans");
     let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
     let published = Some(UploadOutcome::Published);
-    let refused = Some(UploadOutcome::Failed(Status::Contended));
-    for (store_us, outcome, ahead) in [(10_000, published, 0), (20_000, refused, 1)] {
+    for store_us in [10_000, 20_000] {
         let volume = Volume::fresh(&plan, config.volume_bytes);
         let (mut upload, mut first, mut second) = (None, None, None);
         let (mut rounds, mut held_at, mut opened_at) = (0_u64, None, None);
@@ -4561,7 +4560,7 @@ fn a_put_behind_a_fresh_tenure_s_first_unit_write_waits_for_the_open_ahead_of_it
                 puts.refused_journal,
                 puts.journal_waits
             ),
-            (outcome, 0, ahead, 1),
+            (published, 0, 0, 1),
             "a store call of {store_us} us: the PUT offered at round {held_at:?}, behind the first pass's unit \
              write, waits for the open, which comes {closed:?} rounds later: {puts:?}"
         );
@@ -4648,9 +4647,9 @@ fn under_a_store_of_twenty_milliseconds_a_cold_restart_behind_a_power_cut_opens_
     assert!(!warm, "premise: the restart opens cold");
     let (at, ahead, first) = opened.expect("the restart's log opens inside ten seconds");
     assert_eq!(
-        first,
-        Some(UploadOutcome::Failed(Status::Contended)),
-        "the first fill, offered from round {offered_from}, behind the restart's first unit write, is refused"
+        (first, ahead),
+        (None, 0),
+        "the first fill, offered from round {offered_from}, behind the restart's first unit write, waits for the open"
     );
     assert!(
         at < SECOND,
@@ -4903,6 +4902,9 @@ mod places;
 
 #[path = "plan_ahead_tests.rs"]
 mod ahead;
+
+#[path = "plan_journal_wait_tests.rs"]
+mod journal_wait;
 
 #[path = "plan_parts_tests.rs"]
 mod parts;
@@ -7225,8 +7227,7 @@ fn one_client_s_puts_below_the_journals_bound_are_each_published_at_a_view_perio
 }
 
 #[test]
-fn duties_that_step_at_the_period_alone_refuse_a_client_s_puts_past_a_step_of_blocks_a_view_period()
-{
+fn duties_that_step_at_the_period_alone_hold_a_client_s_puts_past_a_step_of_blocks_a_view_period() {
     let _pace = BlockAChange::held();
     let stepping = Stepping {
         view_us: 500_000,
@@ -7234,9 +7235,10 @@ fn duties_that_step_at_the_period_alone_refuse_a_client_s_puts_past_a_step_of_bl
         ..LAB
     };
     let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
     assert!(
-        refused > 0,
-        "{refused} refused beside {published} published"
+        puts.journal_waits > 0 && refused == 0,
+        "{refused} refused beside {published} published: {puts:?}"
     );
 }
 

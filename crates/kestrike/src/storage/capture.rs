@@ -1139,6 +1139,10 @@ impl<P: Platform> Storage<P> {
         })
     }
 
+    pub(crate) fn room_spent(&self) -> bool {
+        self.suffix_room() & 4 != 0
+    }
+
     /// `None` denotes `CaptureError::Unavailable`. `Some(None)` covers both other capture errors and a log that
     /// returns `false` from `awaits_room()`. `Some(Some(stamp))` gives the room stamp when the log awaits room.
     pub(crate) fn suffix_short(&self) -> Option<Option<u64>> {

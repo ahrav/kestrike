@@ -2,12 +2,14 @@
 
 use super::frame::{Kind, Status};
 use super::owner::{DrainStage, OwnerConfig};
-use super::owner_tests::{FOUR_SLOTS, OWNER, key};
+use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::put::{PutConfig, take_progress_visits};
-use super::put_claim_wait_tests::{JOURNAL, open_log, open_log_over};
+use super::put_ahead_tests::{NAME, PEER, acting, kinds, set};
+use super::put_claim_wait_tests::{JOURNAL, asks_until, open_log, open_log_over};
 use super::put_record_wait_tests::{granted, supplied};
 use super::put_tests::{
-    Scene, cancel, error, fragmentable_storage, prepare, request, run_wait_scene,
+    Scene, cancel, error, fragmentable_storage, one_extent, pin_holes, prepare, request,
+    run_wait_scene, scene_with,
 };
 use crate::failover::sim::layout;
 use crate::storage::checkpoint::SuffixLimits;
@@ -259,7 +261,7 @@ fn each_end_of_a_granted_put_wakes_the_put_that_waits_for_its_room() {
             match end {
                 Published => supplied(&mut scene, 0, 11, (at, serial)),
                 Failed => {
-                    let object = super::owner_tests::payload(100, 23);
+                    let object = payload(100, 23);
                     let (data, body) = scene.fragment_from(0, at, serial, 11, &object, 0);
                     scene.inject_edited(0, &data, &body, |_| {});
                     scene.polls(3);
@@ -398,6 +400,7 @@ fn a_prepare_that_comes_again_for_a_waiting_put_is_answered_with_no_question_to_
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WaitEnd {
+    LogClosed,
     StorageClosed,
     Drained,
     OwnerClosed,
@@ -405,9 +408,11 @@ enum WaitEnd {
 }
 
 #[test]
-fn a_closed_storage_a_drain_a_close_and_an_invalidate_each_end_a_waiting_put_at_once() {
-    use WaitEnd::{Drained, Invalidated, OwnerClosed, StorageClosed};
+fn a_closed_log_a_closed_storage_a_drain_a_close_and_an_invalidate_each_end_a_waiting_put_at_once()
+{
+    use WaitEnd::{Drained, Invalidated, LogClosed, OwnerClosed, StorageClosed};
     let ends = [
+        (LogClosed, Some(Status::ObjectPressure)),
         (StorageClosed, Some(Status::Closed)),
         (Drained, Some(Status::OwnerUnavailable)),
         (OwnerClosed, None),
@@ -425,6 +430,7 @@ fn a_closed_storage_a_drain_a_close_and_an_invalidate_each_end_a_waiting_put_at_
             );
             let now = scene.turn * 100;
             match end {
+                LogClosed => log(&scene, SuffixLog::close),
                 StorageClosed => scene.storage.close(),
                 Drained => scene.owner.drain(DrainStage::Fills, now),
                 OwnerClosed => drop(scene.owner.close(now)),
@@ -471,5 +477,217 @@ fn a_reserved_end_that_rises_by_16_384_blocks_wakes_a_put_that_waits_beside_a_gr
             "premise: the log is short for one record at neither end, and the raised end holds two"
         );
         is_granted(&mut scene, "16,384");
+    });
+}
+
+fn until(scene: &mut Scene<'_, '_>, at_us: u64) {
+    while scene.turn * 100 < at_us {
+        scene.polls(1);
+    }
+}
+
+fn waiting_run(run_wait_us: u64) -> OwnerConfig {
+    OwnerConfig {
+        put: PutConfig {
+            run_wait_us,
+            ..OWNER.put
+        },
+        ..OWNER
+    }
+}
+
+#[test]
+fn a_put_whose_journal_room_comes_late_waits_a_whole_run_wait_for_a_free_run() {
+    const SPAN_US: u64 = 20_000;
+    run_wait_scene(fragmentable_storage(), waiting_run(SPAN_US), |mut scene| {
+        let pins = pin_holes(scene.storage, 8);
+        open_log(&scene, 5);
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, 50));
+        scene.inject(1, &header);
+        let began = scene.turn * 100;
+        while scene.turn * 100 < began + 3 * SPAN_US {
+            let again = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, 50));
+            scene.inject(1, &again);
+            scene.polls(10);
+            assert_eq!(answers(&mut scene, 1), [(Kind::PutAuthority, None)]);
+        }
+        assert_eq!(
+            scene.owner.put_report().run_waiters,
+            1,
+            "the wait for the journal passes the run wait"
+        );
+        log(&scene, |log| log.extend(16));
+        let room = scene.turn * 100;
+        until(&mut scene, room + SPAN_US - 1_000);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+            (vec![], 1),
+            "with the journal's room the PUT begins its wait for a run"
+        );
+        until(&mut scene, room + SPAN_US + 1_000);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(&mut scene, 1), report.refused_journal),
+            (vec![(Kind::PutError, Some(Status::StoragePressure))], 0),
+            "the run wait ends the PUT, counted for want of a run: {report:?}"
+        );
+        drop(pins);
+    });
+}
+
+#[test]
+fn a_fragment_ahead_is_returned_at_the_run_wait_while_its_put_waits_on_for_the_journal() {
+    const SPAN_US: u64 = 2_000;
+    scene_with(acting(SPAN_US), &PRINCIPALS, |mut scene| {
+        open_log(&scene, 5);
+        let object = payload(1_000, 70);
+        let at = request(1, 1);
+        let (begin, lengths, data, body) = set(&mut scene, at, &object);
+        let began = scene.turn * 100;
+        scene.inject(PEER, &begin);
+        scene.inject(PEER, &lengths);
+        scene.inject_edited(PEER, &data, &body, |_| {});
+        scene.polls(4);
+        let replies = scene.replies(PEER);
+        assert_eq!(kinds(&replies), [Kind::PutAuthority], "{replies:?}");
+        let serial = replies[0].allocation;
+        let held = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.put_report();
+            let buffers = scene.owner.receive_pool().report().data;
+            (
+                report.ahead_held,
+                report.ahead_returned,
+                buffers,
+                report.run_waiters,
+            )
+        };
+        assert_eq!(
+            held(&scene),
+            (1, 0, 1, 1),
+            "the owner holds the fragment and the PUT waits"
+        );
+        let ask = |scene: &mut Scene<'_, '_>, until_us: u64| {
+            while scene.turn * 100 < until_us {
+                let (_, again, _, _) = set(scene, at, &object);
+                scene.inject(PEER, &again);
+                scene.polls(10);
+                assert_eq!(kinds(&scene.replies(PEER)), [Kind::PutAuthority]);
+            }
+        };
+        ask(&mut scene, began + SPAN_US + 1_000);
+        assert_eq!(
+            (held(&scene), scene.replies(PEER)),
+            ((1, 1, 0, 1), vec![]),
+            "the run wait's span returns the fragment, and the PUT waits on"
+        );
+        ask(&mut scene, began + 5 * SPAN_US);
+        log(&scene, |log| log.extend(16));
+        scene.polls(3);
+        let replies = scene.replies(PEER);
+        assert_eq!(kinds(&replies), [Kind::PutReady], "{replies:?}");
+        assert_eq!(
+            replies[0].flags, 0,
+            "READY says that the owner holds no fragment"
+        );
+        let (named, body) = scene.fragment(at, serial, &object, 0);
+        scene.inject_edited(PEER, &named, &body, |_| {});
+        scene.turns(12);
+        let replies = scene.replies(PEER);
+        assert_eq!(
+            kinds(&replies),
+            [Kind::PutAck, Kind::PutResult],
+            "{replies:?}"
+        );
+        assert!(scene.visible(NAME));
+    });
+}
+
+#[test]
+fn a_put_granted_ahead_of_its_deadline_and_written_behind_it_is_never_acknowledged() {
+    const WAIT_MS: u32 = 100;
+    run_wait_scene(fragmentable_storage(), waiting_run(20_000), |mut scene| {
+        open_log(&scene, 5);
+        let at = request(1, 1);
+        let begun = scene.turn * 100;
+        let begin = scene.frame(1, Kind::PutBegin, at, 10, |header| {
+            header.remaining_ms = WAIT_MS
+        });
+        let serial = scene.one(1, &begin).allocation;
+        let shape = prepare(serial, 100, 60_000);
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, shape);
+        scene.inject(1, &header);
+        let deadline = begun + u64::from(WAIT_MS) * 1_000;
+        scene.polls(3);
+        asks_until(&mut scene, (at, serial), deadline - 7_000);
+        log(&scene, |log| log.extend(16));
+        scene.polls(3);
+        assert_eq!(answers(&mut scene, 1), [(Kind::PutReady, None)]);
+        let (data, body) = scene.fragment_from(1, at, serial, 10, &payload(100, 23), 0);
+        scene.inject_edited(1, &data, &body, |_| {});
+        until(&mut scene, deadline + 1_000);
+        scene.turns(10);
+        let ends: Vec<_> = (answers(&mut scene, 1).into_iter())
+            .filter(|(kind, _)| *kind != Kind::PutAck)
+            .collect();
+        assert_eq!(ends, [(Kind::PutError, Some(Status::TimedOut))]);
+        assert_eq!(
+            (scene.owner.put_report().published, scene.visible(10)),
+            (0, false)
+        );
+    });
+}
+
+#[test]
+fn a_waiting_put_whose_client_falls_silent_ends_one_run_wait_behind_its_last_prepare() {
+    const SPAN_US: u64 = 20_000;
+    run_wait_scene(fragmentable_storage(), waiting_run(SPAN_US), |mut scene| {
+        open_log(&scene, 5);
+        let at = request(1, 1);
+        let serial = prepared(&mut scene, 1, at, 10);
+        scene.polls(3);
+        let began = scene.turn * 100;
+        asks_until(&mut scene, (at, serial), began + 2 * SPAN_US);
+        let last = scene.turn * 100;
+        until(&mut scene, last + SPAN_US - 3_000);
+        assert_eq!((answers(&mut scene, 1), scene.live()), (vec![], 1));
+        until(&mut scene, last + SPAN_US + 1_000);
+        let ended = (Kind::PutError, Some(Status::ObjectPressure));
+        assert_eq!(
+            (answers(&mut scene, 1), scene.live()),
+            (vec![ended], 0),
+            "a client that gave its upload up leaves the place to the next one"
+        );
+    });
+}
+
+#[test]
+fn a_log_that_reaches_its_tenure_s_bound_ends_a_waiting_put_at_once() {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        open_log_over(&scene, (JOURNAL, layout()), (0, u64::MAX), 0);
+        let block = |scene: &Scene<'_, '_>| {
+            sealed(scene);
+            land(scene);
+            log(scene, |log| log.certified(log.durable()));
+        };
+        for _ in 0..REGION - 6 {
+            block(&scene);
+        }
+        granted(&mut scene, 0, 11, 20_000);
+        prepared(&mut scene, 1, request(1, 1), 10);
+        waits(&mut scene, "bound");
+        block(&scene);
+        scene.polls(2);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                answers(&mut scene, 1),
+                report.run_waiters,
+                report.refused_journal
+            ),
+            (vec![(Kind::PutError, Some(Status::ObjectPressure))], 0, 1),
+            "four blocks under the bound hold no widest record, and no step of the tenure raises it: {report:?}"
+        );
     });
 }

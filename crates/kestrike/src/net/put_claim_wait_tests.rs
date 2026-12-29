@@ -589,6 +589,21 @@ fn a_waiting_claim_that_meets_the_clean_reserve_waits_on_and_its_span_s_end_coun
 /// Opens the owner's suffix log by the storage's own call, under the owner's shard and session, with its reserved
 /// end `end` blocks from its start and limits under which no flush comes due inside a scene, so each record stands
 /// in the open block and the head stays at the start.
+pub(super) fn asks_until(scene: &mut Scene<'_, '_>, (at, serial): (u64, u64), until_us: u64) {
+    while scene.turn * 100 < until_us {
+        let shape = prepare(serial, 100, 60_000);
+        let again = scene.frame(1, Kind::PutPrepare, at, 10, shape);
+        scene.inject(1, &again);
+        scene.polls(10);
+        let replies = answers(scene, 1);
+        assert_eq!(
+            replies,
+            [(Kind::PutAuthority, None)],
+            "the owner holds the PUT, which waits"
+        );
+    }
+}
+
 pub(super) const JOURNAL: SuffixLimits = SuffixLimits {
     flush_ns: u32::MAX,
     queue_blocks: 8,
@@ -632,9 +647,10 @@ pub(super) fn open_log_over(
 /// The wrong form grants the PREPARE at once: the client then sends its bytes, the fill writes them, and the
 /// publication's record is refused at the reserved end, so the PUT ends `ObjectPressure` behind its bytes.
 #[test]
-fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_object_pressure_at_its_span()
+fn a_prepare_short_of_journal_room_waits_while_its_client_asks_and_ends_object_pressure_one_answer_ahead_of_its_deadline()
  {
     const SPAN_US: u64 = 63_000;
+    const WAIT_MS: u32 = 200;
     let config = OwnerConfig {
         put: PutConfig {
             run_wait_us: SPAN_US,
@@ -655,7 +671,11 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
             );
             let object = super::owner_tests::payload(100, 23);
             let at = request(1, 1);
-            let serial = scene.begin(1, at, 10);
+            let begun = scene.turn * 100;
+            let begin = scene.frame(1, Kind::PutBegin, at, 10, |header| {
+                header.remaining_ms = WAIT_MS;
+            });
+            let serial = scene.one(1, &begin).allocation;
             let (before, rest) = (scene.owner.put_report(), held(&scene));
             let written = scene.owner.volume_report().writes_submitted;
             let header = scene.frame(
@@ -668,6 +688,12 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
             let began = scene.turn * 100;
             scene.inject(1, &header);
             scene.polls(3);
+            assert_eq!(
+                answers(&mut scene, 1),
+                [],
+                "{case}: the PREPARE draws no reply"
+            );
+            asks_until(&mut scene, (at, serial), began + 2 * SPAN_US);
             let report = scene.owner.put_report();
             assert_eq!(
                 (answers(&mut scene, 1), report.run_waiters, held(&scene)),
@@ -707,14 +733,16 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
                 );
                 return;
             }
-            while scene.turn * 100 < began + SPAN_US + 1_000 {
+            let deadline = begun + u64::from(WAIT_MS) * 1_000;
+            asks_until(&mut scene, (at, serial), deadline - 4_000);
+            while scene.turn * 100 < deadline - 2_000 {
                 scene.polls(1);
             }
             let report = scene.owner.put_report();
             assert_eq!(
                 answers(&mut scene, 1),
                 [(Kind::PutError, Some(Status::ObjectPressure))],
-                "{case}: the wait ends at the run wait's span with the journal's status: {report:?}"
+                "{case}: the wait ends ahead of the deadline with the journal's status: {report:?}"
             );
             assert_eq!(
                 (
