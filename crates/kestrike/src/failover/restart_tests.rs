@@ -4186,6 +4186,42 @@ fn an_end_of_the_own_entry_seen_at_a_report_reread_refuses_with_no_flip() {
     }
 }
 
+/// Report #1 alone establishes `DuplicateOwnRecord` when it lists a second record under the own host ID.
+/// Ending the own entry after Report #1 preserves both the `DuplicateOwnRecord` refusal and its flip target.
+#[test]
+fn a_second_own_record_keeps_its_flip_beside_an_end_of_the_own_entry_behind_the_report() {
+    let store = store(shard_record(4), volume_record());
+    let mut card = Card::new();
+    card.entries.push(Registrant {
+        cntlid: 2,
+        pair: own(),
+        holder: false,
+    });
+    let writer = store.clone();
+    card.on_report = Some(Box::new(move || {
+        let mut writer = client(&writer);
+        let read = writer
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap();
+        let mut next = read.value().clone();
+        next.events[0].kind = EventKind::Ended;
+        writer.replace(&read, next).unwrap();
+    }));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            Check::NotHolding(NotSole::DuplicateOwnRecord),
+            Some(Target::of(&shard_record(4))),
+            None
+        )
+    );
+    assert_eq!(card.log, FULL[..4]);
+    assert_eq!(shard_now(&store).attempts, 4);
+}
+
 /// OWNER-EVENTS at the restart over a live attach of another host with no enrolled pair and no caller-bound peer: an
 /// entry that binds its instance passes and reaches the fencing boundary; the twin entry that binds none refuses
 /// `Volume(Events)` with the flip before any device command.
