@@ -532,7 +532,10 @@ fn report() -> Value {
         "owner_refused": [{"journal": 2}, {}],
         "hits_hashed": [{"tag": 0, "crc": 0}, {"tag": 9_448, "crc": 9_448}],
         "evicted": [0, 0],
-        "phase_work": [{"busy_ns": 700, "own_ns": 200}, {"busy_ns": 900, "own_ns": 100}],
+        "phase_work": [
+            {"busy_ns": 700, "own_ns": 200, "left_out": {"over_shortest_ns": 0}},
+            {"busy_ns": 900, "own_ns": 100, "left_out": {"over_shortest_ns": 30}},
+        ],
     })
 }
 
@@ -915,8 +918,8 @@ fn told() -> Told {
     Told {
         owner_refused: json!({}),
         hashed: (0, 0),
-        work: (0, 0),
         evicted: 0,
+        work: json!({}),
         index: 1,
     }
 }
@@ -1204,7 +1207,7 @@ fn each_phase_s_answers_stand_in_a_file_of_48_byte_rows_that_the_record_names() 
     assert_eq!(made["phases"][1]["answers"]["rows"], 2);
     assert_eq!(
         made["phases"][1]["thread"],
-        json!({"busy_ns": 900, "own_ns": 100})
+        json!({"busy_ns": 900, "own_ns": 100, "left_out": {"over_shortest_ns": 30}})
     );
     assert_eq!(
         (&made["phases"][1]["begin_ns"], &made["phases"][1]["end_ns"]),

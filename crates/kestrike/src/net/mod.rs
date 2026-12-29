@@ -411,7 +411,7 @@ mod put_terminal_window_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;
 #[cfg(test)]
-mod put_turn_tests;
+pub(crate) mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
 #[cfg(test)]

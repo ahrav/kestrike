@@ -64,7 +64,7 @@ use crate::storage::{
 pub(super) use super::record::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 pub(super) const STORE_MS: u64 = 20;
-const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or the journal's pass or its store step moved on";
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, a verdict of a check was taken, an upkeep call ran, or the journal's pass or its store step moved on";
 const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const PATIENCE_US: u64 = 30_000_000;
@@ -626,9 +626,26 @@ pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
     pub incarnation: u64,
 }
 
+/// The owner's counts of what a turn moves: datagrams, drive commands, verdicts taken and upkeep calls.
+type Counts = [u64; 4];
+
+/// A turn that takes a verdict settles a fragment or a hit, and one whose upkeep call ran evicts or certifies. Either
+/// can pass with no datagram and no drive command.
+pub(super) fn counts<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    datagrams: u64,
+) -> Counts {
+    [
+        datagrams,
+        commands(),
+        owner.verdicts_taken(),
+        owner.maintenance_calls(),
+    ]
+}
+
 #[derive(Default)]
 pub(super) struct Sign {
-    moved: (u64, u64),
+    counts: Counts,
     pass: PassAt,
 }
 
@@ -636,10 +653,46 @@ impl Sign {
     pub(super) fn works<S: Store, L: WatermarkLog, P: Platform>(
         &mut self,
         duties: &Duties<'_, S, L, P>,
-        moved: (u64, u64),
+        counts: Counts,
     ) -> bool {
         let stepped = duties.pass_stepped(&mut self.pass);
-        std::mem::replace(&mut self.moved, moved) != moved || stepped
+        self.moved(counts) || stepped
+    }
+
+    pub(super) fn moved(&mut self, counts: Counts) -> bool {
+        std::mem::replace(&mut self.counts, counts) != counts
+    }
+}
+
+/// The turns of one phase that the thread's busy time leaves out. A turn that did nothing costs about the shortest of
+/// them, so `over_shortest_ns` bounds the work that the others may hold.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct LeftOut {
+    turns: u64,
+    ns: u64,
+    longest: u64,
+    shortest: u64,
+}
+
+impl LeftOut {
+    pub(super) fn take(&mut self, ns: u64) {
+        self.shortest = match self.turns {
+            0 => ns,
+            _ => self.shortest.min(ns),
+        };
+        self.turns += 1;
+        self.ns += ns;
+        self.longest = self.longest.max(ns);
+    }
+
+    pub(super) fn stated(&self) -> serde_json::Value {
+        serde_json::json!({
+            "turns": self.turns,
+            "ns": self.ns,
+            "longest_ns": self.longest,
+            "shortest_ns": self.shortest,
+            "over_shortest_ns": self.ns - self.shortest * self.turns,
+        })
     }
 }
 
@@ -949,10 +1002,12 @@ where
     let journals = RefCell::new(Vec::new());
     let mut journal_began = serde_json::Value::Null;
     let mut sign = Sign {
-        moved: (moved(), commands()),
+        counts: [moved(), commands(), 0, 0],
         ..Sign::default()
     };
     let (mut mark, mut told, mut looked) = (began, 0_u64, 0_u64);
+    let (mut made, mut left) = (0_u64, LeftOut::default());
+    let lefts = RefCell::new(Vec::new());
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
@@ -983,15 +1038,19 @@ where
                     checkers.set(owner.body_check_threads());
                     control.live.store(true, Ordering::Release);
                 }
-                let works = sign.works(duties, (moved(), commands()));
+                let works = sign.works(duties, counts(owner, moved()));
+                let turn_ns = done.saturating_sub(mark).saturating_sub(made);
                 counted.turns += 1;
                 if works {
                     counted.worked += 1;
-                    counted.busy_ns += done.saturating_sub(mark);
+                    counted.busy_ns += turn_ns;
+                } else {
+                    left.take(turn_ns);
                 }
+                let mut records = false;
                 let asked = control.phase.load(Ordering::Acquire);
                 if asked != phase {
-                    let from = monotonic_ns();
+                    records = true;
                     let spent = [
                         counted.busy_ns,
                         heavy.get(),
@@ -1010,11 +1069,12 @@ where
                         let stated = ended.iter().map(|second| second.stated());
                         placed(at, stated.collect(), &mut seconds.borrow_mut());
                         placed(at, since(&before, &after), &mut refused.borrow_mut());
+                        placed(at, left.stated(), &mut lefts.borrow_mut());
                         let mut spans = spans.borrow_mut();
                         spans.resize(at, [0; 5]);
                         spans.push(std::array::from_fn(|at| spent[at].saturating_sub(span[at])));
                     }
-                    span = spent;
+                    (span, left) = (spent, LeftOut::default());
                     let (tag, crc) = owner.hits_hashed();
                     if phase != 0 {
                         let share = serde_json::json!({
@@ -1037,7 +1097,6 @@ where
                     }
                     (phase, before, journal_began) = (asked, after, logged);
                     control.taken.store(asked, Ordering::Release);
-                    heavy.set(heavy.get() + monotonic_ns().saturating_sub(from));
                 }
                 if !control.journal.load(Ordering::Relaxed) && now.saturating_sub(looked) >= LOOK_US
                 {
@@ -1047,7 +1106,7 @@ where
                 }
                 let stopping = control.stop.load(Ordering::Acquire);
                 if stopping || now.saturating_sub(told) >= 1_000_000 {
-                    told = now;
+                    (told, records) = (now, true);
                     let (base, serve) = (owner.report(), owner.serve_report());
                     let (volume, put) = (owner.volume_report(), owner.put_report());
                     *totals.borrow_mut() = serde_json::json!({
@@ -1064,8 +1123,12 @@ where
                     let (open, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                     *dutied.borrow_mut() = logged.to_string();
-                    heavy.set(heavy.get() + monotonic_ns().saturating_sub(done));
                 }
+                made = match records {
+                    true => monotonic_ns().saturating_sub(done),
+                    false => 0,
+                };
+                heavy.set(heavy.get() + made);
                 let killed = stopping && control.kill.load(Ordering::Relaxed);
                 let exit = killed.then(|| Exit::Fault(KILLED.to_owned()));
                 counted.wall_ns = done.saturating_sub(began);
@@ -1127,19 +1190,23 @@ where
     let stopped = stopped.take().unwrap_or(Ok(()));
     let mut work = work.get();
     let reading = reading_ns();
-    let phase_work = (spans.take().into_iter()).map(|[busy, heavy, worked, wall, turns]| {
-        let made = heavy + worked.saturating_mul(reading);
-        serde_json::json!({
-            "busy_ns": busy.saturating_sub(made),
-            "own_ns": made,
-            "wall_ns": wall,
-            "turns": turns,
-            "worked": worked,
-        })
-    });
+    let phase_work = (spans.take().into_iter().zip(lefts.take())).map(
+        |([busy, heavy, worked, wall, turns], left)| {
+            let read = worked.saturating_mul(reading);
+            serde_json::json!({
+                "busy_ns": busy.saturating_sub(read),
+                "own_ns": heavy + read,
+                "wall_ns": wall,
+                "turns": turns,
+                "worked": worked,
+                "left_out": left,
+            })
+        },
+    );
     let phase_work = phase_work.collect();
-    work.own_ns = heavy.get() + work.worked.saturating_mul(reading);
-    work.busy_ns = work.busy_ns.saturating_sub(work.own_ns);
+    let read = work.worked.saturating_mul(reading);
+    work.own_ns = heavy.get() + read;
+    work.busy_ns = work.busy_ns.saturating_sub(read);
     let timed = store.timed();
     let ran = shaped
         .get()

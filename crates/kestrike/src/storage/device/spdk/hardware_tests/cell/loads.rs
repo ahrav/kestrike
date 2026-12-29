@@ -890,8 +890,8 @@ impl Stated {
         let Told {
             owner_refused,
             hashed: (tag, crc),
-            work: (busy, own),
             evicted,
+            work,
             index,
         } = told;
         let asked = self.hits_asked;
@@ -931,7 +931,7 @@ impl Stated {
         if let Some((rate, _)) = self.pace.even() {
             stated["stated_rate"] = json!(rate);
         }
-        stated["thread"] = json!({"busy_ns": busy, "own_ns": own});
+        stated["thread"] = work;
         if self.pace == (Pace::Given { flood: true }) {
             let [gets, fills] = self.flood.map(|(late, judged)| json!([late, judged]));
             stated["flood_late"] = json!({"gets": gets, "fills": fills});
@@ -949,8 +949,8 @@ impl Stated {
 pub(super) struct Told {
     pub(super) owner_refused: Value,
     pub(super) hashed: (u64, u64),
-    pub(super) work: (u64, u64),
     pub(super) evicted: u64,
+    pub(super) work: Value,
     pub(super) index: usize,
 }
 
@@ -1065,12 +1065,21 @@ pub(super) fn record(
         .collect();
     let hashed = hashed.ok_or("the owner's report states no tag and crc in hits_hashed")?;
     let work = phased("phase_work")?.iter();
-    let work: Option<Vec<(u64, u64)>> = work
-        .map(|entry| count(entry, "busy_ns").zip(count(entry, "own_ns")))
-        .collect();
-    let work = work.ok_or("the owner's report states no busy_ns and own_ns in phase_work")?;
     let evicted: Option<Vec<u64>> = phased("evicted")?.iter().map(Value::as_u64).collect();
     let evicted = evicted.ok_or("the owner's report states no count in evicted")?;
+    let bounded = |entry: &&Value| {
+        let left = entry
+            .get("left_out")
+            .and_then(|left| count(left, "over_shortest_ns"));
+        [count(entry, "busy_ns"), count(entry, "own_ns"), left]
+            .iter()
+            .all(Option::is_some)
+    };
+    if !work.clone().all(|entry| bounded(&entry)) {
+        return Err(
+            "the owner's report states no busy_ns, own_ns and left_out in phase_work".to_owned(),
+        );
+    }
     if !seconds.iter().all(listed) || !stated.get("store_ms").is_some_and(Value::is_u64) {
         return Err(
             "the owner's report states no number at store_ms, or no list of seconds in drive_seconds".to_owned(),
@@ -1123,7 +1132,7 @@ pub(super) fn record(
     .map(|(at, (((refused, hashed), work), evicted))| Told {
         owner_refused: refused.clone(),
         hashed,
-        work,
+        work: work.clone(),
         evicted,
         index: at + 1,
     });

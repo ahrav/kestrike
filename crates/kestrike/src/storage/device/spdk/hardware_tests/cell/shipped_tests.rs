@@ -13,7 +13,8 @@ use super::peer::Form;
 use super::phases::Ran;
 use super::record::{Attached, Provenance, Shipped, cell_ended};
 use super::shipped::{
-    Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sign, Sizes, life,
+    Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Plan, Report, Seats, Sign, Sizes,
+    counts, life,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -25,6 +26,7 @@ use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::host::duties::capture_tests::waiting_for_its_write;
 use crate::host::fencer::Kept;
+use crate::net::put_turn_tests::taking_one_verdict_each;
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{Media, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
@@ -341,6 +343,16 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.evicted,
         ];
         assert_eq!(phased.map(Vec::len), [asks.len(); 5], "{report:?}");
+        for phase in &report.phase_work {
+            let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
+            let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
+            assert_eq!(of("/worked") + of("/left_out/turns"), of("/turns"));
+            assert_eq!(
+                of("/busy_ns") + of("/own_ns") + of("/left_out/ns"),
+                of("/wall_ns"),
+                "{phase}"
+            );
+        }
         let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
         assert!(passed, "{record}");
         records.push(record);
@@ -525,7 +537,7 @@ fn a_turn_in_which_a_pass_waits_for_its_write_is_no_work() {
     let mut sign = Sign::default();
     let (mut waited, mut counted, mut stepped) = (0, 0, 0);
     waiting_for_its_write(500, |duties, waits| {
-        let works = u64::from(sign.works(duties, (0, 0)));
+        let works = u64::from(sign.works(duties, [0; 4]));
         match waits {
             true => (waited, counted) = (waited + 1, counted + works),
             false => stepped += works,
@@ -535,6 +547,40 @@ fn a_turn_in_which_a_pass_waits_for_its_write_is_no_work() {
     assert!(
         stepped >= 4,
         "the walk, the encode's start, its end and the write each count: {stepped}"
+    );
+}
+
+#[test]
+fn a_turn_that_takes_a_verdict_or_runs_upkeep_is_work_with_no_datagram() {
+    let mut sign = Sign::default();
+    let (mut calls, mut verdicts) = (0, 0);
+    let (mut others, mut upkeep, mut counted) = (0, 0, 0);
+    taking_one_verdict_each(500, |owner, takes| {
+        let works = u64::from(sign.moved(counts(owner, 0)));
+        let ran = u64::from(owner.maintenance_calls() > calls);
+        calls = owner.maintenance_calls();
+        match takes {
+            true => verdicts += works,
+            false => (others, upkeep, counted) = (others + 1, upkeep + ran, counted + works),
+        }
+    });
+    assert_eq!(verdicts, 500);
+    assert_eq!((others, counted), (1_500, upkeep));
+    assert!(
+        (1..others).contains(&upkeep),
+        "upkeep ran in {upkeep} turns"
+    );
+}
+
+#[test]
+fn the_turns_left_out_state_their_time_above_the_shortest_of_them() {
+    let mut left = LeftOut::default();
+    [700, 250, 300, 250].map(|ns| left.take(ns));
+    assert_eq!(
+        left.stated(),
+        serde_json::json!({
+            "turns": 4, "ns": 1_500, "longest_ns": 700, "shortest_ns": 250, "over_shortest_ns": 500,
+        })
     );
 }
 
@@ -567,7 +613,22 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 31] = [
+const REACHES: [(&str, &str, &str); 34] = [
+    (
+        "shipped.rs",
+        "counts(owner",
+        "a reader over a shared borrow",
+    ),
+    (
+        "shipped.rs",
+        "owner.verdicts_taken",
+        "reads a count: a verdict settles a fragment or a hit with no datagram and no drive command",
+    ),
+    (
+        "shipped.rs",
+        "owner.maintenance_calls",
+        "reads a count: an upkeep call evicts or certifies with no datagram and no drive command",
+    ),
     (
         "shipped.rs",
         "works(duties",

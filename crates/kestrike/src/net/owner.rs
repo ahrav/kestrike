@@ -6880,6 +6880,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.checks.taken()
     }
 
+    /// The verdicts that the owner's turns took back from the checks of fills and of hits.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn verdicts_taken(&self) -> u64 {
+        u64::from(self.checks.taken()) + self.volume.hit_verdicts()
+    }
+
+    /// The maintenance calls that the storage ran or refused.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn maintenance_calls(&self) -> u64 {
+        self.report.maintained + self.report.maintenance_refused
+    }
+
     pub fn check_bodies_on(
         &mut self,
         cpus: &[usize],
