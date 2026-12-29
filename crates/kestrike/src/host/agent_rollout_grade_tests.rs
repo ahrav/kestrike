@@ -46,6 +46,7 @@ thread_local! {
     static NO_USE_OVERSIZE: Cell<bool> = const { Cell::new(false) };
     static NO_USE_BEHIND: Cell<i32> = const { Cell::new(2) };
     static NO_USE_LIFE: Cell<u64> = const { Cell::new(u64::MAX) };
+    static NO_USE_FIRST_READS: Cell<usize> = const { Cell::new(1) };
 }
 
 /// What a tenure's client asks for: one GET of each object of `saved`, then `fills` objects of the tenure's own
@@ -470,11 +471,12 @@ fn owner_of(store: &Shared) -> Owner {
 }
 
 fn first_tenure(stage: Stage<'_>, owner: &mut Owner, warm: &'static [u8]) -> (Ran, Sealed) {
+    let reads = NO_USE_FIRST_READS.with(Cell::get);
     let plan = Plan {
         saved: warm,
         fresh: FIRST.0,
         fills: FIRST.1,
-        reads: 1,
+        reads,
         captures: true,
     };
     let mut last = None;
@@ -483,7 +485,8 @@ fn first_tenure(stage: Stage<'_>, owner: &mut Owner, warm: &'static [u8]) -> (Ra
         last = Some(sealed);
     });
     assert_eq!(first.exit, Exit::Stopped);
-    let expected: Vec<_> = (warm.iter().chain(&FILLED))
+    let filled = (FILLED.iter()).flat_map(|n| std::iter::repeat_n(n, reads));
+    let expected: Vec<_> = (warm.iter().chain(filled))
         .map(|&n| (n, Fetched::Complete, written(n)))
         .collect();
     assert_eq!(first.gets, expected, "the first tenure reads the saved set");
@@ -1078,6 +1081,7 @@ struct NoUse {
     life: u64,
     ahead_ns: u64,
     back: bool,
+    first_reads: usize,
 }
 
 fn no_use_clock(ahead_ns: u64) -> ClockReading {
@@ -1142,7 +1146,14 @@ fn no_use_print(name: &str, waved: &Waved, logged: &[(VolumeEntry, ShardRecord)]
             read.reason,
             read.unreleased,
         );
-        if before.as_ref() != Some(&line) || at + 1 == logged.len() {
+        let brief = logged.len() > 30 && at > 2 && at + 3 < logged.len();
+        let turned =
+            |before: &String| before.split(" grade=").nth(1) != line.split(" grade=").nth(1);
+        let shown = match brief {
+            true => before.as_ref().is_some_and(turned),
+            false => before.as_ref() != Some(&line) || at + 1 == logged.len(),
+        };
+        if shown {
             println!("PREP {name} report={at} {line}");
         }
         before = Some(line);
@@ -1182,6 +1193,7 @@ fn no_use_row(row: NoUse) {
     let name = row.name;
     NO_USE_LOG.with(|log| log.borrow_mut().clear());
     NO_USE_LIFE.with(|cell| cell.set(row.life));
+    NO_USE_FIRST_READS.with(|cell| cell.set(row.first_reads));
     let spec = Spec {
         plan: row.plan,
         linger: row.linger,
@@ -1197,6 +1209,7 @@ fn no_use_row(row: NoUse) {
     NO_USE_OVERSIZE.with(|cell| cell.set(false));
     NO_USE_BEHIND.with(|cell| cell.set(2));
     NO_USE_LIFE.with(|cell| cell.set(u64::MAX));
+    NO_USE_FIRST_READS.with(|cell| cell.set(1));
     let logged = NO_USE_LOG.with(|log| log.borrow().clone());
     println!(
         "PAHEAD {name} tenure={:?} served={:?} missed={:?} evicted={:?} first_hit_us={:?} fill_us={:?} \
@@ -1243,6 +1256,7 @@ fn no_use(name: &'static str, saved: &'static [u8], fills: u8, reads: usize) -> 
         life: u64::MAX,
         ahead_ns: 0,
         back: false,
+        first_reads: 1,
     }
 }
 
@@ -1398,12 +1412,17 @@ fn no_use_ruled(rule_name: &str, share: Option<(u64, u64)>, ended: bool, row: No
         on_rollback: false,
         ended,
         latch: rule_name.starts_with("L-"),
+        once: (rule_name == "C").then_some(1_000),
     };
-    nu::reset((share.is_some() || ended).then_some(rule));
+    nu::reset((share.is_some() || ended || rule.once.is_some()).then_some(rule));
     let name: &'static str = Box::leak(format!("{}/{rule_name}", row.name).into_boxed_str());
     no_use_row(NoUse { name, ..row });
     let (by_share, by_ended) = nu::HELD.with(Cell::get);
-    println!("PHELD {name} held_by_share={by_share} held_by_ended={by_ended}");
+    let read = nu::READ.with(Cell::get);
+    println!(
+        "PHELD {name} held_by_share={by_share} held_by_ended={by_ended} hits_lost={} read={read:?}",
+        nu::hits_lost(1)
+    );
     nu::reset(None);
 }
 
@@ -1479,4 +1498,36 @@ fn no_use_r_long_rows() {
             no_use_ruled(rule_name, share, ended, NoUse { linger, ..row });
         }
     }
+}
+
+#[test]
+fn no_use_once_rows() {
+    let hits = no_use_list(&[(&SAVED, 100)]);
+    let lost = no_use_list(&[(&ABSENT, 100)]);
+    let scan = no_use_list(&[(&ABSENT, 100), (&SAVED, 100)]);
+    for rule_name in ["none", "C"] {
+        let rows = [
+            no_use("pc-s0", hits, 1, 1),
+            no_use("pc-a2", lost, 2, 50),
+            no_use("pc-scan", scan, 0, 0),
+            NoUse {
+                life: HOUR_NS,
+                ahead_ns: 2 * HOUR_NS,
+                ..no_use("pc-a4", hits, 2, 50)
+            },
+            NoUse {
+                life: HOUR_NS,
+                ..no_use("pc-a4c", hits, 2, 50)
+            },
+        ];
+        for row in rows {
+            let row = NoUse {
+                linger: PAST_THE_BOUND,
+                first_reads: 166,
+                ..row
+            };
+            no_use_ruled(rule_name, None, false, row);
+        }
+    }
+    no_use_ruled("C", None, false, no_use("pc-short-a4", &SAVED, 2, 1));
 }

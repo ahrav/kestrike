@@ -37,6 +37,10 @@ struct Plan {
     share0: f64,
     age0_s: f64,
     back: Option<Build>,
+    canary_rate: Option<f64>,
+    hourly: Option<u64>,
+    resumes: usize,
+    until_read: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +80,28 @@ struct Told {
     alarm: Option<usize>,
     cold_most: usize,
     first_share: Option<(u64, u64)>,
+    halted_at: Option<(usize, usize, bool)>,
+    resumed: usize,
+}
+
+fn rate_of(plan: &Plan, at: Shard) -> f64 {
+    match at == shard(1) {
+        true => plan.canary_rate.unwrap_or(plan.rate),
+        false => plan.rate,
+    }
+}
+
+fn overlap(from_s: f64, until_s: f64, start_s: f64, len_s: f64, period_s: f64) -> f64 {
+    let mut total = 0.0;
+    let mut lap = ((from_s - start_s - len_s) / period_s).floor();
+    loop {
+        let begins = start_s + lap * period_s;
+        if begins >= until_s {
+            return total;
+        }
+        total += (until_s.min(begins + len_s) - from_s.max(begins)).max(0.0);
+        lap += 1.0;
+    }
 }
 
 fn zone(hosts: u64) -> World {
@@ -158,10 +184,10 @@ fn account(ended: f64) -> Option<Retention> {
 impl Run {
     fn new(plan: Plan) -> Self {
         let mut world = zone(plan.hosts);
-        let gets0 = plan.rate * plan.age0_s;
-        let served0 = (plan.share0 * gets0).round() as u64;
-        let missed0 = (gets0.round() as u64).saturating_sub(served0);
-        for entry in world.entries.values_mut() {
+        for (at, entry) in world.entries.iter_mut() {
+            let gets0 = rate_of(&plan, *at) * plan.age0_s;
+            let served0 = (plan.share0 * gets0).round() as u64;
+            let missed0 = (gets0.round() as u64).saturating_sub(served0);
             entry.served = Some(served0);
             entry.missed = Some(missed0);
         }
@@ -227,22 +253,32 @@ impl Run {
         true
     }
 
-    fn scanned(&self, build: &Build, opened_us: u64) -> f64 {
-        let Some(from_us) = self.scan_from_us else {
-            return 0.0;
-        };
+    fn scanned(&self, build: &Build, at: Shard, opened_us: u64) -> f64 {
         if build.scan_x == 0.0 {
             return 0.0;
         }
+        let rate = rate_of(&self.plan, at);
+        let (opened_s, now_s) = (
+            opened_us as f64 / S as f64,
+            self.world.now_us as f64 / S as f64,
+        );
+        if let Some(seed) = self.plan.hourly {
+            let mut state = seed ^ (u64::from(at.get()) << 24) ^ 0x51ED_270B_9F3C_A8D1;
+            draw(&mut state);
+            let start_s = (draw(&mut state) * 360.0).floor() * 10.0;
+            return build.scan_x * rate * overlap(opened_s, now_s, start_s, build.scan_s, 3_600.0);
+        }
+        let Some(from_us) = self.scan_from_us else {
+            return 0.0;
+        };
         let from = from_us.max(opened_us) as f64 / S as f64;
         let scan_end = from_us as f64 / S as f64 + build.scan_s;
-        let until = (self.world.now_us as f64 / S as f64).min(scan_end);
-        build.scan_x * self.plan.rate * (until - from).max(0.0)
+        let until = now_s.min(scan_end);
+        build.scan_x * rate * (until - from).max(0.0)
     }
 
     fn count(&mut self) -> usize {
         let now_us = self.world.now_us;
-        let rate = self.plan.rate;
         let half = 0.5 * self.plan.share0;
         let mut cold = 0;
         let shards: Vec<Shard> = self.owners.keys().copied().collect();
@@ -250,6 +286,7 @@ impl Run {
             let Owner::Up(mut tenure) = self.owners[&at] else {
                 continue;
             };
+            let rate = rate_of(&self.plan, at);
             let age_s = (now_us - tenure.opened_us) as f64 / S as f64;
             let asked = (rate * age_s).floor() as u64;
             if rate >= 100.0 {
@@ -262,7 +299,7 @@ impl Run {
                 }
             }
             tenure.gets = asked;
-            let scanned = self.scanned(&tenure.build, tenure.opened_us).round() as u64;
+            let scanned = self.scanned(&tenure.build, at, tenure.opened_us).round() as u64;
             tenure.missed = asked.saturating_sub(tenure.served) + scanned;
             cold += usize::from(share_now(&tenure.build, age_s) < half);
             let entry = self.world.entries.get_mut(&at).unwrap();
@@ -341,6 +378,17 @@ impl Run {
                 told.alarm = Some(tick);
             }
             if read.state == State::Halted {
+                let lost = nu::hits_lost(1);
+                told.halted_at.get_or_insert((tick, self.on_build(), lost));
+                if told.resumed >= self.plan.resumes {
+                    break;
+                }
+                told.resumed += 1;
+                commands.push(resumption());
+                continue;
+            }
+            let read_once = nu::ONCE.with(|once| once.borrow().contains_key(&1));
+            if self.plan.until_read && read_once {
                 break;
             }
             if read.state == State::Done && told.done < 2 {
@@ -369,6 +417,7 @@ fn rules() -> Vec<(&'static str, Option<nu::Rule>, u64)> {
             on_rollback: false,
             ended: false,
             latch,
+            once: None,
         })
     };
     let ended = Some(nu::Rule {
@@ -376,6 +425,7 @@ fn rules() -> Vec<(&'static str, Option<nu::Rule>, u64)> {
         on_rollback: false,
         ended: true,
         latch: false,
+        once: None,
     });
     vec![
         ("none", None, 100),
@@ -431,6 +481,10 @@ fn plan(name: &'static str, hosts: u64, build: Build) -> Plan {
         share0: 0.9,
         age0_s: DAY_S,
         back: None,
+        canary_rate: None,
+        hourly: None,
+        resumes: 0,
+        until_read: false,
     }
 }
 
@@ -441,6 +495,7 @@ fn back(plan: Plan) {
             on_rollback,
             ended: false,
             latch: false,
+            once: None,
         })
     };
     let rules = [
@@ -545,4 +600,203 @@ fn no_use_share_rows() {
             });
         }
     }
+}
+
+const ONCE: nu::Rule = nu::Rule {
+    share: None,
+    on_rollback: false,
+    ended: false,
+    latch: false,
+    once: Some(1_000),
+};
+
+fn once(plan: Plan) -> (Run, Told) {
+    nu::reset(Some(ONCE));
+    let mut run = Run::new(plan);
+    let first = lasting(start(A, release(1, NEW)));
+    let told = run.wave(first, |color| lasting(start(color, release(1, NEW))), 1_000);
+    (run, told)
+}
+
+fn once_line(tag: &str, plan: &Plan, run: &Run, told: &Told) -> String {
+    let (state, reason) = told.last.unwrap();
+    let read = (nu::READ.with(std::cell::Cell::get))
+        .map(|(at, served, gets)| format!("shard{at}:{served}/{gets}"));
+    let halt = told.halted_at.map(|(tick, on_build, lost)| {
+        let name = if lost { "HitsLost" } else { "other" };
+        format!("{name}@tick{tick}:on_build{on_build}")
+    });
+    format!(
+        "{tag} {} hosts={} rate={} canary_rate={:?} state={state:?} reason={reason:?} first_halt={halt:?} \
+         on_build={} colors_done={} stop_tick={} hold_alarm_tick={:?} cold_most={} read={read:?} resumed={}",
+        plan.name,
+        plan.hosts,
+        plan.rate,
+        plan.canary_rate,
+        run.on_build(),
+        told.done,
+        told.stop,
+        told.alarm,
+        told.cold_most,
+        told.resumed,
+    )
+}
+
+fn attacks(hosts: u64) -> Vec<Plan> {
+    let p = |name, build| plan(name, hosts, build);
+    let lost = |kept: f64, tau_s: f64, ended: f64| Build {
+        kept,
+        tau_s,
+        ended,
+        ..SOUND
+    };
+    let flat = |share: f64| Build { share, ..SOUND };
+    vec![
+        p("a0", flat(0.0)),
+        p("a1-10", flat(0.1)),
+        p("a1-1e3", flat(0.001)),
+        p("a2-t10", lost(0.0, 10.0, 0.0)),
+        p("a2-t100", lost(0.0, 100.0, 0.0)),
+        p("a2-t1000", lost(0.0, 1_000.0, 0.0)),
+        p("a3", SOUND),
+        p("a4-t10", lost(0.4, 10.0, 0.6)),
+        p("a4-t100", lost(0.4, 100.0, 0.6)),
+        p("a4-t1000", lost(0.4, 1_000.0, 0.6)),
+    ]
+}
+
+fn sounds(hosts: u64) -> Vec<Plan> {
+    let p = |name, build| plan(name, hosts, build);
+    let lost = |kept: f64, tau_s: f64, ended: f64| Build {
+        kept,
+        tau_s,
+        ended,
+        ..SOUND
+    };
+    let flat = |share: f64| Build { share, ..SOUND };
+    let scan = |scan_x: f64, scan_s: f64| Build {
+        scan_x,
+        scan_s,
+        ..SOUND
+    };
+    let at = |rate: f64, share0: f64, row: Plan| Plan {
+        rate,
+        share0,
+        ..row
+    };
+    vec![
+        p("s-0.9", SOUND),
+        at(1_000.0, 0.5, p("s-0.5", flat(0.5))),
+        at(1_000.0, 0.1, p("s-0.1", flat(0.1))),
+        p("scan-1x-60s", scan(1.0, 60.0)),
+        p("scan-3x-60s", scan(3.0, 60.0)),
+        p("scan-1x-wave", scan(1.0, f64::INFINITY)),
+        p("scan-3x-wave", scan(3.0, f64::INFINITY)),
+        p("lives-60s", lost(5.0 / 6.0, 60.0, 1.0 / 6.0)),
+        at(0.1, 0.9, p("few-0.1", SOUND)),
+        at(1.0, 0.9, p("few-1", SOUND)),
+        at(10.0, 0.9, p("few-10", SOUND)),
+        at(10.0, 0.5, p("few-10-s0.5", flat(0.5))),
+        at(10.0, 0.1, p("few-10-s0.1", flat(0.1))),
+        at(30.0, 0.1, p("few-30-s0.1", flat(0.1))),
+        Plan {
+            age0_s: 60.0,
+            ..p("young", SOUND)
+        },
+        p("e-new-5min", lost(5.0 / 6.0, 60.0, 0.86)),
+        p("e-unswept-0.6", lost(1.0, 0.0, 0.6)),
+        Plan {
+            canary_rate: Some(0.0),
+            ..p("i0", SOUND)
+        },
+        at(0.0, 0.9, p("i1", SOUND)),
+    ]
+}
+
+#[test]
+fn no_use_once_rows() {
+    for hosts in [24, 96] {
+        let traffics = [
+            (1_000.0, None),
+            (100.0, None),
+            (30.0, None),
+            (10.0, None),
+            (1_000.0, Some(1.0)),
+        ];
+        for (rate, canary_rate) in traffics {
+            for row in attacks(hosts) {
+                let row = Plan {
+                    rate,
+                    canary_rate,
+                    ..row
+                };
+                let (run, told) = once(row);
+                println!("{}", once_line("CROW", &row, &run, &told));
+            }
+        }
+        for row in sounds(hosts) {
+            let (run, told) = once(row);
+            println!("{}", once_line("CSOUND", &row, &run, &told));
+        }
+        let resumed = [
+            plan(
+                "scan-3x-60s",
+                hosts,
+                Build {
+                    scan_x: 3.0,
+                    scan_s: 60.0,
+                    ..SOUND
+                },
+            ),
+            attacks(hosts)[4],
+        ];
+        for row in resumed {
+            let row = Plan { resumes: 1, ..row };
+            let (run, told) = once(row);
+            println!("{}", once_line("CRESUME", &row, &run, &told));
+        }
+        let back = Plan {
+            back: Some(attacks(hosts)[4].build),
+            ..attacks(hosts)[4]
+        };
+        nu::reset(None);
+        let mut run = Run::new(back);
+        let first = lasting(start(A, release(1, NEW)));
+        run.wave(first, |color| lasting(start(color, release(1, NEW))), 1_000);
+        nu::reset(Some(ONCE));
+        run.returning = true;
+        let told = run.wave(rollback(A), rollback, 1_000);
+        println!("{}", once_line("CBACK", &back, &run, &told));
+    }
+    nu::reset(None);
+}
+
+#[test]
+fn no_use_once_odds() {
+    const WAVES: u64 = 2_000;
+    for hosts in [24, 96] {
+        for scan_x in [1.0, 3.0] {
+            let mut halted = 0;
+            let mut read = 0;
+            for wave in 0..WAVES {
+                let build = Build {
+                    scan_x,
+                    scan_s: 60.0,
+                    ..SOUND
+                };
+                let row = Plan {
+                    hourly: Some((wave + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+                    until_read: true,
+                    ..plan("odds", hosts, build)
+                };
+                let (_, told) = once(row);
+                halted += u64::from(told.halted_at.is_some_and(|(_, _, lost)| lost));
+                read += u64::from(nu::READ.with(std::cell::Cell::get).is_some());
+            }
+            println!(
+                "OROW hosts={hosts} scan_x={scan_x} waves={WAVES} read={read} halted={halted}"
+            );
+        }
+    }
+    nu::reset(None);
 }

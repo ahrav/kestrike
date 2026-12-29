@@ -560,6 +560,7 @@ pub(crate) mod nu {
         pub(crate) on_rollback: bool,
         pub(crate) ended: bool,
         pub(crate) latch: bool,
+        pub(crate) once: Option<u64>,
     }
 
     type Tenure = (Shard, u64, u32);
@@ -569,6 +570,8 @@ pub(crate) mod nu {
         pub(crate) static AHEAD: RefCell<BTreeMap<Tenure, (u64, u64, bool)>> =
             const { RefCell::new(BTreeMap::new()) };
         pub(crate) static HELD: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+        pub(crate) static ONCE: RefCell<BTreeMap<u64, bool>> = const { RefCell::new(BTreeMap::new()) };
+        pub(crate) static READ: Cell<Option<(u32, u64, u64)>> = const { Cell::new(None) };
         pub(crate) static FIRST: RefCell<BTreeMap<Tenure, bool>> = const { RefCell::new(BTreeMap::new()) };
     }
 
@@ -576,6 +579,8 @@ pub(crate) mod nu {
         RULE.with(|cell| cell.set(rule));
         AHEAD.with(|ahead| ahead.borrow_mut().clear());
         FIRST.with(|first| first.borrow_mut().clear());
+        ONCE.with(|once| once.borrow_mut().clear());
+        READ.with(|cell| cell.set(None));
         HELD.with(|cell| cell.set((0, 0)));
     }
 
@@ -648,5 +653,68 @@ pub(crate) mod nu {
             cell.set((by_share + u64::from(share), by_ended + u64::from(ended)));
         });
         share || ended
+    }
+
+    pub(crate) fn read_once<'a>(
+        release: u64,
+        restarts: impl Iterator<Item = &'a Action>,
+        observation: &Observation<'_>,
+    ) {
+        let Some(floor) = RULE.with(Cell::get).and_then(|rule| rule.once) else {
+            return;
+        };
+        if ONCE.with(|once| once.borrow().contains_key(&release)) {
+            return;
+        }
+        for action in restarts {
+            let (shard, generation, attempts) = action.shard;
+            let Some(record) = observation.shard(shard).and_then(|fact| fact.record) else {
+                continue;
+            };
+            let renewed = record.owner == action.host
+                && record.generation == generation
+                && record.attempts > attempts;
+            let entry = (observation.report(action.host))
+                .and_then(|report| owner_entry(report, record))
+                .filter(|_| renewed);
+            let Some((Some(served), Some(missed))) =
+                entry.map(|entry| (entry.served, entry.missed))
+            else {
+                continue;
+            };
+            let ahead = AHEAD.with(|ahead| {
+                ahead
+                    .borrow()
+                    .get(&(shard, generation.get(), attempts))
+                    .copied()
+            });
+            let Some((served0, missed0, _)) = ahead else {
+                continue;
+            };
+            let (gets0, gets) = (
+                served0.saturating_add(missed0),
+                served.saturating_add(missed),
+            );
+            if gets < floor || gets0 < floor {
+                continue;
+            }
+            let now = 2 * u128::from(served) * u128::from(gets0);
+            let lost = now < u128::from(served0) * u128::from(gets);
+            ONCE.with(|once| once.borrow_mut().insert(release, lost));
+            READ.with(|cell| cell.set(Some((shard.get(), served, gets))));
+            return;
+        }
+    }
+
+    pub(crate) fn hits_lost(release: u64) -> bool {
+        ONCE.with(|once| once.borrow().get(&release) == Some(&true))
+    }
+
+    pub(crate) fn resumed(release: u64) {
+        ONCE.with(|once| {
+            if let Some(lost) = once.borrow_mut().get_mut(&release) {
+                *lost = false;
+            }
+        });
     }
 }

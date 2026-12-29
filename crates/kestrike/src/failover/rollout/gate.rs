@@ -2584,6 +2584,8 @@ impl Gate {
         self.grade_all(observation);
         self.end_outrun(observation);
         self.read_ends(observation);
+        #[cfg(test)]
+        self.read_hits(observation);
         self.shed(observation);
         let taken = self.changes(observation);
         let mut raised = self.latch(observation, &taken, self.rebuilt);
@@ -2889,6 +2891,8 @@ impl Gate {
             self.last_read.insert(shard, owner);
         }
         self.read_ends(observation);
+        #[cfg(test)]
+        self.read_hits(observation);
         let taken = self.changes(observation);
         if self.seeded.is_some() && self.halt.is_none() {
             self.halt = self.passing(observation);
@@ -3379,7 +3383,34 @@ impl Gate {
         }
     }
 
+    #[cfg(test)]
+    fn read_hits(&self, observation: &Observation<'_>) {
+        let Some(started) =
+            (self.wave.as_ref()).filter(|started| !started.finished() && !started.rollback)
+        else {
+            return;
+        };
+        let release = started.release.id;
+        let restarts = (self.actions.iter())
+            .filter(|row| row.of(release))
+            .filter(|row| {
+                matches!(
+                    row.progress,
+                    Progress::Verified { .. } | Progress::Unverified
+                )
+            })
+            .filter(|row| matches!(row.action.kind, ActionKind::Restart { .. }))
+            .map(|row| &row.action);
+        super::grade::nu::read_once(release, restarts, observation);
+    }
+
     fn ends_halt(&self) -> Option<Reason> {
+        #[cfg(test)]
+        if (self.wave.as_ref())
+            .is_some_and(|started| super::grade::nu::hits_lost(started.release.id))
+        {
+            return Some(Reason::OwnerEnded);
+        }
         let read = self.wave.as_ref().map_or(0, |started| started.ends);
         (read >= ENDS_MAX).then_some(Reason::OwnerEnded)
     }
@@ -3925,6 +3956,8 @@ impl Gate {
                 self.changed |= self.began.against;
                 if let Some(started) = self.wave.as_mut() {
                     started.ends = 0;
+                    #[cfg(test)]
+                    super::grade::nu::resumed(started.release.id);
                 }
                 Decision::Accepted
             }
