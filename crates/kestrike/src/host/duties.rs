@@ -245,8 +245,8 @@ use crate::failover::serving::{Cause, Event, ReportTrigger, State};
 use crate::failover::withhold::W_US;
 use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::{
-    LostTries, PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, certain_end, inherited,
-    required_history,
+    LostTries, PossiblyNamed, SuffixBounds, SuffixDue, UnitTerms, WriteRefused, certain_end,
+    inherited, required_history,
 };
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, PageReply, PageRequest, Withdraw,
@@ -286,11 +286,11 @@ pub enum Open {
 }
 
 /// The tenure's one [`PossiblyNamed`]: `Unbuilt` before the first View, `Here` while the duties hold it, `Away`
-/// while a lane job carries it.
+/// while a lane job carries it, with what a capture pass's unit commands read of it where that job is a suffix step.
 enum Set {
     Unbuilt,
     Here(PossiblyNamed),
-    Away,
+    Away(Option<UnitTerms>),
 }
 
 /// The shard record may name the prior checkpoint or a submitted checkpoint while a Publish's outcome is unknown.
@@ -1632,7 +1632,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 // LOAD-BEFORE-CHAIN: an attach that loaded no checkpoint certified no predecessor end.
                 None => record.checkpoint.is_none(),
             },
-            Set::Away => true,
+            Set::Away(_) => true,
         };
         let unbuilt = matches!(self.possible, Set::Unbuilt);
         let attached = !unbuilt || owner.admits_layout(&layout);
@@ -1913,7 +1913,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if requests.len() >= AT_ONCE {
             self.page_next = requests.split_off(AT_ONCE - 1);
         }
-        let (possible, own, bounds) = (self.take_set(), owner.tenure().target(), self.bounds);
+        let (possible, own, bounds) = (self.lend_set(), owner.tenure().target(), self.bounds);
         let holds = again_holds(self.periods.view_us);
         self.paging = !requests.is_empty();
         let job = match self.paging {
@@ -2135,12 +2135,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     fn take_set(&mut self) -> PossiblyNamed {
-        match std::mem::replace(&mut self.possible, Set::Away) {
+        match std::mem::replace(&mut self.possible, Set::Away(None)) {
             Set::Here(possible) => possible,
-            Set::Unbuilt | Set::Away => {
+            Set::Unbuilt | Set::Away(_) => {
                 panic!("PossNamedCoversStore: one shard-record job holds the possibly-named set")
             }
         }
+    }
+
+    /// [`take_set`](Self::take_set) for a suffix step: a pass's unit commands go on over the [`UnitTerms`] it leaves.
+    fn lend_set(&mut self) -> PossiblyNamed {
+        let possible = self.take_set();
+        self.possible = Set::Away(Some(UnitTerms::from(&possible)));
+        possible
     }
 
     /// Whether the tenure stands at a bound that asks for a planned same-host restart. The tenure keeps serving hits; the log refuses a mutation only at its own

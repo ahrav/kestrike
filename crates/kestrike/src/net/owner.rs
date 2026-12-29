@@ -40,7 +40,9 @@ use std::task::Poll;
 
 use crate::index::Key;
 use crate::storage::CacheVersion;
-use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint, Units};
+#[cfg(test)]
+use crate::storage::checkpoint::PossiblyNamed;
+use crate::storage::checkpoint::{StagedCheckpoint, UnitTerms, Units};
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Withdraw, page_of,
 };
@@ -6227,23 +6229,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn stage_unit_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         staged: &mut StagedCheckpoint,
         (unit, count): (u32, u32),
     ) -> Result<(), UnitRefused> {
         self.unit_open()?;
-        self.volume.stage_unit_run(possible, staged, (unit, count))
+        self.volume.stage_unit_run(held, staged, (unit, count))
     }
 
     pub(crate) fn stage_unit_read_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         (slot, unit): (u32, u32),
         count: u32,
     ) -> Result<(), UnitRefused> {
         self.unit_open()?;
-        self.volume
-            .stage_unit_read_run(possible, (slot, unit), count)
+        self.volume.stage_unit_read_run(held, (slot, unit), count)
     }
 
     #[cfg(test)]

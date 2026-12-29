@@ -34,7 +34,9 @@ use crate::failover::records::Layout;
 use crate::failover::serving::MetadataKind;
 use crate::net::ownership::Shard;
 
-use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
+#[cfg(test)]
+use super::super::checkpoint::PossiblyNamed;
+use super::super::checkpoint::{Cut, Reservation, StageRefusal, StagedCheckpoint, UnitTerms};
 use super::super::device::{AttachShape, BlockWrite, DeviceRange, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
@@ -217,7 +219,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `stage_unit_run` returns `Unreserved` if `possible.admits(staged)` is false, `Tenure` if the tenure pairs
+    /// `stage_unit_run` returns `Unreserved` if [`UnitTerms::admits`] refuses `staged`, `Tenure` if the tenure pairs
     /// differ, and `Encoding` if the block-write verdicts differ. It returns `Range` if `count` is zero or exceeds
     /// `pass_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
     /// from `stage_unit`: `Unadmitted`, `Busy`, `Layout`, `Range` and `Buffer`, in that order.
@@ -225,11 +227,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Each error returns before `staged` records a unit as written.
     pub(crate) fn stage_unit_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         staged: &mut StagedCheckpoint,
         (unit, count): (u32, u32),
     ) -> Result<(), UnitRefused> {
-        if !possible.admits(staged) {
+        let held = held.into();
+        if !held.admits(staged) {
             return Err(UnitRefused::Unreserved);
         }
         if staged.tenure() != self.tenure_pair() {
@@ -246,11 +249,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .units()
             .get(unit as usize..end as usize)
             .ok_or(UnitRefused::Range)?;
-        self.stage_unit(
-            possible.layout(),
-            (staged.slot(), unit),
-            Staging::Write(bytes),
-        )?;
+        self.stage_unit(held.layout(), (staged.slot(), unit), Staging::Write(bytes))?;
         (unit..end).for_each(|at| staged.wrote(at));
         Ok(())
     }
@@ -279,14 +278,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `Buffer`, in that order.
     pub(crate) fn stage_unit_read_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         (slot, unit): (u32, u32),
         count: u32,
     ) -> Result<(), UnitRefused> {
         if count == 0 || count > self.pass_run {
             return Err(UnitRefused::Range);
         }
-        self.stage_unit(possible.layout(), (slot, unit), Staging::Read(count))
+        self.stage_unit(held.into().layout(), (slot, unit), Staging::Read(count))
     }
 
     /// Dispatches `encode` to the volume's capture pool ([`capture_helpers`](Self::capture_helpers)). The job holds no

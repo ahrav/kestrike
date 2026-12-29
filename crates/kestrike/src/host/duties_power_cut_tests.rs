@@ -4778,11 +4778,12 @@ pub(crate) use replacement_tests::single_reach_replacements;
 #[test]
 fn an_older_block_unit_and_payload_planted_over_the_later_one_on_a_shared_volume_are_refused_behind_a_takeover()
  {
-    older_images_planted(35, true);
-    older_images_planted(30, false);
+    // The draws of this seed end with the later block certified, which about one seed in twelve gives.
+    older_images_planted(35, true, 31);
+    older_images_planted(30, false, 3);
 }
 
-fn older_images_planted(least: usize, journal: bool) {
+fn older_images_planted(least: usize, journal: bool, seed: u64) {
     use crate::failover::records::FIRST_SLOT_UNIT;
     use crate::storage::warm_sim::block_unit;
     let shape = Shape {
@@ -4796,7 +4797,7 @@ fn older_images_planted(least: usize, journal: bool) {
         crate::host::serve::tests::inline(|| {
             let base = warm_volume_certified(0);
             let volume = (copied_store(&base.0), copied_media(&base.1));
-            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (mut choices, mut fills) = (Choices::of(seed), 0);
             let (held, start) = (warm_objects(), Start::Owner);
             tenure(volume, &held, &mut choices, &mut fills, shape, &start, cut)
         })
@@ -4833,9 +4834,11 @@ fn older_images_planted(least: usize, journal: bool) {
         .map(|cut| unit_of(&cut.media, block_at))
         .expect("premise: a cut behind the tenure's first certified block");
     assert!(
-        !journal || (suffix.start <= again && block != unit_of(&whole.media, block_at)),
-        "premise: the tenure wrote the unit of its block {first} again as block {again}, above its cut: \
-         {suffix:?}"
+        !journal
+            || ((suffix.start..suffix.certified).contains(&again)
+                && block != unit_of(&whole.media, block_at)),
+        "premise: the tenure wrote the unit of its block {first} again as block {again}, above its cut and under \
+         its certified end, so that the block is no tail: {suffix:?}"
     );
     let slot_at = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout.slot_units);
     let older = (earlier.iter()).find(|cut| {

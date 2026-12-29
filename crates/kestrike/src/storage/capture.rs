@@ -17,7 +17,7 @@
 //! An attach advances the capture epoch before publishing its layout words. `Storage::cut_intact` and capture start read the words before checking the epoch. If either reads an attach's layout, its epoch check sees that attach's epoch or a later one. An epoch change during capture start takes precedence over a layout error: the start returns `Unavailable` even when the layout would yield `NoFreeCheckpointSlot`.
 
 use super::allocation::AllocationId;
-use super::gate::GateError;
+use super::gate::{Backoff, GateError};
 use super::held::Held;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
@@ -41,6 +41,10 @@ impl From<GateError> for CaptureError {
         }
     }
 }
+
+/// How long a suffix step's try of the `capture` mutex goes on behind a holder. The owner thread's longest hold
+/// beside a step copies one unit command, at most 262,144 bytes.
+const LANE_WAIT: std::time::Duration = std::time::Duration::from_micros(500);
 
 /// For one [`Storage::visit_members`] batch, `stamp` pairs the capture epoch with the insert step, `end` is the exclusive scan bound, and `slots` is the pool's slot count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +168,17 @@ impl Pool {
             return Err(GateError::Poisoned);
         }
         Ok(capture)
+    }
+    /// [`capture_lock`](Self::capture_lock) again behind each busy try, until the pauses between the tries have slept
+    /// [`LANE_WAIT`]. For the store lane's thread alone: the owner thread takes no wait.
+    fn capture_lock_awaited(&self) -> Result<MutexGuard<'_, Capture>, GateError> {
+        let (mut backoff, mut slept) = (Backoff::new(), std::time::Duration::ZERO);
+        loop {
+            match self.capture_lock() {
+                Err(GateError::Contended) if slept < LANE_WAIT => slept += backoff.pause(),
+                tried => return tried,
+            }
+        }
     }
     /// [`capture_lock`](Self::capture_lock) for a taker on the owner thread: the capture pass's calls other than its
     /// visit, the warm install and the Headroom stage's read of the suffix queue. A try that finds the mutex held
@@ -946,6 +961,36 @@ impl<P: Platform> Storage<P> {
         tried
     }
 
+    /// [`with_suffix`](Self::with_suffix) for a suffix step on the store lane: where the mutex is held it tries again
+    /// for [`LANE_WAIT`] ahead of `Unavailable`.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_suffix`](Self::with_suffix).
+    pub(crate) fn await_suffix<T>(
+        &self,
+        f: impl FnOnce(&mut super::recovery::suffix::SuffixLog) -> T,
+    ) -> Result<T, CaptureError> {
+        self.await_suffix_attached(|log, attachment| {
+            if let Some((write, _)) = attachment {
+                log.seals(write);
+            }
+            f(log)
+        })
+    }
+
+    /// [`with_suffix_attached`](Self::with_suffix_attached) by the wait of [`await_suffix`](Self::await_suffix).
+    ///
+    /// # Errors
+    ///
+    /// As [`with_suffix_attached`](Self::with_suffix_attached).
+    pub(crate) fn await_suffix_attached<T>(
+        &self,
+        f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
+    ) -> Result<T, CaptureError> {
+        self.suffix_under(Pool::capture_lock_awaited, f)
+    }
+
     /// Whether the tenure's suffix log can take the widest record of a FILL of `extents` extents, a REPLACE, as
     /// the log stands. A placement of several extents asks ahead of its shard hold, so a FILL that a required and
     /// unopened log or the plan of that record refuses there writes no payload; a PUT's first PREPARE asks
@@ -1061,6 +1106,14 @@ impl<P: Platform> Storage<P> {
         &self,
         f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
     ) -> Result<T, CaptureError> {
+        self.suffix_under(Pool::capture_lock, f)
+    }
+
+    fn suffix_under<T>(
+        &self,
+        lock: impl FnOnce(&Pool) -> Result<MutexGuard<'_, Capture>, GateError>,
+        f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
+    ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         #[cfg(test)]
         if let Some(act) = AHEAD_OF_SUFFIX_LOCK.with(std::cell::RefCell::take) {
@@ -1071,7 +1124,7 @@ impl<P: Platform> Storage<P> {
             SUFFIX_BUSY.set(left);
             return Err(CaptureError::Unavailable);
         }
-        let mut capture = pool.capture_lock()?;
+        let mut capture = lock(pool)?;
         let attachment = pool.journal_words().attachment();
         let unopened = capture.suffix.layout().is_none();
         let result = f(&mut capture.suffix, attachment);

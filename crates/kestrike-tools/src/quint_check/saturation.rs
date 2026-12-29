@@ -24,17 +24,17 @@ const INDUCTIVE: [(&str, &str, &str); 2] = [
 ];
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 12] = [
+const WITNESSES: [&str; 13] = [
     "witnessRefusedChain", "witnessRefusedQueue", "witnessRefusedReserved", "witnessRefusedSlot",
     "witnessChainCleared", "witnessWrapped", "witnessQuarantined", "witnessSettled",
     "witnessTakeoverNamed", "witnessWriteBesideNamed", "witnessAbandonedPending",
-    "witnessSettledByWrite",
+    "witnessSettledByWrite", "witnessWriteBesideStep",
 ];
 
 /// Each mutant holds its name, the part of [`INDUCTIVE`] whose invariant rejects it and its one
 /// mutation.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, forms::Mutation); 10] = [
+const MUTANTS: [(&str, &str, forms::Mutation); 12] = [
     ("grace-release", "slots", ("    settle,\n", "    settle,\n    nondet k = SLOTS.oneOf() graceRelease(k),\n")),
     ("abandon-frees-pending", "slots",
         (r#"slotStep("abandonPending", { ...slots, status: slots.status.set(k, left(slots, k)) })"#,
@@ -55,6 +55,12 @@ const MUTANTS: [(&str, &str, forms::Mutation); 10] = [
         ("all { log.own, log.head < log.reserved, log.head - log.durable < QUEUE,",
          "all { log.own, log.head < log.capacity, log.head - log.durable < QUEUE,")),
     ("extend-past-capacity", "log", ("log.own, log.reserved < end, end <= log.capacity,", "log.own, log.reserved < end,")),
+    ("write-moves-the-reserved-slot", "slots",
+        (r#"else if (Set("named", "pending").contains(s.status.get(k))) left(s, k)"#,
+         r#"else if (Set("named", "pending", "reserved").contains(s.status.get(k))) left(s, k)"#)),
+    ("stage-ends-beside-a-step", "slots",
+        ("slots.step == -2, slots.status.get(k) == \"reserved\",\n    slotStep(\"abandon\"",
+         "slots.status.get(k) == \"reserved\",\n    slotStep(\"abandon\"")),
 ];
 
 /// Inductive cases and their mutants take `BOUND` 1, one step from the part's initial action `init`.
