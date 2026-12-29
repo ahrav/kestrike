@@ -389,6 +389,16 @@ pub(super) struct ReadRecord<'a> {
     pub(super) lent: Option<Lent<ReadDone<'a>>>,
 }
 
+/// `Tail` identifies the byte source for the record's last unit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tail {
+    /// `Device` applies before command submission and when the command requests every unit from the device.
+    #[default]
+    Device,
+    Open,
+    Kept(u8),
+}
+
 /// An object of several extents a read moves through in order. The read's right keeps the sequence's block and its extents fixed.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Sequence {
@@ -765,6 +775,15 @@ impl ReadRecord<'_> {
         self.sequence.is_none() && self.command.offset == 0 && !self.command.leaves(self.end)
     }
 
+    pub(super) fn read_again(&mut self) {
+        self.expected.lengths = None;
+        self.layout = None;
+        self.next_chunk = 0;
+        self.command = Command::default();
+        self.stage = Stage::Next;
+        self.granted = true;
+    }
+
     /// Whether a tick has work for the operation: bytes to verify, an outcome to deliver, a granted command to submit, or, once the volume `closed`, a next command to end `Quiesced`; a record whose submit unwound waits for the proven stop.
     pub(super) fn has_work(&self, closed: bool) -> bool {
         !matches!(self.place(closed), Place::Outside)
@@ -805,6 +824,7 @@ pub(super) struct Command {
     pub(super) end_window: u32,
     pub(super) first: u32,
     pub(super) end: u32,
+    pub(super) tail: Tail,
 }
 
 /// The checksum tables one read's verification writes: the operation's copy of its header's chunk table, and the volume's rows of window checksums by buffer, `windows` entries each.

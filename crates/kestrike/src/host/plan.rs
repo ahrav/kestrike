@@ -200,10 +200,11 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PhysicalClock, PlacementConfig,
-    Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare, ReservationLimits,
-    ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges, StorageConfig,
-    TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
+    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, LoadLimits, NextStart, NodeMask, PhysicalClock,
+    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
+    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
+    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
+    VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -805,6 +806,28 @@ fn watermarked(
     Ok((config, validated))
 }
 
+fn keeping(
+    configured: StorageConfig,
+    storage: ValidatedConfig,
+    index: &ValidatedIndex,
+    total: usize,
+) -> (StorageConfig, ValidatedConfig) {
+    let room = (storage.engine_budget().limit()).saturating_sub(total);
+    let spare = room.saturating_sub(2 * storage.page_size());
+    let places = (spare / KEPT_PLACE_BYTES).min(storage.volume().slot_count);
+    let mut kept = configured;
+    kept.volume.kept_tails = places;
+    let fits = kept.validate().ok().filter(|validated| {
+        let charges = StorageCharges::of(validated, Some(index)).ok();
+        let total = charges.and_then(|charges| charges.total());
+        total.is_some_and(|total| validated.engine_budget().charge(total).is_ok())
+    });
+    match fits {
+        Some(validated) if places > 0 => (kept, validated),
+        _ => (configured, storage),
+    }
+}
+
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
 ///
 /// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
@@ -895,6 +918,7 @@ pub struct Plan {
     suffix: SuffixBounds,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
+    keeps: bool,
 }
 
 impl Plan {
@@ -1029,6 +1053,7 @@ impl Plan {
             // No sequence arena: the duties refuse a capture policy over a storage that carries one, and without
             // one the storage holds objects of one extent and refuses a fill of more at its reservation.
             block_roots: 0,
+            kept_tails: 0,
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),
@@ -1056,6 +1081,11 @@ impl Plan {
             (charges.total()).ok_or_else(|| sizing("storage: the engine charge".to_owned()))?;
         let charged = storage.engine_budget().charge(total);
         charged.map_err(|error| refused(&ENGINE)(format!("storage: {error:?}; {ENGINE_WORDS}")))?;
+        let keeps = AttachShape::facts(kind).kept_tails;
+        let (configured, storage) = match keeps {
+            true => keeping(configured, storage, &index, total),
+            false => (configured, storage),
+        };
         let capture = capture(slots, pass);
         let mut side = EngineBudget::new(usize::MAX);
         let sized = CapturePolicy::new(capture, 0, &mut side);
@@ -1137,6 +1167,7 @@ impl Plan {
             checks,
             suffix,
             walk_slots,
+            keeps,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1240,6 +1271,13 @@ impl Plan {
 
     pub fn budgets(&self) -> u64 {
         self.budgets
+    }
+
+    /// For attach kinds that keep tails, the tuple gives the kept-bytes table capacity followed by the volume
+    /// slot count.
+    pub fn kept_tails(&self) -> Option<(usize, usize)> {
+        let volume = self.storage.volume();
+        self.keeps.then_some((volume.kept_tails, volume.slot_count))
     }
 
     /// `backing` returns the backing length in bytes of the plan's validated arena configuration.

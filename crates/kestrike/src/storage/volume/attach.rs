@@ -38,7 +38,7 @@ use super::metadata::{Metadata, Reading, cells, mark_words, readings_len, root_a
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
     KeyReadError, MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan,
-    ReadStatus, Sequence, Stage, ValidatedChunk,
+    ReadStatus, Sequence, Stage, Tail, ValidatedChunk,
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
@@ -249,6 +249,9 @@ pub struct VolumeReport {
     pub header_mismatch: u64,
     /// Reads whose `Done` carried a `ChunkMismatch`.
     pub chunk_mismatch: u64,
+    /// Commands that left their record's last unit to the kept-bytes table.
+    pub reads_kept: u64,
+    pub kept_refused: u64,
     /// Bytes of arrived reads that ticks folded into their running header and chunk checksums, each tick within its `validate_bytes` budget.
     pub validated_bytes: u64,
     /// Reads whose `Done` carried `HeaderMismatch(Key)` at the first extent:
@@ -1184,7 +1187,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(area)
     }
 
-    /// Begins a read of the object `lease` names and submits its first command, or keeps it waiting under a kept grant when the read share, the table or the device queue is full, another read waits for a command of the read share or, for a sequence read, its first extent's locator is unavailable; the command reads whole windows from the record's first byte, ending early at the record's last device block, and carries its header.
+    /// Begins a read of the object `lease` names and submits its first command, or keeps it waiting under a kept grant when the read share, the table or the device queue is full, another read waits for a command of the read share or, for a sequence read, its first extent's locator is unavailable; the command reads whole windows from the record's first byte and carries its header.
     /// Each later command waits for its own [`grant_read`](Self::grant_read), which submits it.
     ///
     /// The read consumes the lease: the layout check, the response buffer and a free operation record come first, then the lease ends into the operation, whose record takes over the lease's right on the slot while the lease's credit returns, then the record is stored and its first command submitted.
@@ -1592,7 +1595,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             granted: false,
             token: None,
             unmapped: false,
-            command: Command::default(),
+            command: Command {
+                tail: match (sequence, right) {
+                    (None, Some(_))
+                        if len_units >= 2
+                            && request.locator.record_end()
+                                <= u64::from(len_units - 1) * UNIT
+                                    + super::super::SECTOR as u64 =>
+                    {
+                        Tail::Open
+                    }
+                    _ => Tail::Device,
+                },
+                ..Command::default()
+            },
             stage: Stage::Next,
             ahead: Aheads::new(),
             right,
@@ -1742,7 +1758,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let (chunk_len, windows) = (self.record.chunk_len(), self.read_windows);
         // Planning inside the current extent stays inline, so the command stays in registers; only a sequence's extent boundary calls out of line.
-        let command = if record.plans_in_current(ahead) {
+        let mut command = if record.plans_in_current(ahead) {
             // Every command ahead submits under `can_read_ahead`, so the current extent holds more to read.
             debug_assert!(!ahead || record.more_in_current());
             record.plan_current(ahead, chunk_len, windows)
@@ -1758,9 +1774,31 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .ok_or(Unsubmitted::Locator)?
         };
         let current = record.expected.position.index;
+        let units = record.expected.len_units;
+        let kept = match (record.command.tail, record.right) {
+            (Tail::Open, Some(id))
+                if !ahead
+                    && record.layout.is_none()
+                    && command.offset == 0
+                    && !command.leaves(record.end) =>
+            {
+                let pool = self.storage.live_pool();
+                pool.and_then(|pool| pool.kept().len(id))
+                    .filter(|_| u64::from(units - 1) * UNIT < u64::from(command.len))
+            }
+            _ => None,
+        };
+        let device_len = match kept {
+            Some(_) => (u64::from(units - 1) * UNIT) as u32,
+            None => command.len,
+        };
+        command.tail = match kept {
+            Some(len) => Tail::Kept(len),
+            None => record.command.tail,
+        };
         let range = self
             .descriptor
-            .device_range(command.start_unit, command.offset, command.len)
+            .device_range(command.start_unit, command.offset, device_len)
             .ok_or(Refusal::OutOfCapacity)?;
         debug_assert!(self.scratch.is_empty(), "terminals apply before submits");
         let bound = self.next_deadline;
@@ -1787,6 +1825,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     record.token = Some(token);
                     record.command = command;
                     record.stage = Stage::Reading;
+                    self.report.reads_kept += u64::from(kept.is_some());
                 }
                 map_token(&mut self.tokens, token, Owner::Read(slot));
                 #[cfg(test)]

@@ -745,6 +745,7 @@ pub(crate) fn return_extent(
     // starts clean.
     tables.queue().clear(slot, units, previous);
     tables.clear_naming(slot);
+    pool.kept().clear(slot);
     tables.state.ledger.free += 1;
     release_slot(tables, slot);
     match phase {

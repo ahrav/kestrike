@@ -100,7 +100,7 @@ pub enum Failure {
     },
 }
 
-/// Evidence that the device wrote exactly the requested length of this buffer in a successful read.
+/// Evidence of a successful read into this buffer.
 #[derive(Debug)]
 pub struct ReadDone<'a> {
     buffer: Buffer<'a>,
@@ -108,13 +108,26 @@ pub struct ReadDone<'a> {
 }
 
 impl<'a> ReadDone<'a> {
-    /// The bytes the device wrote: exactly the requested length.
     pub fn bytes(&self) -> &[u8] {
         &self.buffer.bytes()[..self.len as usize]
     }
 
     pub fn read_len(&self) -> u32 {
         self.len
+    }
+
+    /// `lay_behind` returns `false` before calling `lay` if `len` falls outside `self.len..=capacity`. `lay`
+    /// receives buffer bytes `self.len..len`; when it returns `true` the result presents `len` bytes.
+    pub(crate) fn lay_behind(&mut self, len: u32, lay: impl FnOnce(&mut [u8]) -> bool) -> bool {
+        let Some(behind) = (self.buffer.bytes_mut()).get_mut(self.len as usize..len as usize)
+        else {
+            return false;
+        };
+        let laid = lay(behind);
+        if laid {
+            self.len = len;
+        }
+        laid
     }
 
     /// The buffer, no longer presented as a read result.

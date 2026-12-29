@@ -60,6 +60,7 @@ use super::extent::{
 use super::free::{self, FreeSlots};
 use super::gate::{Gate, GateError, GateGuard};
 use super::held::Held;
+use super::kept::{Kept, PLACE_WORDS};
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
@@ -440,6 +441,8 @@ pub struct TableInventory {
     pub versions: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
+    /// Offset and word count of the kept-bytes table, with [`PLACE_WORDS`] words per place.
+    pub kept: (usize, usize),
     /// Offset and count of the headroom watermark record.
     pub watermarks: (usize, usize),
     /// Offset and count of the sequence arena's list record.
@@ -961,7 +964,15 @@ impl TableImage {
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
+        let kept = layout.field::<AtomicU64>(
+            (volume.kept_tails.checked_mul(PLACE_WORDS)).ok_or(ControlLayoutOverflow)?,
+        )?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
+        debug_assert_eq!(
+            steps.gap::<AtomicU64>(watermarks.offset()).len(),
+            kept.len(),
+            "the kept-bytes table fills the bytes between the steps and the watermarks"
+        );
         let block_lists = layout.field::<ArenaLists>(1)?;
         layout.align_to(LINE)?;
         let roots = volume.block_roots;
@@ -1038,6 +1049,7 @@ impl TableImage {
             generations: entry(self.generations),
             versions: entry(self.versions),
             steps: entry(self.steps),
+            kept: entry(self.kept_field()),
             watermarks: entry(self.watermarks),
             block_lists: entry(self.block_lists),
             block_words: entry(self.block_words),
@@ -1149,6 +1161,7 @@ impl TableImage {
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
+            self.kept_field().init(control, |_| AtomicU64::new(0));
             self.watermarks.init(control, |_| volume.maintenance);
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
@@ -1271,6 +1284,20 @@ impl TableImage {
     pub(crate) unsafe fn steps<'a>(&self, control: &'a Mapping) -> &'a [AtomicU64] {
         // SAFETY: initialization constructs atomics, and every borrow of the steps table is shared.
         unsafe { self.steps.as_slice(control) }
+    }
+
+    #[inline(always)]
+    fn kept_field(&self) -> Field<AtomicU64> {
+        self.steps.gap(self.watermarks.offset())
+    }
+
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn kept<'a>(&self, control: &'a Mapping) -> Kept<'a> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        Kept(unsafe { self.kept_field().as_slice(control) })
     }
 
     /// The parked-slot bitmap, readable and writable without the gate.
