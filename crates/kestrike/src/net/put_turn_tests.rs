@@ -196,6 +196,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
                 Step::Published,
                 Step::Looked,
                 Step::Offered,
+                Step::Handed,
                 Step::Published,
                 Step::Received,
                 Step::Verdicts,
@@ -1162,7 +1163,7 @@ fn an_owner_that_closes_behind_a_hand_over_takes_the_verdict_and_frees_the_packe
 }
 
 #[test]
-fn every_call_that_reaches_a_push_stands_in_a_loop_that_publishes_at_its_end() {
+fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     let source = include_str!("owner.rs");
     let method = |name: &str| {
         let opening = format!("\n    fn {name}(");
@@ -1172,16 +1173,20 @@ fn every_call_that_reaches_a_push_stands_in_a_loop_that_publishes_at_its_end() {
     };
     let count = |text: &str, call: &str| text.matches(call).count();
     let (receive, look) = (method("receive_batch"), method("look"));
+    let (keep, hand) = (method("keep_places"), method("hand_over"));
     let groups = [receive, look, method("take_aged")];
     let groups = groups.map(|body| count(body, "self.take_group("));
     for (call, within) in [
+        ("self.checks.push(", count(hand, "self.checks.push(")),
+        ("self.checks.publish(", count(hand, "self.checks.publish(")),
+        ("self.hand_over(", 2 + count(keep, "self.hand_over(")),
         (
-            "self.checks.push(",
-            count(method("push_places"), "self.checks.push("),
+            "self.handing[",
+            count(keep, "self.handing[") + count(hand, "self.handing["),
         ),
         (
-            "self.push_places(",
-            count(method("accept_data"), "self.push_places("),
+            "self.keep_places(",
+            count(method("accept_data"), "self.keep_places("),
         ),
         (
             "self.accept_data(",
@@ -1197,6 +1202,50 @@ fn every_call_that_reaches_a_push_stands_in_a_loop_that_publishes_at_its_end() {
         );
     }
     for body in [receive, look] {
-        assert!(body.ends_with("\n        self.checks.publish();"));
+        assert!(body.ends_with("\n        self.hand_over(now_us);"));
     }
+    assert!(hand.ends_with("\n        self.checks.publish();"));
+}
+
+#[test]
+fn a_burst_s_offers_stand_ahead_of_its_one_hand_over() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4313);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        for index in 0..count {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        }
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        let at = |step: Step| -> Vec<usize> {
+            let found = (0..steps.len()).filter(|at| steps[*at] == step);
+            found.collect()
+        };
+        let (offers, handed) = (at(Step::Offered), at(Step::Handed));
+        assert_eq!(handed.len(), 1, "{steps:?}");
+        assert!(!offers.is_empty(), "{steps:?}");
+        assert!(offers.iter().all(|offer| *offer < handed[0]), "{steps:?}");
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_fragment_whose_upload_ends_ahead_of_the_hand_over_is_settled_in_its_turn() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4314);
+        let before = free(&scene);
+        let at = request(1, 1);
+        let (upload, _) = ready(&mut scene, PEER, at, 5, &object);
+        let (header, body) = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        let stop = scene.frame(PEER, Kind::PutCancel, at, 5, cancel(upload.serial));
+        scene.inject(PEER, &stop);
+        scene.turns(4);
+        assert_eq!(scene.live(), 0, "the cancelled upload keeps no place owed");
+        assert_eq!(free(&scene), before, "the fragment's packet is back");
+    });
 }
