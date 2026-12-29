@@ -2832,14 +2832,22 @@ pub(crate) fn stored_page(version: u16, fence: u64, saturated: bool, entries: &[
 
 /// An empty page blocks nothing under either page format, so `create_shard` passes the empty page of format 1 that
 /// a build of that format created at [`Version::FIRST`], as it passes its own: it commits the shard record and
-/// leaves the page's bytes as it found them. A page of format 1 that holds an entry at its first version refuses
-/// the call on the page's condition, as a written page of format 2 does.
+/// leaves the page's bytes as it found them. A page of format 1 that is not blank at its first version refuses the
+/// call on the page's condition, as a written page of format 2 does: one that holds an entry, one under a fence
+/// and one that reads saturated, each with the other two fields as the blank page has them. A predicate that read
+/// the entry bytes alone would pass the last two.
 #[test]
 fn create_shard_passes_an_empty_first_version_page_of_format_1_and_refuses_a_written_one() {
     let page = Key::Page(shard(), 1);
-    for (entries, passes) in [(Vec::new(), true), (vec![1], false)] {
+    let rows = [
+        (0, false, Vec::new(), true),
+        (0, false, vec![1], false),
+        (3, false, Vec::new(), false),
+        (0, true, Vec::new(), false),
+    ];
+    for (fence, saturated, entries, passes) in rows {
         let store = Shared::new();
-        let found = stored_page(1, 0, false, &entries);
+        let found = stored_page(1, fence, saturated, &entries);
         let planted = store.clone().write(&page, &Write::Create(found.clone()));
         assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
         let created = client(&store).create_shard(record()).map(drop);
