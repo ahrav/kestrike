@@ -571,8 +571,8 @@ struct Staged {
     bytes: u64,
     /// The visit's frames ahead of this one: those the visit sent in earlier polls plus those staged before it in this poll. Replies use zero.
     burst: u8,
-    /// A request frame spent the pacing token its peer's turn owed a request frame; unsent, it is owed the peer's next token again.
-    owed: bool,
+    /// The peer's pacing turn as it stood ahead of this frame's staging. [`ServeCore::settle`] reads it for a frame outside the prefix the send took: a reply puts that turn back, and a request frame that staged behind an answer's token or on an owed turn is owed the peer's next token.
+    turn: u8,
 }
 
 /// Where a staged frame came from and what its staging changed: a reply left its peer's ring, a START, COMPLETE or ERROR cleared its request's due flag, and a DATA fragment advanced its request's send position.
@@ -1000,6 +1000,7 @@ impl ServeCore {
             return Step::Throttled;
         }
         pacer.spend();
+        let before = *turn;
         // An answer takes the turn. A reply of another kind ends an answer's turn and leaves a turn that a request frame is owed.
         if answer {
             *turn = ANSWERED;
@@ -1015,7 +1016,7 @@ impl ServeCore {
             source: Source::Reply(at as u32),
             bytes,
             burst: 0,
-            owed: false,
+            turn: before,
         });
         Step::Sent
     }
@@ -2064,7 +2065,7 @@ impl ServeCore {
         }
     }
 
-    /// Sends one batch through `send` at `now_us`, capped by `budget` and the batch size. A round stages at most one reply per ready peer and up to `DATA_BURST` frames per visited request, and a request's pending ERROR, START or COMPLETE stages ahead of its next DATA fragment. Replies stage first unless the previous poll left requests waiting, which holds when the shaper refused its data round before the round staged a frame, when its replies-first batch filled `budget` while a request was marked ready, or when `send` left unsent a request frame that had staged on the turn its peer owed a request frame; requests then stage first, replies spending only the bytes above a refused frame's need, and the poll after them returns to replies first unless the shaper refused their round or `send` left such a frame again. A `budget` of 0 stages nothing and keeps the staging order.
+    /// Sends one batch through `send` at `now_us`, capped by `budget` and the batch size. A round stages at most one reply per ready peer and up to `DATA_BURST` frames per visited request, and a request's pending ERROR, START or COMPLETE stages ahead of its next DATA fragment. Replies stage first unless the previous poll left requests waiting, which holds when the shaper refused its data round before the round staged a frame, when its replies-first batch filled `budget` while a request was marked ready, or when `send` left unsent a request frame that had staged behind an answer's token or on the turn its peer owed a request frame; requests then stage first, replies spending only the bytes above a refused frame's need, and the poll after them returns to replies first unless the shaper refused their round or `send` left such a frame again. A `budget` of 0 stages nothing and keeps the staging order.
     /// `send` runs once when the poll staged at least one frame and returns how many of the batch count as sent, in order; the frames after that prefix wait for the next poll, and a COMPLETE ends its request once it is inside the prefix. Returns that count.
     pub fn poll<'a, C, F>(
         &mut self,
@@ -2243,7 +2244,7 @@ impl ServeCore {
         throttled && self.staged.len() == staged_before
     }
 
-    /// Ends the requests whose COMPLETE is among the first `taken` staged frames and counts their terminals and hole resends; every later frame goes back to where it was staged from, its pacing token and shaper bytes refunded, so the next poll offers it again, and a request frame among them that left on the turn its peer was owed is owed the peer's next token again and has the next poll stage requests first.
+    /// Ends the requests whose COMPLETE is among the first `taken` staged frames and counts their terminals and hole resends; every later frame goes back to where it was staged from, its pacing token and shaper bytes refunded, so the next poll offers it again, and its peer's pacing turn goes back with it. A reply among them puts the turn back as it stood ahead of its staging, so an answer that the send left earns no request frame a turn; a debt behind an answer that the send took stands. A request frame among them that staged behind an answer's token, or on the turn its peer was owed, is owed the peer's next token and has the next poll stage requests first.
     /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` and `cursor` at the earliest unaccepted reply and request sources, where the next poll starts.
     fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64) {
         let staged = std::mem::take(&mut self.staged);
@@ -2283,10 +2284,18 @@ impl ServeCore {
         for frame in staged[taken..].iter().rev() {
             self.pacers[usize::from(frame.peer.0)].refund();
             self.shaper.refund(frame.bytes);
-            if frame.owed {
-                self.turns[usize::from(frame.peer.0)] = OWED;
-                // The frame stood in the batch behind replies that the send took, so the next poll stages requests first, from this frame on.
-                self.replies_first = false;
+            let turn = &mut self.turns[usize::from(frame.peer.0)];
+            match frame.source {
+                // An answer ahead of this reply took a token, in the prefix the send took or in an earlier poll, so the debt behind it stands.
+                Source::Reply(_) if frame.turn == ANSWERED && *turn == OWED => {}
+                // This reply spent no token after all: the turn stands as it did ahead of it.
+                Source::Reply(_) => *turn = frame.turn,
+                // The last frame of the peer that left was an answer, or this frame left on the turn it was owed: it is owed the next token. It stood in the batch behind frames that the send took, so the next poll stages requests first, from this frame on.
+                _ if matches!(frame.turn, ANSWERED | OWED | YIELDED) => {
+                    *turn = OWED;
+                    self.replies_first = false;
+                }
+                _ => {}
             }
             match frame.source {
                 Source::Reply(_) => self.reply_cursor = frame.peer.0,
@@ -2447,7 +2456,7 @@ impl ServeCore {
         }
         let (peer, epoch) = (serve.peer, serve.epoch);
         pacer.spend();
-        let owed = matches!(*turn, OWED | YIELDED);
+        let before = *turn;
         *turn = 0;
         // The hand-over builds the header and borrows the payload from the retained chunks.
         let source = match next {
@@ -2517,7 +2526,7 @@ impl ServeCore {
             source,
             bytes,
             burst,
-            owed,
+            turn: before,
         });
         Step::Sent
     }

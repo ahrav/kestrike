@@ -494,12 +494,12 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
     );
 }
 
-/// A core of `peers` peers whose pacer holds one token for a peer and
+/// A core of `peers` peers whose pacer holds `burst` tokens for a peer and
 /// frees one in each millisecond.
-fn paced_among(peers: u16) -> Core<Chunk> {
+fn paced_with(peers: u16, burst: u64) -> Core<Chunk> {
     let config = ServeConfig {
         rate_per_sec: 1_000,
-        burst: 1,
+        burst,
         max_wait_us: DEADLINE_US,
         ..CONFIG
     };
@@ -508,27 +508,54 @@ fn paced_among(peers: u16) -> Core<Chunk> {
     Core::new(config, table, peers, 128, 0, 4, budget).expect("the core fits its budget")
 }
 
-/// [`paced_among`] two peers, with a GET of four fragments of peer 0
-/// admitted and its whole object delivered, so its START and its fragments
-/// stand ready.
-fn paced() -> (Core<Chunk>, Header) {
-    let mut core = paced_among(2);
+/// [`paced_with`] a bucket of one token.
+fn paced_among(peers: u16) -> Core<Chunk> {
+    paced_with(peers, 1)
+}
+
+/// [`paced_with`] two peers and a bucket of `burst` tokens, with a GET of
+/// four fragments of peer 0 admitted and its whole object delivered, so its
+/// START and its fragments stand ready.
+fn paced_under(burst: u64) -> (Core<Chunk>, Header) {
+    let mut core = paced_with(2, burst);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     deliver(&mut core, id, 4, 0..4, 0);
     (core, request)
 }
 
-/// Queues the PARKED answer of another wire request of `peer` under the
-/// session's epoch, as the owner does for a GET frame of a request it
-/// holds parked.
-fn answer_of(core: &mut Core<Chunk>, peer: u16) -> Answer {
-    let parked = get(6, 0, 4);
+/// [`paced_under`] a bucket of one token.
+fn paced() -> (Core<Chunk>, Header) {
+    paced_under(1)
+}
+
+/// Queues the PARKED answer of the wire request of table slot `slot` of
+/// `peer` under the session's epoch, as the owner does for a GET frame of
+/// a request it holds parked.
+fn answer_for(core: &mut Core<Chunk>, peer: u16, slot: u16) -> Answer {
+    let parked = get(slot, 0, 4);
     let asked = WireRequest {
         epoch: session(4).epoch,
         request: parked.request,
     };
     (core.serve).queue_parked(PeerId(peer), asked, parked.key)
+}
+
+/// [`answer_for`] another wire request of `peer` than its GET's.
+fn answer_of(core: &mut Core<Chunk>, peer: u16) -> Answer {
+    answer_for(core, peer, 6)
+}
+
+/// One poll at `now_us` whose send takes the first `take` frames of the
+/// batch and leaves the rest: the frames the poll offered, by kind and
+/// index.
+fn offered(core: &mut Core<Chunk>, now_us: u64, take: usize) -> Vec<(Kind, u32)> {
+    let mut offered = Vec::new();
+    core.poll(now_us, 64, |frames| {
+        offered.extend(frames.map(|out| (out.header.kind, out.header.index)));
+        take
+    });
+    offered
 }
 
 /// [`answer_of`] for peer 0, the peer of [`paced`]'s GET.
@@ -842,4 +869,110 @@ fn a_send_of_one_frame_a_poll_reaches_the_frame_that_left_on_its_owed_turn() {
             "with a send that takes one frame a poll, the frame that left on its owed turn is taken at the poll behind the one that left it, ahead of the other peers' answers: {peers} peers, an owed ERROR {error}: {taken:?}"
         );
     }
+}
+
+/// An answer that the send leaves gives no request frame a turn. The
+/// answer takes the peer's one token and the START finds none behind it,
+/// and the send then takes nothing: the token comes back and the turn with
+/// it, so the poll behind the refused one offers the same answer first and
+/// the START is owed the token behind the answer that left. A core that
+/// kept the debt of an answer that never left would give the refunded
+/// token to the START and send the answer one token late, at every refused
+/// send again.
+#[test]
+fn an_answer_that_the_send_leaves_earns_no_request_frame_a_turn() {
+    let (mut core, _) = paced();
+    let _ = parked_answer(&mut core);
+    let left = offered(&mut core, 0, 0);
+    let again = sent(&mut core, 0);
+    let queued = parked_answer(&mut core);
+    let behind = [1_000, 2_000].map(|now| sent(&mut core, now));
+    assert_eq!(
+        (left, again, queued, behind),
+        (
+            vec![PARKED],
+            vec![PARKED],
+            Answer::Queued,
+            [vec![START], vec![PARKED]]
+        ),
+        "the answer that the send left goes out at the next poll ahead of the START, which is owed the token behind it and takes it ahead of the answer queued next"
+    );
+}
+
+/// The turn goes back over every frame of a peer that the send left, to
+/// where it stood ahead of the oldest of them, and a debt behind an answer
+/// that the send took stands. Two answers of the peer take the two tokens
+/// of its bucket and the START finds none behind them. Where the send takes
+/// the first answer and leaves the second, the START stays owed: the second
+/// answer stands aside at the next poll, and the START takes the refunded
+/// token. Where the send takes nothing, the turn stands as it did ahead of
+/// the first answer: the next poll offers both answers again, and the START
+/// takes the token behind them. A core that put back the turn of each
+/// reply the send left would send the second answer ahead of the START in
+/// the first row, and one that read the newest frame alone would send the
+/// START ahead of both answers in the second.
+#[test]
+fn the_turn_goes_back_over_each_answer_the_send_leaves_and_stands_behind_one_it_took() {
+    let rows = [
+        (1, [vec![START], vec![PARKED]]),
+        (0, [vec![PARKED, PARKED], vec![START]]),
+    ];
+    for (take, expected) in rows {
+        let (mut core, _) = paced_under(2);
+        let queued = [6, 7].map(|slot| answer_for(&mut core, 0, slot));
+        let left = offered(&mut core, 0, take);
+        let behind = [0, 1_000].map(|now| sent(&mut core, now));
+        assert_eq!(
+            (queued, left, behind),
+            (
+                [Answer::Queued, Answer::Queued],
+                vec![PARKED, PARKED],
+                expected
+            ),
+            "two answers of the peer spend its two tokens and the START finds none; the send takes {take} of them, and the next two polls show whose turn it is"
+        );
+    }
+}
+
+/// A request frame that staged behind an answer's token and that the send
+/// left is owed the peer's next token. The bucket holds two tokens, an
+/// answer is queued at every poll, a GET's frames stand ready, and the
+/// send takes one frame a poll. Each poll that stages the answer first
+/// stages a request frame behind it; the send takes the answer and leaves
+/// the frame, which then leads the next poll's batch. The answers and the
+/// request frames therefore leave in turn, one a poll. A core that owed
+/// such a frame nothing would stage the next answer ahead of it at every
+/// poll, and the send would take answers alone.
+#[test]
+fn a_request_frame_the_send_leaves_behind_an_answer_it_took_is_owed_the_next_token() {
+    let (mut core, _) = paced_under(2);
+    let mut taken = Vec::new();
+    for poll in 0..6 {
+        let _ = parked_answer(&mut core);
+        taken.extend(offered(&mut core, poll * 1_000, 1).first().copied());
+    }
+    assert_eq!(
+        taken,
+        [PARKED, START, PARKED, data(0), PARKED, data(1)],
+        "with two tokens a poll and a send that takes one frame, the answers and the GET's frames are taken in turn"
+    );
+}
+
+/// A request frame that the send leaves and that was owed nothing gains no
+/// turn. The START takes the peer's token with no answer sent before it,
+/// and the send takes nothing. An answer queued behind the refused poll
+/// takes the refunded token, and the START the token behind it. A core
+/// that owed every returned request frame the next token would send the
+/// START ahead of the answer.
+#[test]
+fn a_request_frame_the_send_leaves_that_was_owed_nothing_gains_no_turn() {
+    let (mut core, _) = paced();
+    let left = offered(&mut core, 0, 0);
+    let queued = parked_answer(&mut core);
+    let behind = [0, 1_000].map(|now| sent(&mut core, now));
+    assert_eq!(
+        (left, queued, behind),
+        (vec![START], Answer::Queued, [vec![PARKED], vec![START]]),
+        "the START that the send left on no owed turn waits behind the answer queued behind the refused poll"
+    );
 }
