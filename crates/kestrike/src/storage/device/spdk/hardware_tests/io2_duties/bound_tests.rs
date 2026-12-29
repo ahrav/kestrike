@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::super::TICK;
 use super::super::cell::device::{self, Spdk};
 use super::super::cell::inputs::Workload;
-use super::super::cell::owner::{CellRig, ENGINE_BUDGET};
+use super::super::cell::owner::{CellRig, ENGINE_BUDGET, Shape};
 use super::super::cell::phases;
 use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
@@ -67,8 +67,8 @@ fn workload(changed: &[(&str, &str, u64)]) -> Workload {
 pub(super) const PACE_NS: u64 = 1_250_000_000;
 
 /// A workload of 130 objects whose steady span is 11 seconds at 50 requests a second, planned on 64 MiB, and its tape.
-/// The open section reads the keys in turn, and one key in fifteen is none of the population. The tape's other sections
-/// hold the least that its form admits.
+/// The open section reads the keys in turn, and one row in fifteen names a new key that is none of the population. The
+/// tape's other sections hold the least that its form admits.
 pub(super) fn small() -> (phases::Plan, Tape) {
     const KEYS: u64 = 130;
     let workload = workload(&[
@@ -87,8 +87,13 @@ pub(super) fn small() -> (phases::Plan, Tape) {
         writeln!(text, "[null,\"fill\",{key},{},1]", key % 4).unwrap();
     }
     text.push_str("{\"section\":\"open\",\"rows\":550,\"rate\":50}\n");
+    let mut absent = KEYS..;
     for nth in 0..550 {
         let key = nth * 37 % (KEYS + 10);
+        let key = match key < KEYS {
+            true => key,
+            false => absent.next().unwrap(),
+        };
         writeln!(text, "[{},\"get\",{key},{},1]", nth * 20_000, key % 4).unwrap();
     }
     writeln!(text, "{{\"section\":\"saturation\",\"rows\":{KEYS}}}").unwrap();
@@ -116,18 +121,23 @@ pub(super) fn over_the_rig(asked: &Asked<'_>) -> Left {
 
 /// The bound volume's rig carries the tenure of the sealed workload: the stand's arena holds the plan's pools and the
 /// reservation's buffers, the attach runs dry over them inside the stand's budget, and the gated owner's limits pass the
-/// tenure's bounds. The plan holds each object of the population, and no plan holds one pass more. The tenure registers
-/// the key by which the cell clears the volume's reservation behind each run of the kind.
+/// tenure's bounds. The plan holds each object of the population and the 15,000 or so that the misses of 300,000 steady
+/// rows add, and no plan holds one pass more. The tenure registers the key by which the cell clears the volume's
+/// reservation behind each run of the kind.
 #[test]
 fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
     let cell = workload(&[]).plan("a-run", 64 << 30, 0);
-    let shape = shaped(&cell).unwrap();
-    let residents = [150_000; 4];
-    let plan = most(|passes| Plan::new(&shape, &residents, 600_000, passes)).unwrap();
+    let keys = 615_000;
+    let shape = Shape {
+        keys,
+        ..shaped(&cell).unwrap()
+    };
+    let residents = [keys / 4; 4];
+    let plan = most(|passes| Plan::new(&shape, &residents, keys, passes)).unwrap();
     let slots = plan.layout.slots;
     println!("{slots} passes of {} units", plan.layout.slot_units);
     assert!(slots >= 206 + 2, "{slots} passes");
-    assert!(Plan::new(&shape, &residents, 600_000, slots + 1).is_err());
+    assert!(Plan::new(&shape, &residents, keys, slots + 1).is_err());
     let bound = Bound::new().unwrap();
     let key = Adapter::<Spdk<'_, '_>>::pair(&bound).key;
     assert_eq!(key.encode(), 0x1_0000_0001);
@@ -146,8 +156,9 @@ fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
 }
 
 /// A run of the module's own parts over the simulated rig plays the span whole: the tenure takes the host-local record
-/// that the module wrote, and the span plays the tape's steady rows of loaded keys. The passes used are fewer than the
-/// ones planned. A run whose time ends ahead of its span's end is cut there, and the tenure stops clean.
+/// that the module wrote, and the span plays the tape's steady rows of loaded keys. The plan holds each new key of the
+/// steady rows and its fill beside the population's. The passes used are fewer than the ones planned. A run whose time
+/// ends ahead of its span's end is cut there, and the tenure stops clean.
 #[test]
 fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
     let (cell, tape) = small();
@@ -158,6 +169,19 @@ fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
     );
     let loaded = tape.open().iter().filter(|row| row.request.key < 130);
     assert_eq!(asked.hits.len(), loaded.count());
+    let added = 550 - asked.hits.len() as u64;
+    assert_eq!(asked.shape.keys, 130 + added);
+    let with = |keys: u64| {
+        let residents: Vec<u64> = (0..4).map(|class| (keys + 3 - class) / 4).collect();
+        let shape = Shape {
+            keys,
+            ..asked.shape.clone()
+        };
+        Plan::new(&shape, &residents, keys, asked.plan.layout.slots).unwrap()
+    };
+    let (both, loaded) = (with(130 + added).layout, with(130).layout);
+    assert_eq!(asked.plan.layout, both);
+    assert_eq!(both.entries - loaded.entries, added as u32);
     asked.plan.paced_unit_ns = PACE_NS;
     let left = over_the_rig(&asked);
     assert_eq!(left.span.withheld(), None, "{:?}", left.span);

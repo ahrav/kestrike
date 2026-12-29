@@ -13,6 +13,7 @@
 //! - KEPT-UNPROVEN: a tenure whose cut reads unproven leaves the stand's rig marked as not stopped, whatever the rig read
 //!   itself. The stand then finishes no environment and unmaps no arena, and the cell writes the boot's mark.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::cell::device::Spdk;
@@ -173,23 +174,34 @@ pub(super) struct Asked<'r> {
 }
 
 impl<'r> Asked<'r> {
-    /// The tenure of a run whose workload is planned as `cell` and whose tape is `tape`: over the population alone, since a
-    /// hit span adds no key to it, and with a checkpoint slot for each of the most passes that the volume holds beside it.
+    /// The tenure of a run whose workload is planned as `cell` and whose tape is `tape`: over the population and each key
+    /// that the tape's steady rows add to it, and with a checkpoint slot for each of the most passes that the volume holds
+    /// beside them. Its journal holds a block for each fill of the load and of those keys.
     ///
     /// # Errors
     ///
     /// The text names a tape with no whole steady section, rows that find no memory, or the refusal of the plan.
     pub(super) fn of(cell: &'r phases::Plan, tape: &'r Tape) -> Result<Self, String> {
-        let shape = shaped(cell)?;
-        let mut residents = vec![0; shape.classes.len()];
-        for row in tape.load() {
-            let class = residents.get_mut(row.request.class);
-            *class.ok_or("the tape's load: a class of no size")? += 1;
-        }
         let steady = steady(tape.open(), (cell.rate, cell.steady_s));
         let steady = steady.ok_or("the tape's open section: under the steady span's rows")?;
         let hits = hits(steady, cell.population).map_err(|cut| cut.what)?;
-        let fills = tape.load().len() as u64;
+        let added = steady
+            .iter()
+            .filter(|row| row.request.key >= cell.population);
+        let added: BTreeMap<u64, usize> = added
+            .map(|row| (row.request.key, row.request.class))
+            .collect();
+        let shape = shaped(cell)?;
+        let shape = Shape {
+            keys: shape.keys + added.len() as u64,
+            ..shape
+        };
+        let mut residents = vec![0; shape.classes.len()];
+        let loaded = tape.load().iter().map(|row| &row.request.class);
+        for &class in loaded.chain(added.values()) {
+            *(residents.get_mut(class)).ok_or("the tape: a class of no size")? += 1;
+        }
+        let fills = (tape.load().len() + added.len()) as u64;
         let mut plan = most(|passes| Plan::new(&shape, &residents, fills, passes))?;
         (plan.paced_unit_ns, plan.timed) = (PACED_UNIT_NS, true);
         Ok(Self {
