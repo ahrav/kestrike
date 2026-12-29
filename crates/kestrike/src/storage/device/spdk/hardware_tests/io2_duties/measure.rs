@@ -55,6 +55,7 @@ use super::host_form;
 use super::record::{Built, record};
 use super::rows::{ROWS, copy_of, id};
 use super::sizing::{Plan, RECORD as SHAPE};
+use crate::storage::os::HugepageSize;
 use crate::storage::warm_cycle;
 
 /// The variable that names the volume's serial.
@@ -416,6 +417,26 @@ impl End<'_> {
             false => Err("the limit passed in the judge's run".to_owned()),
         }
     }
+}
+
+/// The run's start line: the pages of 2 MiB that the host holds free, beside those that the plan's arena and the stand's
+/// own map together, whose bytes `arenas` states in that order. The environment draws from the same pages and is not
+/// counted here. No arena is made smaller to fit.
+///
+/// # Errors
+///
+/// Both figures, where the host holds fewer pages free than the two arenas map, or its count that did not read.
+pub(super) fn mapped(arenas: [usize; 2], free: Option<u64>) -> Result<String, String> {
+    let [plan, stand] = arenas.map(|bytes| bytes.div_ceil(HugepageSize::TwoMiB.bytes()) as u64);
+    let asked = plan + stand;
+    let free = free.ok_or("hugepages: the host's count of free pages of 2 MiB does not read")?;
+    if free < asked {
+        return Err(format!(
+            "hugepages: {free} free pages of 2 MiB, fewer than the {asked} that the plan's arena and the stand's map"
+        ));
+    }
+    let line = json!({"free": free, "asked": asked, "plan": plan, "stand": stand});
+    Ok(format!("HUGEPAGES {line}"))
 }
 
 /// Holds each line of the run, and each line that SPDK and DPDK log, until the run returns.

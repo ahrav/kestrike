@@ -24,7 +24,7 @@ use super::bound::Asked;
 use super::bound_tests::{PACE_NS, over_the_rig, small};
 use super::hit::Left;
 use super::measure::{
-    Behind, End, Entered, Entry, SERIAL, Stated, entered, retaken, targeted, vacant,
+    Behind, End, Entered, Entry, SERIAL, Stated, entered, mapped, retaken, targeted, vacant,
 };
 use super::sizing::Plan;
 use super::span_tests::spanned;
@@ -97,6 +97,20 @@ fn once_free<T>(mut ask: impl FnMut() -> Option<T>) -> Option<T> {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// A run starts where its host holds a page of 2 MiB free for each that the two arenas map, a page begun counted whole:
+/// 70 for 146,800,640 bytes and 1 for one byte. One page fewer refuses the run by both figures, and so does a count that
+/// did not read.
+#[test]
+fn a_run_whose_host_cannot_map_both_arenas_is_refused_by_both_figures() {
+    let arenas = [146_800_640, 1];
+    let line = r#"HUGEPAGES {"asked":71,"free":71,"plan":70,"stand":1}"#;
+    assert_eq!(mapped(arenas, Some(71)).as_deref(), Ok(line));
+    let short = "hugepages: 70 free pages of 2 MiB, fewer than the 71 that the plan's arena and the stand's map";
+    assert_eq!(mapped(arenas, Some(70)), Err(short.to_owned()));
+    let unread = "hugepages: the host's count of free pages of 2 MiB does not read";
+    assert_eq!(mapped(arenas, None), Err(unread.to_owned()));
 }
 
 /// A run that names no serial is refused by the variable's name, and it asked for no other variable by then: so it read no
