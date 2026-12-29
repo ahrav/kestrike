@@ -1262,9 +1262,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .validate()
         .expect("the arena validates");
     page.states(&format!(
-        "An owner on `ebs` holds small puts by the same rule beside its {}, or beside the {} of a plan with \
-         stated rates: {} of them from {} keys on, where its arena holds {} receive buffers and takes {} \
-         bytes, {} pages of 2 MiB.",
+        "An owner on `ebs` holds small puts by the same rule beside its {}, or beside the {} of a plan whose \
+         stated rates give it the driver's whole queue: {} of them from {} keys on, where its arena holds \
+         {} receive buffers and takes {} bytes, {} pages of 2 MiB.",
         few.puts,
         rated.puts,
         full.shaped().small_puts,

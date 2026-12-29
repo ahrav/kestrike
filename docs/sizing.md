@@ -766,7 +766,7 @@ for each of two clients. Its arena then holds a small buffer of 16,384
 bytes for each small put and 1,560 receive buffers in all, and its low-unit
 mark is 8,738 units.
 An owner on `ebs` holds small puts by the same rule beside its 4, or beside
-the 32 of a plan with stated rates: 252 of them from 581,568 keys on, where
+the 32 of a plan whose stated rates give it the driver's whole queue: 252 of them from 581,568 keys on, where
 its arena holds 1,168 receive buffers and takes 50,331,648 bytes, 24 pages
 of 2 MiB.
 A plan holds as many small puts as its engine budget leaves fill records

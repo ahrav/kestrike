@@ -7515,7 +7515,8 @@ struct Stopped {
 /// stopped once that PUT's write stands at the device. With `ends` the device ends the write 10 rounds behind
 /// the stop's request; else it never does, and the stop of its driver drops the command. With `duties` the
 /// tenure runs its duties and publishes the first object into the suffix behind its first checkpoint, and a
-/// restart over the same volume then loads warm and reads both keys.
+/// restart over the same volume then loads warm and reads both keys. The script sends the second PUT once
+/// the first object's record is durable, so the one write open at the stop is the second PUT's.
 fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: bool) -> Stopped {
     let volume = Volume::fresh(plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
@@ -7542,6 +7543,10 @@ fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: 
             return;
         }
         if outcome.is_none() {
+            let durable = round.storage.with_suffix(|log| log.idle()) == Ok(true);
+            if upload.is_none() && !durable {
+                return;
+            }
             outcome = put(client, &mut upload, (object_key(2), 0), &object, round.now).0;
         }
         let control = round.control;
