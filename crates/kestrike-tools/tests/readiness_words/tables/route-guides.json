@@ -4477,7 +4477,7 @@
   {"case": "the_committed_control_plane_guide_tickets_a_volume_listing_unread_on_six_ticks",
    "document": "docs/runbooks/failover/RB-route-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "11"},
+   "equals": "12"},
   {"case": "the_committed_control_plane_guide_reads_why_a_tick_admitted_no_directory",
    "document": "docs/runbooks/failover/RB-route-control-plane.md",
    "region": [{"step": "G1", "field": "Action"}],

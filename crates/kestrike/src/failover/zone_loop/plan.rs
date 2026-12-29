@@ -5254,6 +5254,7 @@ pub(crate) struct Memory {
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
+    own: bool,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
     pub(super) unserved: Clocks,
@@ -5532,6 +5533,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         seen.instances |= instances;
         seen.volumes |= volumes;
         seen.store |= observation.answered;
+        memory.own = memory.own || observation.records_foreign() == Some(false);
         let Completeness {
             reports: seen_reports,
             instances: seen_instances,
@@ -5543,7 +5545,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .saturating_mul(2)
             .max(config.attach_settle_us);
         let settled = now_us.saturating_sub(started_us) >= settle;
-        let warming = !(settled && seen_reports && seen_instances && seen_volumes && seen_store);
+        let read = seen_reports && seen_instances && seen_volumes && seen_store;
+        let warming = !(settled && read && memory.own);
         let window = config.attach_window_us;
         memory
             .starts
