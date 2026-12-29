@@ -68,7 +68,6 @@ pub(crate) fn run(
     run_apart(dev, from, fault, None).0
 }
 
-/// [`run`] with each poll of the volume at the clock value `now`.
 fn run_at(
     dev: &mut Device<'_, '_>,
     from: usize,
@@ -264,7 +263,6 @@ fn a_place_the_device_named_unreadable_twice_stays_taken_behind_a_full_hold_set_
 const OF_THE_PATH: [DeviceStatus; 2] =
     [DeviceStatus::Nvme(0x04 << 1), DeviceStatus::Nvme(0x82 << 1)];
 
-/// One tick of a path mark, in the microseconds of the volume's poll clock.
 const TICK: u64 = 1 << 20;
 
 #[test]

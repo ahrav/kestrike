@@ -1,6 +1,5 @@
 //! When `record` claims an entry, `FailedWrites` retains the failed write's unit range until service returns an overlapping extent.
 //! When a read command fails twice the same way, a successful `record_read` marks its object for eviction. For [`ReadFault::Check`] and [`ReadFault::Place`] it also records the command's unit range, which `take_read` clears when service returns an overlapping extent.
-//! For [`ReadFault::Path`], the first failure can leave a mark on the command's first unit. A later failure on that unit can mark its object for eviction if the mark's age modulo `2^24` ticks is at least [`APART`].
 //!
 //! The writer holds the slot's counted write right through `record`, and the reader holds its counted read right through `record_read`. After service observes a zero count, it holds the pool gate during `take` and `take_read`. This synchronization must make the recorder's relaxed stores visible to `take` and `take_read`.
 //!
@@ -399,7 +398,6 @@ mod tests {
         assert!(failed.take(span(20, 4)), "the second write's range stands");
     }
 
-    /// One tick of a mark, in the units of `now`.
     const T: u64 = 1 << 20;
 
     fn path(failed: &FailedWrites, unit: u64, slot: usize, now: u64) -> bool {

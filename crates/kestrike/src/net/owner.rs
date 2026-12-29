@@ -776,9 +776,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     serve: ServeCore,
     put: PutCore<'m>,
     checks: BodyCheckers<'a, Place>,
-    /// Bytes that `check_bodies_on` charged for the queues of the checking threads beyond the first.
+    /// The bytes `check_bodies_on` has charged to its budget for checking threads after the first.
     checks_beyond: usize,
-    /// Bytes that `check_bodies_on` charged for the rings of the hits' chunks.
     hit_queues: usize,
     hits_apart: bool,
     hits_told: Vec<std::sync::Arc<super::hit_walk::Hashed>>,

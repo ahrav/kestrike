@@ -3,7 +3,6 @@
 //! - `run` reads `stop` before taking the first job and collects keys afterward. Every `pass` in the batch uses that key snapshot.
 //! - The pass finishes reading the job's bytes before `run` publishes its verdict.
 //! - `run` reads `stop` before it pops, and returns when a pop behind a set `stop` finds the ring empty: every job pushed ahead of the stop has its verdict.
-//! - `run` calls `Source::take_one` once ahead of each job's pass, with the batch's key snapshot. A unit of the source waits for at most one pass, and a job for at most one unit.
 //! - On an empty pop, `run` exits if `stopping` is set. Otherwise, it calls `Source::take_one` and idles if the call returns `false`.
 //! - `run` publishes pending verdicts when `jobs.seen() == 0` or the batch reaches [`BURST`]. By publication time, `run` has released the corresponding job slots.
 //! - Dropping a [`Worker`] releases and publishes the same way and then stores `ended`, whether `run` returned, unwound or never started.
@@ -62,7 +61,6 @@ pub(super) struct Worker<P, R: Runtime> {
     pub(super) keys: Box<Copied>,
 }
 
-/// A second source of work for the checking thread, which calls `take_one` once ahead of each job's pass and once a turn where no job waits. `take_one` takes one unit of work, and returns `false` where it found none.
 pub(crate) trait Source {
     fn take_one(&mut self, keys: &BodyKeys) -> bool;
 }

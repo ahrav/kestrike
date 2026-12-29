@@ -77,7 +77,6 @@ fn begins() -> Vec<u64> {
         .collect()
 }
 
-/// The free run of each part and the rule of the placement worked apart from the allocator.
 struct Rule {
     runs: Vec<(u64, u64, u64)>,
 }
@@ -342,10 +341,6 @@ fn an_open_record_sends_the_next_one_to_another_part() {
     assert_eq!(out(&storage), [0; 8]);
 }
 
-/// The first three records take parts 6, 5 and 4, the longest runs at the highest starts. The stop leaves the
-/// units below part 4 free, one stretch of the bitmap across three edges, and the units of part 7 behind part 6's
-/// record. The warm load keeps the eight parts and cuts the stretch into the runs of parts 0 to 3, so the records
-/// behind it go on by the rule.
 #[test]
 fn new_records_go_round_the_parts_behind_a_load_and_behind_a_warm_load() {
     let (first, second) = (storage(UNITS, 8), storage(UNITS, 8));
