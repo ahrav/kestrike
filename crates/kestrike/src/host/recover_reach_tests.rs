@@ -58,6 +58,7 @@ fn spdk_config() -> crate::storage::SpdkConfig {
         queue_pairs: 1,
         timeout_io_us: 1_000_000,
         timeout_admin_us: 1_000_000,
+        slice: None,
     }
 }
 
@@ -3409,5 +3410,33 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             "RB-blocker",
             "the row's runbook"
         );
+    }
+}
+
+#[test]
+fn a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none() {
+    use crate::storage::{FormatId, Head, HeadSlots};
+    let head = Head {
+        slots: HeadSlots::Roots(FormatId([0x22; 16]), None),
+        first: crate::storage::Labeled::Committed(FormatId([0x44; 16])),
+    };
+    for reach in reaches() {
+        for stated in [None, Some(head)] {
+            let record = single(crate::failover::restart::tests::shard_record(3), reach);
+            let store = restart_store(record);
+            let (device, arena) = (media(MEDIA), arena_with(16, 9));
+            let log = fresh_tests::Log::default();
+            let given = match stated {
+                Some(head) => inputs().headed(head),
+                None => inputs(),
+            };
+            let sources = (&given, |role| local_for(role, &store, &log));
+            let clocked = (
+                &arena,
+                Box::new(ZeroClock) as Box<dyn crate::storage::ServingClock>,
+            );
+            let (recovery, _) = recovered_under(&store, (&device, true), clocked, sources);
+            assert_eq!(tenure(recovery).authority.head(), stated, "{reach:?}");
+        }
     }
 }

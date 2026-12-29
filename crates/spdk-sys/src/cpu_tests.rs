@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong};
 use std::io::{ErrorKind, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -601,9 +602,14 @@ impl<'a> Member<'a> {
         self.functions.iter().any(|(section, start, size, name)| {
             let led = *name == symbol && addend == 0 || *section == symbol && *start == addend;
             let within = *start..*start + *size;
-            led && self.relocations.iter().any(|(holder, offset, called, _)| {
-                holder == section && within.contains(offset) && *called == "__asan_init"
-            })
+            let (own, other): (BTreeSet<_>, BTreeSet<_>) = self
+                .relocations
+                .iter()
+                .filter(|(holder, offset, ..)| holder == section && within.contains(offset))
+                .map(|(_, _, reached, addend)| (*reached, *addend))
+                .partition(|(reached, _)| reached.starts_with("__asan_"));
+            let table = usize::from(own.contains(&("__asan_register_globals", 0)));
+            led && own.contains(&("__asan_init", 0)) && other.len() <= table
         })
     }
 
@@ -667,6 +673,7 @@ fn a_priority_99_entry_is_left_out_only_where_it_starts_the_sanitizer() {
     };
     let early = "__attribute__((constructor(99))) static void early(void) { kept[0] = 1; }\n";
     let shared = "__attribute__((constructor(99))) void early(void) { kept[0] = 1; }\n";
+    let mixed = "void __asan_init(void);\n__attribute__((constructor(99))) static void mixed(void) { __asan_init(); kept[0] = 1; }\n";
     let later = "__attribute__((constructor(101))) static void later(void) { kept[0] = 1; }\n";
     for flags in [&[][..], &["-ffunction-sections"]] {
         assert_eq!(compiled("none.o", "", flags), [] as [&str; 0], "{flags:?}");
@@ -675,7 +682,7 @@ fn a_priority_99_entry_is_left_out_only_where_it_starts_the_sanitizer() {
             [".init_array.00101"],
             "{flags:?}"
         );
-        for plain in [early, shared] {
+        for plain in [early, shared, mixed] {
             let left = compiled("early.o", plain, flags);
             assert!(
                 left.iter().any(|name| name == SANITIZER_CONSTRUCTOR),
