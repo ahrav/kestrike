@@ -1,8 +1,9 @@
 //! The run of `kestrike-reconciler verdict`: one read of the zone's volume listing, judged by the zone loop's own
 //! volume memory at one observation, with its lines written to the writer [`report`] is handed.
 //!
-//! The first line reads `kestrike-reconciler: verdict zone=<zone> volumes=<complete|incomplete> observations=1
-//! loss_run=<k>`, with ` listed=<n>` behind it for a complete read. `<zone>` is the zone's number, `<k>` is
+//! The first line reads `kestrike-reconciler: verdict zone=<zone> name=<name> volumes=<complete|incomplete>
+//! observations=1 loss_run=<k>`. A complete read appends ` listed=<n>`. `<zone>` is the zone's number, `<name>` is
+//! `ZoneConfig::name`, `<k>` is
 //! `evidence::loss_run` of the zone's `loss_ticks`, and `<n>` counts the volume lines. A complete read then prints
 //! one line for each listed volume, in the order of `VolumeId`, which puts a shorter ID first and orders IDs of
 //! one length by their bytes:
@@ -134,8 +135,9 @@ pub fn report(
         None => ("incomplete", "\n".to_owned(), Exit::Incomplete),
     };
     let text = format!(
-        "kestrike-reconciler: verdict zone={} volumes={word} observations=1 loss_run={}{tail}",
+        "kestrike-reconciler: verdict zone={} name={} volumes={word} observations=1 loss_run={}{tail}",
         config.zone.0,
+        config.name,
         loss_run(config.loss_ticks),
     );
     let _ = out.write_all(text.as_bytes());

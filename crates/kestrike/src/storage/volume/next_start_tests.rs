@@ -512,7 +512,7 @@ fn read_by(volume: &mut TestVolume<'_, '_>, reading: Reading) {
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
     volume.clock = super::clock::Clock::new(clock);
-    let _ = volume.portable_expiry(u64::MAX);
+    let _ = volume.portable_expiry(u64::MAX, None);
 }
 
 fn admitted(composition: &Composition, written: &Written) -> Result<(), StartRefusal> {

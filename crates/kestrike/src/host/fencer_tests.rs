@@ -1167,6 +1167,81 @@ fn a_report_that_never_completes_holds_and_keeps_its_table() {
     assert_eq!(shard_now(&store).attempts, 4);
 }
 
+/// A self Preempt-and-Abort that passes its deadline has an unknown outcome, and the next start assumes neither
+/// one: it reads the reservation anew and follows that Report alone.
+///
+/// Each history runs a restart whose preempt is never answered. The restart refuses `Preempt(Failed(None))`
+/// behind its bump to `E = 5` and ends through a proven stop. A second start then runs over the same records and
+/// the same reservation table with a new driver.
+///
+/// - The device never carried the preempt out: the own pair still holds, and the second start reads Report #1,
+///   bumps to `E = 6`, issues its own preempt and reaches FB.
+/// - The device carried the preempt out and its answer was lost, on a device whose self preempt leaves the
+///   caller registered: the table reads the same, and so does the second start.
+/// - The device carried the preempt out and its answer was lost, on a device whose self preempt ends the
+///   caller's registration too: the second start's Report #1 shows no holder, and it refuses `Unheld` with no
+///   flip, ahead of any bump and with no command behind that Report.
+///
+/// A start that took the earlier preempt for carried out would issue none of its own, and one that took it for
+/// not carried out would bump over a table with no holder.
+#[test]
+fn a_start_behind_a_preempt_that_passed_its_deadline_reads_the_reservation_anew() {
+    // What the second start ended with (the attempts of its session, or its check and whether it asks a flip),
+    // the commands it issued, and the attempts the shard record holds behind it.
+    let history = |carried: bool, unregisters: bool| {
+        let store = records(shard_record(4), with_c());
+        let registry = shared_table(vec![
+            registrant(own(), 1, true),
+            registrant(c_pair(), 2, false),
+        ]);
+        {
+            let mut table = registry.borrow_mut();
+            table.preempt_unregisters = unregisters;
+            match carried {
+                true => table.unanswered = 1,
+                false => table.budget = Some(1),
+            }
+        }
+        let (disk, control) = host(&registry, own(), 1);
+        let disk = disk.with_limits(distinct_limits());
+        let (arena, clock) = (reserving_arena(), Ticking::default());
+        let mut fencer = fencer_of(disk, own(), &arena, &clock);
+        let refused = restart_tests::restart()
+            .run(&mut client(&store), &sample(), &mut fencer)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (Check::Preempt(Failed(None)), None, Some(bumped())),
+            "carried out {carried}"
+        );
+        let Release::Outstanding(table) = fencer.release() else {
+            panic!("a pending preempt keeps its table until a proven stop");
+        };
+        stop(table, &control);
+        registry.borrow_mut().budget = None;
+        let first = commands(&registry).len();
+
+        let (disk, _control) = host(&registry, own(), 1);
+        let disk = disk.with_limits(distinct_limits());
+        let (arena, clock) = (reserving_arena(), Ticking::default());
+        let mut fencer = fencer_of(disk, own(), &arena, &clock);
+        let next = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        let ended = match next {
+            Ok(restarted) => Ok(restarted.session().target().attempts),
+            Err(refused) => Err((refused.check, refused.flip.is_some())),
+        };
+        let issued = commands(&registry)[first..].to_vec();
+        (ended, issued, shard_now(&store).attempts)
+    };
+    let reached = (Ok(6), vec!["report", "preempt", "report"], 6);
+    assert_eq!(history(false, false), reached);
+    assert_eq!(history(true, false), reached);
+    assert_eq!(
+        history(true, true),
+        (Err((Check::Unheld, false)), vec!["report"], 5)
+    );
+}
+
 /// DEVICE-FAILURE-HOLD after the bump: a self Preempt-and-Abort that never completes refuses `Preempt(Failed(None))`
 /// with no flip at its `preempt_timeout`, keeps the command pending in a table closed to every later submit, and the
 /// incarnation ends through a proven stop. A takeover whose Register never completes holds the same way.
@@ -2150,8 +2225,9 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
     }
 }
 
-/// A connect that fails with a kernel binding, with a held device lock and with a transport error, a controller
-/// connected under another host ID, and a refused submission: each holds with the step-1 target as its recovery and
+/// A connect that fails with a kernel binding, with a held device lock, with a size other than the recorded one and
+/// with a transport error, a controller connected under another host ID, and a refused submission: each holds with
+/// the step-1 target as its recovery and
 /// no flip, and issues no reservation command. A driver condition refuses every later start too, and the connect
 /// closure runs once. `release` returns no driver where the connect produced none, and the driver otherwise.
 #[test]
@@ -2164,7 +2240,7 @@ fn connect_and_submit_failures_hold() {
         })
     };
     let timeout = SpdkAttachError::HostIdUnconfirmed(crate::storage::HostIdFailure::Timeout);
-    let cases: [(&str, Connect, Check, bool); 7] = [
+    let cases: [(&str, Connect, Check, bool); 8] = [
         (
             "kernel binding",
             Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::KernelBinding))),
@@ -2179,6 +2255,12 @@ fn connect_and_submit_failures_hold() {
                 )))
             }),
             Check::Driver(Driver::LiveQueues),
+            false,
+        ),
+        (
+            "size",
+            Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::Geometry))),
+            Check::Driver(Driver::GeometryMismatch),
             false,
         ),
         (
