@@ -354,7 +354,8 @@ pub(crate) use helpers_tests::helpers_run_on_one_thread;
 #[cfg(test)]
 pub(crate) use helpers_tests::{Bomb, Dropped};
 pub use hit_checks::{
-    ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS, RESULT_WORDS,
+    CUT_EDGE, ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS,
+    RESULT_WORDS,
 };
 #[cfg(test)]
 pub(crate) use read::RawRead;

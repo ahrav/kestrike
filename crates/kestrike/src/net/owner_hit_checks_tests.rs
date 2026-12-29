@@ -2,6 +2,7 @@ use crate::storage::owner_fixture::{
     Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
     storage_reading_ahead,
 };
+use crate::storage::volume_fixture::{arena_sized, attach_with};
 use crate::storage::{CpuSet, Crc32c, EngineBudget};
 
 use super::auth::KeyRing;
@@ -252,6 +253,149 @@ fn an_owner_with_two_named_cpus_has_each_thread_hash_one_command_of_a_large_hit(
     assert!(
         matches!(each[..], [one, two] if one > 0 && two > 0 && one + two == whole),
         "{each:?} of {whole} bytes"
+    );
+}
+
+const WIDE_READ: u32 = 128 * 1024;
+const LARGE: usize = 241_011;
+
+fn large_storage() -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
+    let shape = Shape {
+        units: 960,
+        slots: 8,
+    };
+    sequence_storage_for_puts(33 * FRAGMENT, shape, (6, OWNER.put.puts, 6))
+}
+
+fn a_large_get_through_two_threads(epochs: [u32; 2], ends: [u32; 2]) -> (u64, u64) {
+    let (metadata, body) = (10, LARGE - 10);
+    let storage = large_storage();
+    let buffers = arena_sized(8, WIDE_READ, 8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 45, [Faults::default(); 2]);
+    let object = payload(LARGE, 46);
+    let (volume, control) = attach_with(&storage, &buffers, WIDE_READ);
+    let mut device = Device { volume, control };
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut takers = (device.volume)
+        .check_hits_apart(2, &mut budget)
+        .expect("a taker for each thread");
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    owner.hold_results(&mut budget).expect("a row of results");
+    let mut threads = epochs.map(|epoch| {
+        let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], epoch, &mut budget)
+            .expect("the thread's copy of the keys");
+        (keys, ThreadWalk::new(Crc32c::detect()))
+    });
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 30_000_000);
+    let id = client
+        .get(key(1), metadata as u32, body as u32, now, wait)
+        .unwrap();
+    let (mut bytes, mut turns, mut taken) = (Vec::new(), 0, [0; 2]);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20_000,
+        |clients| {
+            turns += 1;
+            for (at, wait) in ends.into_iter().enumerate() {
+                let (keys, walk) = &mut threads[at];
+                while turns % 100 == wait && takers[at].take_one_with(&mut Keyed { walk, keys }) {
+                    taken[at] += 1;
+                }
+            }
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert!(bytes == object, "the object's own bytes");
+    assert_eq!(taken, [17, 15], "each thread took a part of both commands");
+    let hashed = threads.map(|(_, walk)| walk.told().read().1);
+    assert_eq!(hashed.iter().sum::<u64>(), LARGE as u64, "each byte once");
+    owner.staged_digests()
+}
+
+#[test]
+fn each_fragment_of_a_hit_cut_between_two_threads_has_its_digest_from_the_one_that_holds_it() {
+    let all = (1 << 30) - 1;
+    let (heads, joint) = (0x007f_00ff, 1 << 15);
+    for ends in [[40, 80], [80, 40]] {
+        for (epochs, made) in [
+            ([1, 1], all & !joint),
+            ([1, 2], heads),
+            ([2, 1], all & !joint & !heads),
+        ] {
+            assert_eq!(
+                a_large_get_through_two_threads(epochs, ends),
+                (made, all & !made),
+                "keys of the epochs {epochs:?}, the threads end at the turns {ends:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_owner_with_three_named_cpus_hashes_each_byte_of_a_cut_hit_once() {
+    let storage = large_storage();
+    let buffers = arena_sized(8, WIDE_READ, 8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 45, [Faults::default(); 2]);
+    let object = payload(LARGE, 47);
+    let (volume, control) = attach_with(&storage, &buffers, WIDE_READ);
+    let mut device = Device { volume, control };
+    publish(&storage, &mut device, &key(1), 0, &object);
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpus: Vec<usize> = permitted.cpus().take(3).collect();
+    if cpus.len() < 3 {
+        return;
+    }
+    let mut budget = EngineBudget::new(1 << 20);
+    let plain = owner.start_bytes().expect("the owner's charges");
+    owner
+        .check_bodies_on(&cpus, &mut budget)
+        .expect("the checking threads start");
+    assert_eq!(owner.start_bytes(), Some(plain + budget.used()));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 600_000_000);
+    let id = client.get(key(1), 0, LARGE as u32, now, wait).unwrap();
+    let mut bytes = Vec::new();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        6_000_000,
+        |clients| {
+            std::thread::yield_now();
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert!(bytes == object, "the object's own bytes");
+    assert_eq!(owner.hits_hashed(), (LARGE as u64, LARGE as u64));
+    let each = owner.hits_hashed_by_thread();
+    assert!(
+        matches!(each[..], [one, two, 0] if one >= 65_536 + 49_152 && two >= 65_536 - 8_192),
+        "{each:?}: the two lowest threads took both commands in halves"
     );
 }
 
