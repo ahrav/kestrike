@@ -3271,6 +3271,27 @@ fn an_output_that_finds_no_room_is_the_marked_fault_behind_one_request() {
     );
 }
 
+/// The read of an ended judge's standard output asks nothing of the allocator: under a limit that
+/// refuses every request it returns the 72 bytes of an image line, and the first 73 bytes of a
+/// longer output, with 0 bytes asked. A read that gathers the bytes in a buffer of the heap asks
+/// for that buffer, and where the library's reader makes the request it cannot fail.
+#[test]
+fn the_read_of_standard_output_asks_nothing_of_the_allocator() {
+    let scratch = Scratch::new("readiness-rerun");
+    let line = format!("sha256 {}\n", "ab".repeat(32));
+    let longer = format!("{line}{}", "x".repeat(40));
+    for (name, written, held) in [("line", &line, 72), ("longer", &longer, 73)] {
+        let path = scratch.0.join(name);
+        file(&path, written.as_bytes());
+        let output = File::open(&path).expect("the output opens");
+        let (read, bytes) = limited(0, || crate::heap::asked(|| printed(&output)));
+        let (read, count) = read.expect("the output is read");
+        assert_eq!(bytes, 0, "{name}: bytes asked");
+        assert_eq!(count, held, "{name}");
+        assert_eq!(read[..count], written.as_bytes()[..held], "{name}");
+    }
+}
+
 const MOVED_IMAGE: &str = "abababababababababababababababababababababababababababababababab";
 
 /// `moving` is the stand-in of the cases that run under a limit. It prints an image line, moves the

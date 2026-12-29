@@ -1,6 +1,6 @@
 //! [`rerun`] runs the game-day judge on one evidence directory as a child through a caller-supplied
-//! launcher and reads the child's exit status, the record it wrote, at most [`PRINTED_MOST`] bytes of
-//! its standard output, and its standard error where a sentence of the result quotes it.
+//! launcher and reads the child's exit status, the record it wrote, at most 73 bytes of its
+//! standard output, and its standard error where a sentence of the result quotes it.
 //!
 //! [`rerun`] trusts the caller's `target` directory. It creates its scratch directory there
 //! exclusively and sets the scratch and `build` directories to mode 0700 after creating each. Once the
@@ -60,7 +60,7 @@ const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 /// The bytes [`rerun`] reads of the child's standard output: one more than the image line, which
 /// is `sha256 `, 64 digits and a line feed. The 73rd byte shows output behind that line, which
 /// gives no digest.
-const PRINTED_MOST: u64 = 73;
+const PRINTED_MOST: usize = 73;
 
 /// `rerun` runs the game-day judge on `evidence` under the parsed game-day `catalog`, null where the
 /// catalog is absent, and the parsed fault-injection `profiles`. `Ok` holds one of three objects:
@@ -93,9 +93,10 @@ const PRINTED_MOST: u64 = 73;
 /// cannot be shared with the child; if a variable name holds `=` behind its first byte; if the child
 /// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; or if
 /// an output file cannot be rewound or closed, or cannot be read where `rerun` reads it: at most
-/// [`PRINTED_MOST`] bytes of standard output, and standard error whole at exit 2 and where the
-/// result names the exit and the last line. `rerun` returns [`Refusal::unfit`], which holds no
-/// sentence, where one of these two reads finds no room in memory, or where the reader or the
+/// 73 bytes of standard output, one more than an image line holds, and standard error whole at
+/// exit 2 and where the result names the exit and the last line. The read of standard output asks
+/// nothing of the allocator. `rerun` returns [`Refusal::unfit`], which holds no sentence, where the
+/// read of standard error finds no room in memory, or where the reader or the
 /// parser of the record the child wrote at exit 0 or 1 returns that fault. Standard error of any
 /// length stays unread where `rerun` admits the record or refuses its verdict against the exit.
 ///
@@ -584,8 +585,25 @@ fn reaped(child: &mut Child, status: Waited, out: &File, err: &File) -> Result<R
     };
     rewound(out)?;
     rewound(err)?;
-    let image = image_line(&read_all(out.take(PRINTED_MOST))?).map(str::to_owned);
+    let (bytes, held) = printed(out)?;
+    let image = image_line(&bytes[..held]).map(str::to_owned);
     Ok(Ran::Ended { code, image })
+}
+
+/// `printed` reads at most [`PRINTED_MOST`] bytes of `out` from its offset into an array and
+/// returns the array with the count of bytes read. It asks nothing of the allocator.
+fn printed(mut out: &File) -> Result<([u8; PRINTED_MOST], usize), Refusal> {
+    let mut bytes = [0; PRINTED_MOST];
+    let mut held = 0;
+    while held < PRINTED_MOST {
+        match out.read(&mut bytes[held..]) {
+            Ok(0) => break,
+            Ok(count) => held += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(unread(&error)),
+        }
+    }
+    Ok((bytes, held))
 }
 
 enum Waited {
@@ -780,11 +798,11 @@ fn rewound(mut file: &File) -> Result<(), Refusal> {
         .map_err(|error| unread(&error))
 }
 
-/// `read_all` returns the bytes of `stream` from its place to its end, or [`Refusal::unfit`], which
+/// `read_all` returns the bytes of `file` from its offset to its end, or [`Refusal::unfit`], which
 /// builds no sentence, where they find no room in memory.
-fn read_all(mut stream: impl Read) -> Result<Vec<u8>, Refusal> {
+fn read_all(mut file: &File) -> Result<Vec<u8>, Refusal> {
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes).map_err(|error| {
+    file.read_to_end(&mut bytes).map_err(|error| {
         if found_no_room(&error) {
             Refusal::unfit()
         } else {
