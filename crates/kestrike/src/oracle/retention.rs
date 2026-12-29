@@ -94,7 +94,10 @@
 //! Where no publication lands, the history names no origin of the capture.
 //! The capture then stands for the publication that landed, at a version no
 //! row names ([`Capture::removed`]): the tenure must restore the entry unless
-//! an effect may have removed it, and the entry is never live-only.
+//! an effect may have removed it, and the entry is never live-only. A use of
+//! the label shows that a timed-out effect did not remove the entry, unless
+//! an acknowledged invalidation covers the entry ahead of a later tenure's
+//! attempt that explains the use.
 //!
 //! A publication without the witness that lands keeps
 //! the entry under the rules above, which require it unless an effect
@@ -876,15 +879,34 @@ impl<'r> Capture<'r> {
     /// A label publishes once, so an attempt at it that takes hold in the
     /// tenure of the capture or below it explains no use. Beside a timed-out
     /// effect, a timed-out attempt of a later tenure explains none either:
-    /// the use shows that the effect did not take hold. An acknowledged
+    /// the use shows that the effect did not take hold. It does explain one
+    /// where an acknowledged invalidation above the tenure of the capture
+    /// covers the entry ahead of the attempt, since the use can then not be
+    /// the entry's. An interval covers no entry of a version that the history
+    /// does not name ([`Cover::contains`]). An acknowledged
     /// publication did land and explains a use. A timed-out effect counts
     /// where some legal order of the key lands it.
     fn removed(&self, search: KeySearch<'_>) -> Result<bool, Inconclusive> {
         let (live, log, entry) = (self.live, self.log, self.entry);
+        let outlives = |published: &Row, segment: Tenure| {
+            live.iter().any(|&row| {
+                let at = log.domain(row);
+                row.kind == ActionKind::Invalidate
+                    && row.outcome == Some(Outcome::Acknowledged)
+                    && row.key() == entry.key()
+                    && row.covers.unwrap_or(Cover::All).contains(entry.version)
+                    && at > log.tag(entry)
+                    && (at < segment
+                        || (at == segment && precedes(live, row, published, segment, log)))
+            })
+        };
         let removing = |certain: bool| {
+            let explains = |published: &Row, segment: Tenure| {
+                segment > log.tag(entry) && (certain || outlives(published, segment))
+            };
             let refuse = |published: &Row, segment: Tenure| {
                 !sampled_in(live, log, published, segment)
-                    || (published.pending_effect() && (!certain || segment <= log.tag(entry)))
+                    || (published.pending_effect() && !explains(published, segment))
             };
             let mut removals = refusing(live, log, entry, refuse, |rows| {
                 removals(rows, log, self.activation, entry, entry)
