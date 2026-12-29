@@ -220,8 +220,9 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
 
 /// A plan names each count that its layout cannot hold, on a volume of 64 MiB, 16,384 units.
 ///
-/// The case states a volume of 6,000 operations and 1,500 MiB a second, for which the host plans 8 PUTs, as many as the start
-/// commit's form has. So its figures are one set for both trees.
+/// The case states a volume of 6,000 operations and 1,500 MiB a second, for which the host plans 8 PUTs, 4 of them the
+/// client's. The start commit's form plans as many as the load has. So the case takes a load of 4 on the one tree and of 8
+/// on the other, and its figures are one set for both.
 ///
 /// - One extent takes 253,952 bytes of an object, metadata and body together, and one byte more is refused.
 /// - Resident counts that do not sum to the shape's keys, or are not one for each class, are refused.
@@ -248,11 +249,23 @@ fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both
         rates: (6_000, 1_500 << 20),
         ..asked()
     };
-    let planned = |keys, class, passes| {
-        let shape = small(keys, &[class], RECORD)?;
-        Plan::over(&shape, &[keys], keys, passes, &asked).map(|plan| plan.host.owner.put.puts)
+    let shaped = |load, keys, sizes: &[(usize, usize)]| {
+        let shape = small(keys, sizes, RECORD)?;
+        Ok::<_, String>(Shape {
+            concurrency: load,
+            ..shape
+        })
     };
-    assert_eq!(planned(24, (64, 253_888), 8), Ok(8), "premise: 8 PUTs");
+    let puts = |load| {
+        let shape = shaped(load, 24, &[(64, 253_888)])?;
+        Plan::over(&shape, &[24], 24, 8, &asked).map(|plan| plan.host.owner.put.puts)
+    };
+    let load = [4, 8].into_iter().find(|&load| puts(load) == Ok(8));
+    let load = load.expect("premise: 8 PUTs");
+    let planned = |keys, class, passes| {
+        let shape = shaped(load, keys, &[class])?;
+        Plan::over(&shape, &[keys], keys, passes, &asked).map(drop)
+    };
     for (refused, named) in [
         (planned(24, (64, 253_889), 8), "classes: "),
         (planned(260, (48, 241_011), 8), "keys: "),
@@ -262,7 +275,7 @@ fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both
         assert!(why.contains(named), "{why}");
     }
     let mixed = |keys, residents: &[u64]| {
-        let shape = small(keys, &[(48, 241_011), (0, 8076)], RECORD)?;
+        let shape = shaped(load, keys, &[(48, 241_011), (0, 8076)])?;
         Plan::over(&shape, residents, keys, 8, &asked).map(drop)
     };
     let filled = |resident, payload, placeable| {
@@ -279,7 +292,7 @@ fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both
         assert!(why.starts_with("residents: "), "{why}");
     }
 
-    let shape = small(24, &[(0, 253_888), (100, 48)], RECORD).unwrap();
+    let shape = shaped(load, 24, &[(0, 253_888), (100, 48)]).unwrap();
     let plan = Plan::over(&shape, &[12, 12], 24, 8, &asked).unwrap();
     let storage = plan.storage().unwrap();
     assert_eq!(storage.pool().records().len(), 24 + 8 + 512 + 1);

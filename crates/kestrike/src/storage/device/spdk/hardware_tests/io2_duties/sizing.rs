@@ -203,7 +203,9 @@ impl Plan {
     /// # Errors
     ///
     /// The text names the shape's member or the count that no layout holds, resident counts that are not the shape's, the
-    /// host's refusal of the shape at the rates of `asked`, or the payload that the residents fill past the low watermark.
+    /// host's refusal of the shape at the rates of `asked`, a load that passes the client's share of the owner's places for
+    /// large PUTs, whose fills the owner would refuse for want of one, or the payload that the residents fill past the low
+    /// watermark.
     pub(super) fn over(
         shape: &Shape,
         residents: &[u64],
@@ -227,6 +229,12 @@ impl Plan {
             ));
         }
         let host = host_form::host(shape, asked)?;
+        let (load, share) = (shape.concurrency, host.places.client_large);
+        if share < load {
+            return Err(format!(
+                "rates: a load of {load} passes the client's {share} places for large PUTs"
+            ));
+        }
         let puts = u64::from(host.owner.put.puts);
         let retired_units = puts * charges.capped;
         let entries = (shape.keys)

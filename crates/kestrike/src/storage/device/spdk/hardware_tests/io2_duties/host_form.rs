@@ -373,8 +373,13 @@ mod deployed_tests {
             ..asked()
         };
         let mut depths = Vec::new();
+        // The client's share of the places holds this load at the lower rates.
+        let light = Shape {
+            concurrency: 4,
+            ..small.clone()
+        };
         for ((shape, residents), asked, classed) in [
-            ((small.clone(), few.clone()), slow, false),
+            ((light, few.clone()), slow, false),
             ((small, few), asked(), false),
             ((workload, many), asked(), true),
         ] {
@@ -410,6 +415,30 @@ mod deployed_tests {
             assert_eq!(client, share);
         }
         assert_ne!(depths[0], depths[1], "premise: the rates move the table");
+    }
+
+    /// The client's share of the places for large PUTs holds the load. At 6,000 operations and 1,500 MiB a second the host
+    /// gives the one client half of eight places. A load of as many as its share is planned and one more is refused.
+    #[test]
+    fn a_plan_refuses_a_load_past_the_client_s_places_for_large_puts() {
+        let (shape, residents) = mixed(24);
+        let slow = Asked {
+            rates: (6_000, 1_500 << 20),
+            ..asked()
+        };
+        let planned = |concurrency| {
+            let shape = Shape {
+                concurrency,
+                ..shape.clone()
+            };
+            Plan::over(&shape, &residents, 24, 8, &slow).map(|plan| plan.stated().places)
+        };
+        let share = planned(1).unwrap().client_large;
+        assert_eq!(share, 4, "premise: half of eight");
+        assert!(planned(share).is_ok());
+        let why = planned(share + 1).expect_err("a load past the share");
+        let named = "rates: a load of 5 passes the client's 4 places for large PUTs";
+        assert_eq!(why, named);
     }
 }
 
