@@ -5663,7 +5663,7 @@ enum Dated {
 /// behind the first listing's own, where a loop that keeps that survey's time ends it. `Omits` reads the debt
 /// standing at the dating survey under a listing that omits the instance. `Fails` dates the absence under a
 /// listing that fails: a loop that takes the date only from an omitting listing still charges the owner at the
-/// row's last survey. In the last two rows the step of the first survey clears the absence while it has no time,
+/// row's last survey. In `Read` and `Reply` the step of the first survey clears the absence while it has no time,
 /// so the next survey's listing is a first absence and the survey behind that one dates it: a loop whose step
 /// leaves an absence with no time standing ends the debt one tick ahead of the row's last survey.
 ///
