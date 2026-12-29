@@ -1081,6 +1081,7 @@
             "failover::reconcile_tests::a_full_record_keeps_a_gone_entry_that_binds_no_instance",
             "failover::reconcile_tests::a_full_record_sheds_an_unmarked_gone_entry_ahead_of_one_behind_its_host_s_mark",
             "failover::reconcile_tests::a_full_record_sheds_its_oldest_unlisted_gone_entry",
+            "failover::reconcile_tests::a_full_record_sheds_the_second_gone_entry_of_a_marked_host_ahead_of_another_host_s_only_one",
             "failover::reconcile_tests::a_full_record_skips_a_gone_entry_whose_removal_revives_an_attach",
             "failover::reconcile_tests::a_gone_entry_yields_a_relisted_witness_only_while_no_live_or_ended_entry_binds_its_instance",
             "failover::reconcile_tests::a_hold_latched_before_the_issue_write_stops_the_create",
