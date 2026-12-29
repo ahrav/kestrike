@@ -8,8 +8,8 @@ use crate::failover::records::{Host, NamedCheckpoint, ShardRecord};
 use crate::failover::report::alarm_tests::{Deltas, Input, catalog, controls, evaluate};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    Exit, ExitOperation, ExitStatus, Health, HostState, Metadata, Phase, RecordedRole, Recovery,
-    RecoveryKind, RecoveryOutcome, Resume, VolumeEntry,
+    Ended, Exit, ExitOperation, ExitStatus, Health, HostState, Metadata, Phase, RecordedRole,
+    Recovery, RecoveryKind, RecoveryOutcome, Resume, VolumeEntry,
 };
 use crate::failover::retire::Target;
 use crate::failover::rollout::tests::{at, kept};
@@ -72,6 +72,8 @@ struct Times {
     dark_us: u64,
     start_us: u64,
     ends_us: u64,
+    rolls_us: u64,
+    flag_us: u64,
     capture_us: u64,
     lag_us: u64,
     window_us: u64,
@@ -85,6 +87,8 @@ const TIMES: Times = Times {
     dark_us: 5 * S,
     start_us: S,
     ends_us: 300 * S,
+    rolls_us: u64::MAX,
+    flag_us: 100_000,
     capture_us: 62_700_000,
     lag_us: 0,
     window_us: 10 * S,
@@ -111,6 +115,7 @@ enum View {
         attempts: u32,
         cold: bool,
         kind: RecoveryKind,
+        ended: Option<Ended>,
     },
 }
 
@@ -120,6 +125,7 @@ struct Process {
     stage: Stage,
     build: [u8; 32],
     kind: RecoveryKind,
+    ended: Option<Ended>,
     bumps: bool,
     published: bool,
     starts: u32,
@@ -128,6 +134,7 @@ struct Process {
     taken_over: bool,
     unshown_since_us: Option<u64>,
     resumed: Option<ExitOperation>,
+    rolled_us: (u64, u64),
     shown: VecDeque<(u64, View)>,
 }
 
@@ -139,6 +146,7 @@ struct Story {
     dark_us: u64,
     longest_us: u64,
     takeovers: u32,
+    rolls: u32,
     ends: u32,
     good_again_us: Option<u64>,
 }
@@ -181,6 +189,7 @@ struct Day {
     rises: BTreeMap<u32, Vec<(u64, u32)>>,
     heard: Option<Vec<(u64, controls::Step)>>,
     early: bool,
+    death: Option<Ended>,
     staged: bool,
     by_hand: BTreeSet<u64>,
     all_old_us: Option<u64>,
@@ -292,6 +301,7 @@ impl Day {
             rises: BTreeMap::new(),
             heard: None,
             early: number_of("BAD_EARLY", 0) == 1,
+            death: (number_of("BAD_DEATH_BY_FAULT", 0) == 1).then_some(Ended::Fault),
             staged: false,
             by_hand: BTreeSet::new(),
             all_old_us: None,
@@ -304,9 +314,16 @@ impl Day {
                 attempts,
                 cold: false,
                 kind: RecoveryKind::Restart,
+                ended: None,
+            };
+            let ago_us = match times.rolls_us {
+                u64::MAX => 0,
+                every_us => scattered(times.seed + 101, number) % every_us.min(opened_us),
             };
             let process = Process {
-                stage: Stage::Serving { opened_us },
+                stage: Stage::Serving {
+                    opened_us: opened_us - ago_us,
+                },
                 build: OLD,
                 kind: RecoveryKind::Restart,
                 bumps: true,
@@ -317,6 +334,8 @@ impl Day {
                 taken_over: false,
                 unshown_since_us: None,
                 resumed: None,
+                rolled_us: (0, 0),
+                ended: None,
                 shown: VecDeque::from([(0, view)]),
             };
             day.processes.insert(number, process);
@@ -460,6 +479,7 @@ impl Day {
             attempts,
             cold: bad && self.fault == Fault::Cold,
             kind: process.kind,
+            ended: process.ended,
         };
         let good = !bad && process.build == OLD;
         let hidden = bad && self.fault == Fault::NoEntry;
@@ -476,11 +496,21 @@ impl Day {
     fn serve(&mut self, number: u32, opened_us: u64) -> bool {
         let now_us = self.cell.now_us;
         let ends = self.bad(number) && self.fault == Fault::Ends;
-        let end_us = if ends {
+        let fails_us = if ends {
             opened_us + self.times.ends_us
         } else {
             u64::MAX
         };
+        let due_us = match self.times.rolls_us {
+            u64::MAX => u64::MAX,
+            every_us => opened_us + every_us,
+        };
+        if due_us != u64::MAX {
+            let process = self.processes.get_mut(&number).unwrap();
+            process.rolled_us = (due_us, due_us + self.times.flag_us);
+        }
+        let rolls_us = due_us.saturating_add(self.times.flag_us);
+        let end_us = fails_us.min(rolls_us);
         let named_us = match self.processes[&number].published {
             true => u64::MAX,
             false => opened_us + self.times.capture_us,
@@ -494,9 +524,19 @@ impl Day {
             return true;
         }
         self.darken(number, end_us);
+        if rolls_us <= fails_us {
+            let process = self.processes.get_mut(&number).unwrap();
+            (process.kind, process.ended) = (RecoveryKind::Restart, Some(Ended::Rerun));
+            let on_new = u32::from(process.build == NEW);
+            self.stories.get_mut(&number).unwrap().rolls += on_new;
+            self.show(number, end_us, View::Nothing);
+            self.start(number, end_us);
+            return true;
+        }
         self.stories.get_mut(&number).unwrap().ends += 1;
         let process = self.processes.get_mut(&number).unwrap();
         process.kind = RecoveryKind::Restart;
+        process.ended = self.death;
         process.stage = Stage::Down {
             until_us: end_us + S,
         };
@@ -581,7 +621,7 @@ impl Day {
     fn owner_entry(&self, record: &ShardRecord, sealed_us: u64) -> Option<VolumeEntry> {
         let number = record.shard.get();
         let name = record.active.as_str();
-        let (attempts, cold, kind) = match self.view_at(number, sealed_us) {
+        let (attempts, cold, kind, ended) = match self.view_at(number, sealed_us) {
             View::Nothing => return None,
             View::Starting => {
                 return Some(VolumeEntry {
@@ -595,9 +635,12 @@ impl Day {
                 attempts,
                 cold,
                 kind,
-            } => (attempts, cold, kind),
+                ended,
+            } => (attempts, cold, kind, ended),
         };
         let bad = |fault: Fault| self.bad(number) && self.fault == fault;
+        let rolled_us = self.processes[&number].rolled_us;
+        let rolling = (rolled_us.0..rolled_us.1).contains(&sealed_us);
         Some(VolumeEntry {
             serving: Some(Serving::Serving),
             phase: Some(Phase::Serving),
@@ -608,7 +651,8 @@ impl Day {
             read_defects: (!bad(Fault::Unread)).then_some(0),
             metadata: Some(Metadata::Open),
             retention: kept().filter(|_| !cold),
-            roll_active: Some(bad(Fault::Flag)),
+            roll_active: Some(bad(Fault::Flag) || rolling),
+            ended,
             exit: self.processes[&number].resumed.map(|operation| Exit {
                 operation,
                 status: ExitStatus::Resumed(Resume::Deadline),
@@ -793,6 +837,7 @@ impl Day {
         self.darken(number, now_us);
         let process = self.processes.get_mut(&number).unwrap();
         process.kind = RecoveryKind::Restart;
+        process.ended = Some(Ended::Rerun);
         (process.starts, process.turned, process.taken_over) = (0, false, false);
         process.bumps = true;
         self.show(number, now_us, View::Nothing);
@@ -835,6 +880,7 @@ impl Day {
             self.darken(number, now_us);
             let process = self.processes.get_mut(&number).unwrap();
             process.kind = RecoveryKind::Takeover;
+            process.ended = None;
             (process.starts, process.turned) = (0, false);
             (process.taken_over, process.bumps) = (true, false);
             process.unshown_since_us = None;
@@ -1437,6 +1483,8 @@ fn times_of_env() -> Times {
         dark_us: us("BAD_DARK", TIMES.dark_us),
         start_us: us("BAD_START", TIMES.start_us),
         ends_us: us("BAD_ENDS", TIMES.ends_us),
+        rolls_us: us("BAD_ROLLS", TIMES.rolls_us),
+        flag_us: us("BAD_FLAG_S", TIMES.flag_us),
         capture_us: us("BAD_CAPTURE", TIMES.capture_us),
         lag_us: us("BAD_LAG", TIMES.lag_us),
         window_us: us("BAD_WINDOW", TIMES.window_us),
@@ -1877,4 +1925,100 @@ fn outside_a_shard_that_one_owner_on_the_new_build_cannot_serve_comes_back_by_th
     println!("{:?} acts {:?}", told.end, told.acts);
     assert_eq!(told.end, End::Halted(Reason::Takeover));
     assert!(matches!(told.back, Some(Ok(_))), "{:?}", told.back);
+}
+
+/// The lengths of a tenure that a planned roll ends, in seconds: 2,709.7 s is the sizing guide's at 6 blocks a second.
+const TENURES_S: [f64; 11] = [
+    300.3, 400.0, 500.0, 600.0, 900.0, 1_200.0, 1_800.0, 2_709.7, 3_600.0, 5_400.0, 7_200.0,
+];
+
+/// The ages past their first checkpoint at which the owners of a bad build end, in seconds.
+const AGES_S: [f64; 11] = [
+    65.0, 70.0, 80.0, 100.0, 120.0, 180.0, 300.0, 600.0, 1_200.0, 1_800.0, 3_600.0,
+];
+
+/// How one wave ends, the rises of `E` on the new build that no action of the gate caused, and its ticks.
+type Ended66 = (End, u32, usize);
+
+fn wave_beside(times: Times, hosts: u64, fault: Fault) -> Ended66 {
+    let mut day = Day::new(hosts, times, fault, 1);
+    day.early = true;
+    let mut day = day.opened();
+    let (end, reads) = wave(&mut day, 360, "", false);
+    let rises = day.stories.values().map(|story| story.rolls + story.ends);
+    (end, rises.sum(), reads.len())
+}
+
+/// Plays a wave for each of 11 `lengths`, three zones and two caps on the threads of the host, prints each, and
+/// returns those that `wrong` picks. `BAD_HOSTS` names other zones.
+fn each_of_66(
+    lengths: [f64; 11],
+    play: impl Fn(u64, Times, f64) -> Ended66 + Sync,
+    wrong: impl Fn(&End) -> bool + Sync,
+) -> Vec<String> {
+    let zones = numbers_of("BAD_HOSTS", "8,24,96");
+    let waves = zones.iter().rev().flat_map(|&hosts| {
+        let of = move |cap: u32| {
+            lengths
+                .into_iter()
+                .map(move |length_s| (hosts, cap, length_s))
+        };
+        [1, 4].into_iter().flat_map(of)
+    });
+    let waves: Vec<(u64, u32, f64)> = waves.collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(waves.len()) {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&(hosts, cap, length_s)) = waves.get(at) else {
+                        break;
+                    };
+                    let times = Times {
+                        lag_us: 10 * S,
+                        cap,
+                        seed: at as u64,
+                        ..TIMES
+                    };
+                    let (end, rises, ticks) = play(hosts, times, length_s);
+                    let told = format!(
+                        "hosts {hosts} cap {cap} length {length_s} s: {end:?} at tick {ticks}, {rises} rises of E"
+                    );
+                    println!("WAVE {told}");
+                    if wrong(&end) {
+                        found.lock().unwrap().push(told);
+                    }
+                }
+            });
+        }
+    });
+    found.into_inner().unwrap()
+}
+
+/// The control for a gate that reads a rise of `E` behind full evidence: none of 66 waves of a good build may end
+/// otherwise than `Done` beside its owners' own planned rolls, each of which raises `E` at the same owner and leaves
+/// the exit label `rerun`.
+#[test]
+fn outside_a_good_build_whose_owners_roll_by_themselves_reads_done_in_each_of_66_waves() {
+    let play = |hosts: u64, times: Times, tenure_s: f64| {
+        let rolls_us = (tenure_s * 1e6) as u64;
+        wave_beside(Times { rolls_us, ..times }, hosts, Fault::Good)
+    };
+    let found = each_of_66(TENURES_S, play, |end| *end != End::Done);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// None of 66 waves of a build whose owners each end at one age behind their first checkpoint may read `Done`. Each
+/// end leaves no exit label, as a death by signal does, and the label `fault` under `BAD_DEATH_BY_FAULT=1`.
+#[test]
+fn outside_a_build_whose_owners_end_reads_done_in_none_of_66_waves() {
+    let play = |hosts: u64, times: Times, age_s: f64| {
+        let ends_us = (age_s * 1e6) as u64;
+        wave_beside(Times { ends_us, ..times }, hosts, Fault::Ends)
+    };
+    let found = each_of_66(AGES_S, play, |end| *end == End::Done);
+    assert!(found.is_empty(), "{} waves read Done", found.len());
 }
