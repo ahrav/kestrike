@@ -430,7 +430,9 @@ each takes:
 
 - one dataplane network interface, bound to that process;
 - one CPU that its thread polls on, and a second permitted CPU for its
-  recovery helpers and its store lane;
+  recovery helpers and its store lane; an owner of a local `nvme` drive
+  asks two permitted CPUs more, one for each of its body-check threads
+  ([On a local NVMe device](#on-a-local-nvme-device));
 - an attachment of the shard's volume, a Multi-Attach io2 volume that both
   hosts attach;
 - memory: an engine charge inside the engine budget; a start budget of
@@ -701,6 +703,29 @@ owners of one drive.
 
 Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs`.
+
+An owner of this kind checks the bodies of its uploads and of its hits on two
+threads beside its own, each bound to a CPU of its own, on which it polls
+without rest. The kind asks the two (`AttachShape::body_checkers` in
+`crates/kestrike/src/storage/device/shape.rs`), and the plan takes them from
+the CPUs the owner is permitted beside the one it polls on: the lowest of
+those stays with the recovery helpers and the store lane, and the two highest
+take one body-check thread each (`checking` in
+`crates/kestrike/src/host/plan.rs`). So permit an owner of a local drive four
+CPUs: its own, one for recovery and two for the checks. An owner with three
+runs one body-check thread, and an owner with two runs none and checks each
+body on its own thread, as an owner of `ebs` or `hdd` does. Such an owner
+starts as before. Its plan names what it lacks, as
+`body checks: 1 of 2 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers number 1`
+(`Plan::body_check_shortfall`), and each thread that runs carries the name
+`body-check`. Each fragment of an upload goes to
+the thread that owes fewer bytes of bodies, and the first thread checks the
+hits as well, one part of a hit ahead of each fragment. The host's table of
+owner budgets names an owner's own CPU alone. Owners that start under one set
+of permitted CPUs therefore plan their body-check threads on the same CPUs,
+the highest of the set, and a later owner can take one of them as its own;
+give each owner of a local drive a set of four that no other owner is
+permitted.
 
 Its low-unit mark is 12,409 units where the mark of an owner of 4 puts is 10,328,
 both under an `object_bytes` of 253,888. Each holds the 8,060 units that a mapped
