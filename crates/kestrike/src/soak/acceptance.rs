@@ -25,6 +25,7 @@ use super::bound::{
     registration_refusal, release, started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
+use super::marked::{POOL, held_files, under_mark, unmarked};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
@@ -291,7 +292,12 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result
     ordered(
         &host,
         allow_no_iommu,
-        || owner_lock(mappings),
+        || {
+            let lock = owner_lock(mappings)?;
+            let observed = || DmaObserved::read(&NativeDma);
+            unmarked(&host, &lock, allow_no_iommu.value, observed)?;
+            Ok::<_, String>(lock)
+        },
         |lock, provenance, device, out| {
             let observed = || DmaObserved::read(&NativeDma);
             opened(
@@ -366,40 +372,43 @@ pub(super) fn opened(
     // The policy and FRAME-HELD are held to the posture ahead of the arena and the environment: a start that ends
     // here has built no arena, and the environment is not initialized with the volume's address.
     let policy = DmaPolicy { allow_no_iommu };
-    posture_admitted(observed, policy)?;
-    let arena = inspection_arena(LinuxPlatform, limits)?;
-    let config = EnvConfig {
-        core,
-        hugepage_dir: Path::new("/dev/hugepages"),
-        allowed: &allowed,
-    };
-    let env = match environment(|log| Environment::initialize_held(&config, log)) {
-        Ok(env) => env,
-        Err(error) => return Err(behind(error, release(arena)).into()),
-    };
-    let registration = match ArenaRegistration::register(&env, &arena, policy) {
-        Ok(registration) => registration,
-        Err(error) => {
-            let failure = unstepped(
-                registration_refusal(&error, allow_no_iommu),
-                teardown_watchdog,
-                |watchdog| env.finish(watchdog),
-                || release(arena),
-            );
-            return Err(failure.into());
-        }
-    };
-    let stepped = step::<Spdk>(
-        host,
-        lock,
-        registration,
-        provenance,
-        (device, Some(claim)),
-        limits,
-        out,
-        reserved,
-    )?;
-    concluded(stepped, |watchdog| env.finish(watchdog), || release(arena))
+    let observed = posture_admitted(observed, policy)?;
+    let files = held_files(lock, observed)?;
+    under_mark(lock, provenance.boot, files, |files| {
+        let arena = inspection_arena(LinuxPlatform, limits, files)?;
+        let config = EnvConfig {
+            core,
+            hugepage_dir: Path::new(POOL),
+            allowed: &allowed,
+        };
+        let env = match environment(|log| Environment::initialize_held(&config, files, log)) {
+            Ok(env) => env,
+            Err(error) => return Err(behind(error, release(arena)).into()),
+        };
+        let registration = match ArenaRegistration::register(&env, &arena, policy) {
+            Ok(registration) => registration,
+            Err(error) => {
+                let failure = unstepped(
+                    registration_refusal(&error, allow_no_iommu),
+                    teardown_watchdog,
+                    |watchdog| env.finish(watchdog),
+                    || release(arena),
+                );
+                return Err(failure.into());
+            }
+        };
+        let stepped = step::<Spdk>(
+            host,
+            lock,
+            registration,
+            provenance,
+            (device, Some(claim)),
+            limits,
+            out,
+            reserved,
+        )?;
+        concluded(stepped, |watchdog| env.finish(watchdog), || release(arena))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

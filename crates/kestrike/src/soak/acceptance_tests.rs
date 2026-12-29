@@ -5106,7 +5106,18 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                     ),
                 ),
             ];
-            for (allow_no_iommu, shown, line) in rows {
+            let iommu = DmaObserved {
+                guest_iommu: Some(true),
+                vfio_no_iommu: Some(false),
+                movable: None,
+            };
+            let marked = super::bound_tests::marked_tests::MARKED;
+            let rows = rows.map(|row| (row, false)).into_iter().chain([
+                ((true, physical, Some(marked)), true),
+                ((true, iommu, None), true),
+            ]);
+            for ((allow_no_iommu, shown, line), marked) in rows {
+                let laid = marked.then(|| setup.lock.lay_boot_mark(&boot).unwrap());
                 let row = format!("{shown:?} under allow_no_iommu={allow_no_iommu}");
                 let reads = std::cell::Cell::new(0);
                 let observed = || {
@@ -5140,12 +5151,18 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                             &ended,
                             Err(Unjudged::Error(stage))
                                 if stage.starts_with("arena: ")
+                                    || stage.starts_with("the start's directory under the hugepage pool ")
                                     || stage.starts_with("environment: AlreadyInitialized")
                         ),
                         "{row}: the mode goes on past its check to its arena or its environment: {ended:?}"
                     ),
                 }
                 assert_eq!(reads.get(), 1, "{row}: the mode reads the posture once");
+                let mark = setup.state.join(crate::bind::BOOT_MARK_NAME);
+                assert_eq!(mark.exists(), marked, "{row}: the mark behind the end");
+                if let Some(laid) = laid {
+                    setup.lock.lift_boot_mark(laid).unwrap();
+                }
                 assert_eq!(
                     exit_status(ended).0,
                     2,
@@ -5617,7 +5634,7 @@ fn stalled_start(term: bool) {
                         assert!(!term || unsafe { libc::raise(libc::SIGTERM) } == 0);
                     };
                     // SAFETY: the child's sole thread uses SPDK's and DPDK's log.
-                    let started = unsafe { crate::native::held_start(log, at_init) };
+                    let started = unsafe { crate::native::held_start(None, log, at_init) };
                     assert_eq!(
                         Serving::requested(),
                         term,

@@ -860,6 +860,7 @@ fn logged(line: &CStr) {
 ///
 /// The caller must meet the contract of `Hold::begin`.
 pub(crate) unsafe fn held_start(
+    files: Option<&crate::bind::HeldStart>,
     kept: &mut String,
     mut at_init: impl FnMut() + 'static,
 ) -> Result<(), EnvError> {
@@ -882,7 +883,7 @@ pub(crate) unsafe fn held_start(
     let latch = Arc::clone(&script.latch);
     let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
     // SAFETY: `held_start`'s caller meets the contract of `Hold::begin`.
-    unsafe { Environment::held_with(&config(&[]), script, reservation, kept) }.map(drop)
+    unsafe { Environment::held_with(&config(&[]), files, script, reservation, kept) }.map(drop)
 }
 
 const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted";
@@ -890,12 +891,18 @@ const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_ho
 #[test]
 fn a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted() {
     crate::exact_child::run(UNWOUND, std::time::Duration::from_secs(120), || {
+        let scratch = crate::bind::ScratchStart::new("env-held-log");
+        let files = scratch.lock.held_start(scratch.pool()).unwrap();
         let mut kept = String::new();
         let start = std::panic::AssertUnwindSafe(|| {
             // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
-            unsafe { held_start(&mut kept, || panic!("inside the init")) }
+            unsafe { held_start(Some(&files), &mut kept, || panic!("inside the init")) }
         });
         assert!(std::panic::catch_unwind(start).is_err());
+        assert!(
+            files.made().is_some(),
+            "the library was given the start's directory"
+        );
         logged(c"EAL: behind the unwind\n");
         let mut left = String::new();
         super::held(&mut left);
