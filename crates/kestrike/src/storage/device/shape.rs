@@ -958,6 +958,9 @@ impl AttachShape {
     pub(crate) const fn new_delta_region(short: u64, commands: Option<u64>, pass_ns: u64) -> u64 {
         const A_SECOND: u64 = 1_000_000_000;
         const LONG: u64 = 65_536;
+        if short < LONG {
+            return Self::TRIAL_REGION;
+        }
         let most = Self::SUFFIX_BLOCKS_A_SECOND as u128;
         let blocks = match commands {
             Some(commands) if (commands as u128 * 9 / 10) < most => commands as u128 * 9 / 10,
@@ -1018,6 +1021,9 @@ impl AttachShape {
             Self::RUN_FORM_WRITTEN
         }
     }
+
+    /// A trial: the delta blocks a new `ebs` volume asks, whatever its rate and its pass.
+    pub(crate) const TRIAL_REGION: u64 = 262_144;
 
     /// [`AttachShape::new_delta_region`] uses this rate as the ceiling when `commands` is `Some` and as the
     /// estimate when `commands` is `None`.

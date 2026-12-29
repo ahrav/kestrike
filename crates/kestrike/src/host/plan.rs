@@ -253,6 +253,9 @@ const JOURNAL_MAX: u64 = 16_384;
 /// [`Plan::recorded`] accepts `JOURNAL_LONG` on every device kind when that delta-block limit reproduces the
 /// recorded layout.
 const JOURNAL_LONG: u64 = 65_536;
+/// [`Plan::recorded`] accepts `JOURNAL_TRIAL` on every device kind when that delta-block limit reproduces the
+/// recorded layout.
+const JOURNAL_TRIAL: u64 = AttachShape::TRIAL_REGION;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 // A grant that states nothing of its volume counts the spare slots, which every layout keeps free.
@@ -274,14 +277,14 @@ struct Form {
 }
 
 impl Form {
-    /// A start tries the three limits with removal slots above the table, then the three limits with removal slots
-    /// within the table. For each placement, the order is the device's delta region, [`JOURNAL_MAX`], then
-    /// [`JOURNAL_LONG`].
-    fn admitted(region: u64) -> [Self; 6] {
-        let limits = [region, JOURNAL_MAX, JOURNAL_LONG];
+    /// A start tries the four limits with removal slots above the table, then the four limits with removal slots
+    /// within the table. For each placement, the order is the device's delta region, [`JOURNAL_MAX`],
+    /// [`JOURNAL_LONG`], then [`JOURNAL_TRIAL`].
+    fn admitted(region: u64) -> [Self; 8] {
+        let limits = [region, JOURNAL_MAX, JOURNAL_LONG, JOURNAL_TRIAL];
         let formed = |top: bool| limits.map(|most| Self { most, top });
-        let (above, among) = (formed(true), formed(false));
-        [above[0], above[1], above[2], among[0], among[1], among[2]]
+        let ([a, b, c, d], [e, f, g, h]) = (formed(true), formed(false));
+        [a, b, c, d, e, f, g, h]
     }
 
     fn spare(self, keys: u64) -> u32 {
@@ -1056,7 +1059,7 @@ pub struct Plan {
     keeps: bool,
     /// The tuple stores delta-block limits: the selected limit first, then the limits the device kind admits for
     /// volume records.
-    region: (Form, [Form; 6]),
+    region: (Form, [Form; 8]),
 }
 
 impl Plan {
@@ -1173,7 +1176,7 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let [above, _, _, among, _, _] = Form::admitted(AttachShape::delta_region(kind));
+        let [above, _, _, _, among, ..] = Form::admitted(AttachShape::delta_region(kind));
         let grant = HostGrant {
             operations: config.volume_iops,
             bytes: config.volume_bytes_per_sec,
