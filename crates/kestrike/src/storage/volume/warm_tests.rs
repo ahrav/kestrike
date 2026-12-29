@@ -7274,7 +7274,7 @@ fn joined_order() -> Vec<u64> {
 }
 
 #[test]
-fn the_tick_that_installs_the_last_entry_of_a_volume_that_joins_its_writes_keeps_the_lanes_order() {
+fn the_tick_that_installs_the_last_entry_of_a_volume_of_one_place_keeps_the_lanes_order() {
     let entries = joined_entries();
     relaunch_in(
         joined,
