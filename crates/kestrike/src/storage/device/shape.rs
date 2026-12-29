@@ -915,8 +915,7 @@ impl AttachShape {
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
             DeviceKind::Hdd => 256,
-            DeviceKind::Nvme => 16,
-            DeviceKind::Ebs => 1,
+            DeviceKind::Nvme | DeviceKind::Ebs => 16,
         }
     }
 
@@ -969,7 +968,7 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme => 128,
             DeviceKind::Hdd => 1_100,
-            DeviceKind::Ebs => 8,
+            DeviceKind::Ebs => 32,
         }
     }
 
