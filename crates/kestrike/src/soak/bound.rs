@@ -2117,7 +2117,7 @@ pub(super) fn parks_behind(outcome: &Outcome) {
     connect::ahead_of_a_park(Some(lines));
 }
 
-pub(super) fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
     crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
     complain(park_lines(failure));
