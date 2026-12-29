@@ -6357,9 +6357,11 @@ fn a_refused_load_that_answered_a_get_in_another_key_group_excuses_no_group() {
 /// to 3, object 2 stands in a group of its own, and T1 restores objects 1 and 3 and evicts object 2.
 ///
 /// Object 2 has the provider witness, so it is live-only. An eviction of it behind the restore of object 1 shows
-/// that T1 held it, and the history fails at that eviction. Ahead of the restore, and in a tenure that restores
+/// that T1 held it, also ahead of the restore of object 3, and the history fails at that eviction. Ahead of the first
+/// restore, and in a tenure that restores
 /// nothing, the eviction is the recovery's refusal and the history passes. Each activation has a first restore of
-/// its own: one that T1 made places no eviction of the tenure that activates behind it. With no witness object 2 is
+/// its own: one that T1 made places no eviction of the tenure that activates behind it, and where T1's load was
+/// refused the first restore of the next tenure is that tenure's. With no witness object 2 is
 /// owed, and the same place tells a stale refusal from a plain loss.
 #[test]
 fn a_first_restore_in_one_key_group_times_an_eviction_in_another() {
@@ -6418,6 +6420,11 @@ fn a_first_restore_in_one_key_group_times_an_eviction_in_another() {
     let (failed, at) = judged(&[2], late().collect());
     assert_eq!(violated(failed), (Obligation::Restart, live_only));
     assert_eq!(at, Some((ActionKind::Evict, Some(first(2)))));
+    let [one, three] = restores(t1);
+    let between = [one, evicts(), three].into_iter().chain(reads(t1));
+    let (failed, at) = judged(&[2], between.collect());
+    assert_eq!(violated(failed), (Obligation::Restart, live_only));
+    assert_eq!(at, Some((ActionKind::Evict, Some(first(2)))));
     let served = account(judged(&[2], early().collect()).0);
     assert_eq!((served.members, served.served), (2, 2));
     let missed_all = (1..=3).map(|n| missed(n, t1));
@@ -6437,6 +6444,21 @@ fn a_first_restore_in_one_key_group_times_an_eviction_in_another() {
     let accounts = again(refused).expect("an early eviction in the second tenure");
     assert_eq!(accounts.len(), 2);
     let held = again(restores(t2).into_iter().chain([evicts()]).collect());
+    assert_eq!(violated(held), (Obligation::Restart, live_only));
+
+    let unit = crate::storage::warm_sim::block_unit(0);
+    let (tenure, cut) = (t1, CUT);
+    let mut refused = vec![
+        Event::Damaged { unit },
+        Event::LoadRefused { tenure, cut, unit },
+        Event::Activate {
+            tenure: t2,
+            cut: Some(cut),
+        },
+    ];
+    let [one, three] = restores(t2);
+    refused.extend([one, evicts(), three].into_iter().chain(reads(t2)));
+    let held = judged(&[2], refused).0;
     assert_eq!(violated(held), (Obligation::Restart, live_only));
 
     for (events, text) in [(late().collect(), lost), (early().collect(), stale)] {
