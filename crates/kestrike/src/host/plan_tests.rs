@@ -127,7 +127,7 @@ pub(in crate::host) fn configured() -> Config {
     }
 }
 
-pub(in crate::host) fn shared_by(owners: u8) -> Config {
+pub(crate) fn shared_by(owners: u8) -> Config {
     Config {
         owners,
         ..configured()
@@ -158,7 +158,7 @@ pub(crate) fn start_refusal(word: &str, (operations, bytes): (u64, u64)) -> Opti
 
 /// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
 /// warm restart's scoped workers take them where the kernel admits them.
-pub(in crate::host) fn cpus() -> CpuSet {
+pub(crate) fn cpus() -> CpuSet {
     CpuSet::from_cpus(&[1, 2]).expect("two CPUs inside the set's width")
 }
 

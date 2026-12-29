@@ -2366,7 +2366,7 @@ pub mod sizing;
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
 #[cfg(test)]
-pub(crate) use tests::{planned_shape, start_refusal};
+pub(crate) use tests::{cpus, planned_shape, shared_by, start_refusal};
 #[cfg(test)]
 #[path = "plan_owners_tests.rs"]
 mod owners_tests;
