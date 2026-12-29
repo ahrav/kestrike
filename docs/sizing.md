@@ -1576,7 +1576,12 @@ every reach:
   and a pass's cut, a planned exit, a roll, a handoff and the drain of a
   teardown seal the open block with no wait. Behind sealed blocks an open
   block that is two milliseconds old goes with the command that carries
-  the last of them (`joins` in the same file). While no block fills, an
+  the last of them (`joins` in the same file). While a PUT waits for
+  a free run, the open block that holds the run's removals is sealed ahead
+  of its two milliseconds, once the blocks ahead of it are written. Beside
+  small uploads a large one may wait up to about 1 millisecond longer for
+  its room than with blocks sealed at once, on a journal write of 0.4
+  milliseconds of a simulated device. While no block fills, an
   owner on an EBS volume writes 500 blocks a second at the most, so the
   16,387 blocks of 4,096 keys or more last about 33 s. Behind a crash the
   changes acknowledged inside the last two milliseconds and up to two

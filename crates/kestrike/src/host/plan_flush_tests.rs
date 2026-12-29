@@ -18,10 +18,10 @@ use crate::host::lane::Plane;
 use crate::host::plan::{SUFFIX, SUFFIX_SMALL};
 use crate::host::recover::Role;
 use crate::net::owner_tests::OWNER;
-use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
-use crate::storage::SuffixRefusal;
+use crate::net::{Outcome as Fetched, RequestId, SessionState, UploadOutcome};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::owner_fixture::set_clock;
+use crate::storage::{CacheVersion, SuffixRefusal};
 
 /// `None` plans a shared volume.
 fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
@@ -1726,5 +1726,338 @@ fn a_power_cut_while_a_replacement_gathers_serves_its_older_version_and_keeps_an
         [older(0), (Fetched::Missing, Vec::new()), older(2), older(3)],
         "key 0 answers the version that its lost replacement had replaced, and key 1 none at or below its \
          INVALIDATE"
+    );
+}
+
+const BODIES: [usize; 4] = [4_096, 30_000, 200_000, 253_888];
+const FILLING: u64 = 3_000;
+const COUNTED: u64 = 3_000;
+const LONGEST_US: u64 = 8_000;
+const GATHER_US: u64 = 2_000;
+const WRITE_US: u64 = 400;
+const STORE_US: u64 = 10_000;
+
+/// `large` counts the granted large PUTs of the second half and `waited` those of them that met a run waiter;
+/// `longest_us` is the longest time from a large PUT's PREPARE to its grant. `early` counts the blocks sealed
+/// younger than the flush interval while a PUT waited for a run.
+#[derive(Debug, Default)]
+struct Granted {
+    large: u64,
+    waited: u64,
+    longest_us: u64,
+    failed: u64,
+    blocks: u64,
+    early: u64,
+}
+
+/// A copy of the volume as a power cut left it, with each PUT published ahead of the cut: its number, its body and
+/// when its client read the result.
+struct Lost {
+    volume: Volume,
+    at_us: u64,
+    published: Vec<(u64, usize, u64)>,
+}
+
+struct Offered {
+    id: RequestId,
+    number: u64,
+    body: usize,
+    prepared: Option<u64>,
+    supplied: u32,
+    waited: bool,
+}
+
+fn full_config() -> Config {
+    Config {
+        keys_max: 4_096,
+        endpoint: OWNER.endpoint,
+        volume_bytes: 256 << 20,
+        ..configured()
+    }
+}
+
+/// PUTs of four sizes over a full volume, 330 a second. `cut_at` cuts the power, with the seed it names, in the
+/// round behind the early seal of that ordinal, while the sealed block is not durable.
+fn puts_on_a_full_volume(
+    flush_ns: u64,
+    store_us: u64,
+    cut_at: Option<u64>,
+) -> (Granted, Option<Lost>) {
+    let config = full_config();
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let bounds = SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: flush_ns as _,
+            ..plan.suffix.limits
+        },
+        ..plan.suffix
+    };
+    let objects = BODIES.map(|body| vec![0x5A_u8; body]);
+    let mut state = 7_u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut draw = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (mut rounds, mut open, mut first_head) = (0_u64, false, None::<u64>);
+    let (mut offered, mut ended, mut next_due, mut next_get) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let mut queue = std::collections::VecDeque::<(u64, usize)>::new();
+    let mut uploads: [Vec<Offered>; 2] = [Vec::new(), Vec::new()];
+    let mut fetches: [Option<(RequestId, Vec<u8>)>; 2] = [None, None];
+    let mut published = Vec::<(u64, usize, u64)>::new();
+    let mut granted = Granted::default();
+    let (mut pending, mut lost) = (None::<(u64, u64, u64)>, None::<Lost>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        round.control.advance_to(round.now);
+        if round.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            assert!(rounds < 20 * CEILING_ROUNDS, "the suffix never opened");
+            return;
+        }
+        for token in round.control.ready(Stage::Post) {
+            let _ = round.control.try_delay(token, round.now + 400);
+        }
+        let now = round.now;
+        if next_due == 0 {
+            next_due = now;
+        }
+        while offered < FILLING + COUNTED && next_due <= now {
+            let uniform = ((draw() >> 11) as f64 + 1.0) / (1_u64 << 53) as f64;
+            let gap = (-uniform.ln() * 1_000_000.0 / 330.0) as u64;
+            queue.push_back((offered, (draw() >> 33) as usize % BODIES.len()));
+            offered += 1;
+            next_due += gap.max(1);
+        }
+        let head = round.storage.with_suffix(|log| log.head());
+        let head = head.expect("the capture mutex is free ahead of the poll");
+        granted.blocks = head - *first_head.get_or_insert(head);
+        let waiters = PUTS.take().map_or(0, |report| report.run_waiters);
+        let backlog = round.storage.suffix_backlog().expect("the log is open");
+        // One open block and no sealed one stood a round ago, younger than its interval by a round and more.
+        let early = pending.is_some_and(|(was, blocks, age_ns)| {
+            waiters > 0 && head == was + 1 && blocks == 1 && age_ns + 200_000 < flush_ns
+        });
+        pending = Some((head, backlog.blocks, backlog.age_ns.unwrap_or(u64::MAX)));
+        granted.early += u64::from(early);
+        if early && cut_at == Some(granted.early) {
+            assert!(
+                backlog.blocks > 0,
+                "premise: the sealed block is not durable"
+            );
+            round.control.cut(granted.early);
+            lost = Some(Lost {
+                volume: volume.copied(),
+                at_us: now,
+                published: published.clone(),
+            });
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            if fetches[peer].is_some() {
+                let _ = get(client, &mut fetches[peer], [0; 32], now);
+            } else if next_get <= now && !published.is_empty() {
+                let back = draw() % 1_000.min(published.len() as u64);
+                let (number, ..) = published[published.len() - 1 - back as usize];
+                let _ = get(client, &mut fetches[peer], full_key(number), now);
+                next_get = next_get.max(now.saturating_sub(10_000)) + 1_000;
+            }
+            let mine = &mut uploads[peer];
+            let mut at = 0;
+            while at < mine.len() {
+                let put = &mut mine[at];
+                let large = put.body >= 2 && put.number >= FILLING;
+                if let Some(outcome) = client.put_outcome(put.id) {
+                    if outcome == UploadOutcome::Unknown {
+                        client.abandon(put.id);
+                    }
+                    assert!(client.retire(put.id), "an ended upload retires");
+                    ended += 1;
+                    match outcome {
+                        UploadOutcome::Published => published.push((put.number, put.body, now)),
+                        _ => granted.failed += 1,
+                    }
+                    mine.swap_remove(at);
+                    continue;
+                }
+                let object = &objects[put.body];
+                match put.prepared {
+                    None => {
+                        let prepared = client.prepare(put.id, 0, object.len() as u32, 60_000);
+                        put.prepared = prepared.is_ok().then_some(now);
+                    }
+                    Some(prepared) => {
+                        put.waited |= put.supplied == 0 && waiters > 0;
+                        let first = client.put_first(put.id);
+                        let total = object.len() as u64;
+                        let count = first.map_or(0, |first| {
+                            crate::net::FragmentGeometry::cut_fragments(first, total)
+                        });
+                        while u64::from(put.supplied) < count {
+                            let first = first.expect("a count behind a READY");
+                            let range = crate::net::FragmentGeometry::cut_fragment(
+                                first,
+                                put.supplied,
+                                total,
+                            );
+                            let piece = &object[range.start as usize..range.end as usize];
+                            if client.supply(put.id, put.supplied, piece).is_err() {
+                                break;
+                            }
+                            if put.supplied == 0 && large {
+                                granted.large += 1;
+                                granted.waited += u64::from(put.waited);
+                                granted.longest_us = granted.longest_us.max(now - prepared);
+                            }
+                            put.supplied += 1;
+                        }
+                    }
+                }
+                at += 1;
+            }
+            while mine.len() < 2 {
+                let Some(&(number, body)) = queue.front() else {
+                    break;
+                };
+                let sent = client.put(full_key(number), CacheVersion(0), now, 2_000_000);
+                let Ok(id) = sent else {
+                    break;
+                };
+                queue.pop_front();
+                mine.push(Offered {
+                    id,
+                    number,
+                    body,
+                    prepared: None,
+                    supplied: 0,
+                    waited: false,
+                });
+            }
+        }
+        if ended == FILLING + COUNTED {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        bounds: Some(bounds),
+        store_us,
+        ..LAB
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(
+        &plan,
+        config.volume_bytes,
+        fresh,
+        (2, Some(stepping)),
+        script,
+    );
+    assert!(lost.is_some() || exit == Exit::Stopped, "{exit:?}");
+    (granted, lost)
+}
+
+fn full_key(number: u64) -> [u8; 32] {
+    let mut key = [0x4C_u8; 32];
+    key[..8].copy_from_slice(&number.to_le_bytes());
+    key
+}
+
+#[test]
+fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put_that_waits_for_its_run()
+ {
+    let (each, _) = puts_on_a_full_volume(1, 0, None);
+    let (gathered, _) = puts_on_a_full_volume(2_000_000, 0, None);
+    assert_eq!((each.failed, gathered.failed), (0, 0), "{gathered:?}");
+    assert!(
+        gathered.blocks * 10 <= each.blocks * 6,
+        "{gathered:?} beside {each:?}"
+    );
+    assert!(
+        (1..=gathered.waited).contains(&gathered.early),
+        "a block goes ahead of its interval for a waiting PUT, and at most one for each: {gathered:?}"
+    );
+}
+
+/// The wrong form leaves the block that holds the run's removals open for its interval, so the PUT waits for that
+/// interval's end: 26.6 ms at the longest where the block gathers for 50.
+#[test]
+fn a_large_put_that_waits_for_its_run_is_granted_ahead_of_the_end_of_a_block_s_interval_of_50_milliseconds()
+ {
+    let (gathered, _) = puts_on_a_full_volume(50_000_000, 0, None);
+    assert_eq!(gathered.failed, 0, "{gathered:?}");
+    assert!(gathered.waited >= 20, "premise: {gathered:?}");
+    assert!(gathered.longest_us < LONGEST_US, "{gathered:?}");
+}
+
+/// The power goes while the write of a block sealed early is out. The seal shortens no order: the block takes the
+/// next LSN, and no unit that its removals free is written ahead of it.
+#[test]
+fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two_writes_and_serves_no_other_bytes()
+ {
+    let objects = BODIES.map(|body| vec![0x5A_u8; body]);
+    let config = full_config();
+    let plan = planned(&config).expect("the configuration plans");
+    let (whole, _) = puts_on_a_full_volume(2_000_000, STORE_US, None);
+    assert!(whole.early >= 3, "premise: {whole:?}");
+    for ordinal in [1, whole.early.div_ceil(2), whole.early] {
+        let (_, lost) = puts_on_a_full_volume(2_000_000, STORE_US, Some(ordinal));
+        let lost = lost.expect("premise: the tenure seals that many blocks early");
+        let last = lost.published.len().saturating_sub(400);
+        let asked = &lost.published[last..];
+        let (mut fetch, mut served) = (None, Vec::new());
+        let script = &mut |round: &mut Round<'_, '_>| {
+            round.control.advance_to(round.now);
+            let Some((number, ..)) = asked.get(served.len()) else {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            };
+            let key = full_key(*number);
+            served.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
+        };
+        let restart = (Role::Restart, &lost.volume);
+        let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+        assert_eq!((exit, warm), (Exit::Stopped, true), "{ordinal}");
+        for ((number, body, at_us), (outcome, bytes)) in asked.iter().zip(&served) {
+            let age_us = lost.at_us - at_us;
+            match outcome {
+                Fetched::Complete => assert!(*bytes == objects[*body], "{ordinal}: {number}"),
+                Fetched::Missing => {}
+                other => panic!("{ordinal}: PUT {number}, {age_us} us old, reads {other:?}"),
+            }
+        }
+        let missing = |young: bool| {
+            (asked.iter().zip(&served))
+                .filter(|((.., at_us), (outcome, _))| {
+                    let age_us = lost.at_us - at_us;
+                    *outcome == Fetched::Missing
+                        && (age_us <= GATHER_US + 2 * WRITE_US + 200) == young
+                        && age_us < 100_000
+                })
+                .count()
+        };
+        assert_eq!(
+            missing(false),
+            0,
+            "{ordinal}: a PUT of the last 100 ms is new to the window and is evicted by none, so one that is \
+             missing is lost, and none is lost that is older than the interval and two writes of the device; \
+             {} younger ones are",
+            missing(true)
+        );
+    }
+}
+
+#[test]
+fn large_puts_that_stand_behind_a_store_step_of_20_milliseconds_leave_the_journal_gathering() {
+    let (each, _) = puts_on_a_full_volume(1, 10_000, None);
+    let (gathered, _) = puts_on_a_full_volume(2_000_000, 10_000, None);
+    assert!(gathered.waited >= 30, "premise: {gathered:?}");
+    assert!(
+        gathered.blocks * 10 <= each.blocks * 6,
+        "{gathered:?} beside {each:?}"
     );
 }
