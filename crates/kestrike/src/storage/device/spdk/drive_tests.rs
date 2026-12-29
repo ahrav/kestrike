@@ -856,7 +856,11 @@ fn the_longest_road_to_an_ended_range_s_proof_ends_inside_the_body_s_patience() 
     dead.registration.device_stopped(proof).unwrap();
     let took = proven - seen;
     assert!(
-        took <= PROOF_BOUND_US && took < PATIENCE_US,
+        took <= PROOF_BOUND_US,
+        "the drive's longest road: {took} us"
+    );
+    assert!(
+        took < PATIENCE_US,
         "a proof {took} us behind the first sight reaches a body that waits {PATIENCE_US} us"
     );
 }
