@@ -535,13 +535,16 @@ rows by label and does not copy them. A refusal ahead of an acknowledgment is no
 `crates/kestrike/src/storage/recovery/suffix.rs` states "REFUSE-BEFORE-ACK: every refusal precedes any change",
 so an append or a publication that the suffix refuses was never acknowledged and leaves the membership as it was.
 
-On a shard of single reach the suffix paces the seals of a journal that turns, near the bound of its region
+On an NVMe device and a rotating disk, of every reach, the suffix paces the seals of a journal that turns, near the bound of its region
 (`SuffixLog::paces` and `SuffixLog::flush_due`, and the section on a tenure's end in the sizing page). An
 open block there rests one charge behind its first record at the most, the time of a capture pass over three
 quarters of the blocks one pass may take, and 50 milliseconds at the most (`rest_ns` of `SuffixLimits`), where it
 rested the age of the device's kind. On an EBS volume the journal turns and the log paces no seal
 (`suffix_rest_ns` in `crates/kestrike/src/storage/device/shape.rs`): an open block there seals at the poll behind
-its first record, once each block sealed ahead of it is written. Where the charge is longer than 50 milliseconds,
+its first record, once each block sealed ahead of it is written. A sealed block then waits for its share of the
+recovery's I/O ahead of its write: on an `io2` volume such a block, with
+nothing ahead of it in the queue, waited 10 to 18 milliseconds, 9 of 73,189 blocks over 5 milliseconds. That is a
+time seen in another session's runs and no bound. Where the charge is longer than 50 milliseconds,
 and on an EBS volume, the tenure can seal more blocks during a pass than the pass gives back, and a change that
 finds the journal's room taken waits or is refused ahead of its acknowledgment: a PUT at its grant (`SuffixLog::admits_puts`) and every change
 at its record (`SuffixLog::record`).
@@ -553,11 +556,11 @@ refused (`queue_blocks` of `SuffixLimits` in `crates/kestrike/src/storage/recove
 NVMe device whose delta region holds 8,192 blocks or more, with 8 in a smaller region (`suffix_queue` in
 `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in `crates/kestrike/src/host/plan.rs`). A block holds about 41 publications of one
 extent, or 22 or 23 fills that each evict an object. So a cut takes at the most about 330 publications or 180
-evicting fills from 8 blocks, 5,200 or 2,900 from 128 and 5,900 or 3,200 from 144. A record there is as old as the rest of its block and
-the writes ahead of it. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
+evicting fills from 8 blocks, 5,200 or 2,900 from 128 and 5,900 or 3,200 from 144. A record there is as old as the rest of its block,
+the writes ahead of it and what the block waits for its share of the recovery's I/O. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
 named, the recovery serves that earlier version, as the loss of the unflushed tail states for an acknowledged
 REPLACE. An acknowledged INVALIDATE waits on no seal and keeps its versions out. A requested stop, and each other end of a tenure whose authority serves, is no such loss:
-the teardown seals the journal's open block and, while a block is not durable, ends the tenure's mutations and waits for the writes ahead of the close (`teardown` in `crates/kestrike/src/host/serve.rs`), for half its drain bound at the most, so the next start finds each record of an acknowledged change in the journal, except behind three ends of that wait, each of which leaves the tail a power cut leaves: the half bound runs out with a block not durable (15 seconds under the owner's drain bound of 30), the serving window of a tenure of single reach is closed at the stop or ends inside it, where the device takes no write of the journal, and the device answers the block's write with an error past its retries. The wait ends early for a lost device, a withdrawn or closed authority, a poisoned owner, failed metadata and a closed log, and such an end leaves the tail a power cut leaves.
+the teardown seals the journal's open block and, while a block is not durable, ends the tenure's mutations and waits for the writes ahead of the close (`teardown` in `crates/kestrike/src/host/serve.rs`), for half its drain bound at the most, so the next start finds each record of an acknowledged change in the journal, except behind three ends of that wait, each of which leaves the tail a power cut leaves: the half bound runs out with a block not durable (15 seconds under the owner's drain bound of 30), the serving window of a tenure of single reach is closed at the stop or ends inside it, where the device takes no write of the journal, and the device answers the block's write with an error past its retries. The wait ends early for a lost device, a withdrawn or closed authority, a poisoned owner, failed metadata and a closed log, and such an end leaves the tail a power cut leaves. So a planned stop over a volume that ends no write lasts its whole drain bound: the owner waits the 15 seconds for the journal block that holds acknowledged records, and the rest of the bound for its other open commands.
 On a simulated device, 160 power cuts on the log as it stands, each with the ring turning, lost at the most the
 27 acknowledged replacements of one block, and the oldest record lost was a charge and one journal write old in
 every cut: 9.2 ms under a charge of 9.45 ms and 45.0 ms under one held to 50 ms. Under the kind's age of 250
