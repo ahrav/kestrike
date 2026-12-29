@@ -3699,7 +3699,7 @@ fn the_probe_goes_by_the_serial_it_is_handed_and_by_no_other_word_of_the_caller(
     }
 }
 
-/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value among them, and an unset variable names no serial. Each driver ends its run on that refusal, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would compare nothing and write the volume at the device's name. A run of a driver needs root, so the place of its read and what it does with a refusal are held by its text.
+/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value and a serial with a space ahead of it or behind it among them, and an unset variable names no serial. Each driver ends its run on that refusal, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would compare nothing and write the volume at the device's name. A run of a driver needs root, so the place of its read and what it does with a refusal are held by its text.
 #[test]
 fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_form() {
     use std::ffi::OsString;
@@ -3717,7 +3717,15 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
     assert_eq!(named(None), Ok(None));
     let longest = "v".repeat(20);
     assert_eq!(named(Some((&longest).into())), Ok(Some(longest.clone())));
-    for value in ["", &format!("{longest}v"), "vol 0", "vol=0", "vol\u{e9}"] {
+    for value in [
+        "",
+        &format!("{longest}v"),
+        "vol 0",
+        " vol0",
+        "vol0 ",
+        "vol=0",
+        "vol\u{e9}",
+    ] {
         let rule = "1 to 20 printable ASCII characters with no space and no =";
         let refusal = format!("KESTRIKE_CELL_ADMITTED_SERIAL: {value}: {rule}");
         assert_eq!(named(Some(value.into())), Err(refusal));
