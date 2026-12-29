@@ -912,11 +912,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 (Terminal::Read { done, .. }, Some(crc)) => {
                     (self.crc.checksum(done.bytes()) == crc).then_some(ReadFault::Check)
                 }
-                (Terminal::Failed { status, .. }, None) if own => {
-                    Some(match status.unrecovered_read() {
-                        true => ReadFault::Place,
-                        false => ReadFault::Path,
-                    })
+                (Terminal::Failed { status, .. }, None) if own && status.unrecovered_read() => {
+                    Some(ReadFault::Place)
                 }
                 _ => None,
             };

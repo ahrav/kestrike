@@ -27,8 +27,6 @@ pub(crate) const INCARNATION: u32 = (1 << 23) - 1;
 /// The second failed read of one command determines how the pool handles the command's units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadFault {
-    /// The device ended the second read with a status other than Unrecovered Read Error, or short of its length. The pool returns the units to the free set.
-    Path,
     /// The second read returns the same bytes that failed the first read's check. The pool offers the units to the hold set.
     Check,
     /// The device ended the second read with Unrecovered Read Error. The pool keeps the units out of the free set while the volume stays attached.
@@ -70,7 +68,6 @@ impl FailedWrites {
     /// Records the range `span` of a read and its `object` in two entries, and returns whether both stand.
     ///
     /// A failed pairing preserves preexisting entries. `record_read` clears the range only if the call inserted it and then failed to record `object`.
-    /// A `Path` fault records the object alone.
     ///
     /// The caller holds a counted read right of `object` through the call.
     pub(crate) fn record_read(
@@ -83,17 +80,15 @@ impl FailedWrites {
         let low = u64::from(object.incarnation() & INCARNATION);
         let named = OBJECT | (slot & SLOT) | (1 << 63) | (low << 40);
         let place = match fault {
-            ReadFault::Path => None,
-            ReadFault::Check => Some(span.bits() | READ),
-            ReadFault::Place => Some(span.bits() | READ | PLACE),
+            ReadFault::Check => span.bits() | READ,
+            ReadFault::Place => span.bits() | READ | PLACE,
         };
-        let stood = place.is_none_or(|bits| self.stands(bits));
-        let stands = |bits| stood || self.record(ExtentLocator::from_bits(bits));
-        if slot > SLOT || !place.is_none_or(stands) {
+        let stood = self.stands(place);
+        if slot > SLOT || !(stood || self.record(ExtentLocator::from_bits(place))) {
             return false;
         }
         let both = self.stands(named) || self.record(ExtentLocator::from_bits(named));
-        if let Some(place) = place.filter(|_| !both && !stood) {
+        if !both && !stood {
             self.clear(place);
         }
         both

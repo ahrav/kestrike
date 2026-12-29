@@ -236,37 +236,45 @@ const OF_THE_PATH: [DeviceStatus; 2] =
     [DeviceStatus::Nvme(0x04 << 1), DeviceStatus::Nvme(0x82 << 1)];
 
 #[test]
-fn a_command_that_fails_twice_with_a_status_of_the_path_removes_its_object_and_frees_its_units() {
+fn a_place_that_ends_every_read_with_a_status_of_the_path_keeps_its_object_at_two_commands_a_get() {
     for status in OF_THE_PATH {
         let storage = storage();
         let buffers = arena();
         let _kind = held(DeviceKind::Nvme);
         let mut dev = Device::new(&storage, &buffers);
-        let free = storage
-            .domain_report()
-            .expect("a watched storage")
-            .free_units;
-        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
-        let extent = held_units(&storage, lease.id());
-        let from = reads(&dev.control).len();
-        dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
-        let ends = run(&mut dev, from, |at| {
-            (at < 2).then_some(Fault::Status(status))
-        });
-        assert_eq!(ends, [ReadStatus::DeviceError], "{status:?}");
-        assert_eq!(reads(&dev.control).len() - from, 2, "{status:?}");
-        drop(lease);
-        for _ in 0..8 {
-            maintain(&storage);
-            settle(&mut dev.volume, &dev.control);
+        let extent = {
+            let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+            held_units(&storage, lease.id())
+        };
+        let mut reader = storage.register().unwrap();
+        let before = reads(&dev.control).len();
+        for get in 1..=30 {
+            let lease = lookup(&mut reader, &key(1), 3).unwrap_or_else(|refused| {
+                panic!("{status:?}: GET {get} finds the object: {refused:?}")
+            });
+            let from = reads(&dev.control).len();
+            dev.volume.read(lease, u64::MAX).unwrap();
+            let ends = run(&mut dev, from, |_| Some(Fault::Status(status)));
+            assert_eq!(ends, [ReadStatus::DeviceError], "{status:?}: GET {get}");
+            for _ in 0..8 {
+                assert_eq!(maintain(&storage).evicted, 0, "{status:?}: GET {get}");
+                settle(&mut dev.volume, &dev.control);
+            }
         }
-        assert!(missing(&storage, 1), "{status:?}: the object left");
+        assert_eq!(
+            reads(&dev.control).len() - before,
+            60,
+            "{status:?}: two commands a GET"
+        );
+        assert_eq!(dev.volume.report().read_errors, 60, "{status:?}");
         assert_eq!(write_holds(&storage), (Vec::new(), 0), "{status:?}");
-        let read = storage.domain_report().expect("a watched storage");
-        assert_eq!(read.free_units, free, "{status:?}: the place is free again");
-        let next = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
-        assert_eq!(held_units(&storage, next.id()), extent, "{status:?}");
-        assert_eq!(dev.read(&next), bytes(PAYLOAD, 2), "{status:?}");
+        let lease = lookup(&mut reader, &key(1), 3).expect("the object stays");
+        assert_eq!(held_units(&storage, lease.id()), extent, "{status:?}");
+        assert_eq!(
+            dev.read(&lease),
+            bytes(PAYLOAD, 1),
+            "{status:?}: read whole behind the fault, with no fill"
+        );
     }
 }
 
