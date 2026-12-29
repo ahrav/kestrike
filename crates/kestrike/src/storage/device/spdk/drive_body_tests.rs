@@ -1,5 +1,3 @@
-//! Each case calls `body` on the thread that constructed `Rig`.
-
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Sender};
