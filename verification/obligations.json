@@ -34017,7 +34017,7 @@
     {
       "id": "worker-set-drop-joins-or-keeps-each-worker",
       "property": "no-handle-dropped-unjoined",
-      "transition": "an owner's drop of its worker set racing the end of a job, a second call's read of a worker's busy flag, a job held past the drop, and a second owner's drop, over the set's lock, each worker's busy flag and job channel, and the orphans' list",
+      "transition": "an owner's drop of its worker set racing the end of a job, a second call's read of a worker's busy flag, a job held past the drop, a job offered to a reserved worker and held past the drop, and a second owner's drop, over the set's lock, each worker's busy flag and job channel, and the orphans' list",
       "invariant": "the drop joins a worker that reads idle and keeps one that reads busy, so no worker's handle drops unjoined; each job a call took runs once and a refused job never; the drop returns without waiting for a job; later owners' joins empty the orphans' list",
       "job": "loom",
       "module": "kept_model",
@@ -34026,6 +34026,7 @@
         "workers::kept_model::a_second_call_takes_the_idle_worker_or_starts_one_and_the_drop_drops_neither",
         "workers::kept_model::a_call_to_a_full_set_is_refused_or_takes_the_idle_worker",
         "workers::kept_model::an_owners_drop_does_not_wait_for_a_job_and_a_later_owner_joins_its_worker",
+        "workers::kept_model::an_owners_drop_does_not_wait_for_a_job_offered_to_a_reserved_worker",
         "workers::kept_model::two_owners_that_drop_at_once_join_each_orphan_once"
       ],
       "controls": [
