@@ -426,9 +426,13 @@ struct Told {
 
 /// One run of `owners` owners through the command's own process, with each owner's part cut down to its end.
 fn told(owners: u8, plant: Plant) -> Told {
-    let simulated = Simulated::new(owners, plant);
+    told_of(Simulated::new(owners, plant))
+}
+
+fn told_of(simulated: Simulated) -> Told {
+    let (owners, plant) = (simulated.setups.len() as u64, simulated.plant);
     let (run_of, laid) = simulated.owners();
-    let mut loads: Vec<Load> = (0..u64::from(owners)).map(load).collect();
+    let mut loads: Vec<Load> = (0..owners).map(load).collect();
     let pace = Pace::Closed;
     let asks = [Ask::Standing, Ask::Own, Ask::Hits { pace, sends: KEYS }];
     let how = (&asks[..], WAIT_NS, unattended());
@@ -549,6 +553,26 @@ fn a_start_in_which_one_owner_s_attach_is_refused_gives_the_sibling_s_seat_back_
     assert!(
         cut.starts_with("owner 1 ended ahead of the load's stop: "),
         "{cut}"
+    );
+}
+
+/// An owner that is refused ahead of its registration lent no page to the drive. A word that asked its arena's return
+/// behind the controller's disable would owe a boot for a lock that another process holds.
+#[test]
+fn an_owner_refused_ahead_of_its_registration_ends_the_run_by_name_and_owes_no_boot() {
+    let simulated = Simulated::new(2, Plant::Nothing);
+    let state = simulated.setups[1].lock().unwrap().state.clone();
+    let _held = OwnerLock::acquire(&state).unwrap();
+    let told = told_of(simulated);
+    assert!(!told.stands && told.record["closed_cleanly"] == false);
+    assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
+    let why = told.record["ended_early"]["why"].as_str().unwrap();
+    assert!(why.starts_with("its start is refused at Lock: "), "{why}");
+    assert_eq!(told.record["controller_off_ahead_of_each_arena"], true);
+    assert_eq!(
+        told.record["owners"][0]["life"]["clean"], true,
+        "{:#}",
+        told.record
     );
 }
 

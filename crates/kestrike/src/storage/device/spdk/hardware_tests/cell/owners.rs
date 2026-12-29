@@ -58,6 +58,8 @@ pub(super) struct Member {
     budget: Mutex<Option<EngineBudget>>,
     report: Mutex<Option<Result<Report, String>>>,
     lent: AtomicBool,
+    /// Whether a device could reach the owner's arena, or whether a part of its frame stayed.
+    reached: AtomicBool,
     quiet: AtomicBool,
     shut: AtomicBool,
     returned_ns: AtomicU64,
@@ -81,6 +83,7 @@ impl Member {
             budget: Mutex::default(),
             report: Mutex::default(),
             lent: AtomicBool::new(false),
+            reached: AtomicBool::new(false),
             quiet: AtomicBool::new(false),
             shut: AtomicBool::new(false),
             returned_ns: AtomicU64::new(0),
@@ -313,7 +316,10 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
         env: &'a R::Env,
         arena: &'a BufferArena<R::Platform>,
     ) -> Result<ArenaRegistration<'a>, String> {
-        self.ranges.register(&self.owners[at].plan, env, arena)
+        let owner = &self.owners[at];
+        let registered = self.ranges.register(&owner.plan, env, arena)?;
+        owner.reached.store(true, Ordering::Release);
+        Ok(registered)
     }
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> owner_body::Tenure<(), ()> {
@@ -379,6 +385,7 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
             owner.returned_ns.store(now_ns(), Ordering::Release);
             return;
         }
+        owner.reached.store(true, Ordering::Release);
         let note = end.note.map(|note| note.text);
         self.say(format!(
             "its end kept {:?}; its undo: {:?}; unwound: {}, {note:?}",
@@ -448,17 +455,18 @@ pub(super) struct Served {
     early: Option<Early>,
     said: Vec<String>,
     off_ns: Option<u64>,
-    /// For each owner, whether it took its range, and when its arena went back.
+    /// For each owner, whether a device could reach its arena or a part of its frame stayed, and when the arena went back.
     returned_ns: Vec<(bool, Option<u64>)>,
 }
 
 impl Served {
-    /// Whether the holder read the controller off, and each owner that took its range gave its arena back behind that
-    /// reading. An arena that stayed gives no such word.
+    /// Whether the holder read the controller off, and each arena that a device could reach went back behind that
+    /// reading. An arena that stayed gives no such word. An owner that was refused ahead of its registration asks none.
     pub(super) fn off_ahead_of_each_arena(&self) -> bool {
         let behind = |off: u64| {
-            (self.returned_ns.iter())
-                .all(|(lent, returned)| !lent || returned.is_some_and(|returned| returned >= off))
+            (self.returned_ns.iter()).all(|(reached, returned)| {
+                !reached || returned.is_some_and(|returned| returned >= off)
+            })
         };
         self.off_ns.is_some_and(behind)
     }
@@ -632,7 +640,12 @@ where
         said: (process.said.lock().unwrap_or_else(PoisonError::into_inner)).clone(),
         off_ns: read(&process.off_ns),
         returned_ns: (owners.iter())
-            .map(|owner| (owner.lent.load(Ordering::Acquire), read(&owner.returned_ns)))
+            .map(|owner| {
+                (
+                    owner.reached.load(Ordering::Acquire),
+                    read(&owner.returned_ns),
+                )
+            })
             .collect(),
     };
     Ok((ran, served))
