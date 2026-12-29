@@ -965,7 +965,8 @@ fn a_fill_whose_verdicts_are_held_stays_unpublished_though_its_sent_commands_hav
             assert_eq!(ops.start(0, fill), None);
             assert_eq!(turns(&mut ops, 1_000, 64), []);
             let sent = (ops.written().commands, ops.report().writes_done);
-            assert_eq!(sent, (1, 1), "the later segment went ahead and ended");
+            // On a volume that sends ahead the header's segment leaves with the last payload command.
+            assert_eq!(sent, (2, 2), "both commands went ahead and ended");
             assert_eq!(
                 (ops.lent().out(), arrival(&pool).counts().fragments),
                 (30, 0)
@@ -1087,8 +1088,8 @@ fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
     assert!(ended, "the checker's thread ended with its phase");
     assert_eq!(
         free(),
-        whole - 16,
-        "the drive holds the sent command's 16 chunks"
+        whole,
+        "both commands went ahead and ended, so the drive holds no chunk"
     );
     stop(&mut rig, tenure).unwrap();
     assert_eq!(free(), whole);
