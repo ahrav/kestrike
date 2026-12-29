@@ -256,7 +256,9 @@ change of it reads that entry `STALE` where the entry holds a recorded digest.
 The entry of a recorded rehearsal then takes these members:
 
 - `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
-  a text of `limitations`. `VERIFIED` keeps `limitations` empty. A rehearsal
+  a text of `limitations`. `VERIFIED` keeps `limitations` empty. `check`
+  prints an entry's limits on one line, joined by `; `, so a limit is a phrase
+  with no semicolon and no closing period. A rehearsal
   whose `result` is not `MET` leaves the entry `DRAFT`, with the `sha256` of
   each action null.
 - `verified_sha256` is the line `readiness digest` prints for the runbook.
