@@ -4622,8 +4622,10 @@ fn a_limit_keeps_a_stale_slot_of_a_live_incumbent() {
         let plan = scene.plan_under(&bounds_with(|config| config.enroll_inflight_max = 1));
         assert_eq!(plan.inflight, 1);
         if live_open(scene) {
+            assert_eq!(plan.withholds.get(&shard(1)), Some(&true));
             let wide = scene.plan_under(&bounds_with(|config| config.enroll_inflight_max = 2));
             assert!(reserves(&wide).contains(&(1, 16)), "{:?}", wide.steps);
+            assert_eq!(wide.withholds.get(&shard(1)), Some(&false));
         }
         plan
     });

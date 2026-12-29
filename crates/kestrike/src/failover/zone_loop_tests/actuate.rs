@@ -4173,6 +4173,24 @@ fn a_reservation_at_a_later_attempt_takes_no_write_from_another_shard_s_enrollme
     assert_eq!(tight, unhurried);
 }
 
+#[test]
+fn a_reservation_that_brings_no_step_charges_its_slot_s_host_no_time() {
+    let mut cell = Cell::new(6, 1);
+    let slot = |cell: &Cell| census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    cell.run_until(20, |cell| slot(cell).is_some());
+    let host = slot(&cell).unwrap().host;
+    cell.zone.bounds = cell.bounds.clone().with_writes(1);
+    let config = cell.bounds.config();
+    let ticks = 2 * config.attach_stuck_us / config.tick_us;
+    for tick in 0..ticks {
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        let survey = cell.survey();
+        cell.actuate(&survey);
+        cell.after_actuate();
+        assert_eq!(slot(&cell).map(|slot| slot.host), Some(host), "{tick}");
+    }
+}
+
 fn fenced_beside_a_renewing_shard(writes: u32) -> usize {
     let mut cell = Cell::with(8, 2, true, bounds());
     cell.fixture.waiting = true;
