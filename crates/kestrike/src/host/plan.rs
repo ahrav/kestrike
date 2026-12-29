@@ -1771,6 +1771,26 @@ impl Plan {
         })
     }
 
+    pub fn body_checks_apart(
+        &self,
+        owner: Option<u32>,
+        node_of: impl Fn(u32) -> Option<u32>,
+    ) -> Option<String> {
+        let owner = owner?;
+        let node = |cpu: usize| node_of(u32::try_from(cpu).ok()?);
+        let apart = self.checks.cpus.iter().filter_map(|cpu| {
+            let other = node(*cpu).filter(|other| *other != owner)?;
+            Some(format!("CPU {cpu} of node {other}"))
+        });
+        let apart: Vec<String> = apart.collect();
+        (!apart.is_empty()).then(|| {
+            format!(
+                "body checks: the owner's thread stands on node {owner}, and its checks on {}",
+                apart.join(", ")
+            )
+        })
+    }
+
     /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
     pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
         let nodes = match node {

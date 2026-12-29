@@ -635,10 +635,9 @@ pub(crate) use mappings::{
 };
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
-#[cfg(any(test, feature = "measure"))]
-pub(crate) use owner_budgets::node_of;
 pub use owner_budgets::{
-    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating, Short, share,
+    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating, Short,
+    node_of, share,
 };
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};

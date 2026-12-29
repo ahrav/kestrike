@@ -682,6 +682,43 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
 }
 
 #[test]
+fn a_plan_names_the_nodes_of_its_owner_s_thread_and_of_its_checks_where_they_differ() {
+    let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).expect("CPUs inside the set's width");
+    let node_of = |cpu: u32| (cpu < 12).then_some(cpu / 6);
+    let said = |recovery: &[usize], kind: DeviceKind, owner: Option<u32>| {
+        let plan = Plan::of(&configured(), set(recovery), Some(&mapped(kind)));
+        let plan = plan.expect("the lab configuration plans");
+        plan.body_checks_apart(owner, node_of)
+    };
+    let nvme = DeviceKind::Nvme;
+    let both = "body checks: the owner's thread stands on node 0, and its checks on CPU 9 of node 1, CPU 11 \
+                of node 1";
+    assert_eq!(said(&[1, 9, 11], nvme, Some(0)).as_deref(), Some(both));
+    let one = "body checks: the owner's thread stands on node 0, and its checks on CPU 9 of node 1";
+    assert_eq!(said(&[1, 5, 9], nvme, Some(0)).as_deref(), Some(one));
+    assert_eq!(
+        said(&[1, 9, 11], nvme, Some(1)),
+        None,
+        "one node holds all three"
+    );
+    assert_eq!(
+        said(&[1, 9, 11], nvme, None),
+        None,
+        "no node is known for the owner"
+    );
+    assert_eq!(
+        said(&[1, 14, 15], nvme, Some(0)),
+        None,
+        "no node is known for the checks"
+    );
+    assert_eq!(
+        said(&[1, 9, 11], DeviceKind::Ebs, Some(0)),
+        None,
+        "no checking thread"
+    );
+}
+
+#[test]
 fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_it_lacks() {
     let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).expect("CPUs inside the set's width");
     let planned = |recovery: &[usize], kind: Option<DeviceKind>| {
