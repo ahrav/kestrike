@@ -5799,9 +5799,13 @@
         "kestrike": {
           "catalog": "workspace",
           "modules": [
+            "arena_control_tests",
             "bind::authority_tests",
             "bind::replay_tests",
+            "failover_identity_control_tests",
+            "failover_records_control_tests",
             "oracle",
+            "record_layout_control_tests",
             "sim::cut_guard_tests",
             "sim::cut_tests",
             "sim::ledger_tests",
