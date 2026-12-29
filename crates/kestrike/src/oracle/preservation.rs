@@ -28,21 +28,25 @@
 //! capture shows that a publication of that label landed, and the
 //! publication's version decides which interval invalidations cover the
 //! entry.
-//! Under a cancelled or timed-out invalidation, a fact row of the entry's
-//! key and label recorded behind that invalidation's invocation and ahead of
-//! the activation can decide whether the entry is a member. A
-//! `RecoveryExclusion` row states that a committed coverage page covers the
+//! Under a cancelled or timed-out invalidation of the entry's key, a fact
+//! row of that key and the entry's label recorded behind the invalidation's
+//! invocation and ahead of the activation can decide whether the entry is a
+//! member; a row with no such invalidation ahead of it decides nothing here.
+//! A `RecoveryExclusion` row states that a committed coverage page covers the
 //! entry or that the load applies a whole record of its removal: the entry
-//! is no member, and in the activated tenure a restore of it from the
-//! activated cut fails, as does a hit of it that no publication in that
-//! tenure or above it can explain. A `Binding` row states that neither
-//! holds: an entry that the retained set holds once the invalidations the
-//! row speaks of are left out is a member. An entry that unknown outcomes
-//! alone remove stays inconclusive with no such row and with both.
-//! Whoever records a fact row reads the page behind the activated tenure's
-//! fence of it, or the media of a tenure that is fenced, so that no write of
-//! the lost owner lands behind the read: the order of the rows cannot show
-//! an invalidation that was in flight at an earlier read.
+//! is no member, whatever binding stands beside it, and in the activated
+//! tenure a restore of it from the activated cut fails, as does a hit of it
+//! behind the activation that no publication in that tenure or above it can
+//! explain. A `Binding` row states that neither holds: with no exclusion
+//! beside it, an entry that the retained set holds once the invalidations
+//! the row speaks of are left out is a member. An entry that unknown
+//! outcomes alone remove stays inconclusive with no such row, with a binding
+//! that leaves another unknown removal of it standing, and with both rows
+//! where neither that restore nor that hit stands. Whoever records a fact
+//! row reads the page behind the activated tenure's fence of it, or the
+//! media of a tenure that is fenced, so that no write of the lost owner
+//! lands behind the read: the order of the rows cannot show an invalidation
+//! that was in flight at an earlier read.
 //! Acknowledged effects that remove an entry
 //! in only some legal orders, such as an invalidation or replacement that
 //! overlaps the entry's publication, or an acknowledged invalidation in the
