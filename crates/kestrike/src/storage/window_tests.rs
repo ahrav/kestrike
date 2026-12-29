@@ -926,7 +926,9 @@ fn a_slot_reused_behind_the_pass_closes_the_positions_over_its_unit() {
     );
     let victims = [(); 2].map(|()| {
         let stepped = storage
-            .removal_step(&mut generous(), HAND_PASS, |_, _| Admit::Place(KEPT as u32))
+            .removal_step(&mut generous(), (HAND_PASS, None), |_, _| {
+                Admit::Place(KEPT as u32)
+            })
             .unwrap();
         match stepped.commit {
             Some(Commit::Evicted { victim, .. }) => victim.slot().0,
@@ -959,7 +961,9 @@ fn a_claim_into_a_window_lets_its_victims_go_and_costs_one_window_more() {
     );
     refuse_four(&storage);
     let first = storage
-        .removal_step(&mut generous(), HAND_PASS, |_, _| Admit::Place(KEPT as u32))
+        .removal_step(&mut generous(), (HAND_PASS, None), |_, _| {
+            Admit::Place(KEPT as u32)
+        })
         .unwrap();
     assert!(
         matches!(first.commit, Some(Commit::Evicted { victim, .. }) if victim.slot().0 == 9),
@@ -1046,7 +1050,9 @@ fn a_window_whose_commit_meets_a_poisoned_shard_rests_and_tries_no_resident_of_i
     let storage = filled(&[11, 12, 21, 26]);
     refuse_four(&storage);
     let first = storage
-        .removal_step(&mut generous(), HAND_PASS, |_, _| Admit::Place(KEPT as u32))
+        .removal_step(&mut generous(), (HAND_PASS, None), |_, _| {
+            Admit::Place(KEPT as u32)
+        })
         .unwrap();
     assert!(
         matches!(first.commit, Some(Commit::Evicted { .. })),
@@ -2203,3 +2209,42 @@ mod turned_volume;
 
 #[path = "expired_pool_tests.rs"]
 mod expired_pool;
+
+#[test]
+fn two_runs_wanted_over_a_window_that_rests_cost_the_low_mark_s_lack_once() {
+    let body = KEPT as usize * IO_UNIT - 2048;
+    let storage = storage_capped(UNITS, Some(watermarks(8, 1)), body);
+    for n in 1..=31u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    free(&storage, &[2, 10, 18, 26]);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=31u8)
+        .filter(|n| n % 4 == 0 || *n == 30)
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    refuse_four(&storage);
+    let round = || {
+        let evicted = evicted_by(&storage, 2 * REST_CALLS as usize + 8);
+        let _ = storage.certify(&mut generous()).unwrap();
+        storage.service(&mut generous()).unwrap();
+        evicted
+    };
+    let stood = round() + round();
+    let domain = storage.domain_report().unwrap();
+    assert!(
+        domain.free_units >= domain.low_units && domain.longest_run < KEPT,
+        "premise: a lease on every fourth unit leaves no run of four, and with one run wanted the hand \
+         brought the free units to the mark of 8: {stood} evicted, {domain:?}"
+    );
+    storage.await_runs(2, 0, 0);
+    let first = round();
+    let later = [round(), round(), round()];
+    assert_eq!(
+        (first, later),
+        (5, [0, 0, 0]),
+        "the mark of 8 lacks 5 units beside the 3 that count with no whole charge free, and the 5 that \
+         the hand frees count once they are back"
+    );
+    drop(leases);
+}

@@ -130,9 +130,14 @@
 //! the same way unless it holds another boot's ID, and a start leaves
 //! such an entry where it stands. A start whose listing of `<bind dir>`
 //! for such an entry fails in this read is refused with exit 1 as well,
-//! by a line that names no reboot, and removes no record; where the
-//! listing fails as the start reads the mark again ahead of its lay, the
-//! start is refused behind that removal and its first count. A start
+//! by a line that names no reboot, and removes no record, and so is one
+//! that finds, at the mark's name or at such a name, an entry that is no
+//! regular file, does not read or is not held by the mount of
+//! `<bind dir>` (it stands on another mount, as a file mounted over the
+//! name does, the kernel gives no mount ID for it, or its mount does not
+//! read); where the listing or the read of such an entry fails as the
+//! start reads the mark again ahead of its lay, the start is refused
+//! behind that removal and its first count. A start
 //! removes the mark of another boot,
 //! lays its own ahead of its arena's stage, on every host, whatever
 //! `--no-iommu` reads, and lifts it only behind a release that ran to its

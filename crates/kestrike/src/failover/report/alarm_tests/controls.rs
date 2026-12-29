@@ -17,11 +17,11 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Backlog, Captures, ClockClass, Damage, ENTRY_12, Ended, EndedExit, Enumeration, Envelope, Exit,
-    ExitOperation, ExitStatus, Gauge, Holdings, HostState, LoadRefusal, Members, Metadata, Phase,
-    Reader, RecordedRole, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome,
-    Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry, Watermark, Withdrawal,
-    Writer, WriterId, command_errors,
+    Backlog, Captures, ClockClass, Damage, ENTRY_12, ENTRY_13, Ended, EndedExit, Enumeration,
+    Envelope, Exit, ExitOperation, ExitStatus, Gauge, Holdings, HostState, LoadRefusal, Members,
+    Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext,
+    RecoveryOutcome, Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry,
+    Watermark, Withdrawal, Writer, WriterId, command_errors,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -921,6 +921,12 @@ pub(crate) enum Step {
         state: Box<HostState>,
         entries: Vec<VolumeEntry>,
     },
+    /// `Thirteenth` seals schema 13 reports, which state the wide counts, by the sequence counter of `Former`.
+    Thirteenth {
+        host: u64,
+        state: Box<HostState>,
+        entries: Vec<VolumeEntry>,
+    },
     /// The previous report of `host`, delivered again.
     Again {
         host: u64,
@@ -1769,12 +1775,21 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                 host: number,
                 state,
                 entries,
+            }
+            | Step::Thirteenth {
+                host: number,
+                state,
+                entries,
             } => {
                 let boot = *boots.get(number).unwrap_or(&(*number as u8));
                 let sequence = former.entry((*number, boot)).or_default();
                 *sequence += 1;
                 let id = (host(*number), &KEY, [boot; 16]);
-                let bytes = sealed_as::<ENTRY_12>(12, id, state, entries, (*sequence, at_us));
+                let slot = (*sequence, at_us);
+                let bytes = match step {
+                    Step::Thirteenth { .. } => sealed_as::<ENTRY_13>(13, id, state, entries, slot),
+                    _ => sealed_as::<ENTRY_12>(12, id, state, entries, slot),
+                };
                 last.insert(*number, bytes.clone());
                 let accepted = reports.accept(&bytes, report_key);
                 ("report", accepted.map(|report| view(&report)))

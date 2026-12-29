@@ -1,6 +1,6 @@
 use super::*;
 use crate::failover::records::{NamedCheckpoint, UNIT_ENTRIES};
-use crate::storage::volume_fixture::{MAINTENANCE_LEN, RECOVERY_ROOM};
+use crate::storage::volume_fixture::{MAINTENANCE_COUNT, MAINTENANCE_LEN, RECOVERY_ROOM};
 
 const WIDE: u8 = 48;
 
@@ -67,19 +67,29 @@ fn roomy_by(seed: u64, grow: Plan) -> Roomy {
     Roomy { world, ever, slot }
 }
 
-struct Lengths(u32, usize);
+struct Lengths(u32, usize, u32);
 
 impl Drop for Lengths {
     fn drop(&mut self) {
         MAINTENANCE_LEN.set(self.0);
         RECOVERY_ROOM.set(self.1);
+        MAINTENANCE_COUNT.set(self.2);
     }
 }
 
 pub(in crate::host::duties) fn with_reads<R>(units: u32, run: impl FnOnce() -> R) -> R {
+    with_pool((1, units), run)
+}
+
+/// Runs `run` over a maintenance pool of `count` buffers of `units` units each.
+pub(in crate::host::duties) fn with_pool<R>(
+    (count, units): (u32, u32),
+    run: impl FnOnce() -> R,
+) -> R {
     let _before = Lengths(
         MAINTENANCE_LEN.replace(units * IO_UNIT as u32),
         RECOVERY_ROOM.replace(4 * units as usize),
+        MAINTENANCE_COUNT.replace(count),
     );
     run()
 }

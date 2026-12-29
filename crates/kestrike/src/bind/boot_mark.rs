@@ -550,7 +550,7 @@ impl OwnerLock {
         &self,
         mark: CurrentMark,
         boot: &str,
-        proof: crate::storage::device::QuietCertificate,
+        proof: crate::storage::device::QuietProven,
     ) -> Result<(), BootMarkRefusal> {
         let _ = proof;
         let held = held(&mark.0).map_err(at("second read"))?;
