@@ -219,7 +219,12 @@ the least. One run each; no device ran for these figures.
   evicts down to the lesser of the two. Size a volume by both: `keys_max` for the
   count of its objects and `volume_bytes` for their bytes. A volume sized by
   its bytes alone runs out of slots where its objects are smaller than that
-  sizing took them to be, and the units past the last slot stay empty. A
+  sizing took them to be, and the units past the last slot stay empty. The
+  host report shows such a volume: `entries.holdings` states its members,
+  its free slots and its free units, and the alarm `volume-slot-bound` tells
+  one whose free slots stand at their floor while a tenth or more of its
+  units is free ([RB-route-device](runbooks/failover/RB-route-device.md)).
+  Its next format takes a larger `keys_max`. A
   restart reads by the slots as well, in both of its parts: the checkpoint
   grows with the objects that rest and the delta blocks with `keys_max`, up
   to 16,387 blocks, whatever the volume's bytes
@@ -767,9 +772,9 @@ writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 82,817,536 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 82,818,304 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,977,024;
+stages and the capture's side list, where one on `ebs` charges 58,977,792;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
@@ -816,7 +821,10 @@ delta blocks are those of an EBS volume.
 The region stands in the volume's record for the volume's life, and a start
 plans by it: it reads the layout of its volume's record ahead of its plan
 and plans the region that layout states, the one of its kind or the 16,384
-blocks that every volume held before a kind had a region of its own. Where
+blocks that every volume held before a kind had a region of its own. On
+every kind it plans a record of 65,536 blocks as well, so a start on `ebs`
+opens a volume of the long region, which this build lays out on `nvme` and
+`hdd` alone. Where
 no record stands it plans a new volume. A record of another layout ends the
 start refused ahead of every write, with both layouts and the record's delta
 blocks in its words.
@@ -1186,7 +1194,8 @@ the fastest of those three paces; and, behind a tenure's first pass, that
 pass's measured time a run for each run. Beside its units a pass takes, ahead
 of a tenure's first pass, a turn of the owner for each 41 key slots of the
 walk, or ten times as many on an NVMe device, and the publication's two store calls, and behind it the time the last
-pass measured beside its units. Its
+pass measured beside its units, multiplied by the table's units over that
+pass's units where the table has grown, and by two at the most. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
@@ -1250,7 +1259,14 @@ behind such a write:
   log's head rises: once the head has stood for a view period such a pass
   is due as every other is, by the blocks it lets in, so a burst that ends
   short of those last blocks gets its pass in the quiet behind it and the
-  next burst finds the region whole. A tenure that opens with the settled cut more than those
+  next burst finds the region whole. The first pass that a tenure starts
+  while its log's head rises is due half the region's blocks ahead of that
+  last block, where the blocks it lets in and the margin are fewer: the
+  tenure has measured no pass beside its changes until that pass ends, and
+  half the region is the most a pass lets in while a second pass can follow
+  it. A pass at the tenure's open starts ahead of every change and does not
+  count as that pass. A pass over more than twice the units of the last
+  measured pass is due there as well. A tenure that opens with the settled cut more than those
   32 or 128 blocks under its first block has published nothing of its own
   and starts a pass at its open. This rests on the premise
   COMPLETED-LANDS-NO-LATER of

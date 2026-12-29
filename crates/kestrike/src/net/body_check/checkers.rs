@@ -64,6 +64,12 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         self.set.iter().map(Checker::out).sum()
     }
 
+    /// The return value counts verdicts returned by [`take`](Self::take) across all checkers, modulo 2^32.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> u32 {
+        (self.set.iter()).fold(0, |sum, checker| sum.wrapping_add(checker.taken))
+    }
+
     #[cfg(test)]
     pub(super) fn owes(&self) -> Vec<u64> {
         self.set.iter().map(Checker::owed).collect()
@@ -93,6 +99,10 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
             }
         }
         Err(offered)
+    }
+
+    pub fn publish(&mut self) {
+        self.set.iter_mut().for_each(Checker::publish);
     }
 
     pub fn check_here(&self, refused: &Refused<H, P>) -> Option<Verdict<P>> {

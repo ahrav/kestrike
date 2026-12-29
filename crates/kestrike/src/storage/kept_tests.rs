@@ -11,6 +11,8 @@ use super::kept::{KEPT_MAX, KeptTail, PLACE_WORDS, kept_len};
 use super::lease::ExtentLease;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
+use super::placed_claim_hint_tests::logged;
+use super::prepare_tests::place_lines;
 use super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{
@@ -549,4 +551,34 @@ fn a_hit_in_flight_copies_its_own_bytes_behind_an_invalidation_and_a_replacement
         reused += usize::from(next.id().slot_index() == id.slot_index());
     }
     assert_eq!(reused, 1, "the returned slot holds another object's bytes");
+}
+
+#[test]
+fn a_read_asks_for_its_place_s_lines_where_its_record_ends_in_the_first_sector_of_its_last_unit() {
+    for (len, looks) in [
+        (4_096usize, true),
+        (8_192, true),
+        (4_109, true),
+        (1_000, false),
+        (4_493, false),
+    ] {
+        let storage = storage_keeping(8);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(len, len as u64));
+        let place = place_lines(&storage, lease.id().slot_index());
+        assert_eq!(place.len(), 3, "premise: the slot has a place");
+        let (op, hinted) = logged(|| dev.volume.read(lease.duplicate(), u64::MAX));
+        assert!(op.is_ok(), "{len}: the read begins");
+        let asked: Vec<_> = (hinted.iter().copied())
+            .filter(|line| place.contains(line))
+            .collect();
+        let expected = if looks { place } else { Vec::new() };
+        assert_eq!(
+            asked, expected,
+            "{len}: a read asks for the three lines of its place once, where its plan looks at the place: a \
+             record of two units or more that ends within a sector of its last unit's start; the wrong form \
+             asks from the lookahead for every slot, or for none"
+        );
+    }
 }

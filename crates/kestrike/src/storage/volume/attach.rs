@@ -1491,8 +1491,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn request(pool: &Pool, id: AllocationId, key: &Key) -> RawRead {
         // The columns' stores precede the publication's `Release` install, or the restored install's `Release` exchange, in one gate hold. A lookup's right comes from an `Acquire` load of the slot word that reads that write or its release sequence; a follower's comes after `fill::observe`'s `Acquire` load of the departed fill record, which pairs with the `Release` store `depart_held` makes after `bind`; the publisher's own lease follows `bind` on its thread. The held right keeps the return from clearing the columns, so relaxed loads see the slot's record generation and cache version.
         let slot = id.slot().0;
+        let locator = pool.records()[slot].locator();
+        // The locator is first read here, ahead of the first submit, which looks at the place of a record that may keep a tail.
+        if may_keep_tail(locator) {
+            pool.kept().hint(slot);
+        }
         RawRead {
-            locator: pool.records()[slot].locator(),
+            locator,
             key: *key,
             allocation: id.record_tag(),
             session: pool.generations()[slot].load(Ordering::Relaxed),
@@ -1642,14 +1647,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unmapped: false,
             command: Command {
                 tail: match (sequence, right) {
-                    (None, Some(_))
-                        if len_units >= 2
-                            && request.locator.record_end()
-                                <= u64::from(len_units - 1) * UNIT
-                                    + super::super::SECTOR as u64 =>
-                    {
-                        Tail::Open
-                    }
+                    (None, Some(_)) if may_keep_tail(request.locator) => Tail::Open,
                     _ => Tail::Device,
                 },
                 ..Command::default()
@@ -2466,6 +2464,12 @@ impl ByteBound<'_> {
 /// When `read_ahead` is positive, `places_of` counts one `Places` per read operation.
 fn places_of(read_ops: u32, read_ahead: u8) -> u32 {
     if read_ahead > 0 { read_ops } else { 0 }
+}
+
+/// A record may keep a tail when its extent holds two units or more and its record ends within one sector of its last unit's start; the locator states the end in sectors.
+fn may_keep_tail(locator: ExtentLocator) -> bool {
+    let units = locator.len_units();
+    units >= 2 && locator.record_end() <= u64::from(units - 1) * UNIT + super::super::SECTOR as u64
 }
 
 /// For extents longer than one unit, `read_end` rounds the record end up to a `block` boundary and caps the result at the extent length.
