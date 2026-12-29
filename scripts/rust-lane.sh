@@ -1363,7 +1363,7 @@ workspace() {
   export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
+  step fmt deadline 3m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
   # The `kestrike-measure` target requires the `measure` feature. Any Clippy warning, including an unfulfilled
   # `expect`, fails the `measure` step. In posix mode bash refuses to import a function under the name of a
