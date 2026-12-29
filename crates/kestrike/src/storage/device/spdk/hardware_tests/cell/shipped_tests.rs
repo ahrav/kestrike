@@ -76,6 +76,7 @@ fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
         entries: 1024,
         commands: 1023,
         pairs: AttachShape::queue_pairs(kind),
+        part: 262_144,
     });
     Some(facts)
 }

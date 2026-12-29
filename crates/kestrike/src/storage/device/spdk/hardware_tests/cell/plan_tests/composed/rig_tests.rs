@@ -181,6 +181,7 @@ fn with_no_shape_named_the_composed_attach_runs_the_product_s_shape_of_each_kind
             entries: 128,
             commands: 96,
             pairs: crate::storage::AttachShape::queue_pairs(kind),
+            part: 262_144,
         });
         Some(facts)
     }
