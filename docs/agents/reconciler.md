@@ -639,8 +639,12 @@ store reads unanswered. On each such tick the read takes the record of
 each due volume: a listed volume that carries a layout tag, or one
 that an earlier tick left unread, that the tick read in no shard's
 records. [A tick that runs over](#a-tick-that-runs-over) counts the reads
-of such a pass. The loop remembers no volume as read: each such tick of that
-time reads every due volume again. A due volume that a tick
+of such a pass. The loop remembers one answer of a pass: a volume whose
+record read `retired` or `deleted` is due no more until a complete listing
+leaves the volume out, since a volume record's state only advances and
+such a record starts no debt. A listing that fails ends nothing of that.
+Each such tick of that time reads every other due
+volume again. A due volume that a tick
 does not read stays due until a tick reads it, also where a later listing
 states no layout for it: a volume whose read fails, each due volume of a
 tick whose store reads did not all answer or whose volume listing failed,
@@ -721,9 +725,68 @@ of `status.json` that rises under one `InvocationID` while the journal's
 last line of the unit stays the same line. A restart of the unit gives the
 next run a new stream.
 
+### The reports a tick reads
+
+A tick reads the hosts' reports ahead of its instance listing, in one call
+of its report source for every host that the directory lists in the zone,
+the retired ones among them, in the order of the host numbers
+(`ZoneLoop::intake` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`, `ReportSource::latest`
+in `crates/kestrike/src/failover/zone_loop/sources.rs`). The loop takes
+the answers in that order, each at its host's place, and reads a host
+behind the end of a shorter answer as `Unreachable`. It checks the bytes
+at a place under the report key the directory holds for the host of that
+place, so it refuses an answer that stands at another host's place
+([Refused reports](#refused-reports)).
+
+The service of this tree holds no source that reads a host's report: its
+source answers `Unreachable` for every host
+([Status output](#status-output)). What a source owes has no code to hold
+it yet. A change that brings a source meets these conditions and states
+how it meets each:
+
+- `ReportSource::latest` keeps at most 16 requests in flight (`AT_ONCE` in
+  `crates/kestrike/src/storage/store/contract.rs`).
+- It holds each request to a deadline of its own, so a host whose request
+  fails or reaches its deadline reads `Unreachable` and every other host's
+  answer stands.
+- It puts each answer at its host's place in the list it was asked for,
+  whatever the order in which the requests end.
+- It turns the failure of one request, a panic of its own code among
+  them, into that host's `Unreachable`: a panic that leaves the call takes
+  every host's answer of that tick with it. For a zone that lists no host
+  the loop calls it with an empty list.
+- It carries the reports of a whole zone on each tick. A report is at most
+  73,698 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`) and
+  the directory lists at most 4,096 hosts (`MAX_HOSTS` in
+  `crates/kestrike/src/failover/zone_loop/directory.rs`), so the reports
+  of one call can hold 302 MB (4,096 x 73,698 bytes), which the loop holds
+  in memory until it has read them. The figure counts the reports' bytes
+  alone, and nothing that a source or the loop allocates around them.
+- Its requests for a whole zone end inside the tick beside the zone's
+  store reads ([A tick that runs over](#a-tick-that-runs-over)). 16 is the
+  most a source keeps in flight, and the figures here take it as the size
+  of each group. At the default `tick_us` of 10 s, with listings that take
+  no time and no room for a step, a group may take this long at the most:
+
+  | The zone's store reads | 48 hosts, 3 groups | 4,096 hosts, 256 groups |
+  | --- | --- | --- |
+  | 1,000 shards at 7 ms a call, 1.33 s | 2.88 s | 33 ms |
+  | 4,096 shards at 7 ms a call, 5.38 s | 1.53 s | 18 ms |
+
+  At 7 ms a group the 256 groups of 4,096 hosts take 1.79 s of each tick,
+  and the 3 groups of 48 hosts take 21 ms. Each figure follows from the
+  survey's formula: the tree holds no measurement of a source.
+- No program takes a retired host out of the directory
+  ([RB-host-replacement](../runbooks/failover/RB-host-replacement.md)), so
+  the count of hosts that a tick asks only rises over a zone's life, up to
+  the directory's 4,096.
+
 ### A tick that runs over
 
-A tick makes its calls in series: the directory file, the instance
+A tick makes its calls in series: the directory file, the one call of the
+report source ([The reports a tick reads](#the-reports-a-tick-reads)), the
+instance
 listing, the volume listing, then one store read of the census and three
 for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
@@ -774,9 +837,11 @@ other shard of its call. Each added read has its condition (`shard_records`, `lo
   lookups add one receipt read for each shard that the loop last read with
   `Shared` reach and an open or issued receipt and that the directory no
   longer lists, and, on a complete volume listing, one record read for
-  each listed volume that reads impaired, lost or without a value and that
+  each listed volume that reads impaired, lost or without a value, that
   no read shard's records name as its active volume, its spare or its
-  receipt's created volume. The record reads go out 16 to a call, and each
+  receipt's created volume, and that no lookup has read retired since a
+  complete listing last held it available or left it out. The record
+  reads go out 16 to a call, and each
   receipt read is a call of its own. A lookup that fails stops no later one.
 - On any other tick whose volume listing, census and shard reads all
   succeeded, the count of unnamed volumes adds one record read for each
@@ -785,7 +850,9 @@ other shard of its call. Each added read has its condition (`shard_records`, `lo
   last held it available or left it out, 16 to a call.
 - For `debt_max_us` from a run's first tick, on each tick whose volume
   listing and store reads all answered, the restart read adds one record
-  read for each due volume, 16 to a call and ahead of its other reads, one
+  read for each due volume whose record no pass has read retired or
+  deleted since a complete listing last left the volume out, 16 to a
+  call and ahead of its other reads, one
   receipt read where that record holds the
   one attach event of a volume that has held no tenure
   (`reconcile::unused`) and names a listed shard whose shard record the
@@ -830,7 +897,8 @@ a deadline of 10 s and each store read one of 1 s
 (`crates/kestrike-aws/src/config.rs`). Each listing is sent once, and so
 is each store read but one whose request is lost, which a tick sends a
 second time for up to 16 of its reads ([Store reads](#store-reads)). No deadline
-bounds the whole tick. A tick takes the two listings' time, the count of
+bounds the whole tick. A tick takes the time of its report source's call,
+the two listings' time, the count of
 its store calls times one call's time, and the seal and publish of its
 status: at 7 ms a call, the 190 calls of 1,000 shards take 1.33 s. The
 figure assumes a call that takes 7 ms whatever the count of its reads.
@@ -856,9 +924,14 @@ step behind it finish inside one tick period, and a zone whose survey alone
 takes `tick_us` plans a step on every tick and makes none.
 
 The time of a survey follows from the zone's count of listed shards, the
-store's call time `c` and the two listings:
+store's call time `c`, the two listings and the report reads, taken as
+groups of 16, the most a source keeps in flight, each of a time `r`:
 
-`survey = instances + volumes + (1 + 3 x ceil(shards / 16)) x c`
+`survey = ceil(hosts / 16) x r + instances + volumes + (1 + 3 x ceil(shards / 16)) x c`
+
+`hosts` counts every host that the directory lists in the zone, the
+retired ones among them
+([The reports a tick reads](#the-reports-a-tick-reads)).
 
 The store's part is one call for the census and three for each group of 16
 listed shards. The added reads of the list above add their calls on the
@@ -875,8 +948,9 @@ time or later. The room holds a lost read's second send as well: a call
 of second sends can run to a read's deadline of 1 s
 ([Store reads](#store-reads)), so a survey that would end inside the last
 second under `tick_us` ends past it where the store stays silent on that
-send. At the default `tick_us` of 10 s, with listings that take no
-time and a survey of three reads a shard, a zone fits a tick up to these
+send. At the default `tick_us` of 10 s, with listings and report reads
+that take no time and a survey of three reads a shard, a zone fits a tick
+up to these
 counts. The directory admits 4,096 shards (`MAX_SLOTS` in
 `crates/kestrike/src/failover/standbys.rs`):
 
