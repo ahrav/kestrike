@@ -781,6 +781,10 @@ impl<'a> UploadCore<'a> {
         let at = free.ok_or(SupplyRefused::Slots)?;
         // The last free slot goes only to the fragment the receipt base waits for, so whenever every slot is full the upload that took the last one holds its base fragment.
         if slots[at as usize].next.is_none() {
+            // Reserving the last free source slot for an upload that has received READY prevents uploads awaiting READY from occupying every slot.
+            if upload.phase != Phase::Ready {
+                return Err(SupplyRefused::Slots);
+            }
             debug_assert_eq!(
                 std::iter::successors(upload.first, |&at| slots[at as usize].next).count(),
                 upload.held as usize,
