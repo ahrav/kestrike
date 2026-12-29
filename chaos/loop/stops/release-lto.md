@@ -124,3 +124,30 @@ network, cell, AWS and C parts and of the library pass under the release profile
 key; a red case is excused only where it is red in the same way without the key. The scan of
 the memory barriers passes on release builds with the key on aarch64 and on x86-64, each
 beside its control without the key.
+
+## The first make stopped, and the answer of 29 December on how the runs are made
+
+The first make stopped at its ninth run of fifteen, as the conditions above ask. The receipt
+`ks-required-events-reached` of `reach-live-1229` read `broken` where the one of 28 December
+reads `held`: no run of the profile `cluster-pressure` met the event `refused`. The other
+twenty receipts of the nine runs gave the verdict of the receipt they stand against. Two
+sweeps beside the harness showed that the change of this note has no part in it. Workers of
+28 December meet the event under a `campaign` built with the key, and workers of 29 December
+miss it under one built without. The nine runs retired nothing and stand in no commit.
+
+Entry Q692 of 2026-12-29, two of three judges, given under the same authority, sets two
+conditions anew and leaves the others as they stand:
+
+- **The lost event comes back first,** as a change of its own with its own judges, by a GET
+  that the owner itself refuses. Entry Q694 of the same day approved that change by its
+  exact diff, SHA-256 `b2ddcad49d3f7f17bb224b4ae4b0505b31043292e00351c1f38680c2ae48a2f4`.
+- **Each of the fifteen runs is made twice on one host,** first with a `campaign` built
+  without the key and then with one built with it, on one archive of workers. Each of the 34
+  receipts with the key is held against its partner without the key and against the receipt
+  of 28 December. A verdict that differs from either stops the whole retirement. Nobody
+  makes a run again to reach agreement. Only receipts with the key replace others.
+- **The memory barriers are read again at the commit that lands.** On aarch64 the scan
+  passes at its four sites with the key and in the control without it. The scan reads no
+  x86-64 file, so there the machine code of the four functions is compared between the two
+  builds, instruction by instruction, and the four cases that call them run on both kinds,
+  with the key and without.
