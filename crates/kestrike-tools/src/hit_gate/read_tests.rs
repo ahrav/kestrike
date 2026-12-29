@@ -1333,9 +1333,12 @@ fn a_watch_records_a_read_under_its_directory_s_resolved_name_and_its_last_name_
 }
 
 /// The first read's close removes the alias its path goes through, as a writer beside the reader
-/// can: a place taken behind the close does not resolve, and the read leaves no record.
+/// can: a place taken behind the close does not resolve, and the read leaves no record. The second
+/// read's path goes through the alias that is gone, so its directory does not resolve by its name,
+/// and the open file's own name gives the record.
 #[test]
-fn a_read_s_place_is_taken_ahead_of_its_close_and_bytes_with_no_place_are_a_fault() {
+fn a_read_s_place_is_taken_ahead_of_its_close_and_from_the_open_file_where_its_name_does_not_resolve()
+ {
     const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
     let scratch = Scratch::new("hit-gate-watch-place");
     let home = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
@@ -1359,10 +1362,8 @@ fn a_read_s_place_is_taken_ahead_of_its_close_and_bytes_with_no_place_are_a_faul
         ),
         Ok(b"hello\n".to_vec())
     );
-    assert_eq!(
-        watch.seen(),
-        [(PathBuf::from("below/a"), Some(HELLO.to_owned()))]
-    );
+    let named = (PathBuf::from("below/a"), Some(HELLO.to_owned()));
+    assert_eq!(watch.seen(), std::slice::from_ref(&named));
     let opened = File::open(top.join("below/a")).expect("the file opens");
     assert_eq!(
         read_open_with(
@@ -1373,10 +1374,7 @@ fn a_read_s_place_is_taken_ahead_of_its_close_and_bytes_with_no_place_are_a_faul
             None,
             &steps(&read, &close)
         ),
-        Err(Refusal::fault(Text::from(format!(
-            "file '{}' cannot be placed: No such file or directory",
-            through.display()
-        ))))
+        Ok(b"hello\n".to_vec())
     );
-    assert_eq!(watch.seen().len(), 1);
+    assert_eq!(watch.seen(), vec![named; 2]);
 }
