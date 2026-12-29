@@ -24,7 +24,7 @@ use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::{SuffixRefusal, SuffixShort};
 use super::recovery::{
-    Attachment, Capture, CaptureEntry, CaptureError, SideList, SideMark, Unvisited,
+    Attachment, Capture, CaptureEntry, CaptureError, Captured, SideList, SideMark, Unvisited,
 };
 use super::reserve::ReserveError;
 use super::tables::{SlotIndex, Tables};
@@ -102,6 +102,12 @@ impl Drop for PoisonOnUnwind<'_, '_> {
     fn drop(&mut self) {
         self.0.poison();
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Framed {
+    frame: Frame,
+    place: Option<u64>,
 }
 
 pub(super) struct Unsettled<'a> {
@@ -244,14 +250,12 @@ impl Pool {
         &self,
         tables: &mut Tables<'_>,
         slot: usize,
-    ) -> Result<CaptureEntry, CaptureError> {
+    ) -> Result<(CaptureEntry, Captured), CaptureError> {
         let mut entry = CaptureEntry::default();
-        self.capture_entry_into(tables, slot, &mut entry)?;
-        Ok(entry)
+        let captured = self.capture_entry_into(tables, slot, &mut entry)?;
+        Ok((entry, captured))
     }
     /// On success, `capture_entry_into` stores `capture_entry`'s result in `entry`, reusing `entry.extents`' allocation when its capacity suffices.
-    ///
-    /// The return value indicates whether the slot word has `VISITED` set.
     ///
     /// # Panics
     ///
@@ -262,7 +266,7 @@ impl Pool {
         tables: &mut Tables<'_>,
         slot: usize,
         entry: &mut CaptureEntry,
-    ) -> Result<bool, CaptureError> {
+    ) -> Result<Captured, CaptureError> {
         let ident = self.records()[slot].ident.load(Ordering::Relaxed);
         word::state(ident);
         let id = AllocationId::new(SlotIndex(slot), word::incarnation(ident));
@@ -298,7 +302,10 @@ impl Pool {
         entry.deadline_ns = expiry.deadline_ns;
         entry.lifetime_ms = expiry.lifetime_ms;
         entry.tail = tables.tail(slot);
-        Ok(ident & word::VISITED != 0)
+        Ok(Captured {
+            visited: ident & word::VISITED != 0,
+            place: self.tail_places().get(slot),
+        })
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
     #[inline(always)]
@@ -318,17 +325,20 @@ impl Pool {
         &self,
         capture: &mut MutexGuard<'_, Capture>,
         removed: Option<(&Identity, Cause)>,
-    ) -> Result<Frame, SuffixRefusal> {
+        captured: Captured,
+    ) -> Result<Framed, SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
         } = &mut **capture;
         let inserted = Some(&*scratch);
-        let place = self.place_named(scratch);
-        suffix.frame(Change {
+        let row = super::tail_page::tail_len(scratch.tail);
+        let place = row.and(captured.place).map(|place| place.unit());
+        let frame = suffix.frame(Change {
             removed,
             inserted,
             place,
-        })
+        })?;
+        Ok(Framed { frame, place })
     }
     /// Appends at `now` the record of one membership change to the open suffix under the caller's `capture` guard,
     /// before the change moves any word: `removed` is the identity the change excludes with its cause. `inserted` is
@@ -347,7 +357,7 @@ impl Pool {
         capture: &mut MutexGuard<'_, Capture>,
         now: u64,
         removed: Option<(&Identity, Cause)>,
-        inserted: Option<Frame>,
+        inserted: Option<Framed>,
     ) -> Result<(), SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
@@ -355,10 +365,10 @@ impl Pool {
         let change = Change {
             removed,
             inserted: inserted.map(|_| &*scratch),
-            place: inserted.and_then(|_| self.place_named(scratch)),
+            place: inserted.and_then(|framed| framed.place),
         };
         let frame = match inserted {
-            Some(frame) => frame,
+            Some(framed) => framed.frame,
             None => suffix.frame(change)?,
         };
         let position = suffix.record(now, change, frame)?;
@@ -384,20 +394,16 @@ impl Pool {
         }
         let recording = capture.suffix.required();
         if recording {
-            self.capture_entry_into(&mut access.tables(), slot, &mut capture.scratch)
+            let captured = self
+                .capture_entry_into(&mut access.tables(), slot, &mut capture.scratch)
                 .map_err(|_| SuffixRefusal::Body)?;
-            let frame = self.capture_frame(capture, None)?;
-            self.capture_record(capture, now, None, Some(frame))?;
+            let framed = self.capture_frame(capture, None, captured)?;
+            self.capture_record(capture, now, None, Some(framed))?;
         }
         places.unpend(slot);
         self.capture_insert(capture, slot);
         capture.joined(recording);
         Ok(true)
-    }
-    fn place_named(&self, entry: &CaptureEntry) -> Option<u64> {
-        super::tail_page::tail_len(entry.tail)?;
-        let slot = AllocationId::of_record_tag(entry.allocation).slot_index();
-        self.tail_places().get(slot).map(|place| place.unit())
     }
     /// Publishes when the delta writer must next look at `log`, which the caller's `capture` guard holds.
     pub(super) fn suffix_wake(&self, log: &super::recovery::suffix::SuffixLog) {
@@ -493,7 +499,7 @@ impl Pool {
         step: u64,
     ) {
         match self.capture_entry(tables, slot) {
-            Ok(entry) => capture.removed(step, entry),
+            Ok((entry, captured)) => capture.removed(step, entry, captured.place),
             Err(_) => capture.abandon(),
         }
     }
@@ -658,7 +664,7 @@ impl<P: Platform> Storage<P> {
         &self,
         counter: u32,
         max: usize,
-        mut sink: impl FnMut(&CaptureEntry, bool),
+        mut sink: impl FnMut(&CaptureEntry, Captured),
     ) -> Result<usize, Unvisited> {
         let unread = |error| Unvisited {
             error,
@@ -685,9 +691,9 @@ impl<P: Platform> Storage<P> {
             for (slot, step) in slots.clone().zip(&pool.steps()[slots]) {
                 // The wrapping comparison accepts step values in `1..=t0`.
                 if step.load(Ordering::Relaxed).wrapping_sub(1) < t0 {
-                    let visited = pool.capture_entry_into(&mut tables, slot, &mut entry)?;
+                    let captured = pool.capture_entry_into(&mut tables, slot, &mut entry)?;
                     in_sink.set(true);
-                    sink(&entry, visited);
+                    sink(&entry, captured);
                     in_sink.set(false);
                 }
             }

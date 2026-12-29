@@ -6017,6 +6017,30 @@ fn cut_units(cut: &Cut, tenure: (crate::net::ownership::Shard, u64)) -> Vec<Box<
     staged.expect("the cut encodes").units().to_vec()
 }
 
+#[test]
+fn a_walk_over_a_pool_that_shares_tail_pages_ends_with_a_cut_of_form_2_and_over_any_other_of_form_0()
+ {
+    use super::capture::{Walked, walk_turn};
+    use crate::storage::device::BlockWrite;
+    for (shared, form) in [(false, 0), (true, 2)] {
+        let units = crate::storage::capture_pass_sharing(shared, |storage, counter| {
+            let mut cut = Cut::new();
+            loop {
+                match walk_turn(storage, EngineBudget::unlimited(), (counter, 3), cut) {
+                    Walked::More(more) => cut = more,
+                    Walked::Done(done, _) => break cut_units(&done, (shard(), 9)),
+                    Walked::Abandoned { .. } => panic!("premise: the walk ends"),
+                }
+            }
+        });
+        let stated = |at: usize| {
+            let payload = crate::storage::checkpoint_unit_payload(BlockWrite::Atomic, &units[at]);
+            payload[if at == 0 { 20 } else { 4 }]
+        };
+        assert_eq!((units.len(), stated(0), stated(1)), (2, form, form));
+    }
+}
+
 /// After a pass drops a partially walked `cut`, the next pass matches a fresh walk in cut length and encoded units.
 #[test]
 fn a_pass_dropped_in_its_walk_leaves_the_next_pass_the_stage_of_a_copy_into_fresh_memory() {

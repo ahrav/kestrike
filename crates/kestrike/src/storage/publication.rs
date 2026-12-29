@@ -694,7 +694,8 @@ fn install<'s, P: Platform>(
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
             let old = incumbent.filter(|&old| removes(old));
-            copied.map(|_| Some(old.map(|old| pool.capture_identity(&tables, old))))
+            let old = old.map(|old| pool.capture_identity(&tables, old));
+            copied.map(|captured| Some((captured, old)))
         } else {
             Ok(None)
         };
@@ -702,9 +703,9 @@ fn install<'s, P: Platform>(
         access.release();
         let replaced = replaced.map_err(|_| Some(FillPublishError::History))?;
         let change = match replaced {
-            Some(replaced) => {
+            Some((captured, replaced)) => {
                 let frame = (!paged)
-                    .then(|| pool.capture_frame(&mut capture, evicting(&replaced)))
+                    .then(|| pool.capture_frame(&mut capture, evicting(&replaced), captured))
                     .transpose()
                     .map_err(|_| Some(FillPublishError::History))?;
                 Some((replaced, frame))
@@ -767,7 +768,7 @@ fn install<'s, P: Platform>(
     match admitted {
         Ok((mut capture, saved, recorded)) => {
             match saved {
-                Some((step, Ok(entry))) => capture.removed(step, entry),
+                Some((step, Ok((entry, captured)))) => capture.removed(step, entry, captured.place),
                 Some((_, Err(_))) => capture.abandon(),
                 None => {}
             }
