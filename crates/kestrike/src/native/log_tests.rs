@@ -214,7 +214,7 @@ impl Unread {
 fn valid() -> EnvConfig<'static> {
     EnvConfig {
         core: 0,
-        hugepage_dir: Path::new("/dev/hugepages"),
+        hugepage_dir: Path::new(super::env::init_tests::POOL),
         allowed: &[],
     }
 }

@@ -1183,6 +1183,8 @@ typedef struct kestrike_put {
  *   26  PermissionDenied
  *   27  AttemptExhausted
  *   28  ConflictingData
+ *   29  Held
+ *   30  Covered
  */
 
 /*
@@ -1294,7 +1296,7 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
  * the key's fences still admit, and fences the interval: the owner refuses
  * each later put of the key at a version from `low` through `high`, and at
  * version 0, and such a put ends KESTRIKE_OUTCOME_FAILED with wire
- * status 3 where the refusal decides it ahead of its deadline.
+ * status 30 where the refusal decides it ahead of its deadline.
  * KESTRIKE_OUTCOME_ACKNOWLEDGED
  * is the one outcome that shows the owner applied the invalidate, and an
  * acknowledged interval stays fenced behind a restart of the owner and

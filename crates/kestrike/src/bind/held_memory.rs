@@ -52,14 +52,17 @@ fn named(state: &Metadata) -> String {
     format!("{PREFIX}{:x}-{:x}", state.dev(), state.ino())
 }
 
+pub(super) fn owner_named(part: &OsStr) -> bool {
+    part.as_bytes().starts_with(PREFIX.as_bytes())
+}
+
 /// `apart` resolves the hugepage directory of a start that holds no memory there. It refuses a directory that
 /// does not resolve and one whose resolved path has a component with the owner directories' prefix: the native
 /// library's start unlinks each unlocked [`SWEPT`] entry of its directory, and a killed start's entries are
 /// unlocked.
 pub fn apart(directory: &Path) -> io::Result<PathBuf> {
-    let held = |part: &OsStr| part.as_bytes().starts_with(PREFIX.as_bytes());
     let why = match fs::canonicalize(directory) {
-        Ok(resolved) if !resolved.iter().any(held) => return Ok(resolved),
+        Ok(resolved) if !resolved.iter().any(owner_named) => return Ok(resolved),
         Ok(resolved) => format!(
             "{} is or lies in a held start's directory, where the native library's start unlinks the files \
              a killed start left",
@@ -406,8 +409,11 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
         );
         return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
     }
-    super::owner_budgets::names_held(&at.join(&name))?;
     make(&owner, &name)?;
+    if let Err(refused) = super::owner_budgets::names_held(&at.join(&name)) {
+        let _ = owner.remove_directory(&name);
+        return Err(refused);
+    }
     HeldMemory::opened(owner, &at, name)
 }
 

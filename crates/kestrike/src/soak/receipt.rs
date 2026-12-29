@@ -465,8 +465,18 @@ impl<'p> Entry<'p> {
 
     /// # Errors
     ///
-    /// `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
+    /// - `partial` refuses a receipt whose name ends in [`PARTIAL_SUFFIX`]: an entry under such a name can hold
+    ///   the lines of a run whose receipt is the name without the suffix.
+    /// - `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
     fn partial(&self) -> Result<OsString, String> {
+        if (self.name.as_bytes()).ends_with(PARTIAL_SUFFIX.as_bytes()) {
+            return Err(format!(
+                "receipt: {}: the name ends in {PARTIAL_SUFFIX}, the name under which a run keeps its lines beside \
+                 its receipt, and a receipt published at that name replaces an entry that holds a killed or parked \
+                 run's lines: name the receipt without {PARTIAL_SUFFIX} behind it",
+                self.path.display()
+            ));
+        }
         partial_name(self.name).map_err(|length| {
             format!(
                 "receipt: {}: the run writes its lines to this name with {PARTIAL_SUFFIX} behind it, which would \

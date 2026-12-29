@@ -46,7 +46,7 @@ use crate::storage::{
     RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
 };
 
-const EBS: AttachShape = AttachShape::EBS;
+const EBS: AttachShape = AttachShape::expected(crate::bind::DeviceKind::Ebs, 8192);
 
 pub(in crate::soak) const QUICK_BOUND: BoundConfig = BoundConfig {
     clock_wait: Duration::ZERO,
@@ -6013,7 +6013,7 @@ fn the_shipped_steps_name_the_first_shape_that_the_recorded_kind_expects() {
     let setup = recorded_serving_attach("0000:5c:1c.0");
     let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
     let expected = [
-        (DeviceKind::Ebs, (16, 262_144), 0),
+        (DeviceKind::Ebs, (16, 262_144), 262_144),
         (DeviceKind::Hdd, (16, 262_144), 262_144),
         (DeviceKind::Nvme, (24, 131_072), 0),
     ];

@@ -2168,6 +2168,48 @@ fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directo
 }
 
 #[test]
+fn a_receipt_whose_directory_fails_the_look_at_a_record_s_name_is_refused_and_keeps_its_bytes() {
+    let state = state("receipt-look-fails");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"a receipt").unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let marks = [LOCK_NAME.to_owned(), "watermark".to_owned(), shard_record()];
+    let results = marks.map(|mark| {
+        let entry = outside.join(&mark);
+        fs::create_dir(&entry).unwrap();
+        let plain = open_receipt(&receipt, &lock).map(drop);
+        let looked = mark.clone();
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            (asked == "fstat" && opened.to_string() == looked).then_some(libc::EIO)
+        })));
+        let failing = open_receipt(&receipt, &lock).map(drop);
+        crate::bind::STAND_IN_READ.set(None);
+        fs::remove_dir(&entry).unwrap();
+        (mark, plain, failing)
+    });
+    drop(lock);
+    let kept = fs::read(&receipt).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    for (mark, plain, failing) in results {
+        assert_eq!(
+            plain,
+            Ok(()),
+            "{mark}: premise: a directory at the name marks nothing, and the receipt opens"
+        );
+        assert_eq!(
+            failing,
+            Err(format!("receipt: {unread}")),
+            "{mark}: a look that fails shows no absent record"
+        );
+    }
+    assert_eq!(kept, b"a receipt", "the receipt's bytes");
+}
+
+#[test]
 fn a_listed_record_missing_at_its_lookup_refuses_a_receipt_that_links_it_and_keeps_its_bytes() {
     type Hook = &'static std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
     let state = state("receipt-listed-missing");
@@ -3734,27 +3776,56 @@ fn a_look_at_the_receipt_s_kind_that_outlasts_the_deadline_leaves_an_earlier_rec
 
 #[test]
 fn a_receipt_s_truncation_its_first_line_and_its_first_record_share_one_deadline() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     let state = state("receipt-one-deadline");
     let path = state.join("receipt");
-    fs::write(&path, b"an earlier receipt").unwrap();
-    let stall = Duration::from_millis(600);
-    AT_ATTEMPT.set(Some(Box::new(move |attempt| {
-        if attempt != Attempt::Kind {
-            std::thread::sleep(stall);
+    let mut held = Vec::new();
+    let judged = [1, 2, 4, 8].into_iter().find_map(|scale| {
+        fs::write(&path, b"an earlier receipt").unwrap();
+        let stall = Duration::from_millis(600) * scale;
+        let deadline = Duration::from_secs(1) * scale;
+        let (stalled, stalls) = channel();
+        AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+            if attempt != Attempt::Kind {
+                std::thread::sleep(stall);
+                let _ = stalled.send(attempt);
+            }
+            Ok(())
+        })));
+        let mut slow = receipt(&path, deadline);
+        let begun = Instant::now();
+        let first = put(&mut slow, b"record 1\n").map_err(|error| error.kind());
+        let waited = begun.elapsed();
+        drop(slow);
+        let mut acts = Vec::new();
+        let ended = loop {
+            match stalls.recv_timeout(Duration::from_secs(20) + stall) {
+                Ok(act) => acts.push(act),
+                Err(ended) => break ended,
+            }
+        };
+        assert_eq!(
+            ended,
+            RecvTimeoutError::Disconnected,
+            "the output thread never ended"
+        );
+        let left = fs::read(&path).unwrap();
+        if acts == [Attempt::Emptying, Attempt::Part] {
+            return Some((first, waited, deadline, left));
         }
-        Ok(())
-    })));
-    let mut slow = receipt(&path, Duration::from_secs(1));
-    let begun = Instant::now();
-    let first = put(&mut slow, b"record 1\n").map_err(|error| error.kind());
-    let waited = begun.elapsed();
-    drop(slow);
-    super::super::acceptance_tests::until("the write never landed", || {
-        fs::read(&path).unwrap() == b"the first line\nrecord 1\n"
+        held.push((deadline, acts, first, waited));
+        None
     });
     remove(&state);
-    assert_eq!(first, Err(io::ErrorKind::TimedOut));
-    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    let Some((first, waited, deadline, left)) = judged else {
+        panic!("premise: at no deadline did the write begin ahead of it: {held:?}");
+    };
+    assert_eq!(first, Err(io::ErrorKind::TimedOut), "{deadline:?}");
+    assert_eq!(
+        left, b"the first line\nrecord 1\n",
+        "{deadline:?}: the write that began ahead of the deadline lands whole behind it"
+    );
+    assert!(waited < deadline * 10, "{deadline:?}: {waited:?}");
 }
 
 #[test]
