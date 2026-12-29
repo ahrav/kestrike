@@ -698,7 +698,11 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Remove { identity, cause } => (Some((identity, *cause)), None),
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
     };
-    Change { removed, inserted }
+    Change {
+        removed,
+        inserted,
+        place: None,
+    }
 }
 
 #[cfg(test)]

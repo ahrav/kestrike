@@ -1085,8 +1085,6 @@ mod tables_tests;
 )]
 mod tail_page;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod tail_page_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_era_pin_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_invalidate_tests;

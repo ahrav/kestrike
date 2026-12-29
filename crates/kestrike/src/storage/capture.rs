@@ -323,7 +323,12 @@ impl Pool {
             scratch, suffix, ..
         } = &mut **capture;
         let inserted = Some(&*scratch);
-        suffix.frame(Change { removed, inserted })
+        let place = self.place_named(scratch);
+        suffix.frame(Change {
+            removed,
+            inserted,
+            place,
+        })
     }
     /// Appends at `now` the record of one membership change to the open suffix under the caller's `capture` guard,
     /// before the change moves any word: `removed` is the identity the change excludes with its cause. `inserted` is
@@ -350,6 +355,7 @@ impl Pool {
         let change = Change {
             removed,
             inserted: inserted.map(|_| &*scratch),
+            place: inserted.and_then(|_| self.place_named(scratch)),
         };
         let frame = match inserted {
             Some(frame) => frame,
@@ -364,6 +370,10 @@ impl Pool {
         }
         self.suffix_wake(suffix);
         Ok(())
+    }
+    fn place_named(&self, entry: &CaptureEntry) -> Option<u64> {
+        let slot = AllocationId::of_record_tag(entry.allocation).slot_index();
+        self.tail_places().get(slot).map(|place| place.unit())
     }
     /// Publishes when the delta writer must next look at `log`, which the caller's `capture` guard holds.
     pub(super) fn suffix_wake(&self, log: &super::recovery::suffix::SuffixLog) {

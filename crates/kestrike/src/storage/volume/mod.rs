@@ -273,6 +273,8 @@ mod suffix_retry_tests;
 mod suffix_rewrite_tests;
 mod tail;
 #[cfg(test)]
+mod tail_tests;
+#[cfg(test)]
 mod tail_unit_tests;
 #[cfg(test)]
 mod terminal_burst_tests;

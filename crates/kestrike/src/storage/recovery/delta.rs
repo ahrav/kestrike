@@ -188,6 +188,8 @@ fn kinds_read() -> u8 {
     REPLACE_PLACED
 }
 
+const PLACE_LEN: usize = 8;
+
 /// The bytes of a REMOVE body.
 const REMOVE_LEN: usize = 57;
 /// The bytes of an INSERT body before its extents.
@@ -207,6 +209,7 @@ pub(super) const fn replace_len(extents: usize) -> usize {
 pub struct Change<'a> {
     pub removed: Option<(&'a Identity, Cause)>,
     pub inserted: Option<&'a CaptureEntry>,
+    pub place: Option<u64>,
 }
 
 /// The kind byte and body length of a [`Change`] whose entry, when it has one, passed [`shaped`]; only
@@ -227,14 +230,21 @@ impl Change<'_> {
     /// The change's [`Frame`], or `None` for a change with neither half or an entry that fails [`shaped`];
     /// `sorted` is the check's scratch space.
     pub fn frame(&self, sorted: &mut Vec<u64>) -> Option<Frame> {
-        let kind = match (self.removed, self.inserted) {
-            (None, Some(_)) => INSERT,
-            (Some(_), None) => REMOVE,
-            (Some(_), Some(_)) => REPLACE,
-            (None, None) => return None,
+        let kind = match (self.removed, self.inserted, self.place) {
+            (None, Some(_), None) => INSERT,
+            (None, Some(_), Some(_)) => INSERT_PLACED,
+            (Some(_), None, _) => REMOVE,
+            (Some(_), Some(_), None) => REPLACE,
+            (Some(_), Some(_), Some(_)) => REPLACE_PLACED,
+            (None, None, _) => return None,
         };
-        let mut wide =
-            |entry| shaped_in(entry, sorted).then_some(INSERT_FIXED + 8 * entry.extents.len());
+        let mut wide = |entry: &CaptureEntry| {
+            let (shaped, place) = match self.place {
+                Some(place) => (apart(entry) && names_apart(entry, place), PLACE_LEN),
+                None => (shaped_in(entry, sorted), 0),
+            };
+            shaped.then_some(INSERT_FIXED + 8 * entry.extents.len() + place)
+        };
         let len =
             self.removed.map_or(0, |_| REMOVE_LEN) + self.inserted.map_or(Some(0), &mut wide)?;
         Some(Frame { kind, len })
@@ -255,6 +265,9 @@ impl Change<'_> {
             for extent in &entry.extents {
                 out.extend_from_slice(&extent.to_le_bytes());
             }
+            if let Some(place) = self.place {
+                out.extend_from_slice(&place.to_le_bytes());
+            }
         }
     }
 }
@@ -267,14 +280,17 @@ impl Record {
             Self::Insert(entry) => Change {
                 removed: None,
                 inserted: Some(entry),
+                place: None,
             },
             Self::Remove { identity, cause } => Change {
                 removed: Some((identity, *cause)),
                 inserted: None,
+                place: None,
             },
             Self::Replace { old, cause, new } => Change {
                 removed: Some((old, *cause)),
                 inserted: Some(new),
+                place: None,
             },
         }
     }
@@ -348,10 +364,12 @@ fn entry(bytes: &[u8]) -> Option<CaptureEntry> {
 fn placed(bytes: &[u8]) -> Option<CaptureEntry> {
     let (body, place) = bytes.split_last_chunk::<8>()?;
     let entry = fields(body).filter(apart)?;
-    let place = u64::from_le_bytes(*place);
+    names_apart(&entry, u64::from_le_bytes(*place)).then_some(entry)
+}
+
+fn names_apart(entry: &CaptureEntry, place: u64) -> bool {
     let (start, end) = span(entry.extents[0]);
-    let named = (1..LOCATOR_START_LIMIT).contains(&place) && !(start..end).contains(&place);
-    named.then_some(entry)
+    (1..LOCATOR_START_LIMIT).contains(&place) && !(start..end).contains(&place)
 }
 
 pub fn place_of(kind: u8, body: &[u8]) -> Option<u64> {
