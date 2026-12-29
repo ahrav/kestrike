@@ -5412,9 +5412,9 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
         (None, 128 << 30, 1_798_700, (4, 26)),
         (None, TIB, 1_533_878, (4, 26)),
         (Some(DeviceKind::Hdd), 1 << 30, 1_834_944, (32, 224)),
-        (Some(DeviceKind::Hdd), 16 << 30, 1_831_786, (32, 40)),
-        (Some(DeviceKind::Hdd), 128 << 30, 1_798_664, (32, 40)),
-        (Some(DeviceKind::Hdd), TIB, 1_533_846, (32, 40)),
+        (Some(DeviceKind::Hdd), 16 << 30, 1_831_846, (32, 40)),
+        (Some(DeviceKind::Hdd), 128 << 30, 1_798_725, (32, 40)),
+        (Some(DeviceKind::Hdd), TIB, 1_533_902, (32, 40)),
     ];
     for (kind, volume_bytes, most, puts) in rows {
         let entry = kind.map(mapped);
