@@ -2844,6 +2844,10 @@ fn drained<'w>(
         live[FAULTED].is_none(),
         "no incarnation follows a pending drop"
     );
+    // The loop aligns the sweep GET so the drain reaches a multiple of `VIEW_ROUNDS`, when the store can take a request.
+    while !(fleet.round + 1).is_multiple_of(oracles::VIEW_ROUNDS) {
+        fleet.turn(live);
+    }
     fleet.store.0.borrow_mut().delay_parked();
     let neighbour = (FAULTED + 1) % fleet.cells.len();
     fleet.send(live, neighbour, 1, Purpose::Sweep);
@@ -2852,6 +2856,10 @@ fn drained<'w>(
     let committed = fleet.store.0.borrow().versions(&key).len();
     fleet.run_hosts(live, slots)?;
     let history = fleet.cells[FAULTED].history(&fleet.store);
+    assert!(
+        history.len() > committed,
+        "premise: the store took a request inside the drain's rounds"
+    );
     assert_eq!(
         history[committed],
         hosts::emptied(&history[committed - 1]),
