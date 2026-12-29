@@ -16,7 +16,7 @@ use super::put::{
 use super::put_ahead_tests::set_of;
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
-    scene_roomy_capped, scene_roomy_over,
+    scene_roomy_capped, scene_roomy_over, scene_with,
 };
 use super::serve::ServeConfig;
 use super::session::Caps;
@@ -163,6 +163,40 @@ fn a_fill_whose_last_write_ended_publishes_ahead_of_the_receive_step_and_the_hit
         assert_eq!(results(&scene.replies(PEER)), 1);
         scene.turns(4);
         assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_fragment_checked_in_one_turn_and_copied_in_the_next_draws_one_ack() {
+    let narrow = OwnerConfig {
+        put: PutConfig {
+            commands: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    scene_with(narrow, &PRINCIPALS, |mut scene| {
+        let object = payload(1_000, 4209);
+        let uploads = [(PEER, 5), (OTHER, 6)]
+            .map(|(peer, name)| ready(&mut scene, peer, request(1, 1), name, &object).0);
+        for upload in uploads {
+            let (header, body) = piece(&mut scene, upload, &object, 0);
+            scene.inject_edited(upload.peer, &header, &body, |_| {});
+        }
+        let waits = scene.owner.put_report().command_waits;
+        scene.polls(1);
+        assert_eq!(
+            scene.owner.put_report().command_waits - waits,
+            1,
+            "premise: one checked fragment waits for the next turn's command"
+        );
+        scene.turns(8);
+        for upload in uploads {
+            let kinds: Vec<Kind> = (scene.replies(upload.peer).iter())
+                .map(|reply| reply.kind)
+                .collect();
+            assert_eq!(kinds, [Kind::PutAck, Kind::PutResult]);
+        }
     });
 }
 
