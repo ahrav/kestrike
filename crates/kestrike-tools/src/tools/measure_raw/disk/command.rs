@@ -579,7 +579,7 @@ impl Command<'_> {
             };
             rung(drive, point, &setting, split, &parts, groups)
         });
-        Ok(each.collect())
+        each.collect()
     }
 
     fn rungs(&self, point: Point, timed: (u64, u64), load_s: u64) -> Result<Vec<Rung>, String> {
@@ -947,7 +947,7 @@ fn rung(
     split: Option<&Split>,
     parts: &[Part],
     groups: &[Group],
-) -> Rung {
+) -> Result<Rung, String> {
     let asked = point.load.percents();
     let side = |at: usize, side: &Side| {
         let [half, most, last] = [50, 90, 99].map(|percent| stated(side.percentile_ns(percent)));
@@ -973,7 +973,7 @@ fn rung(
         )
     };
     let pooled = |at: usize| Side::joined(groups.iter().map(|group| &group.sides[at]));
-    let (read, write) = (pooled(0), pooled(1));
+    let (read, write) = (pooled(0)?, pooled(1)?);
     let bytes_per_s = read.bytes_per_s().saturating_add(write.bytes_per_s());
     let moved = groups.iter().map(|group| {
         let [read, write, _] = &group.sides;
@@ -1017,12 +1017,12 @@ fn rung(
         side(1, &write),
         list(parts.iter().zip(groups).map(part))
     );
-    Rung {
+    Ok(Rung {
         shape: (point.depth, point.queues),
         bytes_per_s,
         rates,
         text,
-    }
+    })
 }
 
 fn admitted<'c>(

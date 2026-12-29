@@ -25,6 +25,8 @@ const LOCKED_WITHIN: Duration = Duration::from_secs(60);
 
 /// `root` is the parent of `sys` and `proc`. `moved` counts 512-byte sectors read and written by the
 /// command's reaped children.
+/// `file_size` returns the process's soft file-size limit in bytes, or `u64::MAX` for an unlimited
+/// limit.
 pub(super) struct Host {
     pub(super) root: PathBuf,
     pub(super) number: fn(&Path) -> Result<u64, String>,
@@ -34,6 +36,7 @@ pub(super) struct Host {
     pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
     pub(super) overwrites: Limits,
     pub(super) clock: fn(Instant, Duration) -> Duration,
+    pub(super) file_size: fn() -> io::Result<u64>,
 }
 
 impl Host {
@@ -50,6 +53,7 @@ impl Host {
                 most: Duration::from_secs(5_400),
             },
             clock: |begun, _| begun.elapsed(),
+            file_size: soft_file_size,
         }
     }
 
@@ -58,12 +62,24 @@ impl Host {
     }
 }
 
+fn soft_file_size() -> io::Result<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
+    match unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } {
+        0 => Ok(limit.rlim_cur),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 fn line(path: &Path) -> Result<String, String> {
     let mut text = String::new();
     File::open(path)
         .and_then(|file| file.take(TEXT_MAX_BYTES).read_to_string(&mut text))
         .map_err(|error| format!("{path:?} does not read: {error}"))?;
-    match text.trim() {
+    match text.trim_end() {
         "" => Err(format!("{path:?} states nothing")),
         _ if text.len() as u64 == TEXT_MAX_BYTES => Err(format!("{path:?} states too much")),
         stated => Ok(stated.to_owned()),
@@ -179,7 +195,7 @@ impl Facts {
             let stated = entry.join("serial");
             let read = fs::read_to_string(&stated);
             let read = read.map_err(|error| format!("{stated:?} does not read: {error}"))?;
-            Ok(read.trim() == serial)
+            Ok(read.trim_end() == serial)
         })?;
         let namespaces = entries(&own, &|entry| {
             let nsid = entry.join("nsid");

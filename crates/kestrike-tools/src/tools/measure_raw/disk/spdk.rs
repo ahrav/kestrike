@@ -35,6 +35,7 @@ pub(super) const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
 const RECORD_MAX_BYTES: u64 = 1 << 20;
+const LOG_ROOM_BYTES: u64 = RECORD_MAX_BYTES + 1;
 const OUTPUT_MAX_BYTES: u64 = 1 << 26;
 const ENGINE: &str = "SPDK v25.05.1 git sha1 44b23be";
 /// A drive may still be writing when none of the `UNSTOPPED` lines appear.
@@ -148,14 +149,21 @@ fn interrupted(child: &Child) -> io::Result<()> {
     }
 }
 
-struct Started {
+pub(super) struct Started {
     child: Child,
     out: File,
     err: File,
 }
 
 impl Started {
-    fn new(mut command: Command, directory: &Path, name: &str) -> Result<Started, String> {
+    /// Before starting the child, `new` reserves the first `room` bytes of standard error so writes
+    /// within that range can use the reserved space even if the file system fills.
+    pub(super) fn new(
+        mut command: Command,
+        directory: &Path,
+        name: &str,
+        room: u64,
+    ) -> Result<Started, String> {
         let failed = |error: io::Error| format!("{name} does not start: {error}");
         let unnamed = || {
             let mut options = OpenOptions::new();
@@ -163,6 +171,18 @@ impl Started {
             options.custom_flags(libc::O_TMPFILE).open(directory)
         };
         let (out, err) = (unnamed().map_err(failed)?, unnamed().map_err(failed)?);
+        let reserved = libc::off_t::try_from(room).map_err(io::Error::other);
+        let reserved = reserved.and_then(|room| {
+            // SAFETY: `fallocate` takes the descriptor that `err` holds open and three integers.
+            match unsafe { libc::fallocate(err.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, room) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+        reserved.map_err(|error| {
+            let unreserved = format!("its standard error has no room of {room} bytes: {error}");
+            failed(io::Error::other(unreserved))
+        })?;
         process::session(&mut command);
         let child = command
             .stdin(Stdio::null())
@@ -248,7 +268,7 @@ impl Seat {
 
     fn answered(&self, mut command: Command, within: Duration) -> Result<(), Told> {
         command.arg("--state-dir").arg(&self.state);
-        let started = Started::new(command, &self.state, "kestrike-bind");
+        let started = Started::new(command, &self.state, "kestrike-bind", LOG_ROOM_BYTES);
         let mut binder = started.map_err(|reason| (Answer::Silent, reason))?;
         let unseen = match exited_within(&mut binder.child, within, None) {
             Ok(Some(status)) if status.success() => return Ok(()),
@@ -337,6 +357,14 @@ impl<'c> Seats<'c> {
         drives: &[Drive],
         interrupt: &'c Interrupt,
     ) -> Result<Seats<'c>, String> {
+        let limit = (host.file_size)();
+        let limit = limit.map_err(|error| format!("the limit on a file's size: {error}"))?;
+        if limit < LOG_ROOM_BYTES {
+            return Err(format!(
+                "the soft limit on a file's size is {limit} bytes, under the {LOG_ROOM_BYTES} that \
+                 the standard error of fio or of kestrike-bind may take"
+            ));
+        }
         let manifest = input::open_regular(&asked.manifest);
         manifest.map_err(|error| format!("--wc-manifest {:?}: {error}", asked.manifest))?;
         (host.program)(&asked.bind).map_err(|why| why.replacen("--fio", "--bind", 1))?;
@@ -463,7 +491,7 @@ impl<'c> Seats<'c> {
         let command = measure_judge::launch(ENV, &arguments)?;
         let (limit, reached) = allowed()?;
         let begun = Instant::now();
-        let mut run = Started::new(command, &self.seats[0].state, "fio")?;
+        let mut run = Started::new(command, &self.seats[0].state, "fio", LOG_ROOM_BYTES)?;
         let ended = self.watched(&mut run.child, begun + limit, reached);
         let elapsed = (self.host.clock)(begun, own_s(jobs).unwrap_or_default());
         let log = run.log();

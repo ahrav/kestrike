@@ -4889,10 +4889,13 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the point's buffers, which
   are its queues times its depth times its request size over every drive. With `--allow-no-iommu` it
   holds no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
-  ahead of the bind and again behind it.
+  ahead of the bind and again behind it. The command reserves 1,048,577 bytes for the standard error
+  of fio and of each `kestrike-bind` ahead of their start, and refuses, ahead of its first write, a
+  soft limit on a file's size below that figure.
 - A point of many drives and queues at depth 256 can ask for more than those 512 MiB, since SPDK keeps
-  memory of its own for each request in flight. fio then ends with an error: the drives are released,
-  and the record holds no figure.
+  memory of its own for each request in flight. fio then ends with an error and the record holds no
+  figure. The drives are released where fio's standard error reads and holds none of the lines that
+  leave its stop unproven; else they stay bound and `refusal` asks for a reboot.
 - A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
   them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
 - Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
@@ -4919,7 +4922,8 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
   that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the line
   of fio's standard error by which its exit does not show that the drive stopped. A `fio_unstopped` of
-  null is no proof of a stop: it says that none of the known lines stood there.
+  null is no proof of a stop: it says that none of the known lines stood there. It is null also where
+  `overstayed_fio` or `fio_killed_by` was recorded first.
 - `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the command does
   not hold the drive again and that directory may still hold the bind's record, whatever driver the
   drive is on. Where no reboot is asked, release it with `kestrike-bind --release --state-dir DIR`, with
@@ -4931,9 +4935,9 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   drive again: there is nothing to release.
 - A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
-  with `kestrike-measure-raw-`. A process that is gone does not show how it ended. Release the drive
-  once both are gone and fio is known to have ended by itself, or to have never started; else reboot the
-  host in place of the release.
+  with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard
+  error is gone with the command. Release the drive by hand only once both are gone and fio is known
+  never to have started; else reboot the host in place of the release.
 
 ## The tool measure-host
 
