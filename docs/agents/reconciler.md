@@ -2162,8 +2162,10 @@ link inside that second at what a call of sixteen full pages asks: 8.7 MB
 of request or reply bodies, 70 Mbit/s for each starting owner, where 64
 full pages would ask 35 MB and 280 Mbit/s. A serving owner's page job
 stays at
-sixteen. Behind a pass with a throttled write, or with a read that
-returned no value, the fence waits 100 ms. Where the table refused at
+sixteen. Behind a pass with a read that returned no value the fence waits
+100 ms. Behind a pass whose reads all returned and that held a throttled
+write it waits 1 ms (`FENCE_PACE_US`), so it asks a refused page again one
+read call, one write call and 1 ms later. Where the table refused at
 least half of that pass's pages in one of those two ways, the next pass
 carries at most as many pages as that one had answered, and one where it
 had answered none; where the table refused fewer, the limit stays as it
@@ -2176,7 +2178,10 @@ calls, which is four passes over every page at two calls for each sixteen
 pages (`fence_calls`). So a fence that the table admits a page inside
 each 30 s keeps what it wrote and ends fenced, 600 s behind its first
 pass at the latest, and a fence that fences no page for 30 s ends
-refused. The
+refused. A start whose table throttles every page write asks one page a
+pass for those 30 s, one request in flight: for 430 pages that is 2,860
+store calls at 10 ms a call and 20,018 at 1 ms, half of them reads of one
+page. The
 next start fences under its own session and writes every page again, so a
 start that ended this way leaves the next one nothing.
 
@@ -2260,32 +2265,34 @@ covers its units and charges a throttled write nothing; a store call
 takes 10 ms and carries sixteen pages of 400 KB, the bound above. At the
 page count times the KB of a page, divided by 30, with no tenth more, the
 first start fences 1,024 pages of 400 KB in 29.7 s, at 13,654 units a
-second, and 2,400 pages pass the 30 s at 32,000: a start has fenced 2,351
+second, and 2,400 pages pass the 30 s at 32,000: a start has fenced 2,358
 of them by then. With the tenth, 15,020 units a second fence the 1,024 pages in
-27.0 s and 35,200 fence the 2,400 in 27.9 s. Those two starts send 2,358
-and 5,478 page writes, 2.3 a page, and read a page ahead of each: 235,800
-and 547,800 read units, 8,727 and 19,634 a second, under the six tenths.
+26.9 s and 35,200 fence the 2,400 in 27.8 s. With the reads unlimited
+those two starts send 2,899 and 5,872 page writes, 2.8 and 2.4 a page,
+and read a page ahead of each: 289,900 and 587,200 read units, 10,762 and
+21,126 a second, above the six tenths, 9,012 and 21,120; a start takes
+each read unit the table admits it.
 At 40,000 units a second the first start fences 1,024 pages of 400 KB in
-9.9 s and 2,400 in 24.6 s. A slower store asks more. At 30 ms a call the
+9.9 s and 2,400 in 24.5 s. A slower store asks more. At 30 ms a call the
 1,024 pages end in 28.3 s with the tenth, and the 2,400 pages pass the 30 s
-at 35,200 units and take two tenths over the formula, 38,400, for 28.7 s.
+at 35,200 units and take two tenths over the formula, 38,400, for 28.6 s.
 At 100 ms a call one pass over the 2,400 pages takes the 30 s by its calls
 alone, so the start ends inside them only where the table throttles no
 write of that
 pass, at 60,800 units a second in the model; the 1,024 pages pass the 30 s
-at 15,020 units, with 881 fenced by then, and take 20,481 units for
-28.5 s. Pages that a call carries 64 of gain by the wider call. With the
+at 15,020 units, with 880 fenced by then, and take 20,481 units for
+28.0 s. Pages that a call carries 64 of gain by the wider call. With the
 tenth, 1,024 pages of 100 KB end their first start in 26.5 s at 3,755
 write units a second and 2,400 such pages in 26.7 s at 8,800; at 30 ms a
-call they end in 26.9 s and 27.5 s; at 100 ms a call the 1,024 end in
-28.0 s and the 2,400 pass the 30 s with 2,384 fenced. With the
-reads unlimited the 1,024 pages of 100 KB ask 2,565 read units a second,
-above their six tenths, 2,253, and the 2,400 pages 4,772, under theirs,
-5,280; held to the six tenths those two starts end in 26.5 s and 26.8 s,
+call they end in 26.8 s and 27.5 s; at 100 ms a call the 1,024 end in
+28.1 s and the 2,400 pass the 30 s with 2,373 fenced. With the
+reads unlimited the 1,024 pages of 100 KB ask 2,758 read units a second,
+above their six tenths, 2,253, and the 2,400 pages 5,560, above theirs,
+5,280; held to the six tenths those two starts end in 26.4 s and 26.7 s,
 and for that time a start takes each read unit the table admits it. At
 4,000 units a second three shapes
 pass the 30 s: 1,024 pages of 400 KB, with 303 fenced by then, 2,400
-pages of 400 KB, 294, and 1,024 pages of 205 KB, 596. The first of them
+pages of 400 KB, 294, and 1,024 pages of 205 KB, 592. The first of them
 ends fenced inside 104 s, on its second start as on its first; with no
 write admitted from 50 s on it ends refused at 80 s, 30 s behind its last
 fenced page; and 2,400 pages of 400 KB at 1,000 units a second end refused
