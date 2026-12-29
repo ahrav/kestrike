@@ -3,8 +3,8 @@ both to `vfio-pci` for Kestrike, or releases them back to their
 kernel drivers.
 
 ```text
-kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]
-    [--other-state-dir <dir>]...
+kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]
+    [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached]] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
 kestrike-bind --move-kept --state-dir <dir>
@@ -160,6 +160,22 @@ and leaves its value as the host set it.
 state directory's record of an earlier boot, and runs only over such a
 record that names its devices, as stated below for a bind behind a
 reboot.
+
+`--owner-file` is an option of a bind that names an ENI: the absolute path
+of the configuration of the owners that share one drive. A bind with
+`--state-dir <root>/owner.<k>` below the record of a drive needs it, and
+every other bind refuses it. The bind plans that owner from the file,
+whose `state` is `<root>`, and judges the host for all of the file's
+`owners` at once: their budgets against `MemTotal`, their processors
+against those that the command itself may run on, and the free hugepages
+of 2 MiB against the sum of their arenas and of the native environment's
+heap, 1,974,208 bytes for its probe and 622,016 for each owner's port. A
+host that lacks one of them, a file that does not load, and an option that
+is missing or out of place end the bind at exit 1 with one line,
+`owners: <refusal>`, which names the sum and what the host has. The bind
+has then checked no device and written no driver file and no record. The
+judgment holds nothing
+for the later start, which finds the host as it is by then.
 
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
@@ -2100,11 +2116,12 @@ in the root itself, and the interface of owner `<k>` in the directory
 `owner.<k>` below it, `<k>` from 0 to 3. No build that this text ships
 with starts such a process: the binds are stated for the state they
 leave. Bind the drive first, with `--volume` and no `--eni`, then each
-interface with `--eni`, its `--peer` addresses and no `--volume`:
+interface with `--eni`, its `--peer` addresses, `--owner-file` and no
+`--volume`:
 
 ```sh
 kestrike-bind --wc-manifest <file> --volume <id> --kind nvme --serial <text> --state-dir <root>
-kestrike-bind --wc-manifest <file> --eni <id> --peer <ipv4> --state-dir <root>/owner.0 --other-state-dir <root>
+kestrike-bind --wc-manifest <file> --eni <id> --peer <ipv4> --owner-file <file> --state-dir <root>/owner.0 --other-state-dir <root>
 ```
 
 Each bind names with `--other-state-dir` the directories that stand by

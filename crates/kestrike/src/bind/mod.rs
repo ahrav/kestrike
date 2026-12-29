@@ -641,10 +641,10 @@ pub use names::NamesRefusal;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use owner_budgets::node_of;
 pub use owner_budgets::{
-    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating, Short,
+    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, PORT_HEAP, PROBE_HEAP,
+    Seat, Seating, Short,
 };
-pub use owners_root::RootRule;
-pub(crate) use owners_root::drive_above;
+pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

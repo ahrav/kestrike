@@ -34,10 +34,11 @@ use kestrike::bind::{
     MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
     PathFault, Rebound, Released, RootRule, SESSION_SPAN, StateDirFault, StateDirRefusal,
     SysfsKernel, Unmoved, Unruled, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir,
-    escaped_path, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir,
-    mappings_path, move_kept, one_station, serial_of, shell_word,
+    drive_above, escaped_path, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id,
+    make_state_dir, mappings_path, move_kept, one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
+use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
 use kestrike::net::MAX_PEERS;
 use kestrike::version::{self, Access, Format};
 
@@ -122,6 +123,7 @@ struct Arguments {
     peers: Vec<Ipv4Addr>,
     allow_no_iommu: bool,
     earlier_boot: bool,
+    owner_file: Option<PathBuf>,
     state_dir: PathBuf,
     others: Vec<PathBuf>,
 }
@@ -135,7 +137,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
     ExitCode::from(USAGE)
 }
@@ -215,6 +217,7 @@ struct Given {
     kind: bool,
     serial: bool,
     detached: bool,
+    owner_file: bool,
 }
 
 fn choose_one(given: &Given) -> Option<Slip> {
@@ -232,6 +235,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             (given.serial, "--serial"),
             (given.others, "--other-state-dir"),
             (given.detached, "--detached"),
+            (given.owner_file, "--owner-file"),
         ];
         let named: Vec<&str> = (other.iter())
             .filter(|(on, _)| *on)
@@ -260,6 +264,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             (given.earlier_boot, "--earlier-boot"),
             (given.kind, "--kind"),
             (given.serial, "--serial"),
+            (given.owner_file, "--owner-file"),
         ];
         let named: Vec<&str> = (bind.iter())
             .filter(|(on, _)| *on)
@@ -306,6 +311,12 @@ fn choose_one(given: &Given) -> Option<Slip> {
             parts.push((
                 "--peer came with no --eni".to_owned(),
                 "give the --eni that reaches the peers, or drop --peer".to_owned(),
+            ));
+        }
+        if given.owner_file && !given.eni {
+            parts.push((
+                "--owner-file came with no --eni".to_owned(),
+                "give the --eni of one owner of a shared drive, or drop --owner-file".to_owned(),
             ));
         }
     }
@@ -2497,6 +2508,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
     let mut earlier_boot = false;
     let mut detached = false;
     let mut state_dir = None::<PathBuf>;
+    let mut owner_file = None::<PathBuf>;
     let mut others = Vec::new();
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {
@@ -2559,6 +2571,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
                 .and_then(|()| value())
                 .and_then(|v| stated_path(name, v))
                 .map(|v| state_dir = Some(v)),
+            "--owner-file" => once(owner_file.is_some())
+                .and_then(|()| value())
+                .and_then(|v| stated_path(name, v))
+                .map(|v| owner_file = Some(v)),
             "--other-state-dir" => value().map(|v| others.push(PathBuf::from(v))),
             "--release" => {
                 release = true;
@@ -2600,6 +2616,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
         kind: kind.is_some(),
         serial: serial.is_some(),
         detached,
+        owner_file: owner_file.is_some(),
     };
     if let Some(slip) = choose_one(&given) {
         let code = usage("choose one action");
@@ -2634,9 +2651,53 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
         peers,
         allow_no_iommu,
         earlier_boot,
+        owner_file,
         state_dir,
         others,
     }))
+}
+
+fn paired<P>(place: Option<P>, file: Option<&Path>) -> Result<Option<(P, &Path)>, String> {
+    match (place, file) {
+        (None, None) => Ok(None),
+        (Some(place), Some(file)) => Ok(Some((place, file))),
+        (Some(_), None) => Err(
+            "the bind of one owner of a shared drive takes --owner-file <file>, the configuration of the \
+             drive's owners, and judges the host for all of them by it"
+                .to_owned(),
+        ),
+        (None, Some(_)) => Err(
+            "--owner-file goes with a --state-dir owner.<k>, <k> from 0 to 3, directly below the state \
+             directory of a bound drive"
+                .to_owned(),
+        ),
+    }
+}
+
+fn owners_fit(host: &Host, arguments: &Arguments) -> Result<(), String> {
+    let state_dir = std::fs::canonicalize(&arguments.state_dir);
+    let state_dir = state_dir.map_err(|error| {
+        let state_dir = escaped_path(&arguments.state_dir);
+        format!("the state directory {state_dir}: {error}")
+    })?;
+    let place = drive_above(&state_dir).map_err(|error| {
+        let state_dir = escaped_path(&state_dir);
+        format!("the record above {state_dir} did not read: {error:?}")
+    })?;
+    let Some((place, file)) = paired(place, arguments.owner_file.as_deref())? else {
+        return Ok(());
+    };
+    let config = Config::load(file).map_err(|refused| {
+        let file = escaped_path(file);
+        format!("the configuration {file} is refused: {refused:?}")
+    })?;
+    fits(
+        host,
+        Path::new(DEVICE_LOCKS),
+        &config,
+        &place,
+        recovery_cpus()?,
+    )
 }
 
 fn stated_path(name: &str, value: OsString) -> Result<PathBuf, ExitCode> {
@@ -2741,6 +2802,10 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
             if let Some((first, slip)) = refused {
                 eprintln!("{first}");
                 explain(Some(slip));
+                return ExitCode::FAILURE;
+            }
+            if let Err(refused) = owners_fit(&binder.host, &arguments) {
+                eprintln!("kestrike-bind: owners: {}", printable(&refused));
                 return ExitCode::FAILURE;
             }
             let metadata = match session(arguments.eni.as_deref(), || Imds::connect(TOKEN_TTL)) {
@@ -3776,7 +3841,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -3822,7 +3887,7 @@ mod tests {
 
     #[test]
     fn choose_one_action_refuses_exactly_the_requests_that_choose_no_one_action() {
-        for bits in 0u16..1 << 13 {
+        for bits in 0u16..1 << 14 {
             let on = |bit: u16| bits & (1 << bit) != 0;
             let given = Given {
                 release: on(0),
@@ -3838,10 +3903,14 @@ mod tests {
                 others: on(10),
                 earlier_boot: on(11),
                 detached: on(12),
+                owner_file: on(13),
             };
             let binding = given.volume || given.eni;
-            let bind_option =
-                given.allow_no_iommu || given.manifest || given.peers || given.earlier_boot;
+            let bind_option = given.allow_no_iommu
+                || given.manifest
+                || given.peers
+                || given.earlier_boot
+                || given.owner_file;
             let stated = given.kind || given.serial;
             let released = given.release || given.detached;
             let alone = !(released || binding || bind_option || stated || given.others);
@@ -3851,13 +3920,17 @@ mod tests {
                 || given.allow_no_iommu
                 || given.earlier_boot
                 || given.kind
-                || given.serial;
+                || given.serial
+                || given.owner_file;
             let refused = match given.move_kept {
                 true => !(alone && given.state_dir),
                 false => match given.release {
                     true => bind_only || (given.detached && !given.volume),
                     false => {
-                        !(given.volume || given.eni) || given.eni != given.peers || given.detached
+                        !(given.volume || given.eni)
+                            || given.eni != given.peers
+                            || given.detached
+                            || (given.owner_file && !given.eni)
                     }
                 },
             };
@@ -7228,6 +7301,31 @@ mod tests {
     }
 
     #[test]
+    fn the_bind_of_one_owner_of_a_shared_drive_and_no_other_bind_takes_the_owners_file() {
+        let file = Path::new("/etc/kestrike/owner.conf");
+        assert_eq!(paired(None::<u8>, None), Ok(None));
+        assert_eq!(paired(Some(1), Some(file)), Ok(Some((1, file))));
+        let missing = paired(Some(1), None).unwrap_err();
+        assert!(missing.contains("takes --owner-file <file>"), "{missing}");
+        let elsewhere = paired(None::<u8>, Some(file)).unwrap_err();
+        assert!(
+            elsewhere.starts_with("--owner-file goes with"),
+            "{elsewhere}"
+        );
+        let eni = [
+            "--wc-manifest",
+            MANIFEST,
+            "--eni",
+            UNIT_ENI,
+            "--peer",
+            "10.0.1.9",
+        ];
+        assert_eq!(request(&eni).owner_file, None);
+        let given = request(&[&eni[..], &["--owner-file", "/etc/kestrike/owner.conf"]].concat());
+        assert_eq!(given.owner_file.as_deref(), Some(file));
+    }
+
+    #[test]
     fn a_broken_rule_of_a_shared_drive_s_root_names_the_directory_and_the_bind_that_keeps_the_rule()
     {
         let root = |state_dir: &str, rule| BindError::Root {
@@ -7613,7 +7711,11 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 37] = [
+    const OWN: [(&str, &str); 38] = [
+        (
+            "`owners: <refusal>`",
+            "eprintln!(\"kestrike-bind: owners: {}\", printable(&refused));",
+        ),
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -7772,7 +7874,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (10, 17, 1),
+            (11, 17, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );

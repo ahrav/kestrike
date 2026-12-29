@@ -3514,7 +3514,7 @@ it, k from 0. Each directory has its own lock, its own record and its own mark o
 
 1. Bind the drive in the root by the command of the section above, under a name of 15 digits, with no `--eni`.
 2. Bind each interface, one behind the other:
-   `kestrike-bind --wc-manifest {wc_manifest} --eni <ENI of owner k> --peer <address> --state-dir {bind_state_dir}/owner.<k>`,
+   `kestrike-bind --wc-manifest {wc_manifest} --eni <ENI of owner k> --peer <address> --owner-file <the owners' configuration> --state-dir {bind_state_dir}/owner.<k>`,
    with one `--peer` for each client of that owner and no `--volume`. Give `--other-state-dir` the root, each `owner.<k>`
    that stands by then and each other owner's directory on the host. A directory that is not made yet refuses the
    bind as one that could not be read.
@@ -3522,6 +3522,12 @@ it, k from 0. Each directory has its own lock, its own record and its own mark o
    `kestrike-inspect bind-record --state-dir {bind_state_dir}/owner.<k> --address <address> --eni <ENI of owner k>`,
    which takes no `--volume` over a record of an interface alone.
 
+- `--owner-file` names the configuration that the drive's owners start from, by an absolute path. By it the bind judges
+  the host for all of them at once, ahead of its first read of a device, and refuses at exit 1 with one line that opens
+  `kestrike-bind: owners:` and names the sum asked and what the host has: memory, processors or free pages of 2 MiB,
+  the native environment's own among them. It judges the processors that the shell of the command may run on. Mend
+  what the line names and run the bind again; where the line names the file or its place, give the operator file's.
+  A bind that passed holds no page and no processor for the later start.
 - The bind reads the other records of the root itself, named or not (`bind/owners_root.rs`), and refuses with
   `Root(DriveAlone)`, `Root(FunctionAlone)`, `Root(Inside)` or, for one ENI in two owners' directories, `OtherOwner`.
   Step 3's Deviation has their act. Two binds of one root at once can each miss the other's record.

@@ -14,8 +14,8 @@ pub(super) use super::super::bringup::client_inventory;
 use crate::bind::local_fs::{Magic, local};
 pub(super) use crate::bind::owned;
 use crate::bind::{
-    HeldDirectory, Mappings, MappingsError, OtherDirectory, OwnerLock, PathFault, Trusted, Unruled,
-    drive_above,
+    HeldDirectory, Mappings, MappingsError, OtherDirectory, OwnerLock, OwnerPlace, PathFault,
+    Trusted, Unruled, drive_above,
 };
 
 /// The mappings alone show the same devices for a client's interface and for one owner's below a shared drive,
@@ -24,7 +24,7 @@ pub(super) fn client_record(lock: &OwnerLock, mappings: &Mappings) -> Result<(),
     client_inventory(mappings)?;
     match drive_above(lock.state_dir()) {
         Ok(None) => Ok(()),
-        Ok(Some((root, _))) => Err(format!(
+        Ok(Some(OwnerPlace { root, .. })) => Err(format!(
             "the record stands in an owner's directory of the drive that the record in {root:?} names: a client binds a network interface of its own"
         )),
         Err(error) => Err(format!(

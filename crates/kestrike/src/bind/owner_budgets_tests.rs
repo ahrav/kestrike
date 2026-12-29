@@ -1492,7 +1492,7 @@ fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_three_fre
  {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
-    pages(host, 0, "9");
+    pages(host, 0, "11");
     let two = process(&[0, 1]);
     let whole = OwnerBudgets::admits(host, &locks, 3, 1, &two).expect_err(
         "a judgment that holds each owner to its own entry admits the process, and its third owner is \
@@ -1538,7 +1538,7 @@ fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_three_fre
 fn a_process_is_judged_on_the_bytes_of_all_its_owners_beside_the_running_ones() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
-    pages(host, 0, "9");
+    pages(host, 0, "11");
     let _a = enter(host, &locks, A, 2_000).expect("a running owner");
     let twelve: Vec<u32> = (0..12).collect();
     let twelve = process(&twelve);
@@ -1577,7 +1577,7 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
         host,
         &[(0, &[0, 1, 2, 3, 4, 5]), (1, &[6, 7, 8, 9, 10, 11])],
     );
-    pages(host, 0, "6");
+    pages(host, 0, "8");
     pages(host, 1, "3");
     let twelve: Vec<u32> = (0..12).collect();
     let twelve = process(&twelve);
@@ -1618,6 +1618,32 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
         "the arenas of this start's 2 owners ask 3 free 2 MiB hugepages of node 1, whose count of free 2 MiB \
          hugepages does not read"
     );
+}
+
+#[test]
+fn a_process_is_judged_on_the_pages_of_its_arenas_and_of_the_environment_s_heap_together() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    topology(host, &[(0, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])]);
+    let twelve: Vec<u32> = (0..12).collect();
+    let twelve = process(&twelve);
+    for (owners, arenas, heap, asked) in [(2, 6, 3_218_240, 8), (4, 12, 4_462_272, 15)] {
+        pages(host, 0, &asked.to_string());
+        OwnerBudgets::admits(host, &locks, owners, 1, &twelve).expect("every page asked is free");
+        pages(host, 0, &(asked - 1).to_string());
+        let short = OwnerBudgets::admits(host, &locks, owners, 1, &twelve)
+            .expect_err("the arenas alone fit, and the heap has one page too few");
+        assert_eq!(
+            short.to_string(),
+            format!(
+                "this start's {owners} owners ask {asked} free 2 MiB hugepages of the host, {arenas} for their \
+                 arenas and {} for the {heap} bytes of the native environment's heap, 1974208 for its probe \
+                 and 622016 for each owner's port, and the host's nodes report {}",
+                asked - arenas,
+                asked - 1
+            )
+        );
+    }
 }
 
 #[test]
