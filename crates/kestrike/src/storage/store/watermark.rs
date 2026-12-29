@@ -262,7 +262,10 @@ pub trait WatermarkLog {
     ///
     /// The I/O error of the first failed step. A failure before the record is replaced leaves the previous record;
     /// a failure after it leaves the new record in place, its durability unconfirmed. The client withdraws on
-    /// either.
+    /// either. A [`FileLog`] also refuses with `NotFound` a record whose file its name does not link behind the
+    /// replacement, as after another writer renamed a file over the name or removed it: the path holds that
+    /// other file or names nothing, a load of the path reads none of this record, and the client withdraws on
+    /// that refusal too.
     fn record(&mut self, mark: &Watermark) -> io::Result<()>;
 
     /// Makes `mark` durable with one log write; the client adopts nothing until this returns. The caller guarantees
@@ -295,7 +298,8 @@ pub trait WatermarkLog {
     /// a later successful reload for the log's repair.
     ///
     /// The default loads the watermark and records it whole. A log that wraps a [`FileLog`] forwards this call to
-    /// it: a load and a record make none of [`FileLog::reload`]'s link and path checks, and they lay the marks of
+    /// it: a load and a record make none of the link and path checks that [`FileLog::reload`] makes ahead of its
+    /// write, and they lay the marks of
     /// a file of the other format the build reads out in a table of twice their number, which the marks of a table
     /// filled past half do not fit.
     ///
@@ -1318,7 +1322,11 @@ impl FileLog {
     /// # Errors
     ///
     /// `seed` propagates errors from [`owner`] and [`written`], including `AlreadyExists` if publication finds an
-    /// entry at the log's name.
+    /// entry at the log's name. Behind the publication `seed` holds the published file against the log's name
+    /// and returns that look's error or, for a file the name does not link, `NotFound`, as after another writer
+    /// renamed a file over the name, removed it or renamed the published file aside: the path holds that other
+    /// file or names nothing, the published file has no name or stands under another, and the log holds no
+    /// open file.
     pub fn seed(&mut self) -> io::Result<()> {
         self.table = None;
         let (owner, mark) = (owner()?, Watermark::default());
@@ -1432,8 +1440,12 @@ impl WatermarkLog for FileLog {
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
     /// refuse, before it replaces the file. It looks up the user the log runs as ahead of the write, since the
     /// look behind the whole replacement holds the new file's owner to that user: a lookup that fails returns
-    /// its error with nothing staged and the log's file as it stood. Its other errors are those of the whole
-    /// replacement (`written`), and behind each the log holds no open file.
+    /// its error with nothing staged and the log's file as it stood. Behind the replacement it holds the new
+    /// file against the log's name and returns that look's error or, for a file the name does not link,
+    /// `NotFound`, as after another writer renamed a file over the name, removed it or renamed the new file
+    /// aside: the path holds that other file or names nothing, the new file has no name or stands under
+    /// another, a later load of the path reads none of this record, and the log holds no open file. Its other
+    /// errors are those of the whole replacement (`written`), and behind each the log holds no open file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
         let owner = owner()?;
@@ -1622,8 +1634,9 @@ impl FileLog {
 /// is not above one. The count is read apart from that rule, and is the new file's own: the file it replaced
 /// may have
 /// other names. A count of 0 passes this look: the file then has no name and the entry `name` links another
-/// file or none, which the callers' looks at the name answer. Each is read at that look and held against no
-/// change behind it.
+/// file or none, which each caller's look at the name answers: a record, a seed and a reload hold the returned
+/// file against the name behind this return ([`FileLog::kept`]) and refuse `NotFound`. Each is read at that
+/// look and held against no change behind it.
 ///
 /// # Errors
 ///
