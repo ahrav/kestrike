@@ -175,6 +175,8 @@ pub(super) enum Plant {
     LentKept,
     /// A pass offers each waiting INVALIDATE, also behind one that its endpoint's transport refused in that turn.
     EveryInvalidateOffered,
+    /// The poll touched the request slot and left it unread.
+    TouchedUnread,
 }
 
 thread_local! {
