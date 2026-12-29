@@ -440,6 +440,10 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         binding::body_checks(&composed.workload.kind),
     );
     let arrival = arrival::asked(var, bodies, compare == Compare::Edges, planned)?;
+    if arrival.is_some() && plan.shape.values().packets.is_none() {
+        let (variable, word) = (arrival::Word::VARIABLE, bodies.word());
+        return Err(Reader::refused(variable, word, arrival::HELD));
+    }
     let tools = match Tools::pinned(&inputs.tools) {
         Ok(tools) => Ok(tools),
         Err(Unpinned::File) => return Err("KESTRIKE_CELL_TOOLS".to_owned()),
