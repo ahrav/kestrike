@@ -403,7 +403,14 @@ fn a_new_volume_holds_its_removal_slots_above_its_keys_and_a_record_laid_out_wit
     let rows = [
         (Some(DeviceKind::Nvme), 1_024_u64, 65_536, 68, 68, 4 + 68),
         (Some(DeviceKind::Ebs), 4_096, 16_384, 260, 260, 4 + 260),
-        (Some(DeviceKind::Hdd), 16_384, 65_536, 1_028, 631, 64 + 631),
+        (
+            Some(DeviceKind::Hdd),
+            16_384,
+            65_536,
+            1_028,
+            631,
+            64 + 1_028,
+        ),
         (None, 1_024, 16_384, 68, 34, 64),
     ];
     let marks = |plan: &Plan| {
@@ -1289,12 +1296,16 @@ fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and
         (3_906, 976, 2_816, 3_168)
     );
     assert_eq!(
-        (87_700 * 80 / 1_000, 58_480 * 80 / 1_000, 7_895 * 80 / 1_000),
-        (7_016, 4_678, 631)
+        (
+            87_700 * 172 / 1_000,
+            58_480 * 172 / 1_000,
+            7_895 * 172 / 1_000
+        ),
+        (15_084, 10_058, 1_357)
     );
     let rows = [
-        (Some(DeviceKind::Nvme), 3_906 + 7_016),
-        (Some(DeviceKind::Ebs), 976 + 7_016),
+        (Some(DeviceKind::Nvme), 3_906 + 15_084),
+        (Some(DeviceKind::Ebs), 976 + 10_058),
         (Some(DeviceKind::Hdd), 3_906 + 7_016),
         (None, 64 + 7_016),
     ];
@@ -1320,12 +1331,12 @@ fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and
 /// At `object_bytes = 253_888`, the largest object occupies 63 units. Two journal blocks hold the REMOVE records
 /// of 110 objects, so the retired allowance is 2 x 55 x 63 + 1 units, 6,931, unless twice the units of the plan's
 /// PUTs and one come to more: 48 large PUTs and 208 small ones hold 3,856 units, for 7,713. At 4,000,000,000 stated bytes a
-/// second, 120 ms yields 480,000,000 bytes: 117,187 units, and more objects of one unit than the 12,960 that an owner
+/// second, 172 ms yields 688,000,000 bytes: 167,968 units, and more objects of one unit than the 18,576 that an owner
 /// removes in that time. The low-unit mark
 /// stands above the allowance by the units of the plan's PUTs and one unit, 63 units a large PUT and 4 a small
 /// one.
 #[test]
-fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_120_ms_above_its_allowance_and_its_two_marks()
+fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowance_and_its_two_marks()
  {
     let read = |gib: u64, keys_max, bytes: Option<u64>| {
         let config = Config {
@@ -1351,10 +1362,13 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_120_ms_above_its_allowan
         )
     };
     assert_eq!(
-        (2 * 55 * 63 + 1, 480_000_000 / 4_096, 108_000 * 120 / 1_000),
-        (6_931, 117_187, 12_960)
+        (2 * 55 * 63 + 1, 688_000_000 / 4_096, 108_000 * 172 / 1_000),
+        (6_931, 167_968, 18_576)
     );
-    assert_eq!((64 + 7_016, 1_920_000_000 / 4_096), (7_080, 468_750));
+    // The prefix of 1,000,000 keys: 24,563 units of 41 entries and one more in each of four slots, nine units ahead of
+    // them and 16,387 behind.
+    let payload = (64 << 18) - (4 * (1_007_080_u64.div_ceil(41) + 1) + 9 + 16_387);
+    assert_eq!((64 + 7_016, payload / 32), (7_080, 520_705));
     assert_eq!(
         (
             320_u64 * 262_144 * 80 / 1_000 / 4_096,
@@ -1365,7 +1379,7 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_120_ms_above_its_allowan
     assert_eq!((48 * 63 + 208 * 4, 2 * 3_856 + 1), (3_856, 7_713));
     for (keys, floor, allowance) in [
         (200_000, 195 + 7_016, 6_931),
-        (1_000_000, 976 + 12_960, 7_713),
+        (1_000_000, 976 + 18_576, 7_713),
     ] {
         let (_, retired, low, slots, _) = read(64, keys, None);
         assert_eq!(
@@ -1376,21 +1390,22 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_120_ms_above_its_allowan
         let (_, retired, low, slots, _) = read(64, keys, Some(4_000_000_000));
         assert_eq!(
             (retired, low, slots),
-            (allowance + 117_187, allowance + 117_187, floor),
+            (allowance + 167_968, allowance + 167_968, floor),
             "{keys} keys at 4,000,000,000 bytes a second: a plan with small places rests a slot for each removal \
-             of 120 ms, up to the 7,016 above the keys or one slot in 32"
+             of 172 ms, up to the 7,016 above the keys or one slot in 32"
         );
     }
     let (_, retired, low, slots, _) = read(64, 1_000_000, Some(16_000_000_000));
     assert_eq!(
         (retired, low, slots),
-        (7_713 + 468_750, 7_713 + 468_750, 976 + 12_960),
-        "1,000,000 keys at 16,000,000,000 bytes a second: one owner's removals bound the slots"
+        (7_713 + 520_705, 7_713 + 520_705, 976 + 18_576),
+        "1,000,000 keys at 16,000,000,000 bytes a second: one part in 32 of the payload bounds the units, and one \
+         owner's removals the slots"
     );
     let rows = [
         (1, 225_540, 7_048, 3_314),
         (10, 2_584_836, 80_776, 39_585),
-        (64, 16_740_612, 117_187, 263_702),
+        (64, 16_740_612, 167_968, 262_896),
     ];
     for (gib, units, rest, at_rest) in rows {
         let (payload, retired, low, _, promised) = read(gib, 200_000, Some(4_000_000_000));

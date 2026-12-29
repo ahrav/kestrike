@@ -1531,15 +1531,24 @@ impl Plan {
                 },
             }
         };
+        // The marks hold the removals of `KEPT_WAIT_MS`, and the storage is told those of `WAIT_MS`, at half of which it
+        // asks for a step.
+        let held = match AttachShape::takes_rate(kind) && mapped.is_none() {
+            true => bare,
+            false => {
+                let wait_ms = Rest::KEPT_WAIT_MS;
+                AttachShape::rest_over(kind, wait_ms, payload as u64, slots - above).raised(bare)
+            }
+        };
         // A stated rate raises what the plan keeps with no rate stated and never lowers it: a volume keeps its largest
         // bodies' runs in the units it keeps free.
         let rated = (config.volume_bytes_per_sec).filter(|_| AttachShape::takes_rate(kind));
         let (rest, kept) = match rated {
             Some(_) => {
                 let stated = of_rate(rated);
-                (stated.told().raised(bare), stated.raised(bare))
+                (stated.told().raised(bare), stated.raised(held))
             }
-            None => (bare, bare),
+            None => (bare, held),
         };
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {

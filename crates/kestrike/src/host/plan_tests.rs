@@ -1837,27 +1837,29 @@ fn each_mapped_kind_s_plan_stands_its_reserve_above_its_marks_at_its_most_keys_a
             "{keys_max} keys: a volume mapped to no kind rests the least rate's 80 ms: {shared:?}"
         );
         let rows = [
-            (DeviceKind::Nvme, 117_187, 7_016, shares.0),
-            (DeviceKind::Ebs, 78_125, 7_016, shares.1),
-            (DeviceKind::Hdd, 10_546, 7_016, shares.0),
+            (DeviceKind::Nvme, (117_187, 251_953), 15_084, shares.0),
+            (DeviceKind::Ebs, (78_125, 167_968), 10_058, shares.1),
+            (DeviceKind::Hdd, (10_546, 22_675), 7_016, shares.0),
         ];
-        for (kind, units, slots, share) in rows {
+        for (kind, (units, kept), free, share) in rows {
+            let slots = 7_016;
             let (marks, rest) = marked(planned_on(&config, kind));
             assert_eq!(
                 (rest, marks.min_free_slots),
-                (Rest { units, slots }, (share + slots).max(64 + above)),
+                (Rest { units, slots }, (share + free).max(64 + above)),
                 "{keys_max} keys on {kind}: {marks:?}"
             );
             assert!(
-                marks.retired_units > units && marks.low_units > units,
-                "{keys_max} keys on {kind}: the allowance and the low-unit mark hold the reserve: {marks:?}"
+                marks.retired_units > kept && marks.low_units > kept,
+                "{keys_max} keys on {kind}: the storage is told the removals of 80 ms, and the allowance and the \
+                 low-unit mark hold those of 172: {marks:?}"
             );
         }
         let (ebs, _) = marked(planned_on(&config, DeviceKind::Ebs));
         let raised = VolumeWatermarks {
-            low_units: shared.low_units + 78_125 - 1_638,
-            min_free_slots: (shares.1 + 7_016).max(64 + above),
-            retired_units: shared.retired_units + 78_125 - 1_638,
+            low_units: shared.low_units + 167_968 - 1_638,
+            min_free_slots: (shares.1 + 10_058).max(64 + above),
+            retired_units: shared.retired_units + 167_968 - 1_638,
             ..shared
         };
         assert_eq!(
@@ -13142,11 +13144,11 @@ struct FullOwner {
 
 impl FullOwner {
     /// 1,000,000 read residents on `nvme` under 4 fills a turn, 87,000 a second at a turn of `READ_TURN_US`. The
-    /// mark is one slot in 256 and the removals of 80 ms at 87,700 a second.
+    /// mark is one slot in 256 and the removals of 172 ms at 87,700 a second.
     const NVME: Self = Self {
         kind: DeviceKind::Nvme,
         keys: 1_000_000,
-        mark: 3_906 + 7_016,
+        mark: 3_906 + 15_084,
         read: true,
         fills: (4, 1),
     };
@@ -13161,7 +13163,7 @@ impl FullOwner {
             .expect("the keys plan")
             .layout()
             .units;
-        let config = sized((prefix + 2 * self.keys + 200_000) * IO_UNIT as u64);
+        let config = sized((prefix + 2 * self.keys + 400_000) * IO_UNIT as u64);
         planned_on(&config, self.kind).expect("the sizing plans")
     }
 }
@@ -13206,7 +13208,7 @@ fn full_owner_turns(
         true
     };
     while fill() {}
-    for _ in 0..4_000 {
+    for _ in 0..8_000 {
         let rested = storage.maintain(&mut WorkBudget::new(caps.maintain_work));
         assert!(rested.is_ok(), "{rested:?}");
     }
@@ -13281,7 +13283,7 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
 fn a_full_owner_whose_1_780_000_residents_were_each_read_refuses_no_fill_at_four_a_turn() {
     let owner = FullOwner {
         keys: 1_780_000,
-        mark: 4_096 + 7_016,
+        mark: 4_096 + 15_084,
         ..FullOwner::NVME
     };
     let by_need = full_owner_turns(owner, |caps, least, pressed| {
@@ -13291,7 +13293,7 @@ fn a_full_owner_whose_1_780_000_residents_were_each_read_refuses_no_fill_at_four
         by_need.waited, 0,
         "four fills a turn met a volume whose every resident a read had marked. The hand passes some 440 marks \
          a call, so a form that takes no read resident ahead of the run's end needs 4,000 turns and 16,000 \
-         slots for it, where the mark holds 11,112: {by_need:?}"
+         slots for it, where the mark holds 19,180: {by_need:?}"
     );
 }
 
