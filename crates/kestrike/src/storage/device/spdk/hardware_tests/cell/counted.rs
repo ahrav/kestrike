@@ -205,17 +205,20 @@ pub(super) struct Several {
     pub(super) record: PathBuf,
 }
 
-/// One owner's processors: its turn's, those of its lane, its recovery and its checks, and its peers'.
+/// One owner's processors: its turn's, those of its lane, its recovery and its checks, its peers', and its watcher's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Seated {
     pub(super) turn: u32,
     pub(super) recovery: Vec<usize>,
     pub(super) peers: Vec<usize>,
+    pub(super) watcher: Option<usize>,
 }
 
-const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, with processors and spans as 5-10 parted by commas, and each processor of the run named once";
+const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once";
 const OWNERS_RULE: &str =
     "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS and YOUNG_KEYS";
+const WATCHERS_RULE: &str =
+    "none or second beside several owners, and unset where OWNERS_SEATS names each owner's watcher";
 
 fn processor(word: &str) -> Option<usize> {
     let cpu = word.parse::<usize>().ok()?;
@@ -241,16 +244,36 @@ impl Seated {
         let mut parts = word.split('/');
         let turn = u32::try_from(processor(parts.next()?)?).ok()?;
         let (recovery, peers) = (processors(parts.next()?)?, processors(parts.next()?)?);
+        let watcher = match parts.next() {
+            Some(word) => Some(processor(word)?),
+            None => None,
+        };
         parts.next().is_none().then_some(Self {
             turn,
             recovery,
             peers,
+            watcher,
         })
     }
 
     fn named(&self) -> impl Iterator<Item = usize> + '_ {
         let turn = std::iter::once(self.turn as usize);
-        turn.chain(self.recovery.iter().chain(&self.peers).copied())
+        let others = self.recovery.iter().chain(&self.peers).chain(&self.watcher);
+        turn.chain(others.copied())
+    }
+
+    /// The threads of this owner over a drive of `kind`, with the run's word for the watcher where its part names none.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn seats(&self, turned: &Turned, kind: DeviceKind) -> Result<Seats, String> {
+        let recovery = CpuSet::from_cpus(&self.recovery);
+        Ok(Seats {
+            owner: Some(self.turn),
+            recovery: recovery.ok_or("a processor is beyond the affinity mask")?,
+            node: super::binding::node_of(self.turn),
+            peers: self.peers.clone(),
+            form: form_of(turned.ahead, kind),
+            watch: self.watcher.map_or(turned.watch, Watch::At),
+        })
     }
 }
 
@@ -280,7 +303,9 @@ impl Several {
         let seats: Option<Vec<Seated>> = word.split(';').map(Seated::worded).collect();
         let mut held = std::collections::BTreeSet::new();
         let seats = seats.filter(|seats| {
+            let watched = seats.iter().filter(|seat| seat.watcher.is_some()).count();
             seats.len() == owners
+                && (watched == 0 || watched == owners)
                 && seats
                     .iter()
                     .flat_map(Seated::named)
@@ -294,9 +319,16 @@ impl Several {
                 .then_some(path.clone())
                 .ok_or_else(|| refused(name, &path.display().to_string(), rule))
         };
+        let seats = seats.ok_or_else(|| refused(OWNERS_SEATS, &word, SEATS_RULE))?;
+        if let Some(watch) = reader.set(WATCH)? {
+            let shared = Watch::worded(&watch).is_none_or(|watch| matches!(watch, Watch::At(_)));
+            if shared || seats[0].watcher.is_some() {
+                return Err(refused(WATCH, &watch, WATCHERS_RULE));
+            }
+        }
         Ok(Some(Self {
             state: absolute(OWNERS_STATE)?,
-            seats: seats.ok_or_else(|| refused(OWNERS_SEATS, &word, SEATS_RULE))?,
+            seats,
             record: absolute(OWNERS_RECORD)?,
         }))
     }
@@ -931,15 +963,7 @@ fn owned(
         .collect();
     let (mut run, mut laid, mut loads) = (Vec::new(), Vec::new(), Vec::new());
     for (at, seated) in (0..count).zip(&several.seats) {
-        let recovery = CpuSet::from_cpus(&seated.recovery);
-        let seats = Seats {
-            owner: Some(seated.turn),
-            recovery: recovery.ok_or("a processor is beyond the affinity mask")?,
-            node: super::binding::node_of(seated.turn),
-            peers: seated.peers.clone(),
-            form: form_of(turned.ahead, mapped.kind),
-            watch: turned.watch,
-        };
+        let seats = seated.seats(turned, mapped.kind)?;
         let placed = (several.state.as_path(), instance);
         let of = (count, at);
         let plan = Plan::of_owner(&sizes, &mapped, placed, seats, turned.store_ms, of);

@@ -1006,10 +1006,13 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
                 "owner {owner} names no processor for its lane or for a peer"
             ));
         }
+        let watcher = seats.watch.seat(seats.form, &seats.peers);
+        let apart = watcher.filter(|watcher| !seats.peers.contains(watcher));
         for (role, processors) in [
             ("lane", &lane[..]),
             ("checks", checks),
             ("peers", &seats.peers[..]),
+            ("watcher", apart.as_slice()),
         ] {
             for processor in processors {
                 name(*processor, format!("the {role} of owner {owner}"))?;
@@ -1020,6 +1023,7 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
             "lane": lane,
             "checks": checks,
             "peers": seats.peers,
+            "watcher": watcher,
             "node": seats.node,
         }));
     }

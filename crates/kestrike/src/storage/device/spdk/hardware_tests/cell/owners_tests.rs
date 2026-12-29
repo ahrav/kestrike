@@ -887,6 +887,16 @@ fn placed(
     turn: u32,
     threads: (&[usize], &[usize]),
 ) -> Plan {
+    seated_as(drive, (owners, index), turn, threads, Watch::None)
+}
+
+fn seated_as(
+    drive: &Simulated,
+    of: (u8, u8),
+    turn: u32,
+    threads: (&[usize], &[usize]),
+    watch: Watch,
+) -> Plan {
     let setup = drive.setups[0].lock().unwrap();
     let local = owner_records(&setup);
     let instance = InstanceId::new(&local.binding.instance).unwrap();
@@ -896,10 +906,10 @@ fn placed(
         node: Some(0),
         peers: threads.1.to_vec(),
         form: Form::Laid,
-        watch: Watch::None,
+        watch,
     };
     let at = (setup.state.as_path(), instance);
-    Plan::of_owner(&SIZES, &drive.drive, at, seats, 0, (owners, index)).unwrap()
+    Plan::of_owner(&SIZES, &drive.drive, at, seats, 0, of).unwrap()
 }
 
 #[test]
@@ -911,7 +921,7 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
         placed(&ground, 2, 1, 13, (&[14, 15, 16, 17, 18, 19], &[20, 21])),
     ];
     let stated = seated(&two.iter().collect::<Vec<_>>(), 22).unwrap();
-    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "node": 0});
+    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "watcher": null, "node": 0});
     let nine = serde_json::json!({
         "custody": 22,
         "processors": 19,
@@ -949,6 +959,28 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
         seated(&both, 128).unwrap_err(),
         "the custody thread stands on processor 128, and the environment's core lies below 128"
     );
+    let watched = [
+        seated_as(&ground, (2, 0), 4, (&[5, 6, 7], &[8]), Watch::At(9)),
+        seated_as(
+            &ground,
+            (2, 1),
+            13,
+            (&[14, 15, 16], &[17, 18]),
+            Watch::Second,
+        ),
+    ];
+    let watched = watched.iter().collect::<Vec<_>>();
+    let stated = seated(&watched, 22).unwrap();
+    let watcher = |owner: usize| stated["owners"][owner]["watcher"].clone();
+    assert_eq!((watcher(0), watcher(1)), (9.into(), 18.into()));
+    assert_eq!(
+        stated["processors"], 13,
+        "a watcher on the peers' second processor takes no further one"
+    );
+    assert_eq!(
+        seated(&watched, 9).unwrap_err(),
+        "processor 9 is named for the custody thread and for the watcher of owner 0"
+    );
     let high = [placed(&ground, 2, 0, 128, (&[5, 6, 7], &[10]))];
     assert_eq!(
         seated(&high.iter().collect::<Vec<_>>(), 20).unwrap_err(),
@@ -983,6 +1015,7 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
         turn,
         recovery: recovery.collect(),
         peers: peers.to_vec(),
+        watcher: None,
     };
     let several = Several {
         state: PathBuf::from("/var/lib/owners"),
@@ -1025,6 +1058,65 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert!(beside.starts_with("KESTRIKE_CELL_OWNERS: "), "{beside}");
     let alone = worded(&[("OWNERS_STATE", "/var/lib/owners")]).expect_err("no count");
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
+}
+
+/// Two watchers on one processor hand each other's frames over late, so each owner's has a place of its own.
+#[test]
+fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_word_holds_where_none_does()
+ {
+    const PLACED: &str = "4/5-10/11,12/22;13/14-19/20,21/23";
+    let watches = |seats: &str, watch: Option<&str>| {
+        let product = [
+            ("OWNER", "product"),
+            ("SINCE_TRIM_BYTES", "0"),
+            ("BESIDE_RELEASE", "{}"),
+        ];
+        let named = (product.into_iter())
+            .chain(TWO.into_iter().filter(|(name, _)| *name != "OWNERS_SEATS"));
+        let named = named
+            .chain([("OWNERS_SEATS", seats)])
+            .chain(watch.map(|word| ("WATCH", word)));
+        let words: std::collections::HashMap<String, std::ffi::OsString> = named
+            .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), word.into()))
+            .collect();
+        let turned =
+            asked_of(&|name| words.get(name).cloned())?.expect("the product's owner is named");
+        let several = turned.several.as_ref().expect("two owners");
+        let seats = several
+            .seats
+            .iter()
+            .map(|seated| seated.seats(&turned, DeviceKind::Nvme));
+        seats
+            .map(|seats| seats.map(|seats| seats.watch))
+            .collect::<Result<Vec<_>, String>>()
+    };
+    let unplaced = TWO[2].1;
+    assert_eq!(
+        watches(PLACED, None),
+        Ok(vec![Watch::At(22), Watch::At(23)])
+    );
+    assert_eq!(watches(unplaced, None), Ok(vec![Watch::None; 2]));
+    assert_eq!(watches(unplaced, Some("none")), Ok(vec![Watch::None; 2]));
+    assert_eq!(
+        watches(unplaced, Some("second")),
+        Ok(vec![Watch::Second; 2])
+    );
+    for (seats, watch, named) in [
+        (PLACED, Some("second"), "WATCH"),
+        (PLACED, Some("none"), "WATCH"),
+        (unplaced, Some("22"), "WATCH"),
+        ("4/5-10/11,12/22;13/14-19/20,21", None, "OWNERS_SEATS"),
+        ("4/5-10/11,12/22;13/14-19/20,21/22", None, "OWNERS_SEATS"),
+        ("4/5-10/11,12/11;13/14-19/20,21/23", None, "OWNERS_SEATS"),
+        ("4/5-10/11,12/22-23;13/14-19/20,21/24", None, "OWNERS_SEATS"),
+        ("4/5-10/11,12/;13/14-19/20,21/", None, "OWNERS_SEATS"),
+    ] {
+        let refused = watches(seats, watch).expect_err(seats);
+        assert!(
+            refused.starts_with(&format!("KESTRIKE_CELL_{named}: ")),
+            "{seats}: {refused}"
+        );
+    }
 }
 
 /// A load of several owners that compared every hit whole, whatever the run's word, spends the peers' processors on it.
