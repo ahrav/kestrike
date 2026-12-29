@@ -27844,6 +27844,7 @@
         "storage::device::spdk::record_tests::every_required_spdk_case_is_witnessed"
       ],
       "controls": [],
+      "no_control": "the failing form of both tests is the stored plant i8-spdk-case-inventory, a patch no crate compiles, which declares the case refusal/enxio as a second refusal/enomem and names the_spdk_case_inventory_is_frozen as its proof: under it that test finds a declared list other than REQUIRED, and every_required_spdk_case_is_witnessed finds no witness of refusal/enxio",
       "reference": "the frozen REQUIRED list in storage/device/spdk/record_tests.rs"
     },
     {

@@ -170,7 +170,6 @@
   "soak-stop-proved-before-unregister-and-drain",
   "source-slot-construction-refuses-a-count-past-the-slot-index-width",
   "source-slots-free-after-retention-and-device-access-end",
-  "spdk-driver-fault-situations-reached",
   "spdk-io-arguments-preserve-byte-range",
   "spdk-qpair-aborts-follow-stop-proof",
   "spdk-staging-reuse-finality-boundary",
