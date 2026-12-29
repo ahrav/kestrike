@@ -124,7 +124,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn abandon(", "digest": "ab965bffc35a9e75a90dfbdfb21f0395843fa66a4e9fb5e0ce0413a604c25425"}
       ],
-      "note": "`abandon` marks an `Unknown` upload abandoned, which lets `close` release it."
+      "note": "`abandon` marks an `Unknown` upload abandoned, which lets `close` release it. The request driver calls it only behind the put's terminal (`Operation::retire`), and `Operation::progress` keeps a put pending whose upload ended `Unknown` with its resends spent, for one upload retry interval at most from the turn that first read the `Unknown`, while the client of the endpoint that admitted the put has accepted a datagram since the put's admission, the client namespace keeps the wire identity that upload left (`ClientNamespace::keeps_left`; the `CExpire` row's note states the identity and its PUT CANCEL) and the caller has not cancelled the put; ahead of that test it takes an outcome the owner's answer decided, `Published` or `Failed`, which the turn's poll brought, and `Operation::advance` ends the put at the caller's deadline ahead of both. The model has no driver and enables `CAbandon` as soon as the outcome is `Unknown`."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CClose",
