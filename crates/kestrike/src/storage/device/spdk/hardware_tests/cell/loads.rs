@@ -79,6 +79,8 @@ impl End {
 pub(super) struct Answer {
     /// `sent` is the instant the peer handed over the send's first frame: the GET, or the fill's BEGIN.
     pub(super) sent: u64,
+    /// Zero marks a missing `wrote` timestamp.
+    pub(super) wrote: u64,
     /// `first_data` is the instant the peer handed over a fill's first DATA frame.
     pub(super) first_data: u64,
     /// `end` is the clock's reading once the peer has counted the send's last datagram in its ring. A get's compare follows it.
@@ -728,14 +730,18 @@ impl Times {
     }
 }
 
-/// The most sends begun inside one millisecond of a phase, and those planned in that one. A fill behind a get has no instant of
-/// its own and counts on neither side.
-fn bunched(begin: u64, sends: &[Planned], answers: &[Answer]) -> Option<(u64, u64)> {
+/// `bunched` returns the peak begin count in a phase-relative millisecond and the planned count in that same millisecond. Both counts use sends with `behind == false`; a nonzero `of(answer)` supplies the begin timestamp.
+fn bunched(
+    begin: u64,
+    sends: &[Planned],
+    answers: &[Answer],
+    of: fn(&Answer) -> u64,
+) -> Option<(u64, u64)> {
     let mut spans: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
     for (send, answer) in sends.iter().zip(answers).filter(|(send, _)| !send.behind) {
         spans.entry(send.at / MS).or_default().1 += 1;
-        if answer.sent != 0 {
-            let at = answer.sent.saturating_sub(begin) / MS;
+        if of(answer) != 0 {
+            let at = of(answer).saturating_sub(begin) / MS;
             spans.entry(at).or_default().0 += 1;
         }
     }
@@ -786,6 +792,8 @@ pub(super) struct Stated {
     longest_ns: u64,
     /// The most sends begun inside one millisecond, and those planned in it.
     bunch: Option<(u64, u64)>,
+    /// Phase timing metrics based on [`Answer::wrote`].
+    wrote: Wrote,
     /// Sends that began late behind a wait for a place in the owner. Their latency runs from the planned instant.
     pub(super) waited: u64,
     pub(super) flood: [(u64, u64); 2],
@@ -815,7 +823,17 @@ pub(super) struct Stated {
     pub(super) answers: Option<(String, u64)>,
 }
 
-pub(super) const ROW: usize = 48;
+pub(super) const ROW: usize = 56;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Wrote {
+    /// `sends` counts nonzero [`Answer::wrote`] readings, including those with `answer.waited == true`.
+    sends: u64,
+    over_1us: u64,
+    late: u64,
+    longest_ns: u64,
+    bunch: Option<(u64, u64)>,
+}
 
 fn flood_head(sends: &[Planned], answers: &[Answer]) -> u64 {
     let tenth = sends.last().map_or(0, |last| last.at / 10);
@@ -855,7 +873,8 @@ fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
     let own = u32::try_from(answer.own).unwrap_or(u32::MAX);
     row[40..44].copy_from_slice(&own.to_le_bytes());
     let fill = u8::from(send.op == Op::Fill);
-    row[44..].copy_from_slice(&[send.class, fill, kind, code]);
+    row[44..48].copy_from_slice(&[send.class, fill, kind, code]);
+    row[48..].copy_from_slice(&answer.wrote.to_le_bytes());
     row
 }
 
@@ -886,6 +905,7 @@ impl Stated {
             over_1us: 0,
             longest_ns: 0,
             bunch: None,
+            wrote: Wrote::default(),
             copied: 0,
             laid: 0,
             written_ahead: 0,
@@ -959,7 +979,10 @@ impl Stated {
         self.begin.get_or_insert(begin);
         self.end = self.end.max(answers.iter().map(|answer| answer.end).max());
         if paced {
-            self.bunch = self.bunch.or_else(|| bunched(begin, sends, answers));
+            let by_sent = || bunched(begin, sends, answers, |answer| answer.sent);
+            self.bunch = self.bunch.or_else(by_sent);
+            let by_wrote = || bunched(begin, sends, answers, |answer| answer.wrote);
+            self.wrote.bunch = self.wrote.bunch.or_else(by_wrote);
         }
         if self.keeps {
             if self.rows.try_reserve(ROW * sends.len()).is_err() {
@@ -1063,6 +1086,15 @@ impl Stated {
             if !answer.waited {
                 self.over_1us += u64::from(behind_ns > 1_000);
                 self.longest_ns = self.longest_ns.max(behind_ns);
+            }
+            if answer.wrote != 0 {
+                let behind_ns = answer.wrote.saturating_sub(ready);
+                self.wrote.sends += 1;
+                if !answer.waited {
+                    self.wrote.over_1us += u64::from(behind_ns > 1_000);
+                    self.wrote.late += u64::from(behind_ns > self.late_ns);
+                    self.wrote.longest_ns = self.wrote.longest_ns.max(behind_ns);
+                }
             }
             self.late += u64::from(late && !answer.waited);
             self.waited += u64::from(late && answer.waited);
@@ -1233,13 +1265,39 @@ impl Stated {
         }
         let ppm = |count: u64| count.saturating_mul(1_000_000).checked_div(self.offered);
         let thousandth = |thousandths: u64| thousandths as f64 / 1_000.0;
-        stated["over_1us_ppm"] = json!(ppm(self.over_1us));
-        stated[format!("over_{}us_ppm", self.late_ns / 1_000)] = json!(ppm(self.late));
-        stated["longest_ms"] = json!(thousandth(self.longest_ns / 1_000));
-        let bunch = self
-            .bunch
-            .map(|(begun, planned)| begun * 1_000 / planned.max(1));
-        stated["bunch"] = json!(bunch.map(thousandth));
+        let over_late = format!("over_{}us_ppm", self.late_ns / 1_000);
+        let begins = |over_1us: u64, late: u64, longest_ns: u64, bunch: Option<(u64, u64)>| {
+            let bunch = bunch.map(|(begun, planned)| begun * 1_000 / planned.max(1));
+            let mut begins = Map::new();
+            begins.insert("over_1us_ppm".to_owned(), json!(ppm(over_1us)));
+            begins.insert(over_late.clone(), json!(ppm(late)));
+            begins.insert(
+                "longest_ms".to_owned(),
+                json!(thousandth(longest_ns / 1_000)),
+            );
+            begins.insert("bunch".to_owned(), json!(bunch.map(thousandth)));
+            begins
+        };
+        let by_sent = begins(self.over_1us, self.late, self.longest_ns, self.bunch);
+        for (name, share) in &by_sent {
+            stated[name.as_str()] = share.clone();
+        }
+        let Wrote {
+            sends,
+            over_1us,
+            late,
+            longest_ns,
+            bunch,
+        } = self.wrote;
+        let mut by_wrote = begins(over_1us, late, longest_ns, bunch);
+        by_wrote.insert("sends".to_owned(), json!(sends));
+        stated["begins"] = json!({
+            "judged_by": "sent",
+            "sent_is": "the clock's reading behind the hand-over of the send's first frame",
+            "wrote_is": "the reading ahead of the write of that frame into a posted buffer",
+            "sent": by_sent,
+            "wrote": by_wrote,
+        });
         if let Some((send, byte, end, copied)) = self.changed {
             let ended = match end {
                 End::Stored if copied => "stored from a second copy of the body".to_owned(),
@@ -1262,7 +1320,8 @@ impl Stated {
             (stated["begin_ns"], stated["end_ns"]) = (json!(begin), json!(end));
         }
         if let Some((file, rows)) = &self.answers {
-            stated["answers"] = json!({"file": file, "rows": rows, "begin_ns": self.begin});
+            stated["answers"] =
+                json!({"file": file, "rows": rows, "row_bytes": ROW, "begin_ns": self.begin});
         }
         stated
     }

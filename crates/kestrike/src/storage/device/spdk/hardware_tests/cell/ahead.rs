@@ -112,6 +112,7 @@ struct Flight {
     ready: u64,
     own: u64,
     ended: u64,
+    wrote: u64,
     /// The frames of the send that were written into a posted buffer behind a clock reading ahead of `instant`.
     written_ahead: u16,
     /// When the latest clock reading is less than `instant`, `ahead` counts fill header writes to posted buffers, ring count increments for fill datagrams, and fill fragment handoffs, in that order.
@@ -499,6 +500,7 @@ impl<'e> Ahead<'e> {
                     flight.moved = at.max(instant);
                     if !watched && flight.sent == 0 {
                         flight.sent = at;
+                        flight.wrote = opened.unwrap_or_default();
                     }
                     if let Work::Get(get) = &mut flight.work {
                         get.advertised = self.window + get.base;
@@ -587,6 +589,7 @@ impl<'e> Ahead<'e> {
             ended: 0,
             written_ahead: 0,
             ahead: [0; 3],
+            wrote: 0,
             changed,
         });
         self.owes(slot);
@@ -637,6 +640,7 @@ impl<'e> Ahead<'e> {
             flight.send,
             Answer {
                 sent,
+                wrote: if flight.watched { wrote } else { flight.wrote },
                 first_data: flight.first_data,
                 end,
                 own: flight.own,

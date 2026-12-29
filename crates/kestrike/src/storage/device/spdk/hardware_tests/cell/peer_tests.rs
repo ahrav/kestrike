@@ -798,9 +798,13 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                     let mut stated = Stated::new("sends", Pace::Half(100), CLASSES.len(), u64::MAX);
                     stated.count(&sends, 0, begin, &answers, false);
                     stated.judge();
-                    (answers[0], stated)
+                    (answers[0], stated, begin + at)
                 };
-                let (timely, mut stated) = run(AT, 0);
+                let (timely, mut stated, instant) = run(AT, 0);
+                assert!(
+                    (instant..=timely.sent).contains(&timely.wrote),
+                    "{form:?} {watched} {op:?}: {timely:?} with the instant {instant}"
+                );
                 assert_eq!(timely.written_ahead, 0, "{form:?} {watched} {op:?}");
                 assert_eq!(timely.ahead, [0; 3], "{form:?} {watched} {op:?}");
                 assert_eq!(stated.failed, None, "{form:?} {watched} {op:?}");
@@ -817,9 +821,14 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                 ];
                 let draws = draws.map(|draw| [draw; 6]);
                 let early = (draws.as_flattened().iter()).find_map(|&(at, advance)| {
-                    Some(run(at, advance)).filter(|(send, _)| send.written_ahead != 0)
+                    Some(run(at, advance)).filter(|(send, ..)| send.written_ahead != 0)
                 });
-                let (early, mut stated) = early.expect("a draw that wrote the first frame early");
+                let (early, mut stated, instant) =
+                    early.expect("a draw that wrote the first frame early");
+                assert!(
+                    (1..instant).contains(&early.wrote),
+                    "{form:?} {watched} {op:?}: {early:?} with the instant {instant}"
+                );
                 // A fill's BEGIN that leaves 3 ms or more ahead is offered again ahead of the instant, and that frame counts too.
                 let frames = early.written_ahead;
                 assert!(

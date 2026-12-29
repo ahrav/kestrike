@@ -736,6 +736,7 @@ enum Stand {
 
 const UNSENT: Answer = Answer {
     sent: 0,
+    wrote: 0,
     first_data: 0,
     end: 0,
     own: 0,
@@ -1237,6 +1238,7 @@ impl Turn<'_, '_> {
             flight.send,
             Answer {
                 sent: flight.sent,
+                wrote: 0,
                 first_data: flight.first_data,
                 end: match end_kind {
                     End::Unanswered => 0,

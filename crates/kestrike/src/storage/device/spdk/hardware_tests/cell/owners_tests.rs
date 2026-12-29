@@ -779,6 +779,7 @@ fn asked(op: Op, at: u64) -> Planned {
 fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
     Answer {
         sent,
+        wrote: 0,
         first_data: 0,
         end,
         own: 0,
