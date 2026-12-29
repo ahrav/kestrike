@@ -402,6 +402,8 @@ const LAB_SOURCES: [&str; 26] = [
     "crates/kestrike/src/native/pci.rs",
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
+    "crates/kestrike/src/storage/store/mod.rs",
+    "crates/kestrike/src/storage/store/watermark.rs",
     ACCEPTANCE,
     DEVICE_MOD,
     PORTABLE,
