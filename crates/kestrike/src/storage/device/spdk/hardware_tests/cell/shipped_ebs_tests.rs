@@ -573,8 +573,8 @@ fn each_turn_under_which_a_page_is_owed_counts_as_work() {
 
 #[test]
 fn an_ebs_and_an_st1_volume_state_their_seconds_and_a_local_drive_states_none() {
-    let kinds = [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme].map(states_seconds);
-    assert_eq!(kinds, [true, true, false]);
+    let stated = [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme].map(states_seconds);
+    assert_eq!(stated, [true, true, false]);
 }
 
 /// Each step is one turn, 1.01 s behind the last one: the page that the driver answers ahead of the next, if any, and
