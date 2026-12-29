@@ -1443,6 +1443,12 @@ type Cut = (
 /// The returned `Duration` measures the interval from the tool's first signal attempt to the
 /// clock reading `returned`, taken after `supervised` returns. A run with no signal attempt
 /// takes `returned` in the attempt's place, so its interval is zero.
+///
+/// # Panics
+///
+/// `cut` panics ahead of the fork if the tool prepares the command while the environment holds
+/// no [`ALONE`], the variable that [`alone`] sets in the process it starts for one case. The
+/// stalled child keeps every descriptor of the process that forked it.
 fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     use crate::process_support::Pinned;
     let Cutting { launch, stop, .. } = placed;
@@ -1520,6 +1526,13 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
         (Kernel::REAL.pause)(time)
     };
     let prepare = |command: &mut Command| {
+        // The child that `stalled` holds ahead of its `execve` keeps every descriptor of this
+        // process, the exec-status ends of other threads' starts among them, so a start that
+        // another thread has under way at that fork returns only once the child ends.
+        assert!(
+            std::env::var_os(ALONE).is_some(),
+            "premise: a case whose child stalls ahead of its `execve` runs alone"
+        );
         let read = reporting(command).expect("the pipe of the child's report opens");
         report.set(read).expect("the tool prepares one command");
         if placed.member {
@@ -1618,6 +1631,9 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
 /// code 143 is that of the recorded SIGTERM.
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
+    if !alone("a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code") {
+        return;
+    }
     let ((code, sends, lines, took, behind, reaped, ran, stated), after, _) = cut(Cutting {
         stop: Some(Stop::AtTheStall),
         ..CUT
@@ -1655,6 +1671,11 @@ fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
 /// command's program never ran.
 #[test]
 fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_an_unread_exit() {
+    if !alone(
+        "a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_an_unread_exit",
+    ) {
+        return;
+    }
     let launch = Duration::from_millis(300);
     let ((code, sends, lines, took, behind, reaped, ran, stated), after, _) =
         cut(Cutting { launch, ..CUT });
@@ -2498,6 +2519,9 @@ fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_ins
 
 #[test]
 fn a_mark_whose_reads_fail_and_then_show_a_writer_ends_the_stalled_child_by_kill() {
+    if !alone("a_mark_whose_reads_fail_and_then_show_a_writer_ends_the_stalled_child_by_kill") {
+        return;
+    }
     let failing = 3;
     let ((code, sends, lines, _, _, reaped, ran, stated), _, seen) = cut(Cutting {
         stop: Some(Stop::AtTheStall),

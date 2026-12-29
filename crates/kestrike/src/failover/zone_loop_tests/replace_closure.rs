@@ -1188,7 +1188,7 @@ impl Transfer {
     fn reads(&mut self) -> Option<Read<ShardRecord>> {
         let read = (self.client).read::<ShardRecord>(Key::Shard(shard(1)));
         let read = read.unwrap();
-        let admitted = admits_transfer(&mut self.client, read.value(), self.to);
+        let admitted = admits_transfer(&mut self.client, read.value(), self.to, None);
         admitted.is_ok().then_some(read)
     }
 

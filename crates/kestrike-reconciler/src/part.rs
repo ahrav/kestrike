@@ -184,6 +184,7 @@ pub fn view(part: &ZonePart) -> Value {
         "owners_lost_unfenced": part.owners_lost_unfenced,
         "owners_lost_unfenced_replaced": part.owners_lost_unfenced_replaced,
         "moved_unserved": part.moved_unserved,
+        "surveys_late": part.surveys_late,
         "rows": rows,
     })
 }

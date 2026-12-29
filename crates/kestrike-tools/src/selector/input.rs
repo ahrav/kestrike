@@ -199,11 +199,12 @@ fn decoded(
     let outcome = status_of(&file)
         .map_err(|error| unreadable(path, error))
         .and_then(|status| bytes_of(path, &status, bound, |buffer| reading(&file, buffer)));
+    let place = crate::hit_gate::placed(path, Some(&file));
     if let Err(error) = closing(file) {
         return Err(unreadable(path, error));
     }
     let bytes = outcome?;
-    crate::hit_gate::noted(path, Some(&bytes));
+    crate::hit_gate::noted(place.as_deref(), Some(&bytes));
     String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))
 }
 

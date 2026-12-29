@@ -17,6 +17,8 @@ pub(crate) struct Launched {
     pub(crate) workload_sha256: String,
     pub(crate) shape_sha256: String,
     pub(crate) compare: &'static str,
+    /// The SHA-256 of the measure executable that `check build` published.
+    pub(crate) executable_sha256: String,
 }
 
 pub(crate) struct Record(Value);
@@ -38,6 +40,11 @@ impl Record {
             ),
             ("shape", shape.and_then(Value::text), &launched.shape_sha256),
             ("compare", word("compare"), launched.compare),
+            (
+                "executable",
+                word("executable_sha256"),
+                &launched.executable_sha256,
+            ),
         ];
         for (name, stated, wanted) in stated {
             if stated != Some(wanted) {

@@ -548,6 +548,7 @@ fn replay_limits(uncertified: u64) -> SuffixLimits {
         queue_blocks: usize::MAX,
         oldest_ns: u64::MAX,
         uncertified,
+        rest_ns: 50_000_000,
     }
 }
 
@@ -572,6 +573,16 @@ impl Start {
     }
 }
 
+fn empty_image(layout: &Layout, named: NamedCheckpoint) -> Vec<u8> {
+    let empty = Checkpoint {
+        shard: shard(),
+        session: named.session,
+        capture: named.capture,
+    };
+    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
+    prefix(layout, named.slot, &units)
+}
+
 /// The model's start: a store whose record names an empty checkpoint at cut 0 and holds the tenure's own suffix, the
 /// log opened at that suffix under the uncertified limit `uncertified`, and an image of the layout's prefix that holds
 /// the empty checkpoint alone.
@@ -592,15 +603,9 @@ fn opened(uncertified: u64) -> Start {
     let log = &mut capture.suffix;
     let opened = log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 0);
     assert!(opened, "the log opens at the model's start");
-    let empty = Checkpoint {
-        shard: shard(),
-        session: named.session,
-        capture: named.capture,
-    };
-    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
     Start {
         capture,
-        image: prefix(&layout, named.slot, &units),
+        image: empty_image(&layout, named),
         client,
         possible,
         own,
