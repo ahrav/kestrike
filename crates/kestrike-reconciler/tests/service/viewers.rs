@@ -1,7 +1,7 @@
 //! The read-only words `sealed` and `report`, run as the built program over the sealed fixtures of the two
 //! operator contracts, `failover/report/status_contract.json` and `failover/report/contract.json` in `kestrike`.
 //!
-//! Every run goes through [`run_into`], which holds the scratch directory, the state directory below it
+//! Every run goes through [`run_with`], which holds the scratch directory, the state directory below it
 //! included, to what it held ahead of the run: the same entries with their mode, their modification time and
 //! their bytes, and each directory's own time, which an entry made and removed inside the run would move.
 //! An expected value is the contract's own view of a fixture, or a line written out here.
@@ -59,6 +59,16 @@ fn held(scratch: &Scratch) -> (Vec<Entry>, SystemTime) {
 /// sets the modification time of each entry below the scratch directory, and then the directory's own, to a
 /// fixed past value, so a write inside the run moves a time whatever the clock's step.
 fn run_into(scratch: &Scratch, args: &[&OsStr], stdout: Stdio) -> Output {
+    run_with(scratch, args, stdout, |_| {})
+}
+
+/// [`run_into`] for a program that `prepare` changes ahead of its start.
+fn run_with(
+    scratch: &Scratch,
+    args: &[&OsStr],
+    stdout: Stdio,
+    prepare: impl FnOnce(&mut Command),
+) -> Output {
     let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     for (name, ..) in held(scratch).0 {
         let entry = fs::File::open(scratch.path().join(name)).unwrap();
@@ -68,11 +78,10 @@ fn run_into(scratch: &Scratch, args: &[&OsStr], stdout: Stdio) -> Output {
     root.set_modified(past).unwrap();
     let before = held(scratch);
     assert_eq!(before.1, past);
-    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
-        .args(args)
-        .stdout(stdout)
-        .output()
-        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+    command.args(args).stdout(stdout);
+    prepare(&mut command);
+    let output = command.output().unwrap();
     assert!(
         held(scratch) == before,
         "{args:?}: the run changed the scratch directory"
@@ -103,6 +112,18 @@ fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) {
     file.set_permissions(fs::Permissions::from_mode(mode))
         .unwrap();
     file.write_all(bytes).unwrap();
+}
+
+/// Puts into the state directory at `state`, where it holds no watermark, what a service keeps beside the seal
+/// and what its next start would sweep: a watermark that holds marks, and an empty staging entry
+/// `watermark.tmp`, which a start removes. Every run goes through [`run_with`], so a word that wrote the one
+/// or swept the other fails its case.
+fn beside_the_seal(state: &Path) {
+    let watermark = state.join("watermark");
+    if !watermark.exists() {
+        write_with_mode(&watermark, MARKED, 0o600);
+        stage(state, b"");
+    }
 }
 
 /// A refused command line: exit 2, nothing on standard output, `line` first on standard error and behind it the
@@ -153,6 +174,7 @@ mod sealed {
             fs::create_dir(&state).unwrap();
         }
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        beside_the_seal(&state);
         write_with_mode(&state.join("status.sealed"), bytes, mode);
     }
 
@@ -340,6 +362,7 @@ mod sealed {
                     let state = scratch.path().join("state");
                     fs::create_dir(&state).unwrap();
                     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+                    beside_the_seal(&state);
                 }
                 None => {}
             }
@@ -431,6 +454,108 @@ mod sealed {
             (Some(2), String::new(), line),
             "a refused configuration"
         );
+    }
+
+    /// Writes `document` at `status.json` of the configured state directory, as a publish leaves it there.
+    fn document(scratch: &Scratch, document: &Value) {
+        let path = scratch.path().join("state").join("status.json");
+        write_with_mode(&path, document.to_string().as_bytes(), 0o600);
+    }
+
+    /// Under a configuration of zone 2, over the contract's status of two zones, the word prints the part of
+    /// zone 2, the second part of the contract's view, and `--field zones.zone` prints 2. The two parts carry
+    /// one tick and differ in their zone, so a word that printed the first part a status holds prints the part
+    /// of zone 1 here.
+    #[test]
+    fn sealed_under_a_configuration_of_zone_2_prints_that_zone_s_part_of_a_status_of_two_zones() {
+        let scratch = Scratch::new("sealed-zone-2");
+        let contract = contract();
+        let case = &contract["cases"]["two-zones"];
+        let config = scratch.config(|config| {
+            config["writer"] = case["view"]["writer"]["host"].clone();
+            config["zone"] = json!(2);
+        });
+        let key = contract["key"].as_str().unwrap();
+        scratch.write("status.key", &format!("{key}\n"));
+        scratch.directory(|directory| {
+            directory["zone"] = json!(2);
+            for host in directory["hosts"].as_array_mut().unwrap() {
+                host["zone"] = json!(2);
+            }
+        });
+        publish(&scratch, &sealed_bytes(case), 0o600);
+        let [first, second] = [0, 1].map(|at| &case["view"]["zones"][at]);
+        assert_eq!((&first["zone"], &second["zone"]), (&json!(1), &json!(2)));
+        let (code, printed, errors) = ended(&sealed(&scratch, &config, &[]));
+        assert_eq!((code, errors.as_str()), (Some(0), ""), "{printed}");
+        let part: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(&part, second);
+        let output = sealed(&scratch, &config, &["--field", "zones.zone"]);
+        assert_eq!(ended(&output), (Some(0), "2\n".to_owned(), String::new()));
+    }
+
+    /// Beside a `status.json` that disagrees with `status.sealed`, the word prints the seal's part. The
+    /// document holds, as its `part` and at its own top level, a tick and a gate state that the seal does not:
+    /// a word that took the part or a field from the document where one stands prints tick 78.
+    #[test]
+    fn sealed_prints_the_seal_s_part_beside_a_status_json_that_disagrees_with_it() {
+        let scratch = Scratch::new("sealed-beside-json");
+        let contract = contract();
+        let config = configured(&scratch, &contract);
+        let case = &contract["cases"]["one-zone"];
+        publish(&scratch, &sealed_bytes(case), 0o600);
+        let part = &case["view"]["zones"][0];
+        assert_eq!(
+            (&part["tick"], &part["gate"]["state"]),
+            (&json!(77), &json!("halted"))
+        );
+        let mut other = part.clone();
+        other["tick"] = json!(78);
+        other["gate"]["state"] = json!("held");
+        document(
+            &scratch,
+            &json!({ "format": 13, "zone": 1, "tick": 78, "part": other }),
+        );
+        let (code, printed, errors) = ended(&sealed(&scratch, &config, &[]));
+        assert_eq!((code, errors.as_str()), (Some(0), ""), "{printed}");
+        let printed: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(&printed, part);
+        let output = sealed(&scratch, &config, &["--field", "zones.tick"]);
+        assert_eq!(ended(&output), (Some(0), "77\n".to_owned(), String::new()));
+    }
+
+    /// A seal that the reader refuses prints no named field: with `--field zones.tick` the word ends 1 with
+    /// nothing on standard output and the reader's line, in a directory that holds no `status.json` and beside
+    /// one whose `part` holds a tick. A directory that holds that document and no seal ends 1 as one with no
+    /// seal. A word that printed the field ahead of the reader's verdict, or took it from the document, prints
+    /// a tick in one of the three.
+    #[test]
+    fn a_refused_seal_prints_no_named_field_also_beside_a_status_json() {
+        let scratch = Scratch::new("sealed-refused-field");
+        let contract = contract();
+        let config = configured(&scratch, &contract);
+        let case = &contract["cases"]["one-zone"];
+        let mut changed = sealed_bytes(case);
+        changed[60] ^= 1;
+        publish(&scratch, &changed, 0o600);
+        let field = ["--field", "zones.tick"];
+        let refused = "kestrike-reconciler: the state directory's status.sealed does not verify as a status of \
+                       this run's writer (Tag)\n";
+        let ends = |line: &str| (Some(1), String::new(), line.to_owned());
+        let output = sealed(&scratch, &config, &field);
+        assert_eq!(ended(&output), ends(refused), "no document");
+        let part = case["view"]["zones"][0].clone();
+        assert_eq!(part["tick"], json!(77));
+        document(
+            &scratch,
+            &json!({ "format": 13, "zone": 1, "tick": 77, "part": part }),
+        );
+        let output = sealed(&scratch, &config, &field);
+        assert_eq!(ended(&output), ends(refused), "beside a document");
+        fs::remove_file(scratch.path().join("state").join("status.sealed")).unwrap();
+        let absent = "kestrike-reconciler: the state directory holds no status.sealed\n";
+        let output = sealed(&scratch, &config, &field);
+        assert_eq!(ended(&output), ends(absent), "a document and no seal");
     }
 }
 
@@ -607,6 +732,54 @@ mod report {
             "a directory file its group can read"
         );
     }
+
+    /// A report of two volumes prints both entries, in the report's order. The report holds the entry of the
+    /// contract's case `owner-serving` and behind it the entry of its case `standby-unavailable`, two volumes
+    /// of one writer, sealed here under a host key of the case's own with the host part of the first case. Each
+    /// entry prints as the contract's file gives it for its case: a view that stopped behind its first entry
+    /// prints one object, and one that printed the entries in another order prints `vol-0b` first.
+    #[test]
+    fn report_prints_each_entry_of_a_report_of_two_volumes_in_the_report_s_order() {
+        use std::num::NonZeroU64;
+
+        use kestrike::failover::report::{Reader, ReportKey, Writer};
+        let scratch = Scratch::new("report-two-volumes");
+        let contract = contract();
+        let key: [u8; 32] = unhex(contract["report_key"].as_str().unwrap())
+            .try_into()
+            .unwrap();
+        let cases = ["owner-serving", "standby-unavailable"].map(|name| &contract["cases"][name]);
+        let [first, second] = cases.map(|case| {
+            let mut reader = Reader::default();
+            let accepted = reader.accept(&sealed_bytes(case), |_| Some(ReportKey(key)));
+            accepted.unwrap()
+        });
+        let host_key = [0x5A; 32];
+        let period = NonZeroU64::new(1_000_000).unwrap();
+        let mut sealer = Writer::new(first.writer.host, &host_key, period).unwrap();
+        let entries = [first.entries[0], second.entries[0]];
+        let sealed = sealer
+            .seal(&first.host, &entries, first.sealed_at_us, 0)
+            .unwrap();
+        let derived: String = (ReportKey::derive(&host_key).0.iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let config = configured(&scratch, writer(&contract), &derived);
+        let file = report_file(&scratch, &sealed);
+        let (code, printed, errors) = ended(&report(&scratch, &config, &file));
+        assert_eq!((code, errors.as_str()), (Some(0), ""), "{printed}");
+        let printed: Value = serde_json::from_str(&printed).unwrap();
+        let listed = cases.map(|case| &case["report"]["entries"][0]);
+        assert_eq!(
+            listed.map(|entry| &entry["volume"]),
+            [&json!("vol-0a"), &json!("vol-0b")]
+        );
+        assert_eq!(printed["entries"], json!(listed));
+        let header = &cases[0]["report"];
+        assert_eq!(printed["writer"]["host"], header["writer"]["host"]);
+        assert_eq!(printed["headroom"], header["headroom"]);
+        assert_eq!(printed["sequence"], json!(1));
+    }
 }
 
 /// A scratch directory that serves both words: a configuration of zone 1 under the status contract's writer and
@@ -633,6 +806,7 @@ fn both<T>(scratch: &Scratch, held: impl FnOnce(&Path) -> T) -> (PathBuf, PathBu
     });
     let state = scratch.path().join("state");
     let held = held(&state);
+    beside_the_seal(&state);
     let sealed = sealed_bytes(&status["cases"]["one-zone"]);
     write_with_mode(&state.join("status.sealed"), &sealed, 0o600);
     let file = scratch.path().join("host.report");
@@ -697,6 +871,51 @@ fn each_word_ends_1_where_standard_output_refuses_its_report() {
         assert_eq!(
             ended(&output),
             (Some(1), String::new(), FULL.to_owned()),
+            "{word}"
+        );
+    }
+}
+
+/// The line of a report whose write standard output refused at the file size limit.
+const TOO_LARGE: &str = "kestrike-reconciler: standard output: File too large (os error 27)\n";
+
+/// A sink that takes a part of the answer and then refuses: standard output is a new regular file under a file
+/// size limit of `LIMIT` bytes, which each word's answer passes. The program ignores the limit's signal, so the
+/// write behind the limit fails as a write (`limit_child`), and the file keeps the bytes it took: the same
+/// count on every run, where a pipe whose reader goes away keeps a count that the scheduler decides. Each word
+/// ends 1 with the stream's line alone on standard error, and the file holds the first `LIMIT` bytes of the
+/// answer, a strict prefix of it. The answer is the contract's view of the fixture in the form the words print
+/// a view in. A word that ended 0 behind a short write fails the exit status, and one that named the status
+/// file or the report file as refused fails the line.
+#[test]
+fn each_word_ends_1_with_the_stream_s_line_where_standard_output_takes_a_part_of_its_report() {
+    let scratch = Scratch::new("viewers-part");
+    let sink = Scratch::new("viewers-part-sink");
+    let make = |state: &Path| {
+        fs::create_dir(state).unwrap();
+        fs::set_permissions(state, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let (config, file, ()) = both(&scratch, make);
+    let status: Value = serde_json::from_str(STATUS_CONTRACT).unwrap();
+    let report: Value = serde_json::from_str(REPORT_CONTRACT).unwrap();
+    let answers = [
+        format!("{:#}\n", status["cases"]["one-zone"]["view"]["zones"][0]),
+        format!("{:#}\n", report["cases"]["owner-serving"]["report"]),
+    ];
+    let limit = usize::try_from(LIMIT).unwrap();
+    for ((word, args), answer) in words(&config, &file).into_iter().zip(answers) {
+        assert!(answer.len() > limit, "{word}: {}", answer.len());
+        let path = sink.path().join(word);
+        let taken = fs::File::create_new(&path).unwrap();
+        let output = run_with(&scratch, &args, Stdio::from(taken), limit_child);
+        assert_eq!(
+            ended(&output),
+            (Some(1), String::new(), TOO_LARGE.to_owned()),
+            "{word}"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            &answer.as_bytes()[..limit],
             "{word}"
         );
     }

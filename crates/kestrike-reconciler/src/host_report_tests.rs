@@ -1,14 +1,14 @@
 use kestrike::failover::records::VolumeState;
 use kestrike::failover::report::{
-    ClockClass, ClockTrust, Damage, Ended, Enumeration, Exit, ExitOperation, ExitStatus, Health,
-    Hold, HostReport, Metadata, Phase, Reader, RecordedRole, RecoveryCheck, RecoveryKind,
+    ClockClass, ClockTrust, Damage, Ended, EndedExit, Enumeration, Exit, ExitOperation, ExitStatus,
+    Health, Hold, HostReport, Metadata, Phase, Reader, RecordedRole, RecoveryCheck, RecoveryKind,
     RecoveryNext, RecoveryOutcome, Refusal, Registrants, ReportKey, Restart, Resume, StoreClass,
     VolumeEntry, Watermark, Withdrawal,
 };
 use kestrike::failover::retire::Stale;
 use kestrike::failover::serving;
 use kestrike::storage::{LoadCause, LoadRefusal, Readiness};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::view;
 
@@ -84,6 +84,7 @@ const EXITS: [ExitStatus; 17] = [
 /// Each label field, set to each variant its table holds, prints the label the contract's table lists at that
 /// variant's place, and the tables are the contract's 25. A row lists its variants in the order of their
 /// codes, so a label that names another variant, and a variant with no label of its own, fails its row.
+/// The status and the withdrawal of an ended exit print by the tables of `exit` and `withdrawal` as well.
 /// `LoadCause::Later` has no code: the encoder writes no such entry, so no accepted report holds it.
 #[test]
 fn each_label_field_prints_each_variant_as_the_contract_s_table_lists_it() {
@@ -119,13 +120,13 @@ fn each_label_field_prints_each_variant_as_the_contract_s_table_lists_it() {
     let labels = variants![serving::State: PreBoundary Recovering Serving Withdrawn Closed];
     let set = |r: &mut HostReport, v| first(r).serving = Some(v);
     row("serving", printed(base, "/entries/0/serving", &labels, set));
-    let labels = variants![Withdrawal: Report RecordedHolder Unheld Conflict PreemptAborted ForceDetach
+    let withdrawals = variants![Withdrawal: Report RecordedHolder Unheld Conflict PreemptAborted ForceDetach
         Attachment Modification RestartCheck ActivationRecord Exhausted Planned Flipped NewerFence
         LaterTenure Regression Unverified HolderVolume Suspend];
     let set = |r: &mut HostReport, v| first(r).withdrawal = Some(v);
     row(
         "withdrawal",
-        printed(base, "/entries/0/withdrawal", &labels, set),
+        printed(base, "/entries/0/withdrawal", &withdrawals, set),
     );
     let labels = variants![Refusal: Admission ReportMalformed ReportTimeout ForeignLower ForeignEqual
         ForeignHigher Conflict PreemptAborted OwnHostId Clock Boundary];
@@ -145,6 +146,33 @@ fn each_label_field_prints_each_variant_as_the_contract_s_table_lists_it() {
     );
     let set = |r: &mut HostReport, status| first(r).exit = Some(Exit { operation, status });
     row("exit", printed(base, "/entries/0/exit/status", &EXITS, set));
+    // An ended exit prints a status and a withdrawal of its own, by the tables of `exit` and `withdrawal`: each
+    // status and each withdrawal prints there the label its table lists, and an ended exit that names no
+    // withdrawal prints `null`. The case's own ended exit reads `restarting-planned` and `planned`, so a view
+    // that printed a fixed label at either place fails here.
+    let ended = (base.entries[0].ended_exit).expect("the case holds an ended exit");
+    let set = |r: &mut HostReport, status| {
+        let exit = Exit { operation, status };
+        first(r).ended_exit = Some(EndedExit { exit, ..ended });
+    };
+    let pointer = "/entries/0/ended_exit/status";
+    assert_eq!(
+        printed(base, pointer, &EXITS, set),
+        contract["labels"]["exit"]
+    );
+    let set = |r: &mut HostReport, withdrawal| {
+        first(r).ended_exit = Some(EndedExit {
+            withdrawal,
+            ..ended
+        });
+    };
+    let pointer = "/entries/0/ended_exit/withdrawal";
+    let named = withdrawals.map(Some);
+    assert_eq!(
+        printed(base, pointer, &named, set),
+        contract["labels"]["withdrawal"]
+    );
+    assert_eq!(printed(base, pointer, &[None], set), json!([null]));
     let labels = variants![Registrants: Sole Recorded Excess Unreadable ReservationType DuplicateOwnRecord
         ForeignHolder ForeignRegistrant NotHolder EndedRegistrant];
     let set = |r: &mut HostReport, v| first(r).registrants = Some(v);

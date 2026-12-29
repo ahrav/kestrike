@@ -608,4 +608,40 @@ pub(super) mod tests {
         let again = keeping.accept(&bytes, |_| Some(key));
         assert_eq!(again, Err(ReportError::Duplicate));
     }
+
+    /// `sealed_at` and `sealed_part` each refuse a status of another schema at the schema field, ahead of the
+    /// key's lookup. The bytes are a sealed status whose schema field, the two bytes behind the magic, is set to
+    /// 10 and to 12, one below and one above the 11 this build seals. Each refuses as `Schema` with the number
+    /// found under the status's own writer and key, under a writer the lookup holds no key for and under another
+    /// key. The sealed bytes themselves show the order: their lookup refuses the other writer as `Writer` and
+    /// their tag refuses the other key as `Tag`, so a function that reached either check ahead of the schema
+    /// field would answer with it.
+    #[test]
+    fn sealed_at_and_sealed_part_each_refuse_another_schema_at_the_schema_field_ahead_of_the_key() {
+        let (writer, other) = (Host::new(7).unwrap(), Host::new(8).unwrap());
+        let (key, forged) = (StatusKey([0xC3; 32]), StatusKey([0xC4; 32]));
+        let part = ZonePart {
+            tick: 71,
+            ..ZonePart::blank(Zone(1))
+        };
+        let period = NonZeroU64::new(1_000).unwrap();
+        let sealed = fixed(writer, [0x3C; 16], key, period)
+            .seal(core::slice::from_ref(&part), 1_750_000_000_000_000, 0)
+            .unwrap();
+        assert_eq!(&sealed[..6], b"RSTS\x00\x0b");
+        assert_eq!(key.sealed_at(writer, &sealed), Ok(1_750_000_000_000_000));
+        assert_eq!(key.sealed_part(writer, Zone(1), &sealed), Ok(Some(part)));
+        assert_eq!(key.sealed_at(other, &sealed), Err(ReportError::Writer));
+        assert_eq!(forged.sealed_at(writer, &sealed), Err(ReportError::Tag));
+        for found in [10_u16, 12] {
+            let mut bytes = sealed.clone();
+            bytes[4..6].copy_from_slice(&found.to_be_bytes());
+            for (host, key) in [(writer, key), (other, key), (writer, forged)] {
+                let stamp = key.sealed_at(host, &bytes);
+                assert_eq!(stamp, Err(ReportError::Schema { found }), "{host:?}");
+                let part = key.sealed_part(host, Zone(1), &bytes);
+                assert_eq!(part, Err(ReportError::Schema { found }), "{host:?}");
+            }
+        }
+    }
 }

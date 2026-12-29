@@ -3565,7 +3565,10 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// check reads type names, so a source that holds a decoded status through an inferred type passes it. The module
 /// gives out two things of an accepted status, each through a function of `StatusKey` whose reader keeps nothing:
 /// its seal stamp (`sealed_at`) and one zone's part (`sealed_part`). One non-test source outside the module names
-/// either, the reconciler's status file.
+/// either, the reconciler's status file, among the workspace's `src` trees and the files that a binary takes from
+/// outside them alike: a planted call of each in such a file is found, which a scan of the `src` trees alone
+/// passes. That file hands the part on under one name, `zone_part`, and one further source names it, the
+/// reconciler's `viewers.rs`, which holds the word `sealed`: a planted second caller is found.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
     let sources = crate::oracle::guard_tests::workspace();
@@ -3583,29 +3586,59 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
             "the scan reads {fleet}"
         );
     }
-    // The non-test sources outside the status module that name `function` as a token.
-    let callers = |function: &str| -> Vec<&str> {
-        sources
-            .iter()
-            .filter(|(path, text)| {
-                let module = path.starts_with("crates/kestrike/src/failover/report/status/");
+    // The non-test sources outside the status module, among the workspace's sources and `outside`, that name
+    // `function` as a token, sorted.
+    let callers = |function: &str, outside: &[(String, String)]| -> Vec<String> {
+        let names = |(path, text): &&(String, String)| {
+            let module = path.starts_with("crates/kestrike/src/failover/report/status/");
+            let named = || {
                 let mut tokens = crate::oracle::guard_tests::tokens(text).into_iter();
-                !test_source(path) && !module && tokens.any(|token| token == function)
-            })
-            .map(|(path, _)| path.as_str())
-            .collect()
+                tokens.any(|token| token == function)
+            };
+            !test_source(path) && !module && text.contains(function) && named()
+        };
+        let mut found: Vec<String> = (sources.iter().chain(outside).filter(names))
+            .map(|(path, _)| path.clone())
+            .collect();
+        found.sort_unstable();
+        found
     };
+    let status = "crates/kestrike-reconciler/src/status.rs";
+    let accessors = [
+        (
+            "sealed_at",
+            "the reconciler's read of the last seal stamp in its state directory is the one production call of \
+             StatusKey::sealed_at",
+        ),
+        (
+            "sealed_part",
+            "the reconciler's read of one zone's part of the status in its state directory is the one production \
+             call of StatusKey::sealed_part",
+        ),
+    ];
+    for (accessor, one) in accessors {
+        assert_eq!(callers(accessor, reached()), [status], "{one}");
+        let call = format!(
+            "fn read(key: StatusKey, bytes: &[u8]) {{ let _ = key.{accessor}(writer, bytes); }}"
+        );
+        assert_eq!(
+            callers(accessor, &reached_outside(&reaching(&call))),
+            [status, REACHED],
+            "control: {accessor} in a file that a binary takes from outside `src`, which a scan of the `src` trees alone passes"
+        );
+    }
+    let viewers = "crates/kestrike-reconciler/src/viewers.rs";
     assert_eq!(
-        callers("sealed_at"),
-        ["crates/kestrike-reconciler/src/status.rs"],
-        "the reconciler's read of the last seal stamp in its state directory is the one production call of \
-         StatusKey::sealed_at"
+        callers("zone_part", reached()),
+        [status, viewers],
+        "the reconciler's status file hands a zone's part on under the name zone_part, and the source of the \
+         word sealed is its one caller"
     );
+    let second = "fn tick(state: &Path) { let _ = status::zone_part(state, writer, key, zone); }";
     assert_eq!(
-        callers("sealed_part"),
-        ["crates/kestrike-reconciler/src/status.rs"],
-        "the reconciler's read of one zone's part of the status in its state directory is the one production \
-         call of StatusKey::sealed_part"
+        callers("zone_part", &[(run.to_owned(), second.to_owned())]),
+        [run, status, viewers],
+        "control: a second caller of zone_part"
     );
     // The status readers among the workspace's sources and `outside`, the files that a binary takes from outside
     // the `src` trees.
