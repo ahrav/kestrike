@@ -2515,3 +2515,8 @@ fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
+
+/// No words, for every host: the start commit's crate reads no road by which the kernel moves a huge page, so the start form refuses no start for one.
+pub(crate) fn movable_frames(_host: &Host) -> Option<String> {
+    None
+}

@@ -12,7 +12,8 @@ use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
-    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, private_state_dir, quiet,
+    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, movable_frames,
+    private_state_dir, quiet,
 };
 pub(crate) use super::binding::{queue_granted as granted, queue_noted as queued};
 use super::cap::Capped;
@@ -26,7 +27,7 @@ use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
 use crate::failover::evidence::Pair;
 use crate::native::{
-    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
 #[cfg(test)]
 use crate::storage::ControllerEvent;
@@ -343,8 +344,8 @@ pub(crate) fn pooled<E>(
     move |nvme| {
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
-            if let Some(roads) = DmaObserved::read(&host.0).movable {
-                return Err(Refused::new(format!("registration: Frames: {roads}")));
+            if let Some(movable) = movable_frames(host) {
+                return Err(Refused::new(movable));
             }
         }
         start(nvme)
