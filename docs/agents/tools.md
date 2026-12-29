@@ -4775,8 +4775,9 @@ difference inside the limit as well.
 ## The raw drive words
 
 `measure-raw` without a word is sized by a workload file and stays the raw side of the sealed rows.
-Three words of the same tool are sized by the drive. Each destroys the data of the drive it names, and
-`bash scripts/tool.sh measure-raw WORD --help` states its flags, refusals and exit codes.
+Three words of the same tool are sized by the drive. A sweep, a condition and a point that writes
+destroy the data of the drive they name; a point of random reads without `--condition` writes
+nothing. `bash scripts/tool.sh measure-raw WORD --help` states its flags, refusals and exit codes.
 
 | Word | What it does |
 | --- | --- |
@@ -4792,10 +4793,17 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
-  one namespace. It serves drives of one path. It needs read and write access to the drive's node,
-  and to read the record's directory.
+  one namespace. It serves drives of one path, and it refuses a zoned drive, whose `queue/zoned`
+  reads another word than `none`. It needs read and write access to the drive's node,
+  and to read the record's directory. Its `flock` lies on the node that `--drive` named, so a
+  program that takes its lock on another node of the same drive does not see it.
 - `--fio` names fio itself. A stop ends the one process that the command started, and no program
-  that a launcher started behind it.
+  that a launcher started behind it. The command holds that program open and starts it by the
+  descriptor; a rewrite of the file in place is not covered. fio counts the processors online by
+  its own C library, and the command by the kernel's list.
+- A signal that was ignored when the command started stays ignored, as SIGHUP is under `nohup`.
+  `--limit-s` bounds the waits and the runs of fio; the making of the record, its first sync and
+  its write stand outside it.
 - Read a climb's `ceiling` alone. It is the rate of the rung that a climb ended on, run once more
   behind the doublings that raised nothing. `best_rung` can stand above it, since a drive can serve
   a burst to the first load that asks for more than it holds. A burst that outlasts the repeat still
@@ -4810,35 +4818,56 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   the two that name processors give the sweep more of them, on device queues of both parities.
   `drive` says that more depth and more queues raised nothing; a limit that the host sets on the
   drive reads the same.
+- A climb ends behind one flat doubling of the depth and one of the queues where the doubled count
+  stands on device queues of both parities and on a queue more. Else the count doubles again, and
+  the climb ends behind two flat doublings one after the other, once a further queue of the list
+  was tried or where the list has none. A list whose queues all have one parity can leave a further
+  queue untried.
 - With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws
   the sizes of that workload; `split` of the record lists them with their percents.
   `payload_bytes_per_s` is then an estimate by the mix asked. A point at `--rate` runs each size as
   a job of its own on the same processors: `parts` holds the rates and the percentiles of each, and
-  the payload follows from what each moved.
+  the payload follows from what each moved. Figures by size stand where the point is split so; one
+  job that draws the sizes has one entry in `parts`. `region_bytes` is the least region of the
+  point's jobs where each size has a job of its own. The rates of a rung rest on one time, the
+  milliseconds of its longest queue.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
   record of a point reads `as-found`, and no ceiling and no share is read from such a record.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
-  blocks.
+  blocks. Under `sustained` the starts of the last five runs of overwrites span five minutes or
+  more, and `window_s` states how many seconds.
 - The command refuses a drive that another program used while fio ran or between two of its runs.
   The check sees the kernel's counts of completed requests and flushes, and the requests in flight
   at its end. fio's own count holds what it read and wrote on every disk, so foreign reads up to
   that many can pass in any run, and foreign writes in a run that writes. An NVMe command handed to
   the drive past the kernel's queue is in no count.
+- Behind each run of fio the command reads again the map of processors to device queues, the
+  processors online and its own list of processors, and refuses a run behind which one of them
+  differs. A map that changes and returns between two of these reads is not seen.
 - A local disk can serve a burst above the rate it holds to the first load behind a pause. A point
   that is to read the held rate runs behind a load that spent the burst.
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
   `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the
-  condition asked. `steps` holds each step of the condition that was taken; one that was refused or
-  cut can have changed the drive too and is not there, but for a step of overwrites, which holds its
-  finished runs. A rung or a point holds its rates, the count of requests and the milliseconds
-  behind them, the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a
-  queue's mean share of its processor, which can read up to 105; `parts` holds the rates, the counts
-  and the percentiles of each size with fio's own depth levels. A rung of N queues ran on the first
+  condition asked. A line of another form leaves no record, and no more does a refusal ahead of the
+  record's making: of the drive, the shape, fio's file or the record's place. A later refusal, as
+  of fio's release, leaves a record with exit 1. `steps` holds each step of the condition that was
+  taken; one that was refused or cut can have changed the drive too and is not there, but for a
+  step of overwrites, which holds its finished runs. A rung or a point holds its rates, the count
+  of requests and the milliseconds behind them, the p50, p90 and p99 of the reads and of the writes
+  from ahead of the submit, and a queue's mean share of its processor as fio states it: 105 is a
+  bound that the command asks of fio's figure, and the record states the figure. `parts` holds the
+  rates, the counts and the percentiles of each size with depth levels: fio states the levels of
+  each queue, and their mean over the queues, weighted by the requests that each issued, is this
+  command's. A rung of N queues ran on the first
   N of its drive's `processor_queues`, which pairs each processor with its device queue, each over
-  `region_bytes`. `device_in_flight` is a bound worked out from the queue's entries and no reading.
+  `region_bytes`. `queue_entries` of a drive are the entries of one device queue.
+  `device_commands` is the commands that the device queues of the rung hold together, one fewer
+  than its entries for each. `device_in_flight` is a bound worked out from these and no reading. It
+  counts whole requests: commands of one request more can be at the device, and it can be 0 while
+  one request works, where that request takes more commands than a queue holds.
   `exit` is 1 and `refusal` holds the cause where the command ended early or a climb is unsettled.
 
 ## The tool measure-host
