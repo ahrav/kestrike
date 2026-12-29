@@ -1392,6 +1392,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(crate) fn tag_write(&mut self, set: WriteSet, tag: u16) -> bool {
         let record = self.writes.get_mut(set.slot, set.generation);
+        let record = record.filter(|_| tag != UNTAGGED);
         record.map(|record| record.tag = tag).is_some()
     }
 
