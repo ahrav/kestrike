@@ -2736,9 +2736,11 @@ start with exit 2.
 | `hold` | absent, or `bind`, `tell` and `wait_ms` |
 
 The owner takes its attach shape from `AttachShape::derive` under `rated.queue` and the two rates, as the
-host's plan does for an `ebs` volume (`docs/sizing.md`, under a stated rate): a queue of 192 gives a table of
-192 with 128 read commands and 32 open writes, and a queue of 48 a table of 48 with 34 and 11. The full load
-is these two shares and not every slot of the table: 160 commands of 192, 45 of 48. The volume is
+host's plan does for an `ebs` volume (`docs/sizing.md`, under a stated rate). Under a queue of 192, stated
+rates of 64,000 operations and 4,194,304,000 bytes a second give a table of 192 with 128 read commands and 32
+open writes, and 16,000 operations beside the same bytes a table of 96 with 70 and 23. Under a queue of 48
+the table is 48 with 34 and 11 at either rate. The full load is these two shares and not every slot of the
+table: 160 commands of 192, 93 of 96, 45 of 48. State the rates the volume is provisioned for. The volume is
 held to the derived open writes (`Volume::bound_open_writes`). The read operations are `rated.gets` where that
 is more than the shape's, the endpoint admits as many GETs of them as a read response buffer backs, and the
 PUT cap is `rated.puts`, or the standard test owner's where that is more, so the endpoint can admit more
@@ -2927,9 +2929,9 @@ first acknowledgment, and one did. A full poll took 8 to 10 us in those runs, so
 60 ms: behind the first wave's acknowledgments, and ahead of the second wave's, which a PUT's time of 33 ms
 places 66 ms behind the burst's line or later. No PUT may run between the store's copy and the hold: the
 successor replays the former's journal below the reserved end that its copy of the store records (`lsns` in
-`storage/recovery/delta_replay.rs`), the former asks for a further end once its head stands within 128 blocks
+`storage/recovery/delta_replay.rs`), the former asks for a further end once its head stands within 1,024 blocks
 of it, and a fill takes a block at the most, so the fills behind the copy are all inside the copy's end only
-while they number fewer than 128. The former's first `stop` ends with 1, since its
+while they number fewer than 1,024. The former's first `stop` ends with 1, since its
 read of the device through the kernel meets the successor's reservation, and it leaves the mappings record
 that the next cycle's `wipe` on that host refuses; the second `stop`, behind the clear, reads the device and
 removes it.
@@ -2943,8 +2945,8 @@ Each run takes a run name of its own that holds the first eight digits of the he
 manager names the owner's unit by the run and keeps an earlier run's lines under the same name. Its load
 acknowledges more fills than a cut can take: the steady time is long enough for 219 refills beside 112 seeded
 keys. A tenure under the record runs the suffix bounds that the host's plan gives an `ebs` owner whose delta
-region holds 1,024 blocks or more, which the gated sizing lays for every pattern under these bounds: 8 queue
-blocks, 256 uncertified blocks, a step of 256 and a margin of 128, a flush age of 1 ns and no rest
+region holds 8,192 blocks or more, which the gated sizing lays for every pattern under these bounds: 8 queue
+blocks, 2,048 uncertified blocks, a step of 2,048 and a margin of 1,024, a flush age of 1 ns and no rest
 (`CUT_BOUNDS` in `gated/sizing.rs`, from the kind's rows of `storage/device/shape.rs`). A PUT's claim waits
 for journal room for each PUT that holds a place, and under the gated owner's own bounds that room holds fewer
 PUTs than the shape has open writes.
