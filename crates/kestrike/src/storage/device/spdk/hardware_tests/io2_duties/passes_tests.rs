@@ -258,25 +258,26 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
 
 /// A span opens at a naming that follows another by one capture with the counts unmoved, and at no other reading: at the
 /// first naming of a tenure, behind a move of a count and behind a skipped capture, the next naming is the first that
-/// takes a span.
+/// takes a span. The last captures follow one another from such a naming on, until a count moves or a capture is skipped.
 #[test]
 fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
     let mut passes = Passes::default();
     let counts = |refused| Some((refused, 0));
-    for (at_ms, (named, refused), opens) in [
-        (0, (None, 0), false),
-        (1, (Some(1), 0), false),
-        (2, (Some(1), 0), false),
-        (3, (Some(2), 0), true),
-        (4, (Some(2), 0), false),
-        (5, (Some(2), 1), false),
-        (6, (Some(3), 1), false),
-        (7, (Some(4), 1), true),
-        (8, (Some(6), 1), false),
-        (9, (Some(7), 1), true),
+    for (at_ms, (named, refused), opens, follows) in [
+        (0, (None, 0), false, false),
+        (1, (Some(1), 0), false, false),
+        (2, (Some(1), 0), false, false),
+        (3, (Some(2), 0), true, true),
+        (4, (Some(2), 0), false, true),
+        (5, (Some(2), 1), false, false),
+        (6, (Some(3), 1), false, false),
+        (7, (Some(4), 1), true, true),
+        (8, (Some(6), 1), false, false),
+        (9, (Some(7), 1), true, true),
     ] {
         passes.read(at_ms * MS, named, counts(refused));
         assert_eq!(passes.opens(), Ok(opens), "at {at_ms} ms");
+        assert_eq!(passes.follows(), follows, "at {at_ms} ms");
     }
 }
 

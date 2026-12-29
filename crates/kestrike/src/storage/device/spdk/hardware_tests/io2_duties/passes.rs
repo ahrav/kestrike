@@ -233,8 +233,13 @@ impl Passes {
         }
     }
 
+    /// Whether the captures named last follow one another, so that a span can open at any reading until the next one.
+    pub(super) fn follows(&self) -> bool {
+        self.chained > 1
+    }
+
     /// Opens a span of `requests` at the last reading, in the place of the one before, and returns that instant. The
-    /// caller asks [`opens`](Self::opens) first.
+    /// caller asks [`opens`](Self::opens) or [`follows`](Self::follows) first.
     pub(super) fn open(&mut self, requests: Requests) -> u64 {
         self.span = Some(Open {
             begin_us: self.at_us,
