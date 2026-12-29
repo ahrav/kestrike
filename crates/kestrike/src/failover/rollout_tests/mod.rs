@@ -68,6 +68,7 @@ mod unhealthy;
 mod unknown_build;
 mod unsent;
 mod wait;
+mod way_back;
 mod ways_on;
 mod wide;
 
