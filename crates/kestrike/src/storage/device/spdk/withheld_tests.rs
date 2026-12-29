@@ -348,7 +348,9 @@ fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance()
         let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
         match shown {
             Some(mark) => stamp_mark(rig.setup.host(), bdf, mark),
-            None => std::fs::remove_file(rig.setup.host().pci(bdf).join(INSTANCE_MARK)).unwrap(),
+            None => {
+                std::fs::write(rig.setup.host().pci(bdf).join(INSTANCE_MARK), "none\n").unwrap();
+            }
         }
         script_controller(REPLACEMENT, 9);
         let refused = rig.claim(recorded.map(InstanceMark::of)).err();
