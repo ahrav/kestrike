@@ -915,8 +915,13 @@ impl Reports {
 }
 
 /// The four counters of a statistics page that say for how many microseconds a limit held commands back: the volume's
-/// operations and bytes, then the instance's.
-type Limited = [u64; 4];
+/// operations and bytes, then the instance's. Behind them the commands that the volume ended.
+type Limited = [u64; 5];
+
+/// Whether a device of `kind` has a statistics page of its own: each EBS volume has one.
+pub(super) fn states_seconds(kind: DeviceKind) -> bool {
+    kind != DeviceKind::Nvme
+}
 
 fn limited(page: &EbsStatistics) -> Limited {
     [
@@ -924,6 +929,7 @@ fn limited(page: &EbsStatistics) -> Limited {
         page.volume_exceeded_throughput_us,
         page.instance_exceeded_iops_us,
         page.instance_exceeded_throughput_us,
+        page.read_ops.wrapping_add(page.write_ops),
     ]
 }
 
@@ -935,7 +941,8 @@ const REST_US: u64 = 1_005_000;
 /// The time that a turn gives the driver behind a page for its own read of the changed namespaces.
 const LIST_US: u64 = 2_000;
 
-/// The time for which its limits held a volume's commands back, second by second of each phase.
+/// The time for which its limits held a volume's commands back and the commands that it ended, second by second of each
+/// phase. A second with no command is one in which the volume stood idle or held every command back.
 ///
 /// Two readings of one phase that stand next to each other bound a second. A reading that failed, or that was owed for
 /// a whole second, bounds none with the one before it. One ask is out at a time, so an ask that the volume holds back
@@ -1026,6 +1033,7 @@ impl HeldBack {
                 "volume_bytes_us": held[1],
                 "instance_iops_us": held[2],
                 "instance_bytes_us": held[3],
+                "commands": held[4],
             })
         };
         serde_json::json!({
@@ -1264,8 +1272,8 @@ where
         let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
         let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
         joined.ran.set(ran.zip(pairs));
-        let limited = plan.mapped().kind == DeviceKind::Ebs;
-        let page = limited.then(|| device.borrow().statistics(disk));
+        let states = states_seconds(plan.mapped().kind);
+        let page = states.then(|| device.borrow().statistics(disk));
         joined.page.set(page.flatten());
     };
     if plan.reach() == Reach::Shared {
