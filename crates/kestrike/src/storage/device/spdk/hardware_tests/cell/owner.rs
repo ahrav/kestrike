@@ -38,7 +38,7 @@ pub(crate) const AUTHORIZATION_FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
 pub(crate) const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
-pub(crate) const ENGINE_BUDGET: usize = 1 << 30;
+pub(crate) const ENGINE_BUDGET: usize = 1 << 31;
 
 pub(crate) fn lease_limit(held: usize) -> usize {
     2 * held + 16

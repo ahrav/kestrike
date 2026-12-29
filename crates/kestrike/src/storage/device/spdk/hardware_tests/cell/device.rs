@@ -978,7 +978,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
 impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     type Disk = Capped<SpdkDisk<'l>>;
 
-    const PATIENCE: Patience = Patience::Wall(PATIENCE);
+    const PATIENCE: Patience = Patience::Wall(Duration::from_secs(120));
 
     #[cfg(test)]
     fn attach<'s>(
