@@ -1156,6 +1156,8 @@ fn rounds(
 ) -> Result<(), String> {
     let uncounted = lead >= sends.len();
     let mut answers = Vec::new();
+    (answers.try_reserve_exact(sends.len()))
+        .map_err(|error| format!("the answers of {} sends: {error}", sends.len()))?;
     for round in 1..=LAY_ROUNDS {
         let begin = peer.offer(&sends)?;
         let last = sends.last().map_or(0, |send| send.at);
