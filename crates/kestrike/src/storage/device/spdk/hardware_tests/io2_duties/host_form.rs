@@ -1,6 +1,6 @@
 //! The eleven calls whose form differs between the two trees that the module is built in, in this tree's form.
-//! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds a case, of the
-//! literal outcome that `mismatched` answers here.
+//! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases, of the
+//! literal answers that `endpoint` and `mismatched` give here.
 
 use std::io::Write;
 use std::thread::Scope;
@@ -152,8 +152,28 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
     storage.stray();
 }
 
-mod mismatched_tests {
+mod literal_tests {
     use super::super::super::cell::ops::Outcome;
+    use super::super::client::PACKET_LEN;
+    use crate::net::owner_tests::{OWNER, packet_arena};
+    use crate::net::{Keys, PacketPool};
+    use crate::storage::PoolKind;
+
+    /// The start commit's owner has no other thread for the checks of a body than its own. Under a form that named a CPU
+    /// here, this tree's owner would check bodies on that CPU, and the two trees would not run the same work.
+    #[test]
+    fn the_endpoint_names_no_cpu_for_the_checks_of_a_body() {
+        let packets = packet_arena(2, PACKET_LEN);
+        let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 1).unwrap();
+        let keys = Keys {
+            principals: &[],
+            entries: &[],
+            epoch: 1,
+            put: &[],
+        };
+        let endpoint = super::endpoint((OWNER, keys), (), &receive);
+        assert!(endpoint.body_check_cpus.is_empty());
+    }
 
     /// This tree's cell names the outcome, and the judge of the samples refuses a file that holds one. The module's other
     /// cases take the outcome from the form, so this one alone fails where the form answers another failure.
