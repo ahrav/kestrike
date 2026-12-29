@@ -849,11 +849,12 @@ The suffix model that holds the closed end, the three roads of a planned transfe
 whose ring turns and a journal command of up to two blocks whose blocks name it was laid this way under
 four recordings, with the `quint/joins.qnt` that carries its fourteen further variables and also holds the
 module `coverageReplacement`. In `suffix_recorded.json`: the 119 input rows and the refusal rows that
-render the model; the fields of ten case rows, of which three runs with their reach twins and two mutants
-take other recipes or outcomes and two further mutants replace other text; the whole row of one mutant
+render the model; the fields of eleven case rows, of which three runs with their reach twins and two mutants
+take other recipes or outcomes, two further mutants replace other text and `suffix-safety` takes another bound; the whole row of one mutant
 that takes another recipe, replacement and property; and the row of
 `suffix-mutant-transfer-on-earlier-publish` taken out. In `suffix_run_recorded.json`: each digest of the
-model's copy, with the probes and results of the seven cases of other recipes in its roster. In
+model's copy, with the probes and results of the seven cases of other recipes in its roster and the bound of
+`suffix-safety`. In
 `join_recorded.json` and `join_cli_recorded.json`: the two pins, the typecheck rows and the rows of the
 join of capture with suffix. The two rows of `suffix_recorded.json` whose replacement no declared case
 makes, `pure val J = 4` by `pure val J = 3` and by `pure val J = 5`, took the SHA-256 of the model's first

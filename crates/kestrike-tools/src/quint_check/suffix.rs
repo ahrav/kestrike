@@ -56,6 +56,13 @@ const INVARIANTS: &[&str] = &["OneOwner", "ReplayReflectsCut", "NoResurrection",
                               "ClosedEndExact", "NoLateReturn", "DamageFromFault", "LostBlockReported",
                               "LandingsWithinRun"];
 
+/// Two searches part the free scheduler's schedules by the unit of the run's first entry, so together they check
+/// `safety` on every schedule up to the family's bound. `suffix-safety` checks it at [`SEARCH_BOUND`].
+const HALVES: [(&str, &str, u8); 2] = [
+    ("first-entry-on-unit-one-safety", "firstOnUnitOne", 1),
+    ("first-entry-on-unit-two-safety", "firstOnUnitTwo", 2),
+];
+
 /// A cap that binds inside one tenure.
 const TIGHT: &[(&str, &str)] = &[("UNCERTIFIED", "2")];
 
@@ -743,7 +750,24 @@ fn run_settings(run: &str) -> Pairs {
 ///
 /// `cases` returns `Refusal` for an unknown mutant run name or a case validation failure.
 fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let mut cases = vec![forms::typecheck(FAMILY)?, forms::safety(FAMILY)?];
+    let whole = CaseFields {
+        settings: settings(SEARCH_BOUND, &[]),
+        ..forms::safety(FAMILY)?.fields().clone()
+    };
+    let mut cases = vec![forms::typecheck(FAMILY)?, Case::try_from(whole)?];
+    let (_, bound) = CONSTANTS[0];
+    let bound = Integer::from_digits(false, bound).expect("a bound is a count of steps");
+    for (name, step, unit) in HALVES {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("safety".into()),
+            depth: Some(Depth::after(&bound)),
+            step: Some(step.into()),
+            extra: format!(
+                "  action {step} = all {{ ever.forall(r => r.id != 1 or r.unit == {unit}), step }}\n"
+            ),
+            ..forms::declaration(FAMILY, format!("{FAMILY}-{name}"))
+        })?);
+    }
     for &name in INVARIANTS {
         let mut f = forms::declaration(FAMILY, format!("{FAMILY}-{name}"));
         f.invariant = Some(name.into());

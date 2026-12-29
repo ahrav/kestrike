@@ -4669,7 +4669,7 @@ it is damage whatever stands behind it.
 | `ReplayReflectsCut` | A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level (P5). |
 | `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER), apart from one that a closed end hides from every load and one that stands behind the first hole of the record's last suffix where the load took that hole for the tail and cut it. Neither this property nor `ClosedEndExact` speaks of an INVALIDATE that was answered: its answer rests on its coverage page, which this model does not hold. |
 | `ClosedEndExact` | A load puts into its inserted and its excluded set, from each suffix that a later one follows, exactly the ids that the load which established the suffix's end put there, and it finds no hole below that end. Where a fault damaged a block below a certified end, the load is refused. A refused load installs nothing and hands on no end (CLOSED-TAIL). The property speaks of the earlier suffix's records on a load that installs, and of no entry that the load leaves out for another cause. |
-| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of its newest open tombstone was damaged, or a fault damaged a block ahead of that tombstone which the load took for the tail. The second exception is the loss that stays unreported: the tombstone may have been durable and its unit released. The ghost `tombAt` keeps the first and last block LSNs of that tombstone, and forgets one that a closed end hides, unless a fault had damaged it; damage to another record's block grants no exception. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds from the first damage to one of those two blocks, a split tombstone that never became whole included. No invariant checks the hold in `evict` and `replace` apart from `RecoveredIntact`. |
+| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of its newest open tombstone was damaged, or a fault damaged a block ahead of that tombstone which the load took for the tail. The second exception is the loss that stays unreported: the tombstone may have been durable and its unit released. An INVALIDATE that was answered keeps the entry from its readers there as well, by the store's coverage page, which this model does not hold. The ghost `tombAt` keeps the first and last block LSNs of that tombstone, and forgets one that a closed end hides, unless a fault had damaged it; damage to another record's block grants no exception. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds from the first damage to one of those two blocks, a split tombstone that never became whole included. No invariant checks the hold in `evict` and `replace` apart from `RecoveredIntact`. |
 | `Retained` | Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact (R2, R3). A tombstone that a closed end hides excuses no entry. |
 | `DroppedNeverReturns` | A recovery behind a fallback, the cold open first, loads no entry acknowledged before that fallback, so the cold open loads none at all (G3). `fallback-keeps-chain`, whose drop clears the checkpoint's entries and keeps its name, the cut and the chain, breaks it at the next open, which replays X's INSERT. `fallback-keeps-base`, whose drop keeps the checkpoint with its name and clears the chain, breaks `NoResurrection` at the next open, which loads X under its whole REMOVE: a removed key hits. |
 | `UnnamedHoldsNothing` | A record that names no checkpoint holds no entry and no suffix. The shape the Rust refuses is a record with a suffix and no checkpoint, which this property excludes. `fallback-leaves-suffix`, whose drop clears the name and keeps the cut and the chain, breaks it at the fallback. |
@@ -4689,13 +4689,17 @@ it is damage whatever stands behind it.
 | `TransferFollowsPublish` | Where the exit published its checkpoint at the head after fills stopped (the ghost `drainPublished`), every block on the medium from the cut on holds REMOVE records alone at the planned transfer: that checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `fill-after-stop`, whose fill is admitted after that publish, leaves X's INSERT above the cut and breaks it at the transfer. |
 | `TransferNamesOwnCheckpoint` | At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut. `transfer-before-publish`, a second tenure that hands over its predecessor's checkpoint with none of its own, and `standing-leaves-pass`, whose pass is still under way over an earlier checkpoint, break it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 233 cases, twelve of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 235 cases, twelve of them
 over the second module, `suffixClosed`, and seventeen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
-where it is 2. `suffix-safety` checks
-`safety` under the free scheduler at `BOUND = 12`; each of the eighteen
-free-scheduler properties alone and the six witnesses run at `BOUND = 9`.
+where it is 2. `first-entry-on-unit-one-safety` and `first-entry-on-unit-two-safety`
+check `safety` under the free scheduler at `BOUND = 12`. They part its schedules
+by the unit of the run's first entry, so together they take each of them, and a
+schedule with no entry stands in both: 5,531,324 distinct states each, depth 13, in
+674 and 719 seconds at eight workers. `suffix-safety` checks `safety` with no
+such part at `BOUND = 9`, where each of the eighteen free-scheduler properties
+alone and the six witnesses run as well.
 `HandoffCutIsExact`, `TransferAtCertifiedHead`, `TransferFollowsPublish` and
 `TransferNamesOwnCheckpoint` have no case of their own: `handoff-safety`,
 `standing-safety` and `pass-safety` check them within `safety` under
@@ -5041,7 +5045,8 @@ two of its outcomes stand outside the model: a block that a read does not return
 or whose two reads differ, holds the load as unread, and a block that passes its
 identity and its checksum and whose content fails is damage at the tail as well.
 
-`suffix-safety` takes every one of these steps within its 12 turns. Two further
+The two searches of `safety` that part the schedules by the first entry's unit take
+every one of these steps within their 12 turns. Two further
 searches check `safety` for twelve turns behind a root of eight, and each must
 reach its last turn:
 
@@ -5120,8 +5125,8 @@ not seen still counts as not durable, although a load could read it.
 | Case | Outcome |
 |---|---|
 | `closed-typecheck` | `quint typecheck` passes on the whole file. |
-| `closed-first-entry-on-unit-one-safety` | `closedSafety` holds for each schedule whose first entry takes unit 1: 20,173,323 distinct states, depth 13. |
-| `closed-first-entry-on-unit-two-safety` | `closedSafety` holds for each schedule whose first entry takes unit 2: 20,173,323 distinct states, depth 13. |
+| `closed-first-entry-on-unit-one-safety` | `closedSafety` holds for each schedule whose first entry takes unit 1: 21,132,893 distinct states, depth 13. |
+| `closed-first-entry-on-unit-two-safety` | `closedSafety` holds for each schedule whose first entry takes unit 2: 21,132,893 distinct states, depth 13. |
 | `closed-reach-neverClosedReleaseRecovered` | A recovery loads an entry whose REMOVE was recorded and whose unit the lost tenure returned under its closed admission, in 8 steps. |
 | `closed-reach-neverDrainedReleaseRecovered` | The same for an entry that the drain took out with no record, in 8 steps. |
 | `closed-proved-cut-reach-neverDrainedEntryInCheckpoint` | A pass proves its cut, the drain takes an entry of its snapshot out, the pass publishes, and a recovery loads that entry from the checkpoint, in 10 steps. |
@@ -5129,8 +5134,8 @@ not seen still counts as not durable, although a load could read it.
 | `closed-mutant-placement-granted-with-the-close-unread` | A grant that reads no close gives a placement the returned unit of a drained entry, which breaks `ClosedReturnUngranted`. |
 | `closed-mutant-placement-writes-with-the-close-unread` | With the readings at the grant and at the write both left out, a placement writes the returned unit in 10 steps, which breaks `ClosedReleaseUnclaimed`. |
 | `closed-mutant-capture-starts-behind-the-drain` | A capture that starts behind the drain publishes a checkpoint without the drained entry, and the recovery loses it, which breaks `DrainedEntryRetained` in 8 steps. |
-| `closed-gate-unread-writes-nothing` | With the reading under the pool's gate left out, `ClosedReleaseUnclaimed` still holds in all 5,682,938 states up to 10 steps: the grant refuses. |
-| `closed-grant-unread-writes-nothing` | With the reading at the grant left out, `ClosedReleaseUnclaimed` still holds in all 5,694,431 states up to 10 steps: the write refuses. |
+| `closed-gate-unread-writes-nothing` | With the reading under the pool's gate left out, `ClosedReleaseUnclaimed` still holds in all 5,813,994 states up to 10 steps: the grant refuses. |
+| `closed-grant-unread-writes-nothing` | With the reading at the grant left out, `ClosedReleaseUnclaimed` still holds in all 5,824,807 states up to 10 steps: the write refuses. |
 
 The controls of `take` and of `grant` leave one reading out each, and the control of
 the write leaves out two. So a defect at one reading alone lets a claim hold a unit it
@@ -5138,8 +5143,8 @@ must not hold, and the readings behind it still keep the write off. The bar on a
 that lost a member of its snapshot has no control: the snapshot is taken whole at the
 start here, so its checkpoint would still hold the entry.
 
-The two searches took 467 and 460 seconds at eight workers, each beside the other
-and a third run, on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
+The two searches took 753 and 746 seconds at eight workers, each beside two or
+more other runs, on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
 that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 
 What the module leaves out: one claim runs at a time, ends at its write or at a
@@ -5210,8 +5215,8 @@ nothing that a later step depends on.
 | Case | Outcome |
 |---|---|
 | `attempt-typecheck` | `quint typecheck` passes. |
-| `attempt-safety` | `attemptSafety` holds: 8,587,070 distinct states, depth 19, 302 seconds. |
-| `attempt-removed-safety` | `attemptSafety` holds: 1,539,749 distinct states, depth 26, 97 seconds. |
+| `attempt-safety` | `attemptSafety` holds: 8,605,150 distinct states, depth 19, 473 seconds. |
+| `attempt-removed-safety` | `attemptSafety` holds: 1,540,009 distinct states, depth 26, 132 seconds. |
 | `attempt-reach-neverFreshHit` | A read hands off an entry's bytes from a unit that an earlier attempt wrote, in 11 steps. |
 | `attempt-reach-neverRecoveredHit` | A read behind a recovery hands off the entry's bytes, in 11 steps. |
 | `attempt-reach-neverOldBytesRefused` | The entry's own header stands over an earlier fill's bytes, and the read refuses by the checksum, in 12 steps. |
@@ -5225,7 +5230,7 @@ nothing that a later step depends on.
 | `attempt-mutant-read-asks-no-checksum` | The old bytes under the entry's own header are handed off, which breaks `StaleAttemptServesNoHit`. |
 | `attempt-mutant-read-asks-the-key-alone` | The old header with the old bytes, under the same key, is taken for the entry's, which breaks `StaleAttemptServesNoHit`. A read that asks no identity at all hands off the same bytes. |
 | `attempt-mutant-hand-off-reads-the-unit-again` | A read that checks its buffer and hands off what the unit holds then breaks `StaleAttemptServesNoHit`. |
-| `attempt-early-return-serves-no-hit` | With both checks left out `StaleAttemptServesNoHit` still holds in all 1,421,822 states up to 12 steps: an early return can cost the later entry its hit and serves no old byte. Where the earlier attempt ends before the later fill writes, that entry still hits. |
+| `attempt-early-return-serves-no-hit` | With both checks left out `StaleAttemptServesNoHit` still holds in all 1,421,898 states up to 12 steps: an early return can cost the later entry its hit and serves no old byte. Where the earlier attempt ends before the later fill writes, that entry still hits. |
 
 The seconds are from runs at eight workers beside other runs, on the host and
 under the builds that [Close of admission](#close-of-admission) names. The model

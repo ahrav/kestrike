@@ -2408,15 +2408,15 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
-  the 174 TLC and typecheck cases of the suffix family over the model that holds a
-  closed end to what each load took and a refused load to the record it read,
-  which took 4,379 case-seconds at eight
-  workers three cases at a time on that host under the same versions,
-  1,192 of them in the twelve cases of the close of admission and 626 in the
-  seventeen of `quint/attempt.qnt`, `suffix-safety` 575 seconds for 11,073,948
-  distinct states, the two searches that share `closedSafety` 467 and 460 for
-  20,173,323 each, `suffix-attempt-safety` 302 for 8,587,070 and the two
-  searches behind a lost tenure 283 and 207,
+  the 234 TLC and typecheck cases of the suffix family over the model that holds a
+  closed end to what each load took, a refused load to the record it read and a
+  journal command to two blocks, which took 8,681 case-seconds at eight
+  workers with two or more other runs beside each case on that host under the same
+  versions, 1,943 of them in the twelve cases of the close of admission and 891 in
+  the seventeen of `quint/attempt.qnt`, the two searches that share `safety` 674
+  and 719 seconds for 5,531,324 distinct states each, the two that share
+  `closedSafety` 753 and 746 for 21,132,893 each, `suffix-attempt-safety` 473 for
+  8,605,150 and the two searches behind a lost tenure 652 and 480,
   the 80 cases of the family `displaced`, which took 834 case-seconds at eight
   workers one case at a time on eight CPUs of that host under the same
   versions, `displaced-damaged-slot-no-end` 67 seconds for 2,147,563 distinct

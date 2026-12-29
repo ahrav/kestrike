@@ -155,6 +155,8 @@
 {"family": "coverage", "name": "coverage-mutant-repeat-on-committed-timeout", "after": "coverage-mutant-repeat-from-coverage"},
 {"family": "coverage", "name": "coverage-run-repeatBesideSuccessorsFences", "after": "coverage-run-repeatRestsOnAcknowledgedWrite"},
 {"family": "coverage", "name": "coverage-mutant-repeat-without-acknowledged-write", "after": "coverage-mutant-repeat-on-committed-timeout"},
+{"family": "suffix", "name": "suffix-first-entry-on-unit-one-safety", "after": "suffix-safety"},
+{"family": "suffix", "name": "suffix-first-entry-on-unit-two-safety", "after": "suffix-first-entry-on-unit-one-safety"},
 {"family": "suffix", "name": "suffix-ClosedEndExact", "after": "suffix-ColdOpenIsEmpty"},
 {"family": "suffix", "name": "suffix-mutant-open-tail", "after": "suffix-mutant-forgets-damaged-tombstone"},
 {"family": "suffix", "name": "suffix-mutant-record-read-past-the-closed-end", "after": "suffix-mutant-open-tail"},
