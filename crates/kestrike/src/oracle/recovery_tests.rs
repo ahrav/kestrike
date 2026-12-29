@@ -7,7 +7,7 @@ use super::coverage::Cover;
 use super::evidence::{Decision, DurableFact, Evidence};
 use super::golden::*;
 use super::history::History;
-use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, Tenure};
+use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{Failure, NoInformation, Outcome};
 use super::script::{Open, Script};
@@ -2286,6 +2286,18 @@ fn a_marked_first_restore_times_an_eviction_and_restores_nothing() {
 /// refuses an entry by such an end, so it shows the member ahead of T1's
 /// first restore and in a tenure that restores nothing as well.
 ///
+/// It may report only what one legal order holds ahead of it, beside the
+/// witnessed publication. An end by eviction that overlaps it is the refusal
+/// where it takes A out. Under a fill of B that stays current no eviction
+/// does, so both ends can only follow a removal, and the first one selected
+/// the member. A cover that overlaps the end took hold behind it where T1
+/// reads a B that the cover would otherwise have taken out, whether T1
+/// opened the cover or T0 did. A timed-out cover that ended in T0 took hold
+/// nowhere where T1 reads B: ahead of B's publication it would have revoked
+/// B's fill, and behind it it would have taken B out. Without the fill, and
+/// without the reading of B, the end may report the refusal or the cover.
+/// An end by expiry reads the same in each of these.
+///
 /// In T0, behind the capture, it ends A's residence as an eviction does, and
 /// T1 owes A nothing. An end recorded ahead of the capture removes nothing
 /// that the capture holds, and one behind it that may report an eviction
@@ -2381,6 +2393,122 @@ fn an_end_that_nothing_else_explains_selects_a_resident_member() {
             };
             let history = around_the_capture(ahead, behind, OMITS);
             judges(&format!("{cause:?} in T0 {case}"), &history, due);
+        }
+    }
+
+    // Each form scripts one history, with the row that opposes the excuse or
+    // without it, and names the end that shows the member with it.
+    type Form = fn(&mut Script, VisibilityCause, bool) -> OpId;
+    fn recovers(s: &mut Script) {
+        use super::tenure_golden::{CUT, T1};
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+    }
+    fn ends_and_reads(s: &mut Script, cause: VisibilityCause, read: bool) -> OpId {
+        let end = s.begin_ended(K, A, cause);
+        let shown = s.close(end, None);
+        if read {
+            let mut other = s.begin_publish(K, B, BODY, None);
+            other.set_version(2);
+            s.close(other, Some(ACK));
+            hit(s, K, B);
+        }
+        shown
+    }
+    let forms: [(&str, Form); 6] = [
+        ("inside an end by eviction, B filled", |s, cause, filled| {
+            witnessed_attempt(s, None);
+            recovers(s);
+            if filled {
+                s.fill(K, B, BODY);
+            }
+            let eviction = s.begin_ended(K, A, VisibilityCause::Eviction);
+            let end = s.begin_ended(K, A, cause);
+            let shown = s.close(end, None);
+            s.close(eviction, None);
+            shown
+        }),
+        ("across an end by eviction, B filled", |s, cause, filled| {
+            witnessed_attempt(s, None);
+            recovers(s);
+            let end = s.begin_ended(K, A, cause);
+            if filled {
+                s.fill(K, B, BODY);
+            }
+            let eviction = s.begin_ended(K, A, VisibilityCause::Eviction);
+            let shown = s.close(end, None);
+            s.close(eviction, None);
+            shown
+        }),
+        ("across a cover, B read", |s, cause, read| {
+            s.publish(K, B, BODY);
+            witnessed_attempt(s, None);
+            recovers(s);
+            let end = s.begin_ended(K, A, cause);
+            let cover = s.begin_invalidate(K);
+            let shown = s.close(end, None);
+            if read {
+                hit(s, K, B);
+            }
+            s.close(cover, Some(ACK));
+            shown
+        }),
+        ("inside a cover, B published and read", |s, cause, read| {
+            witnessed_attempt(s, None);
+            recovers(s);
+            let mut cover = s.begin_invalidate(K);
+            cover.set_covers(Cover::Range { lo: 1, hi: 2 });
+            let shown = ends_and_reads(s, cause, read);
+            s.close(cover, Some(ACK));
+            shown
+        }),
+        (
+            "inside a cover of T0, B published and read",
+            |s, cause, read| {
+                witnessed_attempt(s, None);
+                let mut cover = s.begin_invalidate(K);
+                cover.set_covers(Cover::Range { lo: 1, hi: 2 });
+                cover.set_target(Place::AtLeast(Tenure::INITIAL));
+                recovers(s);
+                let shown = ends_and_reads(s, cause, read);
+                s.close_custody(cover, TIMED_OUT);
+                shown
+            },
+        ),
+        ("behind a timed-out cover, B read", |s, cause, read| {
+            let other = s.begin_publish(K, B, BODY, None);
+            witnessed_attempt(s, None);
+            let cover = s.begin_invalidate(K);
+            s.close(other, Some(ACK));
+            s.close_custody(cover, TIMED_OUT);
+            recovers(s);
+            let lookup = read.then(|| s.begin_lookup(K, ClockSample::Seconds(1)));
+            let end = s.begin_ended(K, A, cause);
+            let shown = s.close(end, None);
+            if let Some(lookup) = lookup {
+                s.end_lookup(lookup, HIT, Some(B));
+            }
+            shown
+        }),
+    ];
+    let live_only = "a recovery restored a live-only entry";
+    for cause in [
+        VisibilityCause::CollisionCollateral,
+        VisibilityCause::GraceEnd,
+        VisibilityCause::Expiry,
+    ] {
+        for (form, script) in forms {
+            for opposed in [true, false] {
+                let mut s = Script::new();
+                let end = script(&mut s, cause, opposed);
+                let failed = match check(&s.finish()) {
+                    Verdict::Pass(_) => None,
+                    Verdict::Violation(failed) => Some((failed.rule.text(), failed.op)),
+                    verdict @ Verdict::Inconclusive(_) => panic!("{form}: {verdict:?}"),
+                };
+                let due = opposed.then_some((live_only, end));
+                assert_eq!(failed, due, "{cause:?} {form}: {opposed}");
+            }
         }
     }
 }
@@ -2796,9 +2924,10 @@ fn a_publication_invoked_behind_the_capture_is_not_the_cuts_member() {
 /// witness is a loss whatever the search would have answered. Beside a
 /// timed-out cover that a hit overlaps, the search says whether the cover
 /// removed the entry, and a stop leaves that open. So does one that asks
-/// whether an effect on an entry of no publication lands, and one that asks
+/// whether an effect on an entry of no publication lands, one that asks
 /// whether an eviction of a live-only entry may stand ahead of the restore
-/// that it overlaps.
+/// that it overlaps, and one that asks whether a visibility end may report a
+/// cover.
 ///
 /// A search that answers settles what a stopped one leaves open: a
 /// publication that lands and keeps the entry makes its omission a loss. One
@@ -2865,6 +2994,13 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     assert_eq!(judged(&superseded, &[]), Ok(Some(reason)));
     let overlapped = live_only_beside_c(OMITS, |s| under_a_fill(s, |s| s.begin_evict(K, A)));
     assert_eq!(judged(&overlapped, &[1]), Ok(Some(reason)));
+    let ended = live_only_beside_c(OMITS, |s| {
+        restore_c(s);
+        invalidate_version(s, 1, ACK);
+        s.ended(K, A, super::outcome::VisibilityCause::GraceEnd);
+    });
+    assert_eq!(judged(&ended, &[]), Ok(Some(reason)));
+    assert_eq!(judged(&ended, &[1]), Ok(None));
 
     let kept = witnessed_beside(&[2, 3], OMITS, OMITS);
     assert_eq!(judged(&kept, &[2]), Err(lost));
