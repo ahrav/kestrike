@@ -270,6 +270,20 @@ fn a_plan_holds_no_small_put_where_the_class_has_fewer_places_than_the_clients()
     );
     assert_eq!(small(65_536, 2), (96, 48, Some(96)));
     assert_eq!(small(65_536, 8), (96, 12, Some(96)));
+    let full = Config {
+        volume_bytes: 16 << 30,
+        keys_max: 1_831_786,
+        object_bytes: 4096,
+        volume_iops: Some(16_000),
+        ..configured()
+    };
+    let plan = planned(&crowded(full, 32)).expect("32 clients plan at the stated rate");
+    let put = plan.owner.put;
+    assert_eq!(
+        (put.small_puts, put.peer_small_puts),
+        (40, 1),
+        "a rule that refused 28 places for 32 clients would end the plan's search for the engine budget's 40"
+    );
 }
 
 fn stated(clients: u8) -> (Config, Plan) {
