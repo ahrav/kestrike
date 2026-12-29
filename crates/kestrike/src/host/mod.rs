@@ -148,6 +148,7 @@ pub mod ranges;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
+pub mod several;
 pub mod supervise;
 #[cfg(kani)]
 mod supervise_kani;
