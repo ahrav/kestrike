@@ -3616,6 +3616,23 @@ pub(crate) const POOL_UNREAD: &str = "pool: no reading of MemAvailable in /proc/
 
 pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
 
+/// Runs that supply sealed-row values require a trusted reading from the shipped clock provider before the first device command.
+///
+/// # Errors
+///
+/// If `class` differs from `characterization` and `clocks.ahead()` fails, `clock_ahead` returns a `KESTRIKE_CELL_CLOCK` error with the cause.
+pub(crate) fn clock_ahead(class: &str, clocks: &Clocks) -> Result<(), String> {
+    if class == "characterization" {
+        return Ok(());
+    }
+    clocks.ahead().map_err(|cause| {
+        let rule = format!(
+            "a provider whose reading ahead of the load is trusted, since a run of the class {class} gives a sealed row its values: the reader gave {cause}"
+        );
+        Reader::refused(super::clocked::VARIABLE, "segment", &rule)
+    })
+}
+
 pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
     if class == "characterization" || clock != "segment-untrusted" {
         return Ok(());
@@ -3778,6 +3795,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Err(status) => return status,
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
+    if let Err(reason) = clock_ahead(&inputs.class, &clocks) {
+        return usage(&reason);
+    }
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }

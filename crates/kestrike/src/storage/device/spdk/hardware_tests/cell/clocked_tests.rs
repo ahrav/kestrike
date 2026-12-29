@@ -1070,6 +1070,57 @@ fn a_sealed_class_under_an_untrusted_provider_is_refused_ahead_of_its_judge() {
     assert_eq!(source.matches(judged).count(), 1, "the judge's first line");
 }
 
+/// `candidate`, `baseline`, and `noise` require a trusted clock reading before the load; `characterization` skips that check. After a trusted pre-load reading, a `candidate` run completes with status `segment-untrusted` and cause `Missing` when its segment readers report `Missing`.
+#[test]
+fn a_sealed_class_ends_on_an_untrusted_reading_ahead_of_the_load_and_characterization_runs_on() {
+    use super::measure::clock_ahead;
+    let files = Scratch::new();
+    let (segment, marker) = (files.path().join("shm0"), files.path().join("vmclock0"));
+    let opened = Rc::new(Cell::new(0u32));
+    let absent = |first_trusted: bool| -> Opener {
+        let (opened, segment, marker) = (opened.clone(), segment.clone(), marker.clone());
+        let own = Cell::new(0u32);
+        Box::new(move |stopped| {
+            opened.set(opened.get() + 1);
+            own.set(own.get() + 1);
+            if first_trusted && own.get() == 1 {
+                return Ok(ScriptedClock::trusted());
+            }
+            let clock = binding::segment_at(&segment, &marker, stopped)?;
+            Ok(Box::new(clock) as Box<dyn PhysicalClock>)
+        })
+    };
+    for class in ["candidate", "baseline", "noise"] {
+        let clocks = Clocks::over(absent(false), stepping_ticks());
+        let refused = clock_ahead(class, &clocks).unwrap_err();
+        let named = "KESTRIKE_CELL_CLOCK: segment: a provider whose reading ahead of the load is trusted, ";
+        assert!(refused.starts_with(named), "{refused}");
+        assert!(refused.contains(&format!("a run of the class {class} ")), "{refused}");
+        assert!(refused.ends_with(": the reader gave Missing"), "{refused}");
+    }
+    assert_eq!(opened.get(), 3, "each call opens one reader");
+    let unopened: Opener = Box::new(|_| Err("the segment's descriptor".to_owned()));
+    let refused = clock_ahead("noise", &Clocks::over(unopened, stepping_ticks())).unwrap_err();
+    assert!(refused.ends_with(": the reader gave the segment's descriptor"), "{refused}");
+
+    let tuning = Clocks::over(absent(false), stepping_ticks());
+    assert_eq!(clock_ahead("characterization", &tuning), Ok(()));
+    assert_eq!(opened.get(), 3, "the class characterization takes no reading ahead");
+    assert_eq!(clock_ahead("candidate", &Clocks::scripted()), Ok(()), "the scripted clock");
+
+    let clocks = Clocks::over(absent(true), stepping_ticks());
+    assert_eq!(clock_ahead("candidate", &clocks), Ok(()), "a trusted reading ahead");
+    let now = Rc::new(Cell::new(FIRST_US));
+    let Run { ran, .. } = run_taped(&planned(200_000), WARM_TAPE, Some(&clocks), &now, &|_| ());
+    let later = (cut_of(&ran), clocks.word(), clocks.cause());
+    assert_eq!(later, (None, "segment-untrusted", Some("Missing".to_owned())));
+
+    let source = include_str!("measure.rs");
+    let ahead = "    let manifest = Manifest::read(&inputs.wc_manifest, 0);\n    if let Err(reason) = clock_ahead(&inputs.class, &clocks) {\n        return usage(&reason);\n    }\n    if let Err(reason) = settled(&inputs.state, 0) {";
+    assert_eq!(source.matches(ahead).count(), 1, "the reading stands ahead of the command's first read of its state directory, its lock and its bind");
+    assert_eq!(source.matches("clock_ahead(").count(), 2, "one call beside the function");
+}
+
 #[test]
 fn a_provider_that_fails_to_open_cuts_the_draw_and_an_undrawn_attach_is_refused() {
     use super::clocked::{Clocked, UNDRAWN};

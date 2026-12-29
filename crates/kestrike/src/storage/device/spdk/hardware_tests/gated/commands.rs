@@ -956,6 +956,9 @@ pub(crate) fn served(
         Ok(watch) => watch,
         Err(why) => return usage(&why),
     };
+    if let Err(why) = clock::ahead(clock.source()) {
+        return usage(&why);
+    }
     if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
         return usage(&why);
     }

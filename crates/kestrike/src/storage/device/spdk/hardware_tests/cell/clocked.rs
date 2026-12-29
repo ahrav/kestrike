@@ -114,6 +114,22 @@ impl Clocks {
         self.open.is_some()
     }
 
+    /// When `self.open` is `None`, `ahead` returns `Ok(())` immediately. For a shipped provider, `ahead` opens one reader and checks the trust of its first reading.
+    ///
+    /// # Errors
+    ///
+    /// `ahead` propagates the opener's error unchanged. For `Trust::Untrusted(cause)`, it returns `cause` formatted with `Debug`.
+    pub(crate) fn ahead(&self) -> Result<(), String> {
+        let Some(open) = &self.open else {
+            return Ok(());
+        };
+        let mut clock = open(&*self.late)?;
+        match clock.read().trust {
+            crate::storage::Trust::Trusted => Ok(()),
+            crate::storage::Trust::Untrusted(cause) => Err(format!("{cause:?}")),
+        }
+    }
+
     pub(crate) fn draw(&self, opens: usize) -> Result<(), Cut> {
         let mut readers = self.readers.borrow_mut();
         readers.clear();

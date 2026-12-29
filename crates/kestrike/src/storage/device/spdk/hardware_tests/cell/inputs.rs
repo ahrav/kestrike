@@ -446,6 +446,9 @@ portable deadline, and segment-untrusted where one phase's report does not, wher
 load for its clock, or where the run closed no phase.
 clock_cause is null beside scripted and segment, and beside segment-untrusted the first such cause: unread, the
 reader's cause, absent and the cause of the count, or warm load and that load's clock reason.
+Under the shipped provider a run of the class candidate, baseline or noise reads the provider once ahead of
+its first command to the device. A reading that is not trusted, or a provider that does not open, ends the
+command there with exit 2, the variable's name and the reader's cause, and nothing is laid.
 A run of the class candidate, baseline or noise whose RECORD reads segment-untrusted starts no judge: it ends
 with exit 1 and no MEASURE line, and where it ran to its end it states the cause under judge, since the runs
 of those classes give a sealed row its values and a MEASURE line states no clock. Such a run takes a trusted
