@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use kestrike::bind::{Host, Mappings, OwnerLock};
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
-use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered};
+use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered, marked_eni};
 use kestrike::storage::device::BoundClaim;
 use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits, SpdkConfig};
 
@@ -116,7 +116,10 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
             return Err("the bound claim: the mappings record no device entry".to_owned());
         };
         let claimed = BoundClaim::acquire(self.host, entry, self.inventory.marks.nvme);
-        self.claim = Some(claimed.map_err(|error| format!("the bound claim: {error:?}"))?);
+        let claimed = claimed.map_err(|error| format!("the bound claim: {error:?}"))?;
+        let interface = marked_eni(self.host, self.inventory);
+        interface.map_err(|error| format!("the network interface's mark: {error:?}"))?;
+        self.claim = Some(claimed);
         Ok(())
     }
 
