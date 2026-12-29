@@ -1,6 +1,6 @@
 use crate::storage::owner_fixture::{
-    Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
-    storage_reading_ahead,
+    Device, Shape, arena, arena_sized, device_shaped, publish, sequence_storage_for_puts,
+    sequence_storage_reading, storage, storage_filling, storage_reading_ahead,
 };
 use crate::storage::{CpuSet, Crc32c, EngineBudget};
 
@@ -11,13 +11,14 @@ use super::frame::{AUTHENTICATED_LEN, Direction, Header, Kind, Status, put_body_
 use super::geometry::FRAGMENT_LEN;
 use super::hit_walk::{Keyed, ThreadWalk};
 use super::link::{Faults, network};
-use super::owner::DropReason;
+use super::owner::{DropReason, OwnerConfig};
 use super::owner_tests::{
     Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, TestOwner, client, collect, drive, entries, key, open,
-    payload, pool, start_on,
+    payload, pool, sourced_client_of, start_on,
 };
 use super::put_tests::{Scene, request, scene_roomy_over};
 use super::put_turn_tests::{THREE, Upload, free, piece, ready};
+use super::session::Caps;
 
 const FRAGMENT: usize = FRAGMENT_LEN as usize;
 
@@ -195,6 +196,79 @@ fn a_key_change_between_the_two_threads_of_one_hit_leaves_the_later_epoch_s_dige
             );
         }
     }
+}
+
+/// The datagrams of each owner turn that sent one, for a hit of four 64 KiB reads whose checks all ended ahead of the first of these turns.
+fn turns_of_a_checked_hit(batch: u32) -> Vec<u64> {
+    const SPAN: u32 = 64 * 1024;
+    let storage = sequence_storage_reading(3, 3);
+    let buffers = arena_sized(20, SPAN);
+    let receive = super::packet::test_pool(96, 32).unwrap();
+    let client_pool = super::packet::test_pool(96, 8).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(96, 8384, 48, [Faults::default(); 2]);
+    let object = payload(241_011, 49);
+    let mut device = device_shaped(&storage, &buffers, 16, SPAN, 1 << 24);
+    publish(&storage, &mut device, &key(1), 0, &object);
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut taker = (device.volume)
+        .check_hits_apart(1, &mut budget)
+        .expect("the volume's one taker")
+        .remove(0);
+    let config = OwnerConfig {
+        caps: Caps {
+            slots: 1,
+            window: 32,
+        },
+        batch,
+        ..OWNER
+    };
+    let (mut owner, control) = start_on(
+        config,
+        &storage,
+        device,
+        &receive,
+        Mux::new(vec![owner_end]),
+    );
+    owner.hold_results(&mut budget).expect("a row of results");
+    let mut client = sourced_client_of(
+        0,
+        (1, 32, 20),
+        &client_pool,
+        &releases,
+        client_end,
+        Box::default(),
+        super::auth::os_entropy,
+    );
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let read = owner.volume_report().reads_submitted;
+    let (now, wait) = (turn * 100, 30_000_000);
+    let id = (client.get(key(1), 0, object.len() as u32, now, wait)).unwrap();
+    let clients = &mut [&mut client];
+    let turn = drive(clients, &mut owner, &control, &nets, turn, 40, |_| false);
+    let reads = owner.volume_report().reads_submitted - read;
+    assert_eq!(reads, 4, "premise: four reads carry the hit");
+    while taker.take_one() {}
+    let (mut sent, mut turns) = (owner.report().sent, Vec::new());
+    let mut bytes = Vec::new();
+    for turn in turn..turn + 60 {
+        drive(clients, &mut owner, &control, &nets, turn, 1, |_| false);
+        collect(clients[0], id, &mut bytes);
+        let now = owner.report().sent;
+        if now > sent {
+            turns.push(now - sent);
+        }
+        sent = now;
+    }
+    assert!(bytes == object, "the hit's own bytes");
+    turns
+}
+
+#[test]
+fn a_hit_whose_four_reads_are_checked_leaves_in_as_few_turns_as_the_batch_holds_it() {
+    assert_eq!(turns_of_a_checked_hit(32), [30], "one turn");
+    assert_eq!(turns_of_a_checked_hit(16), [16, 14], "a batch of sixteen");
 }
 
 #[test]
