@@ -24,15 +24,17 @@
 //! A release the kernel refuses is reported with the mapping's base, length and code, and the mapping stays charged.
 //! Page indices in every error count backing pages from the base.
 //!
-//! A child forked behind step 4 holds no mapping of the arena, and one forked
-//! ahead of it holds no page of it, since the population is step 6. An arena
-//! is returned only behind step 4, and a device registration takes a returned
-//! arena, so no page of a registered arena is shared copy-on-write with a
-//! child: with no IOMMU a device addresses each page by the frame the
-//! registration read once, and a write of the parent to a page a child
-//! shared could be served from another frame. The advice guards that one
-//! defect and supports no fork of a process that holds an arena: what a
-//! forked copy does, and how it ends, stays outside what the arena promises.
+//! Under the kernel's binding a child forked behind step 4 holds no mapping of
+//! the arena, and one forked ahead of it holds the inaccessible range and no
+//! page of it: the platform returns the mapping with no page populated, and
+//! the population is step 6. An arena is returned only behind step 4, and a
+//! device registration takes a returned arena, so no page of a registered
+//! arena is shared copy-on-write with a child: with no IOMMU a device
+//! addresses each page by the frame the registration read once, and a write
+//! of the parent to a page a child shared could be served from another frame.
+//! The advice guards that one defect and supports no fork of a process that
+//! holds an arena: what a forked copy does, and how it ends, stays outside
+//! what the arena promises.
 //! Blind spot: no stop and no recovery reads the page map again, so a frame
 //! that differs from the one a registration read is seen by neither.
 
