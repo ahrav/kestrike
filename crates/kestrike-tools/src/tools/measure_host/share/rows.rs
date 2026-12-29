@@ -417,6 +417,7 @@ pub(super) fn series(judged: &Judged) -> String {
         ("compare", judged.stated("compare")),
         ("clock", judged.stated("clock")),
         ("journal", judged.stated("journal")),
+        ("fills_in_flight", judged.stated("fills in flight")),
         ("shape_selected", judged.stated("shape selected")),
         ("queue_pairs", judged.stated("queue pairs")),
         ("run_phases", judged.stated("phases")),
