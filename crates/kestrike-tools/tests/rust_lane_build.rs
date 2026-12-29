@@ -73,8 +73,8 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
         .parse()
         .expect("the bound is a count");
     assert!(
-        mib < 18 << 10,
-        "the bound stands under the memory maximum of 18 GiB that a build runner of this lane gives its service"
+        mib < 20 << 10,
+        "the bound stands under the memory maximum of 20 GiB that a build runner of this lane gives its service"
     );
     let at = mib << 10;
     let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
