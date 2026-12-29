@@ -657,7 +657,7 @@ fn done(taken: Taken) -> Completion {
 }
 
 /// Waits for the return of the stop that the thread `stopper` runs, by a call of [`Runtime::stop`] or by the drop of the runtime, and gives what the thread returned. The wait stands within [`PROMPT`] of the gate's opening, which is the caller's line above the call. A stop still out at that bound fails the case with the count of the sends the driver's transport failed, so a stop that does not return fails its case where a bare join would hang it.
-fn stop_returned<T>(gate: &Gate, stopper: thread::JoinHandle<T>) -> T {
+pub(super) fn stop_returned<T>(gate: &Gate, stopper: thread::JoinHandle<T>) -> T {
     let began = Instant::now();
     while !stopper.is_finished() {
         assert!(
