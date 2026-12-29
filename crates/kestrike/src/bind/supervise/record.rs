@@ -11,7 +11,10 @@
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
 //!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256 of the executable
 //!   the child runs as 64 lowercase hexadecimal digits, read from the child's own image behind its spawn,
-//!   or `unread` where that image could not be read; `command=`, its command line to the line's end. The
+//!   on a thread beside the shell's loop, or `unread` where that read gave the shell no digest inside 1 s
+//!   of the spawn's return (`IMAGE_WAIT` of `shell`): the image could not be read, its read was still out
+//!   at that bound, or an earlier start's read was still out at this start; `command=`, its command line to
+//!   the line's end. The
 //!   digest's field stands in that one place, so a text of the command line that reads as the field is
 //!   none. A line that an earlier build wrote holds no such field, and reads as a start whose digest is
 //!   `unread`.
@@ -239,7 +242,7 @@ impl Record {
 
     /// The `start` line of the child `pid` the shell started as `incarnation` with `command`, whose process
     /// started in the clock tick `started` and runs the executable of the SHA-256 `image`, `None` where the
-    /// shell could not read that image.
+    /// shell took no digest of that image inside its bound.
     ///
     /// # Errors
     ///

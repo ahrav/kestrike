@@ -1,5 +1,5 @@
 //! One child of the supervisor's shell: its launch, the hook that runs in the forked child ahead of its
-//! exec, and what the shell holds of the child until it has read its end.
+//! exec, the read of the image it runs, and what the shell holds of the child until it has read its end.
 //!
 //! Invariants owned by this module:
 //!
@@ -38,6 +38,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use super::super::tool::nonblocking;
 use super::frames::{self, Next};
@@ -66,6 +67,9 @@ pub(super) struct Child {
     pub(super) carried: Option<Ended>,
     /// The process ID the spawn returned, for the record's `start` line and the read of the child's image.
     pub(super) pid: u32,
+    /// The monotonic clock's reading right behind the spawn's return, from which the shell counts its wait
+    /// for the digest of this child's image.
+    pub(super) spawned: Instant,
     /// The process descriptor every wait and signal of the shell goes through.
     pub(super) descriptor: OwnedFd,
     /// The read end of the child's standard output, until its end of file or a failed read.
@@ -144,6 +148,7 @@ pub(super) fn launch(
             .pre_exec(move || orphan_ends(starter, &term, asks).and_then(|()| kept_open(number)));
     }
     let spawned = command.spawn();
+    let at = Instant::now();
     drop(status);
     let pid = match spawned {
         Ok(child) => child.id(),
@@ -154,6 +159,7 @@ pub(super) fn launch(
             incarnation,
             carried,
             pid,
+            spawned: at,
             descriptor,
             out: Some(out),
             statuses: Some(statuses),
@@ -231,25 +237,32 @@ pub fn file_sha256(path: &Path) -> Option<[u8; 32]> {
     BuildIdentity::of(path).digest
 }
 
-impl Child {
-    /// The SHA-256 of the executable this child runs, read from the child's own image: the kernel's link of
-    /// the process, `/proc/<pid>/exe`, opened once and read in one pass ([`file_sha256`]). The spawn
-    /// has returned behind the child's exec, so the link names the file the kernel executed, an interpreter
-    /// for a script, whatever the program's path names by now. `None` where the link does not open as a
-    /// regular file or a read of it fails: for a child that has ended, and for an executable the shell's
-    /// user may not read. The shell holds the child unreaped across the call, so the process ID names this
-    /// child.
-    pub(super) fn image(&self) -> Option<[u8; 32]> {
-        #[cfg(test)]
-        {
-            let held = HELD.lock().expect("the cases' hold").take();
-            if let Some(mut held) = held {
-                let _ = held.read(&mut [0]);
-            }
+/// The SHA-256 of the image the process `pid` runs when this call opens it: the kernel's link of the
+/// process, `/proc/<pid>/exe`, opened once and read in one pass ([`file_sha256`]). The link names the file
+/// the process executes at that open, an interpreter for a script, whatever the path of a program names by
+/// then. For a child whose spawn has returned that is the file the kernel executed for the spawn only
+/// where the started program has not replaced itself by a further exec ahead of the open: the digest is of
+/// the image the child ran when it was read, and no witness of the spawn's own exec. An exec or an end of
+/// the process behind the open changes nothing of the pass, which reads the file that open reached.
+/// `None` where the link does not open as a regular file or a read of it fails: for a process that has
+/// ended, and for an executable the caller's user may not read.
+///
+/// The open, the read of the file's type and the pass can each wait on the file's storage with no bound,
+/// so the shell calls this on its reader's thread and never on the thread of its loop (IMAGE-OFF-LOOP of
+/// `shell`). The process ID names the shell's child while the shell holds that child unreaped, which it
+/// does for as long as it waits for this call's answer.
+pub(super) fn image(pid: u32) -> Option<[u8; 32]> {
+    #[cfg(test)]
+    {
+        let held = HELD.lock().expect("the cases' hold").take();
+        if let Some(mut held) = held {
+            let _ = held.read(&mut [0]);
         }
-        file_sha256(Path::new(&format!("/proc/{}/exe", self.pid)))
     }
+    file_sha256(Path::new(&format!("/proc/{pid}/exe")))
+}
 
+impl Child {
     /// Reads what the child's standard output holds, without a wait, and passes each whole line to `each`,
     /// without its line feed. An end of file or a failed read closes the stream; a read that would block
     /// leaves it open. `reads` bounds the reads of one call, so a writer that never stops cannot hold the

@@ -64,6 +64,23 @@
 //!   whose label and whose final status differ, an owner whose last status says held and whose exit names
 //!   a fault among them, the cell reads the final status until the next child's first status replaces it,
 //!   and that status carries the end's label.
+//! - IMAGE-OFF-LOOP: the digest that a child's `start` line states is read on a thread of its own, the one
+//!   worker of the shell's set of helper threads (`kept_threads::Workers`, a set of one), and no open, no
+//!   read of a file's type and no read of the image runs on the thread of the loop. A start hands that
+//!   worker the read of its child's image and waits for the answer for [`IMAGE_WAIT`] at the most, counted
+//!   on the monotonic clock from the spawn's return. The line states the digest where the answer came
+//!   inside that time, and `unread` where it did not, where the worker is still inside an earlier start's
+//!   read, and where its thread could not start: one read is outstanding at the most, and none waits
+//!   behind another. The answer comes over a channel that the start makes and drops at its return, so a
+//!   read that ends late, an earlier start's among them, finds no receiver and reaches no line. The line
+//!   is the child's first: the shell takes no line, no frame and no end of a child ahead of it. The shell
+//!   joins no worker that is inside a read: at the supervision's end such a worker's handle goes to the
+//!   process's list of kept threads, and its thread ends with the process. So a read that never returns
+//!   costs each later start its digest and holds nothing else: the directory's lock, the record, the
+//!   pipes, the cell, the stop and the wait stay with the loop, which a start holds for [`IMAGE_WAIT`] at
+//!   the most. The child's descriptor stays on the loop's thread, as DESCRIPTOR-ONLY asks: the worker is
+//!   given the child's process ID, which names that child while the shell holds it unreaped, and the
+//!   shell reaps no child while it waits.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -73,11 +90,14 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
+
+use kept_threads::Workers;
 
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
-use super::child::{Child, LINE_BYTES, Launch, launch};
+use super::child::{Child, LINE_BYTES, Launch, image, launch};
 use super::record::{Record, Waited};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
@@ -124,6 +144,16 @@ pub const POLICY: Policy = {
 const TURN: Duration = Duration::from_millis(50);
 /// The pause behind a descriptor that reads ended while the wait reports no exit, as a traced child's does.
 const PAUSE: Duration = Duration::from_millis(1);
+/// The longest a start waits for the digest of its child's image, counted on the monotonic clock from the
+/// spawn's return: 1 s (IMAGE-OFF-LOOP). The wait stands inside the start bound of the policy
+/// ([`START_US`], 10 s up to the receipt of a start's first status), of which it takes a tenth at the most,
+/// and a stop request that comes during it is read as much later, a fortieth of the 40 s behind which the
+/// supervisor's unit ends a supervisor that has not stopped. It is as long as the policy's first backoff,
+/// so a read that stays out lengthens a restart by no more than one such backoff. The child is not held
+/// meanwhile: the pipe of its standard output takes its lines up to that pipe's capacity, and its status
+/// pipe never waits. A pass over an executable that the page cache holds ends well inside the bound; a
+/// pass that does not leaves the line `unread`.
+pub const IMAGE_WAIT: Duration = Duration::from_secs(1);
 /// The reads of a child's standard output, and of its status pipe, in one turn of the loop.
 const READS: usize = 4;
 /// The reads of a child's standard output behind its end, which take what the child left in the pipe: 256
@@ -298,6 +328,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         err,
         clock: BootClock::default(),
         read_us: 0,
+        reader: Workers::new("supervisor-image", 1),
         child: None,
         wake: None,
         spaced: false,
@@ -332,6 +363,8 @@ struct Shell<'s> {
     clock: BootClock,
     /// The clock's last reading, which a refused read repeats.
     read_us: u64,
+    /// The one thread that reads a child's image (IMAGE-OFF-LOOP).
+    reader: Workers,
     /// The child that runs.
     child: Option<Child>,
     /// The time of the tick the core asked for.
@@ -444,12 +477,14 @@ impl Shell<'_> {
         }
     }
 
-    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child, reads the
-    /// digest of the image it runs and writes the record's `start` line, or answers a launch that made no
-    /// child with that start's end (ONE-END-A-START). A child whose image cannot be read is supervised as
-    /// every other: its line states `unread` in the digest's place. The read stands behind the spawn and
-    /// ahead of the clock's reading, so the line's time is that of its write; it takes one pass over one
-    /// executable at each start and holds the loop from its child for as long.
+    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child, takes the
+    /// digest of the image it runs from the shell's reader ([`Shell::image`]) and writes the record's `start`
+    /// line, or answers a launch that made no child with that start's end (ONE-END-A-START). A child whose
+    /// image was not read inside [`IMAGE_WAIT`] of its spawn's return is supervised as every other: its
+    /// line states `unread` in the digest's place. The spawn is not held back for the digest, and the line
+    /// waits for it for that bound at the most. The wait stands behind the spawn and ahead of the clock's
+    /// reading, so the line's time is that of its write, and the wait counts inside the policy's start
+    /// bound.
     ///
     /// # Errors
     ///
@@ -463,7 +498,7 @@ impl Shell<'_> {
         let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
-                let image = child.image();
+                let image = self.image(&child);
                 let at_us = self.now_us();
                 let started = leader_start_tick(Path::new("/proc"), child.pid);
                 let mut command = vec![self.program.path.as_os_str().to_owned()];
@@ -484,6 +519,21 @@ impl Shell<'_> {
             }
             Launch::Partial { pid, error } => Err(Failed::Partial { pid, error }),
         }
+    }
+
+    /// The digest of `child`'s image for its `start` line, read on the shell's reader and waited for up to
+    /// [`IMAGE_WAIT`] from the child's spawn (IMAGE-OFF-LOOP). `None` where the reader is inside an earlier
+    /// read or could not start, where the read gave no digest, and where its answer did not come inside the
+    /// bound: that answer then finds its channel closed and is dropped.
+    fn image(&self, child: &Child) -> Option<[u8; 32]> {
+        let (answer, answered) = mpsc::sync_channel(1);
+        let pid = child.pid;
+        let read = move || {
+            let _ = answer.send(image(pid));
+        };
+        self.reader.run(read).ok()?;
+        let left = IMAGE_WAIT.saturating_sub(child.spawned.elapsed());
+        answered.recv_timeout(left).ok().flatten()
     }
 
     /// Sends the running child the core's forwarded stop through its descriptor (DESCRIPTOR-ONLY). A child
