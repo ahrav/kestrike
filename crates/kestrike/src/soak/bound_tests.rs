@@ -6057,7 +6057,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 );
                 assert_eq!(
                     ended,
-                    Err(line.to_owned()),
+                    Err(refusal_of(line, bound.allow_no_iommu)),
                     "the run ends with the row's line"
                 );
                 assert_eq!(reads.get(), read, "{line}: the run's reads of the posture");
@@ -6082,6 +6082,69 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
             }
         },
     );
+}
+
+/// The text a start ends on for a row's `line`. A posture's line carries behind it the cause and the remedy
+/// lines of the registration's mode refusal under the same policy, without that refusal's tail on a mode that
+/// DPDK chose; every other line stands alone.
+pub(super) fn refusal_of(line: &str, allow_no_iommu: bool) -> String {
+    if !line.starts_with("DMA policy: ") {
+        return line.to_owned();
+    }
+    let mode = crate::native::RegistrationError {
+        step: RegistrationStep::Mode,
+        code: None,
+        page: None,
+        retained: false,
+    };
+    let registration = super::bound::registration_refusal(&mode, allow_no_iommu);
+    let (worded, _) = registration
+        .split_once("; where none of those causes holds")
+        .expect("the registration's mode refusal ends on its tail");
+    let worded = worded
+        .strip_prefix("registration: Mode")
+        .expect("the registration's mode refusal starts with its step");
+    format!("{line}{worded}")
+}
+
+/// A posture for which the registration's rule admits no address mode ends the check of the two starts on its
+/// own line, the policy and the reading, with the cause and the remedy that the registration's mode refusal
+/// gives under the same policy behind it, under each of the two policies.
+#[test]
+fn the_starts_check_refuses_with_the_cause_and_the_remedy_of_the_registration_s_mode_refusal() {
+    use super::bound::posture_admitted;
+    use crate::native::{DmaObserved, DmaPolicy};
+    let unreadable = DmaObserved {
+        guest_iommu: None,
+        vfio_no_iommu: Some(false),
+        movable: None,
+    };
+    for (allow_no_iommu, carried) in [(false, "carries no"), (true, "carries")] {
+        let refused = posture_admitted(|| unreadable, DmaPolicy { allow_no_iommu }).unwrap_err();
+        let line = format!(
+            "DMA policy: DmaPolicy {{ allow_no_iommu: {allow_no_iommu} }} admits no address mode for \
+             DmaObserved {{ guest_iommu: None, vfio_no_iommu: Some(false), movable: None }}"
+        );
+        assert_eq!(
+            refused,
+            refusal_of(&line, allow_no_iommu),
+            "the posture's line, then the registration's cause and remedy"
+        );
+        let lines: Vec<&str> = refused.lines().collect();
+        let [_, cause, remedy] = lines[..] else {
+            panic!("the refusal is the posture's line, a cause and a remedy: {refused}");
+        };
+        assert!(
+            cause.starts_with("kestrike-soak: cause: ")
+                && cause.ends_with(&format!("The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1")),
+            "the cause says what the command carries: {cause}"
+        );
+        assert!(
+            remedy.starts_with("kestrike-soak: remedy: ")
+                && remedy.ends_with("any other such host"),
+            "the remedy ends ahead of the registration's tail: {remedy}"
+        );
+    }
 }
 
 /// A posture for which the registration's rule admits an address mode under the policy passes the check of the

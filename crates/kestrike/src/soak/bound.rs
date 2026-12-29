@@ -370,7 +370,8 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 /// - The registration's own line for a host whose kernel may move a huge page, `registration: Frames: ` and what
 ///   stood, where `policy` allows a host with no IOMMU.
 /// - The line of a posture for which the rule admits no address mode under `policy`. It names the policy and the
-///   reading.
+///   reading, and behind it stand the cause and the remedy that the registration's mode refusal gives under the
+///   same policy ([`cause_and_remedy`]): the registration would refuse each such posture at that step.
 pub(super) fn posture_admitted(
     observed: impl FnOnce() -> DmaObserved,
     policy: DmaPolicy,
@@ -381,7 +382,8 @@ pub(super) fn posture_admitted(
         return Ok(());
     }
     Err(format!(
-        "DMA policy: {policy:?} admits no address mode for {observed:?}"
+        "DMA policy: {policy:?} admits no address mode for {observed:?}{}",
+        cause_and_remedy(policy.allow_no_iommu)
     ))
 }
 
@@ -730,7 +732,8 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run holds its DMA policy, `bound.allow_no_iommu`, to the host's posture behind its configuration's
 /// admission and ahead of its storage. Where the registration's rule
 /// ([`DmaMode::select`](crate::native::DmaMode::select)) admits neither address mode for what the host shows
-/// under the policy, the run returns an error that names the policy and the reading. The same check holds
+/// under the policy, the run returns an error that names the policy and the reading and gives the cause and the
+/// remedy in the words of the registration's mode refusal. The same check holds
 /// FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
 /// huge page gets the registration's own line for it, which starts `registration: Frames: `. A run that ends at
 /// the check has built no storage and no arena, and the environment is not initialized with the volume's address.
@@ -1688,16 +1691,24 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
     })
 }
 
+/// The cause and the remedy of a start that the host's VFIO posture ends under `allow_no_iommu`, as the two lines
+/// the program prints behind the refusal's first line. The check of the posture ahead of what a start builds
+/// ([`posture_admitted`]) and the registration's mode step refuse the same postures, so both take their words
+/// here.
+fn cause_and_remedy(allow_no_iommu: bool) -> String {
+    let posture = VfioPosture { allow_no_iommu };
+    let (cause, remedy) = posture.refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
+    format!("\nkestrike-soak: cause: {cause}\nkestrike-soak: remedy: {remedy}")
+}
+
 pub(super) fn registration_refusal(error: &RegistrationError, allow_no_iommu: bool) -> String {
     if error.step != RegistrationStep::Mode {
         return format!("registration: {}", error.refusal());
     }
-    let posture = VfioPosture { allow_no_iommu };
-    let (cause, remedy) = posture.refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
     format!(
-        "registration: Mode\nkestrike-soak: cause: {cause}\nkestrike-soak: remedy: {remedy}; where \
-         none of those causes holds, DPDK chose an address mode that the host's posture does not \
-         take: {ESCALATE}"
+        "registration: Mode{}; where none of those causes holds, DPDK chose an address mode that the \
+         host's posture does not take: {ESCALATE}",
+        cause_and_remedy(allow_no_iommu)
     )
 }
 

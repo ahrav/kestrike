@@ -5045,7 +5045,7 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                 match line {
                     Some(line) => assert_eq!(
                         ended,
-                        unprinted(line),
+                        unprinted(&super::bound_tests::refusal_of(line, allow_no_iommu)),
                         "the mode ends with the posture's line"
                     ),
                     None => assert!(
