@@ -1946,14 +1946,50 @@ fn the_delta_region_holds_four_blocks_a_key_between_its_floor_and_its_ceiling() 
         let plan = planned(&config).expect("the sizing plans");
         delta_blocks(&plan.layout())
     };
-    let sized = [6, 65, 100, 255, 256, 257, 4_095, 4_096, 4_097, 1_566_914].map(blocks);
+    let sized = [6, 65, 100, 255, 256, 257, 4_095, 4_096, 4_097, 1_800_000].map(blocks);
     assert_eq!(
         sized,
         [
             259, 263, 403, 1_023, 1_027, 1_031, 16_383, 16_387, 16_387, 16_387
         ]
     );
-    assert_eq!([1_566_915, 1_800_000].map(blocks), [65_539, 65_539]);
+}
+
+#[test]
+fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
+    const GIB: u64 = 1 << 30;
+    let both = (Some(256_000), Some(4_000_000_000));
+    let (ebs, nvme, hdd) = (DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd);
+    let rows = [
+        (ebs, (None, None), 16 * GIB, 1_566_914, 16_387),
+        (ebs, (None, None), 16 * GIB, 1_566_915, 65_539),
+        (ebs, (None, None), 16 * GIB - 4_096, 1_566_915, 16_387),
+        (ebs, (Some(3_000), None), 16 * GIB, 1_915_121, 16_387),
+        (ebs, (Some(3_000), None), 16 * GIB, 1_915_122, 65_539),
+        (ebs, both, 64 * GIB, 90_000, 16_387),
+        (ebs, both, 64 * GIB, 300_000, 65_539),
+        (ebs, both, 64 * GIB, 600_000, 262_147),
+        (ebs, both, 64 * GIB - 4_096, 600_000, 65_539),
+        (nvme, (None, None), 64 * GIB, 1_437_355, 65_539),
+        (nvme, (None, None), 64 * GIB, 1_437_356, 262_147),
+        (hdd, (None, None), 64 * GIB, 7_300_000, 65_539),
+    ];
+    for (kind, (volume_iops, volume_bytes_per_sec), volume_bytes, keys_max, blocks) in rows {
+        let config = Config {
+            keys_max,
+            volume_bytes,
+            volume_iops,
+            volume_bytes_per_sec,
+            object_bytes: 1 << 10,
+            engine_bytes: 8 * ENGINE_BYTES,
+            ..configured()
+        };
+        let plan = planned_on(&config, kind).expect("the sizing plans");
+        let row = format!("{keys_max} keys on {kind} of {volume_bytes} bytes");
+        assert_eq!(delta_blocks(&plan.layout()), blocks, "{row}");
+        let again = recorded_on(&config, Some(kind), &plan.layout()).expect("the record plans");
+        assert_eq!(again.layout(), plan.layout(), "{row}");
+    }
 }
 
 /// The refusal of `config`'s plan: its keys and its words. Its printed form names the keys, or says that no key
@@ -6923,7 +6959,7 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
             object_bytes: 4 * KIB,
             ..configured()
         };
-        let region = AttachShape::delta_region(kind.unwrap_or(AttachShape::UNMAPPED));
+        let region = AttachShape::least_region(kind.unwrap_or(AttachShape::UNMAPPED));
         let new_or_standing = |config: &Config| match kind {
             Some(kind) => planned_on(config, kind),
             None => standing(config),

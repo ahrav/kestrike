@@ -2430,11 +2430,10 @@ pub(crate) fn paced(kind: &str) -> u64 {
     DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)
 }
 
-/// The most delta blocks the host's plan lays out for the journal of a volume of `kind`.
 pub(crate) fn region(kind: &str) -> u64 {
     use crate::storage::AttachShape;
     let kind = DeviceKind::parse(kind).unwrap_or(AttachShape::UNMAPPED);
-    AttachShape::delta_region(kind)
+    AttachShape::least_region(kind)
 }
 
 /// The parts the host's plan lays the payload of a volume of `kind` in.

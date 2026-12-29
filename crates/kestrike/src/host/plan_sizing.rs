@@ -3,7 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
-use super::{Form, Plan, Refused, carried, unit_ns};
+use super::{Form, Plan, Refused, carried, pass_ns, unit_ns};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
@@ -67,11 +67,19 @@ impl Sizing {
                 "the plan lacks an engine charge or watermarks".to_owned(),
             ));
         };
-        let journal = AttachShape::passes().map(|(kind, most, (paced, pressed))| {
-            let held = plan.region.0;
-            let most = most.max(held.most);
-            let layout = Plan::laid(config, Form { most, ..held })?;
-            Some((kind, carried(&layout, (unit_ns(paced), unit_ns(pressed)))?))
+        let journal = AttachShape::passes().map(|(kind, (paced, pressed))| {
+            let interval = (unit_ns(paced), unit_ns(pressed));
+            let pass_ns = pass_ns(config.keys_max, interval.1, AttachShape::pass_slot_ns(kind));
+            let volume = config.volume_bytes;
+            let most = AttachShape::new_delta_region(kind, (None, None), pass_ns, volume);
+            let layout = Plan::laid(
+                config,
+                Form {
+                    most,
+                    ..plan.region.0
+                },
+            )?;
+            Some((kind.name(), carried(&layout, interval)?))
         });
         let [Some(ebs), Some(nvme), Some(hdd)] = journal else {
             return Err(unkeyed(

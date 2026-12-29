@@ -649,7 +649,7 @@ fn a_sizing_states_the_journal_blocks_a_second_that_a_pressed_pass_of_its_whole_
              half of the region at 8,192 bytes at 400 MB and at 64 MiB a second"
         );
         let sizing =
-            super::super::sizing::Sizing::of(4 << 30, keys_max, 1 << 10, 2 * ENGINE_BYTES, None);
+            super::super::sizing::Sizing::of(16 << 30, keys_max, 1 << 10, 2 * ENGINE_BYTES, None);
         let sizing = sizing.expect("the sizing plans");
         assert_eq!(
             (sizing.layout.slot_units, sizing.delta_blocks),
@@ -672,6 +672,7 @@ fn a_new_volume_of_3_000_000_keys_turns_its_long_region_three_times_at_3_300_blo
         ..HUGE
     };
     const NEW: Table = Table {
+        volume_bytes: 16 << 30,
         region: 65_539,
         mib: 1_980,
         ..KEPT
@@ -724,22 +725,25 @@ fn a_plan_s_region_line_names_its_region_and_the_blocks_a_second_that_two_passes
              at {rate} blocks a second; the volume's block rate asks a region of 65536 blocks, and {took}"
         ))
     };
-    let holds = "it holds that region";
-    let shorter =
-        "it holds the shorter one, by its volume record or since the sizing refuses the longer";
-    let large = config(1_566_915, 1 << 30);
+    let large = config(1_566_915, 16 << 30);
     let new = planned(&large).expect("the sizing plans");
-    assert_eq!(new.region_line(), line("65539", "13199", holds));
-    let kept = standing(&large).expect("the record plans");
-    assert_eq!(kept.region_line(), line("16387", "3300", shorter));
-    let narrow = planned(&config(1_566_915, 768 << 20)).expect("the shorter region plans");
     assert_eq!(
-        narrow.region_line(),
-        line("16387", "3300", shorter),
-        "a prefix of 219,000 units and more passes a volume of 196,608"
+        new.region_line(),
+        line("65539", "13199", "it holds that region")
     );
-    let below = planned(&config(1_566_914, 1 << 30)).expect("the sizing plans");
-    assert_eq!(below.region_line(), None);
+    let kept = standing(&large).expect("the record plans");
+    assert_eq!(
+        kept.region_line(),
+        line(
+            "16387",
+            "3300",
+            "it holds the shorter one, by its volume record"
+        )
+    );
+    for below in [config(1_566_914, 16 << 30), config(1_566_915, 8 << 30)] {
+        let below = planned(&below).expect("the sizing plans");
+        assert_eq!(below.region_line(), None);
+    }
     for kind in [crate::bind::DeviceKind::Nvme, crate::bind::DeviceKind::Hdd] {
         let local = super::planned_on(&large, kind).expect("the sizing plans");
         assert_eq!(local.region_line(), None, "{kind}");

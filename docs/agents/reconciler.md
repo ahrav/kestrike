@@ -2894,6 +2894,9 @@ For an owner of kind `nvme` or `hdd` take `slots`, `slot_units` and
 ([The delta region of a volume](../sizing.md#the-delta-region-of-a-volume)):
 the line's `units` at a `keys_max` of 4,096 or fewer, four units more for
 each key above 4,096 up to 16,384 keys, and 49,152 units more from there on.
+On `nvme` it is 245,760 units more on a volume of 64 GiB or larger from
+1,437,356 keys on. An `ebs` owner whose file states both rates of its volume
+can take 49,152 or 245,760 units more in the same way.
 For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and
 the start of such an owner plans 244,276. A volume record made from the
 line's own `units` starts as well, on a quarter of the region from 16,384

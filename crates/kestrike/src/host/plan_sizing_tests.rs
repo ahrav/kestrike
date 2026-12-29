@@ -2533,7 +2533,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         CpuSet::empty(),
         None,
         super::super::Form {
-            most: super::super::JOURNAL_MAX,
+            most: 16_384,
             top: false,
         },
         None,
@@ -3106,8 +3106,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let lifted = |keys: u64, kind: Option<DeviceKind>| {
         let config = configured(64 * GIB, keys, 1_024, 1 << 30).expect("the sizing configures");
+        let form = super::super::Form {
+            most: longer - 3,
+            top: true,
+        };
         let plan = match kind.map(crate::host::recover_reach_tests::mapped) {
-            Some(mapped) => Plan::of(&config, CpuSet::empty(), Some(&mapped)),
+            Some(mapped) => Plan::regioned(&config, CpuSet::empty(), Some(&mapped), form),
             None => standing(&config),
         };
         plan.expect("the sizing plans")
@@ -3392,18 +3396,29 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let budgets = sizing.budgets - above as u64;
         (sizing.delta_blocks, engine_bytes, budgets, rate)
     };
-    for keys in [1_817_612, 2_000_000, 4_400_000] {
-        let (short, long) = (carried(keys, false), carried(keys, true));
-        assert_eq!((short.0, long.0), (delta, 65_539), "{keys} keys");
+    for keys in [1_000_000, 4_000_000, 12_000_000] {
+        let held = crate::storage::AttachShape::REGIONS.map(|most| {
+            let config = configured(64 * GIB, keys, 1_024, 4 * GIB).unwrap();
+            let form = super::super::Form { most, top: true };
+            let plan = Plan::regioned(&config, CpuSet::empty(), None, form);
+            let plan = plan.expect("the sizing plans");
+            let blocks = crate::failover::records::delta_blocks(&plan.layout());
+            assert_eq!(blocks, most + 3, "{keys} keys");
+            (
+                on_aarch64(plan.allowance()) as u64,
+                plan.region_blocks_a_second(),
+            )
+        });
+        let [short, long, longest] = held;
         page.states(&format!(
             "| {} | {} | {} | {} | {} | {} | {} |",
             grouped(keys),
+            grouped(short.0),
+            grouped(long.0),
+            grouped(longest.0),
             grouped(short.1),
             grouped(long.1),
-            grouped(short.2),
-            grouped(long.2),
-            grouped(short.3),
-            grouped(long.3)
+            grouped(longest.1)
         ));
     }
     page.states(&format!(
@@ -3467,8 +3482,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "tenths of a million objects a kind, by its pressed intervals"
     );
     page.states(
-        "**What the journal's region of an `nvme` owner carries.** The region is 65,536 blocks, and two \
-         passes have to fit it here as well.",
+        "**What the journal's region of an `nvme` owner carries.** The region is 65,536 blocks, or 262,144 on a new \
+         volume of 64 GiB or more from 1,437,356 keys on, and two passes have to fit it here as well. The counts \
+         here are over 65,536.",
     );
     page.states(
         "On one drive that writes 6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s \
@@ -3512,13 +3528,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "A region of 262,144 blocks was read as well: 14.5 million objects had no fill refused up to the \
          drive's rate, with 15,263 blocks free at the least.",
     );
-    page.states(
-        "`AttachShape::delta_region` in `crates/kestrike/src/storage/device/shape.rs` gives the kind its \
-         65,536, and no key changes them.",
-    );
-    page.states(
-        "A start would read up to 1,074 MB of it back, 5.4 s at its share of 200 MB a second.",
-    );
+    page.states("A start reads up to 1,074 MB of it back, 5.4 s at a share of 200 MB a second.");
     page.states(
         "**What the journal's region of an `hdd` owner carries.** Its region is 65,536 blocks too.",
     );
@@ -3546,7 +3556,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let [_, (_, nvme), _] = large.journal;
     page.states(&format!(
         "The walk of the slots and the wait for each unit command come on top: for 14,500,000 keys it \
-         gives {} on `nvme`, where the passes above leave room for 1,929.",
+         gives {} on `nvme` over 262,147 blocks, where the passes above leave room for 1,929 over 65,539.",
         grouped(nvme)
     ));
     page.states(
@@ -4083,7 +4093,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     }
     for sentence in [
         "the line's `units` at a `keys_max` of 4,096 or fewer, four units more for each key above 4,096 up to \
-         16,384 keys, and 49,152 units more from there on.",
+         16,384 keys, and 49,152 units more from there on. On `nvme` it is 245,760 units more on a volume of 64 GiB \
+         or larger from 1,437,356 keys on.",
         "For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and the start of such an owner \
          plans 244,276.",
     ] {
@@ -4092,29 +4103,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
             "the reconciler's guide states: {sentence}"
         );
     }
-    page.states(&format!(
-        "A new volume on a device of the kind `nvme` or `hdd` lays out four delta blocks a key up to {}, {} with \
-         the three by which the root's unit rounds its prefix up, from {} keys on, and a volume on `ebs` up to {}, \
-         {} with the three. The figures of this page that name {} delta blocks are those of an EBS volume.",
-        grouped(longer - 3),
-        grouped(longer),
-        grouped(least),
-        grouped(delta - 3),
-        grouped(delta),
-        grouped(delta)
-    ));
-    page.states(&format!(
-        "it reads the layout of its volume's record ahead of its plan and plans the region that layout states, \
-         the one of its kind or the {} blocks that every volume held before a kind had a region of its own.",
-        grouped(delta - 3)
-    ));
+    page.states(
+        "A new volume lays out four delta blocks a key, at least 256, up to 16,384, 65,536 or 262,144 blocks: 16,387, \
+         65,539 or 262,147 with the three by which the root's unit rounds its prefix up. On the kinds `nvme` and \
+         `hdd` the limit is 65,536 at the least, and on `ebs` 16,384. The figures of this page that name 16,387 \
+         delta blocks are those of an EBS volume.",
+    );
+    page.states(
+        "it reads the layout of its volume's record ahead of its plan and plans the region that layout states. On \
+         every kind it plans a record of each of the three limits.",
+    );
     let earlier_keys = |keys: u64, kind: DeviceKind| {
         let record = local(keys, kind, false).layout();
         let named = u64::from(record.entries) - 64;
         let config =
             configured(64 * GIB, named, 1_024, ENGINE_BYTES).expect("the sizing configures");
         let laid = |most| Plan::laid(&config, super::super::Form { most, top: false });
-        let limits = [super::super::JOURNAL_MAX, super::super::JOURNAL_LONG];
+        let limits = [16_384, 65_536];
         limits
             .iter()
             .any(|most| laid(*most) == Some(record))
@@ -4226,60 +4231,130 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(delta),
         grouped((delta - 3) / 4)
     ));
-    let attach = crate::storage::AttachShape::new_delta_region;
-    let pressed = super::super::unit_ns(crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1);
-    let shorter = |commands: Option<u64>| {
-        let holds = |keys: u64| {
-            attach(delta - 3, commands, super::super::pass_ns(keys, pressed)) == delta - 3
-        };
-        self::largest(holds, 1_024, 1 << 32) + 1
-    };
-    assert_eq!(
-        [None, Some(3_000)].map(shorter),
-        [1_566_915, 1_915_122],
-        "the least keys of the longer region"
+    page.states(
+        "nine tenths of the stated operations and at most 3,300 commands a second, of 16 blocks each where both \
+         rates are stated and of one block where either is left out",
     );
-    page.states(&format!(
-        "let more than {} blocks into the journal. The count takes one block for each command, at nine tenths of \
-         the stated commands and at most {} a second, and {} where no rate is stated: from {} keys on, and \
-         from {} at {} stated commands.",
-        grouped(delta - 3),
-        grouped(crate::storage::AttachShape::SUFFIX_BLOCKS_A_SECOND),
-        grouped(crate::storage::AttachShape::SUFFIX_BLOCKS_A_SECOND),
-        grouped(1_566_915),
-        grouped(1_915_122),
-        grouped(3_000)
-    ));
-    page.states("Every other table and figure of this page for an EBS volume, those above 1,566,914 keys among them, is of a volume of the shorter region.");
-    let more = 65_539 - delta;
-    page.states(&format!(
-        "the records of the {} blocks more can leave more publications and removals standing",
-        grouped(more)
-    ));
-    page.states(&format!(
-        "The blocks a second are a count from the pass's units and {} nanoseconds an object.",
-        crate::storage::AttachShape::PASS_SLOT_NS
-    ));
-    let measured = u128::from(super::super::pass_ns(1_530_000, pressed));
+    page.states("at one full command of 256 blocks each 215 ms, 1,190 a second.");
+    page.states(
+        "A pass is counted at the kind's pressed share and 840 nanoseconds an object beside its units, 4,250 on \
+         `nvme`.",
+    );
+    page.states(
+        "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971.",
+    );
+    page.states("at 83,886,080 a second on `ebs` where none are stated");
+    let ebs = DeviceKind::Ebs;
+    let rules = [
+        (
+            ebs,
+            (Some(16_000), Some(1_000_000_000)),
+            Some(97_909),
+            Some(391_686),
+        ),
+        (ebs, (Some(3_000), Some(125_000_000)), Some(188_238), None),
+        (ebs, (None, None), Some(1_566_915), None),
+        (ebs, (Some(3_000), None), Some(1_915_122), None),
+        (nvme, (None, None), Some(16_384), Some(1_437_356)),
+        (hdd, (None, None), Some(16_384), None),
+    ];
+    for (kind, (volume_iops, volume_bytes_per_sec), long, longest) in rules {
+        let entry = crate::host::recover_reach_tests::mapped(kind);
+        let asked = |keys: u64, volume: u64| {
+            let config = configured(volume, keys, 1_024, 4 * GIB).unwrap();
+            let config = Config {
+                volume_iops,
+                volume_bytes_per_sec,
+                ..config
+            };
+            let asked = super::super::AskedRegion::of(&config, Some(&entry));
+            asked.region.min(4 * keys)
+        };
+        for (from, region) in [(long, 65_536), (longest, 262_144)] {
+            let from = from.unwrap_or(1 << 32);
+            let found = [from - 1, from].map(|keys| asked(keys, 64 * GIB) >= region);
+            let reached = from < 1 << 32;
+            assert_eq!(
+                found,
+                [false, reached],
+                "{kind} {volume_iops:?}: {region} blocks"
+            );
+        }
+    }
+    for row in [
+        "| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys | 391,686 keys |",
+        "| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys | none |",
+        "| `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |",
+        "| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |",
+        "| `nvme` | 4,800 | 16,384 keys | 1,437,356 keys |",
+        "| `hdd` | 1,190 | 16,384 keys | none |",
+    ] {
+        page.states(row);
+    }
+    let (pressed, slot_ns) = (
+        super::super::unit_ns(crate::storage::AttachShape::pass_share(ebs).1),
+        crate::storage::AttachShape::pass_slot_ns(ebs),
+    );
+    assert_eq!(slot_ns, 840);
+    let measured = u128::from(super::super::pass_ns(1_530_000, pressed, slot_ns));
     let carried = u128::from(delta - 3) * 1_000_000_000 / (2 * measured);
     page.states(&format!(
-        "two such passes fill the shorter region at {} blocks a second.",
+        "two such passes fill {} blocks at {} blocks a second.",
+        grouped(delta),
         grouped(((carried + 5) / 10 * 10) as u64)
     ));
-    let surveyed = 65_539 * unit;
+    page.states(
+        "A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000 bytes was offered 108,000 \
+         fills a second for a minute, what one owner's thread takes.",
+    );
+    page.states(
+        "| 1,000,000 | 16,387 | 108,000 | none | 1,374 | 1.5 s | | 1,000,000 | 262,147 | 108,000 | none | 121,824 | \
+         2.0 s | | 4,000,000 | 65,539 | 108,000 | none | 6,604 | 5.7 s | | 4,000,000 | 262,147 | 108,000 | none | \
+         94,596 | 7.9 s | | 12,000,000 | 65,539 | 63,254 | 2,684,728 | 0 | 15.4 s | | 12,000,000 | 262,147 | \
+         108,000 | none | 53,442 | 16.8 s |",
+    );
+    page.states(
+        "its 5,624 reads ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. It held 1,215,786,238 bytes at the \
+         most of its allowance of 4,725,653,552.",
+    );
+    let sent = |blocks: u64| (blocks * unit).div_ceil(long);
+    let longest = 262_147;
     assert_eq!(
-        [125_000_000_u64, 4_000 * 262_144].map(|bytes| surveyed * 10 / bytes),
-        [21, 2],
+        [longest, longest / 2, 1_048_579].map(|blocks| [1, 10].map(|ms| two_ms(sent(blocks), ms))),
+        [[2_048, 20_485], [1_024, 10_245], [8_192, 81_925]]
+    );
+    page.states(&format!(
+        "Of {} blocks that is {} bytes in {} commands of {} bytes: 2.0 s where the device answers a command in 1 \
+         ms and 20.5 s where it takes 10 ms, two at a time. A planned restart leaves at most half of the region \
+         behind the record's cut, {} blocks in {} commands, 1.0 s and 10.2 s. A region of {} blocks stands in no \
+         rule: at 10 ms a command a start would read it in 81.9 s, past the 60 seconds",
+        grouped(longest),
+        grouped(longest * unit),
+        grouped(sent(longest)),
+        grouped(long),
+        grouped(longest / 2),
+        grouped(sent(longest / 2)),
+        grouped(1_048_576)
+    ));
+    assert_eq!(
+        [
+            65_539 * unit * 10 / 125_000_000,
+            65_539 * unit * 10 / (4_000 * 262_144),
+            longest * unit * 10 / (4_000 * 262_144)
+        ],
+        [21, 2, 10],
         "tenths of a second, rounded down"
     );
     page.states(&format!(
-        "A first open reads the longer region in {} commands of {} bytes on `ebs`, as on `hdd`. At {} bytes a \
-         second the volume carries those bytes in 2.1 s, and at {}, the rate of {} operations, in 0.3 s.",
-        grouped(surveyed.div_ceil(262_144)),
-        grouped(262_144),
+        "{} commands of 65,539 blocks and {} of {}, as on `hdd`. At {} bytes a second the volume carries the \
+         65,539 blocks in 2.1 s, and at {}, the rate of {} operations, in 0.3 s and the {} in 1.0 s.",
+        grouped(sent(65_539)),
+        grouped(sent(longest)),
+        grouped(longest),
         grouped(125_000_000),
         grouped(4_000 * 262_144),
-        grouped(4_000)
+        grouped(4_000),
+        grouped(longest)
     ));
     let parted = |objects: u64| read(objects).0 + journal <= 60 * share.bytes;
     assert_eq!(
@@ -4571,4 +4646,21 @@ fn the_sizing_page_states_the_plan_s_figures() {
         Vec::<u64>::new(),
         "each figure of the page is one this case computed"
     );
+}
+
+#[test]
+fn scratch_values() {
+    for kind in [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)] {
+        let entry = kind.map(crate::host::recover_reach_tests::mapped);
+        for keys in [1_000_000, 1_834_944, 2_000_000, 4_000_000, 12_000_000] {
+            let held = [16_384, 65_536, 131_072, 262_144].map(|most| {
+                let config = configured(64 * GIB, keys, 1_024, 4 * GIB).unwrap();
+                let form = super::super::Form { most, top: true };
+                let plan =
+                    Plan::regioned(&config, CpuSet::empty(), entry.as_ref(), form).expect("plans");
+                (plan.allowance(), plan.region_blocks_a_second())
+            });
+            println!("SCRATCH {kind:?} {keys} {held:?}");
+        }
+    }
 }

@@ -256,11 +256,6 @@ pub(super) const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
 pub(crate) const CHANGES_A_KEY: u64 = 4;
-/// [`Plan::recorded`] accepts `JOURNAL_MAX` when that delta-block limit reproduces the recorded layout.
-pub(crate) const JOURNAL_MAX: u64 = 16_384;
-/// [`Plan::recorded`] accepts `JOURNAL_LONG` on every device kind when that delta-block limit reproduces the
-/// recorded layout.
-const JOURNAL_LONG: u64 = 65_536;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 // A grant that states nothing of its volume counts the spare slots, which every layout keeps free.
@@ -282,14 +277,11 @@ struct Form {
 }
 
 impl Form {
-    /// A start tries the three limits with removal slots above the table, then the three limits with removal slots
-    /// within the table. For each placement, the order is the device's delta region, [`JOURNAL_MAX`], then
-    /// [`JOURNAL_LONG`].
-    fn admitted(region: u64) -> [Self; 6] {
-        let limits = [region, JOURNAL_MAX, JOURNAL_LONG];
-        let formed = |top: bool| limits.map(|most| Self { most, top });
-        let (above, among) = (formed(true), formed(false));
-        [above[0], above[1], above[2], among[0], among[1], among[2]]
+    /// A start tries each limit of [`AttachShape::REGIONS`] with removal slots above the table, then each limit with
+    /// removal slots within the table.
+    fn admitted() -> impl Iterator<Item = Self> + Clone {
+        let formed = |top| AttachShape::REGIONS.map(|most| Self { most, top });
+        [formed(true), formed(false)].into_iter().flatten()
     }
 
     fn spare(self, keys: u64) -> u32 {
@@ -390,10 +382,32 @@ const fn unit_ns(bytes: u64) -> u64 {
     (UNIT_SHARE * 1_000_000_000).div_ceil(bytes)
 }
 /// `pass_ns` estimates the duration in nanoseconds of one capture pass over `objects` objects.
-fn pass_ns(objects: u64, unit_ns: u64) -> u64 {
+fn pass_ns(objects: u64, unit_ns: u64, slot_ns: u64) -> u64 {
     let units = objects.div_ceil(UNIT_ENTRIES).saturating_add(1);
-    (units.saturating_mul(unit_ns))
-        .saturating_add(objects.saturating_mul(AttachShape::PASS_SLOT_NS))
+    (units.saturating_mul(unit_ns)).saturating_add(objects.saturating_mul(slot_ns))
+}
+#[derive(Debug, Clone, Copy)]
+struct AskedRegion {
+    objects: u64,
+    pass_ns: u64,
+    least: u64,
+    region: u64,
+}
+
+impl AskedRegion {
+    fn of(config: &Config, mapped: Option<&NvmeBinding>) -> Self {
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let objects = config.keys_max;
+        let pressed = unit_ns(AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec).1);
+        let pass_ns = pass_ns(objects, pressed, AttachShape::pass_slot_ns(kind));
+        let rates = (config.volume_iops, config.volume_bytes_per_sec);
+        Self {
+            objects,
+            pass_ns,
+            least: AttachShape::least_region(kind),
+            region: AttachShape::new_delta_region(kind, rates, pass_ns, config.volume_bytes),
+        }
+    }
 }
 /// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
 /// tenure inside it resumes the tenure in place.
@@ -1182,9 +1196,7 @@ pub struct Plan {
     spread_unit_ns: u64,
     rest: Rest,
     keeps: bool,
-    /// The tuple stores delta-block limits: the selected limit first, then the limits the device kind admits for
-    /// volume records.
-    region: (Form, [Form; 6]),
+    region: (Form, AskedRegion),
 }
 
 impl Plan {
@@ -1298,9 +1310,8 @@ impl Plan {
     ) -> Result<Self, Refused> {
         Self::takes_stated(config, mapped)?;
         Self::whole(config, mapped)?;
-        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let stated = (Form::admitted(AttachShape::delta_region(kind)).into_iter())
-            .find(|form| Self::laid(config, *form).as_ref() == Some(recorded));
+        let stated =
+            Form::admitted().find(|form| Self::laid(config, *form).as_ref() == Some(recorded));
         match stated {
             Some(form) => Self::regioned(config, recovery, mapped, form),
             None => {
@@ -1361,27 +1372,9 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let [above, _, _, among, _, _] = Form::admitted(AttachShape::delta_region(kind));
-        let grant = HostGrant {
-            operations: config.volume_iops,
-            bytes: config.volume_bytes_per_sec,
-            ..HostGrant::UNSTATED
-        };
-        let commands = grant.commands_a_second(IO_UNIT as u32);
-        let pressed = unit_ns(AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec).1);
-        let pass_ns = pass_ns(config.keys_max, pressed);
-        let most = AttachShape::new_delta_region(above.most, commands, pass_ns);
-        let fresh = |form: Form| Self::regioned(config, recovery, mapped, form);
-        let short = || fresh(above).or_else(|_| fresh(among));
-        if most == above.most {
-            return short();
-        }
-        // If both forms fail with the computed `most`, sizing retries `above` and `among` with their admitted
-        // region sizes.
-        fresh(Form { most, ..above })
-            .or_else(|_| fresh(Form { most, ..among }))
-            .or_else(|_| short())
+        let most = AskedRegion::of(config, mapped).region;
+        let fresh = |top| Self::regioned(config, recovery, mapped, Form { most, top });
+        fresh(true).or_else(|_| fresh(false))
     }
 
     fn regioned(
@@ -1718,7 +1711,7 @@ impl Plan {
             spread_unit_ns,
             rest,
             keeps,
-            region: (form, Form::admitted(AttachShape::delta_region(kind))),
+            region: (form, AskedRegion::of(config, mapped)),
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1937,34 +1930,24 @@ impl Plan {
     /// Returns the journal block rate, in blocks per second, at which two capture passes fill this plan's delta
     /// region.
     pub fn region_blocks_a_second(&self) -> u64 {
-        let (_, pass_ns) = self.pass();
+        let (_, AskedRegion { pass_ns, .. }) = self.region;
         let filled = u128::from(delta_blocks(&self.layout)) * 1_000_000_000;
         u64::try_from(filled / (2 * u128::from(pass_ns.max(1)))).unwrap_or(u64::MAX)
-    }
-
-    fn pass(&self) -> (u64, u64) {
-        let entries = u64::from(self.layout.entries);
-        let objects = self.region.0.keys(entries).unwrap_or(entries);
-        (objects, pass_ns(objects, self.capture.fast_unit_ns))
     }
 
     /// Returns a report line when the block rate of this plan's volume asks a longer delta region than its device
     /// kind's, and `None` otherwise.
     pub fn region_line(&self) -> Option<String> {
-        let (held, [kind, ..]) = self.region;
-        let (objects, pass_ns) = self.pass();
-        let commands = self.grant.commands_a_second(IO_UNIT as u32);
-        let asked = AttachShape::new_delta_region(kind.most, commands, pass_ns);
-        let took = match (asked > kind.most, held.most >= asked) {
+        let (held, asked) = self.region;
+        let (objects, region) = (asked.objects, asked.region);
+        let took = match (region > asked.least, held.most >= region) {
             (false, _) => return None,
             (true, true) => "it holds that region",
-            (true, false) => {
-                "it holds the shorter one, by its volume record or since the sizing refuses the longer"
-            }
+            (true, false) => "it holds the shorter one, by its volume record",
         };
         Some(format!(
             "the volume's delta region holds {} blocks, which two capture passes of {objects} objects fill at {} \
-             blocks a second; the volume's block rate asks a region of {asked} blocks, and {took}",
+             blocks a second; the volume's block rate asks a region of {region} blocks, and {took}",
             delta_blocks(&self.layout),
             self.region_blocks_a_second()
         ))
@@ -2287,8 +2270,8 @@ impl Plan {
     fn keys_of(&self, recorded: &Layout) -> Option<(u64, Form)> {
         let largest = (self.storage.body_cap()).checked_add(self.storage.metadata_cap())? as u64;
         let extents = largest.div_ceil(EXTENT_PAYLOAD).max(1);
-        let (made, admitted) = self.region;
-        let forms = [made].into_iter().chain(admitted);
+        let (made, _) = self.region;
+        let forms = [made].into_iter().chain(Form::admitted());
         let lays = |keys: u64, form: Form| {
             let laid = layout(keys, largest, form.spare(keys), form.most).ok();
             (keys > 0 && laid.as_ref() == Some(recorded)).then_some((keys, form))

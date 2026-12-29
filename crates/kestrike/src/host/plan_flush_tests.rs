@@ -271,7 +271,7 @@ fn a_plan_by_the_record_plans_each_layout_of_up_to_16384_delta_blocks_on_every_k
 }
 
 #[test]
-fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_every_kind_and_refuses_32768_with_its_blocks()
+fn a_plan_by_the_record_admits_16384_65536_and_262144_delta_blocks_on_every_kind_and_refuses_32768_with_its_blocks()
  {
     let config = Config {
         keys_max: 16_384,
@@ -286,6 +286,20 @@ fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_every_kind_and_re
         (first.units, between.units, new.units),
         (18_008, 34_392, 67_160)
     );
+    let wide = Config {
+        keys_max: 65_536,
+        volume_bytes: 4 << 30,
+        ..configured()
+    };
+    let longest = [laid(65_536, 262_144), topped(65_536, 262_144)];
+    assert_eq!(longest.map(|layout| delta_blocks(&layout)), [262_147; 2]);
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(Some);
+    for kind in kinds.into_iter().chain([None]) {
+        for layout in longest {
+            let plan = recorded_on(&wide, kind, &layout).expect("the record plans");
+            assert_eq!(plan.layout(), layout, "{kind:?}");
+        }
+    }
     let words = |recorded: Layout, planned: Layout, way: &str| {
         format!(
             "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"
@@ -452,11 +466,12 @@ fn a_new_volume_holds_its_removal_slots_above_its_keys_and_a_record_laid_out_wit
             (by_record.layout(), marks(&by_record)),
             (new, marks(&fresh))
         );
+        let named = (4 * keys_max).clamp(16_384, most);
         let words = |recorded: Layout, planned: Layout, place: &str| {
             format!(
                 "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; a \
                  `keys_max` of {keys_max} plans the recorded layout with the slots of its removals {place} its \
-                 `keys_max` and 64 entries and a delta region of up to {most} blocks, a form this plan's \
+                 `keys_max` and 64 entries and a delta region of up to {named} blocks, a form this plan's \
                  device kind admits beside this plan's: a start that plans by its volume's record \
                  (`Plan::recorded`) plans it"
             )
@@ -1405,7 +1420,7 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowan
     let rows = [
         (1, 225_540, 7_048, 3_314),
         (10, 2_584_836, 80_776, 39_585),
-        (64, 16_740_612, 167_968, 262_896),
+        (64, 16_691_460, 167_968, 262_116),
     ];
     for (gib, units, rest, at_rest) in rows {
         let (payload, retired, low, _, promised) = read(gib, 200_000, Some(4_000_000_000));

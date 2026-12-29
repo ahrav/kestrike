@@ -424,7 +424,7 @@ impl HostGrant {
     /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
     /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
     /// count, since a volume ends a command no sooner than either rate admits.
-    pub(crate) fn commands_a_second(&self, buffer: u32) -> Option<u64> {
+    fn commands_a_second(&self, buffer: u32) -> Option<u64> {
         let by_bytes = self.bytes.map(|bytes| bytes / u64::from(buffer.max(1)));
         match (self.operations, by_bytes) {
             (Some(operations), Some(by_bytes)) => Some(operations.min(by_bytes)),
@@ -1045,8 +1045,11 @@ impl AttachShape {
         }
     }
 
-    /// The result bounds the layout's delta-block count.
-    pub(crate) const fn delta_region(kind: DeviceKind) -> u64 {
+    /// `REGIONS` lists the delta-block limits of a volume's layout in ascending order.
+    pub(crate) const REGIONS: [u64; 3] = [16_384, 65_536, 262_144];
+
+    /// [`new_delta_region`](Self::new_delta_region) returns at least `least_region(kind)`.
+    pub(crate) const fn least_region(kind: DeviceKind) -> u64 {
         match kind {
             DeviceKind::Nvme | DeviceKind::Hdd => 65_536,
             DeviceKind::Ebs => 16_384,
@@ -1063,24 +1066,67 @@ impl AttachShape {
         }
     }
 
-    /// The result bounds the delta-block count during layout selection for a new volume.
-    ///
-    /// `commands` gives the volume's stated command rate (commands per second), and `pass_ns` the duration in
-    /// nanoseconds of one capture pass. The estimate counts two passes at one block per command, at nine tenths
-    /// of the stated rate and at most [`AttachShape::SUFFIX_BLOCKS_A_SECOND`].
-    pub(crate) const fn new_delta_region(short: u64, commands: Option<u64>, pass_ns: u64) -> u64 {
-        const A_SECOND: u64 = 1_000_000_000;
-        const LONG: u64 = 65_536;
-        let most = Self::SUFFIX_BLOCKS_A_SECOND as u128;
-        let blocks = match commands {
-            Some(commands) if (commands as u128 * 9 / 10) < most => commands as u128 * 9 / 10,
-            _ => most,
-        };
-        let lets = 2 * pass_ns as u128 * blocks / A_SECOND as u128;
-        if short < LONG && lets > short as u128 {
-            LONG
-        } else {
-            short
+    /// `new_delta_region` returns the delta-block limit for a new volume of `volume_bytes` bytes: starting from
+    /// [`least_region`](Self::least_region), it moves to the next limit of [`REGIONS`](Self::REGIONS) while two
+    /// passes of `pass_ns` nanoseconds at [`journal_blocks`](Self::journal_blocks) let in more blocks than the
+    /// limit holds. The next limit must take at most `volume_bytes / REGION_SHARE` bytes, and
+    /// [`start_bytes`](Self::start_bytes) must cover half of its bytes in `HALF_READ_S` seconds.
+    pub(crate) const fn new_delta_region(
+        kind: DeviceKind,
+        (operations, bytes): (Option<u64>, Option<u64>),
+        pass_ns: u64,
+        volume_bytes: u64,
+    ) -> u64 {
+        let blocks = Self::journal_blocks(kind, operations, bytes);
+        let lets = 2 * pass_ns as u128 * blocks as u128 / 1_000_000_000;
+        let read = 2 * Self::HALF_READ_S as u128 * Self::start_bytes(kind, bytes) as u128;
+        let share = (volume_bytes / Self::REGION_SHARE) as u128;
+        let room = if read < share { read } else { share };
+        let (mut region, mut at) = (Self::least_region(kind), 0);
+        while at < Self::REGIONS.len() {
+            let next = Self::REGIONS[at];
+            let fits = next as u128 * super::super::IO_UNIT as u128 <= room;
+            if next > region && lets > region as u128 && fits {
+                region = next;
+            }
+            at += 1;
+        }
+        region
+    }
+
+    const fn journal_blocks(kind: DeviceKind, operations: Option<u64>, bytes: Option<u64>) -> u64 {
+        const fn tenths(rate: Option<u64>) -> u64 {
+            match rate {
+                Some(rate) => (rate as u128 * 9 / 10) as u64,
+                None => u64::MAX,
+            }
+        }
+        match kind {
+            DeviceKind::Nvme => Self::DRIVE_BLOCKS,
+            DeviceKind::Hdd => Self::suffix_run(kind) * 1_000_000_000 / Self::suffix_wait_ns(kind),
+            DeviceKind::Ebs => {
+                let run = Self::suffix_run_of(kind, operations.is_some() && bytes.is_some());
+                let commands = tenths(operations);
+                let commands = if commands < Self::JOURNAL_COMMANDS {
+                    commands
+                } else {
+                    Self::JOURNAL_COMMANDS
+                };
+                let by_bytes = tenths(bytes) / super::super::IO_UNIT as u64;
+                if commands * run < by_bytes {
+                    commands * run
+                } else {
+                    by_bytes
+                }
+            }
+        }
+    }
+
+    const fn start_bytes(kind: DeviceKind, bytes: Option<u64>) -> u64 {
+        match (kind, bytes) {
+            (DeviceKind::Ebs, Some(bytes)) => bytes,
+            (DeviceKind::Ebs, None) => Rest::LEAST_BYTES,
+            (DeviceKind::Nvme | DeviceKind::Hdd, _) => Self::pass_share(kind).1,
         }
     }
 
@@ -1138,13 +1184,20 @@ impl AttachShape {
         }
     }
 
-    /// [`AttachShape::new_delta_region`] uses this rate as the ceiling when `commands` is `Some` and as the
-    /// estimate when `commands` is `None`.
-    pub(crate) const SUFFIX_BLOCKS_A_SECOND: u64 = 3_300;
+    pub(crate) const JOURNAL_COMMANDS: u64 = 3_300;
 
-    /// The `ebs` capture-pass estimate adds this per-slot cost to the time spent processing units, in
-    /// nanoseconds.
-    pub(crate) const PASS_SLOT_NS: u64 = 840;
+    pub(crate) const DRIVE_BLOCKS: u64 = 4_800;
+
+    pub(crate) const REGION_SHARE: u64 = 64;
+
+    pub(crate) const HALF_READ_S: u64 = 3;
+
+    pub(crate) const fn pass_slot_ns(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 4_250,
+            DeviceKind::Ebs | DeviceKind::Hdd => 840,
+        }
+    }
 
     pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
 
@@ -1156,14 +1209,8 @@ impl AttachShape {
         }
     }
 
-    pub(crate) fn passes() -> [(&'static str, u64, (u64, u64)); 3] {
-        DeviceKind::ALL.map(|kind| {
-            (
-                kind.name(),
-                Self::delta_region(kind),
-                Self::pass_share(kind),
-            )
-        })
+    pub(crate) fn passes() -> [(DeviceKind, (u64, u64)); 3] {
+        DeviceKind::ALL.map(|kind| (kind, Self::pass_share(kind)))
     }
 
     /// [`pass_share`](Self::pass_share) of a volume that states `bytes` bytes a second: on `ebs` a pressed pass takes
@@ -1628,32 +1675,77 @@ mod tests {
 
     const CHUNK: u32 = 8192;
 
-    /// At the cap of 3,300 blocks per second, two passes of 2,482,575,758 ns account for 16,385 whole blocks and
-    /// two passes of 2,482,575,757 ns for 16,384. At 3,000 stated commands per second, two passes of
-    /// 3,034,259,260 ns account for 16,385 whole blocks.
     #[test]
-    fn a_new_ebs_volume_holds_65_536_delta_blocks_where_two_passes_let_in_more_than_16_384() {
-        let ebs = |commands, pass_ns| AttachShape::new_delta_region(16_384, commands, pass_ns);
-        let capped = [None, Some(3_667), Some(256_000), Some(u64::MAX)];
-        for commands in capped {
-            assert_eq!(ebs(commands, 2_482_575_757), 16_384, "{commands:?}");
-            assert_eq!(ebs(commands, 2_482_575_758), 65_536, "{commands:?}");
+    fn a_new_volume_holds_the_least_of_three_regions_that_two_passes_do_not_fill() {
+        const EBS: DeviceKind = DeviceKind::Ebs;
+        const FAST: Option<u64> = Some(4_000_000_000);
+        let region =
+            |kind, rates, pass_ns| AttachShape::new_delta_region(kind, rates, pass_ns, 64 << 30);
+        let edges = [
+            (EBS, (None, None), 2_482_575_758, (16_384, 65_536)),
+            (EBS, (Some(3_667), None), 2_482_575_758, (16_384, 65_536)),
+            (EBS, (Some(256_000), None), 2_482_575_758, (16_384, 65_536)),
+            (EBS, (Some(3_000), None), 3_034_259_260, (16_384, 65_536)),
+            (EBS, (None, FAST), 2_482_575_758, (16_384, 65_536)),
+            (EBS, (None, FAST), 9_929_848_485, (65_536, 262_144)),
+            (EBS, (Some(256_000), FAST), 155_160_985, (16_384, 65_536)),
+            (EBS, (Some(256_000), FAST), 620_615_531, (65_536, 262_144)),
+            (EBS, (Some(3_000), FAST), 189_641_204, (16_384, 65_536)),
+            (EBS, (Some(3_000), FAST), 758_530_093, (65_536, 262_144)),
+            (
+                EBS,
+                (Some(3_000), Some(125_000_000)),
+                298_288_732,
+                (16_384, 65_536),
+            ),
+            (
+                DeviceKind::Nvme,
+                (None, None),
+                6_826_770_834,
+                (65_536, 262_144),
+            ),
+        ];
+        for (kind, rates, pass_ns, held) in edges {
+            let found = [pass_ns - 1, pass_ns].map(|pass_ns| region(kind, rates, pass_ns));
+            assert_eq!(found, [held.0, held.1], "{kind} {rates:?} {pass_ns}");
         }
-        assert_eq!(ebs(Some(3_000), 2_482_575_758), 16_384);
-        assert_eq!(ebs(Some(3_000), 3_034_259_259), 16_384);
-        assert_eq!(ebs(Some(3_000), 3_034_259_260), 65_536);
-        assert_eq!(ebs(Some(0), u64::MAX), 16_384);
-        assert_eq!(ebs(None, 0), 16_384);
-        assert_eq!(ebs(None, u64::MAX), 65_536);
-        for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
-            for (commands, pass_ns) in [(None, 0), (Some(0), 0), (None, u64::MAX)] {
-                let short = AttachShape::delta_region(kind);
-                let region = AttachShape::new_delta_region(short, commands, pass_ns);
-                assert_eq!(region, 65_536, "{kind} {commands:?} {pass_ns}");
-                assert_eq!(AttachShape::delta_region(kind), 65_536, "{kind}");
-            }
+        let ends = [
+            (EBS, (None, None), (16_384, 65_536)),
+            (EBS, (Some(0), None), (16_384, 16_384)),
+            (EBS, (Some(0), FAST), (16_384, 16_384)),
+            (EBS, (None, Some(44_739_242)), (16_384, 16_384)),
+            (EBS, (None, Some(44_739_243)), (16_384, 65_536)),
+            (EBS, (Some(256_000), Some(178_956_970)), (16_384, 65_536)),
+            (EBS, (Some(256_000), Some(178_956_971)), (16_384, 262_144)),
+            (EBS, (Some(u64::MAX), Some(u64::MAX)), (16_384, 262_144)),
+            (DeviceKind::Nvme, (None, None), (65_536, 262_144)),
+            (DeviceKind::Hdd, (None, None), (65_536, 65_536)),
+        ];
+        for (kind, rates, held) in ends {
+            let found = [0, u64::MAX].map(|pass_ns| region(kind, rates, pass_ns));
+            assert_eq!(found, [held.0, held.1], "{kind} {rates:?}");
         }
-        assert_eq!(AttachShape::delta_region(DeviceKind::Ebs), 16_384);
+    }
+
+    #[test]
+    fn a_new_volume_gives_a_region_above_its_kind_s_least_at_most_a_64th_of_its_bytes() {
+        const GIB: u64 = 1 << 30;
+        let stated = (Some(256_000), Some(4_000_000_000));
+        let rows = [
+            (DeviceKind::Ebs, stated, 0, 16_384),
+            (DeviceKind::Ebs, stated, 16 * GIB - 1, 16_384),
+            (DeviceKind::Ebs, stated, 16 * GIB, 65_536),
+            (DeviceKind::Ebs, stated, 64 * GIB - 1, 65_536),
+            (DeviceKind::Ebs, stated, 64 * GIB, 262_144),
+            (DeviceKind::Ebs, stated, u64::MAX, 262_144),
+            (DeviceKind::Nvme, (None, None), 0, 65_536),
+            (DeviceKind::Nvme, (None, None), 64 * GIB - 1, 65_536),
+            (DeviceKind::Nvme, (None, None), 64 * GIB, 262_144),
+        ];
+        for (kind, rates, bytes, region) in rows {
+            let found = AttachShape::new_delta_region(kind, rates, u64::MAX, bytes);
+            assert_eq!(found, region, "{kind} of {bytes} bytes");
+        }
     }
 
     #[test]
