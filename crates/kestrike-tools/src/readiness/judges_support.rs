@@ -175,7 +175,7 @@ impl Judges for StandIn {
     fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Refusal> {
         self.logged("rerun", vec![evidence.map_or(Value::Null, word)]);
         if let Some(reruns) = &self.reruns {
-            return Ok(reruns.reran(evidence));
+            return reruns.reran(evidence);
         }
         let key = evidence.cloned().unwrap_or_else(|| Text::from(NONE_KEY));
         self.answer(&key)
@@ -231,7 +231,7 @@ pub(crate) struct Rerunning {
 }
 
 impl Rerunning {
-    pub(crate) fn reran(&self, evidence: Option<&Text>) -> Value {
+    pub(crate) fn reran(&self, evidence: Option<&Text>) -> Result<Value, Refusal> {
         let directory = evidence.and_then(Text::to_os).map(std::path::PathBuf::from);
         let Some(directory) = directory.filter(|path| std::fs::symlink_metadata(path).is_ok())
         else {
@@ -243,8 +243,7 @@ impl Rerunning {
                 &self.catalog,
                 &self.profiles,
                 &environ,
-            )
-            .expect("a rerun of no directory gives its sentence");
+            );
         };
         let evidence = evidence.expect("a directory stands for evidence");
         let scratch = Scratch::under(&self.scratch, "rerun");

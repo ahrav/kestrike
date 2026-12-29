@@ -683,7 +683,8 @@
 //! sources. Use `bash scripts/tool.sh readiness judge` to inspect the record.
 //!
 //! The receipt's `gameday-judge` entry records the SHA-256 of the running image that the tool
-//! `gameday-judge` printed when the rerun of GD-2 started it, or null where no tool printed one.
+//! `gameday-judge` printed when the rerun of GD-2 started it, or null where no tool printed one or
+//! the rerun ended in a fault, as for a record of the rerun's judge that finds no room in memory.
 //! The tool's build from the checked checkout's sources binds the revision. A lane's `judge_sha256`
 //! is [`crate::acceptance::lane_judge`], which covers the build's digests of `verify_receipts` and
 //! `control_text` alone, and the receipt lists both modules among the owning judges; the verifier

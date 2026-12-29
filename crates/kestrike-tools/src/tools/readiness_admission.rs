@@ -177,10 +177,144 @@ pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::line;
-    use crate::heap::{asked, limited};
+    use std::ffi::OsString;
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::path::Path;
+
+    use super::{line, run};
+    use crate::gameday::{CATALOG, PROFILES};
+    use crate::heap::{asked, limited, refusals};
     use crate::hit_gate::Refusal;
+    use crate::hit_gate::test_support::{UNFIT_LIMIT, file, sparse, top};
+    use crate::paths::tests::{Scratch, names_in};
     use crate::text::Text;
+
+    const IMAGE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const SEAL: &str = "5ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea1";
+
+    /// A HELD run record under `SEAL`: the stated record, and the small record of the rerun.
+    fn held() -> String {
+        format!(
+            r#"{{"schema": 1, "run_status": "COMPLETED", "verdict": "HELD", "seal": {{"sha256": "{SEAL}", "algorithm": "sha256"}}}}"#
+        )
+    }
+
+    /// `planted` fills `at` as a top that `run` reads: the checkout's pinned game-day catalog and
+    /// fault-injection profiles, an `evidence` directory, the stated record `stated.json`, and as
+    /// `scripts/tool.sh` a stand-in that prints an image line, moves `scripts/tool.sh.record` to
+    /// the path of `--record=` and exits 0.
+    fn planted(at: &Path) {
+        for directory in [
+            "verification",
+            "verification/readiness",
+            "scripts",
+            "evidence",
+        ] {
+            std::fs::create_dir(at.join(directory)).expect("a directory is made");
+        }
+        for document in [CATALOG, PROFILES] {
+            let bytes = std::fs::read(top().join(document)).expect("a pinned document reads");
+            file(&at.join(document), &bytes);
+        }
+        let stand_in = format!(
+            "for arg do\n  case $arg in --record=*) record=${{arg#--record=}} ;; esac\ndone\n\
+             printf 'sha256 {IMAGE}\\n'\nmv -- \"$0.record\" \"$record\"\nexit 0\n"
+        );
+        file(&at.join("scripts/tool.sh"), stand_in.as_bytes());
+        file(&at.join("stated.json"), held().as_bytes());
+    }
+
+    /// `apart` runs `work` with the new files `<name>.out` and `<name>.err` of `at` on the standard
+    /// descriptors 1 and 2, puts the descriptors' own files back, and returns the result of `work`
+    /// with what each file holds, so the bytes `work` writes stand apart from the harness's.
+    fn apart<T>(at: &Path, name: &str, work: impl FnOnce() -> T) -> (T, String, String) {
+        let moved = |from: i32, number: i32| {
+            // SAFETY: `dup2` takes two descriptor numbers by value and touches no memory. `from`
+            // is open, and the case runs alone in its process, so nothing else uses `number`.
+            let placed = unsafe { libc::dup2(from, number) };
+            assert_eq!(placed, number, "dup2: {}", io::Error::last_os_error());
+        };
+        let own = [io::stdout().as_fd(), io::stderr().as_fd()]
+            .map(|stream| stream.try_clone_to_owned().expect("a stream is duplicated"));
+        let paths = ["out", "err"].map(|stream| at.join(format!("{name}.{stream}")));
+        for (path, number) in paths.iter().zip([1, 2]) {
+            let made = File::create_new(path).expect("an output file is made");
+            moved(made.as_raw_fd(), number);
+        }
+        let result = work();
+        for (kept, number) in own.iter().zip([1, 2]) {
+            moved(kept.as_raw_fd(), number);
+        }
+        let [out, err] =
+            paths.map(|path| std::fs::read_to_string(path).expect("an output file reads"));
+        (result, out, err)
+    }
+
+    /// Where the record of the rerun's judge finds no room, `run` writes its fixed line on
+    /// standard error and nothing on standard output and returns 1, behind exactly one refused
+    /// request, and leaves `<top>/target` empty. The judge exits 0 with an image line and a record
+    /// one byte longer than the limit on the case's thread. Under the same limit, with the same
+    /// pins, stated record and seal, a judge that writes the stated record again gives the printed
+    /// line with no refusal, no doubt and the image, an empty standard error and 0. A `run` that
+    /// reads the fault as a judge's failure prints the doubt and returns 0.
+    ///
+    /// The case runs in a test executable of its own, which holds the limiting allocator: it puts
+    /// files on the two standard descriptors and `run` installs a signal handler.
+    #[test]
+    fn a_rerun_s_record_that_finds_no_room_is_the_fixed_line_on_standard_error_and_exit_1() {
+        const NAME: &str =
+            "a_rerun_s_record_that_finds_no_room_is_the_fixed_line_on_standard_error_and_exit_1";
+        const ROLE: &str = "KESTRIKE_TOOLS_READINESS_ADMISSION_NO_ROOM";
+        if crate::restart::started_again(ROLE).is_none() {
+            let own = std::env::current_exe().expect("the test executable is named");
+            crate::restart::rerun(std::process::Command::new(own), module_path!(), NAME, ROLE);
+            return;
+        }
+        let scratch = Scratch::new("readiness-admission");
+        let top = scratch.0.join("top");
+        std::fs::create_dir(&top).expect("the top is made");
+        planted(&top);
+        let record = top.join("scripts/tool.sh.record");
+        let args = [
+            OsString::from("--evidence"),
+            top.join("evidence").into_os_string(),
+            OsString::from("--record"),
+            top.join("stated.json").into_os_string(),
+            OsString::from("--seal"),
+            OsString::from(SEAL),
+        ];
+        let admitted = |name: &str| {
+            apart(&scratch.0, name, || {
+                limited(UNFIT_LIMIT, || refusals(|| run(&top, &args)))
+            })
+        };
+        file(&record, held().as_bytes());
+        let ((code, refused), out, err) = admitted("fitting");
+        let printed = format!("{{\"refused\": null, \"doubt\": null, \"image\": \"{IMAGE}\"}}\n");
+        assert_eq!(
+            (code, out.as_str(), err.as_str(), refused),
+            (0, printed.as_str(), "", 0),
+            "the small record"
+        );
+        file(&record, b"");
+        let made = File::options()
+            .write(true)
+            .open(&record)
+            .expect("the record opens");
+        sparse(
+            &made,
+            u64::try_from(UNFIT_LIMIT + 1).expect("a length fits a u64"),
+        );
+        let ((code, refused), out, err) = admitted("no-room");
+        assert_eq!(
+            (code, out.as_str(), err.as_str(), refused),
+            (1, "", "readiness-admission: not enough memory\n", 1),
+            "the record that finds no room"
+        );
+        assert_eq!(names_in(&top.join("target")), Vec::<String>::new());
+    }
 
     /// Under a limit that refuses every request of the allocator, the line of a failed reservation
     /// is the tool's fixed text and asks for no byte; a refusal that holds a sentence is the tool's

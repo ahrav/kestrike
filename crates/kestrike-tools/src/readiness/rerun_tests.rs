@@ -1,9 +1,12 @@
 //! Each case that names rows of `rerun_recorded.json` holds [`ended`] or [`rerun`] to the object each
 //! row records, and checks a row that names a control beside it, whose recorded object differs. One
 //! case checks [`judged_record`] for rows with written bytes at exit 0 or 1: admitted records must
-//! match, verdict conflicts require `Some`, and other refusals require `None`. The other cases start a
-//! stand-in launcher through [`rerun`] where a child alone shows the rule, and check the private
-//! steps by value.
+//! match, verdict conflicts require `Ok(Some)`, and other refusals require `Ok(None)`. The other
+//! cases start a stand-in launcher through [`rerun`] where a child alone shows the rule, and check
+//! the private steps by value. Four of them run [`rerun`], [`ended`] and [`judged_record`] under a
+//! limit on the requests that the calling thread makes of the test allocator, which no child
+//! shares: a record of the judge whose read or parse finds no room is the marked fault, and three
+//! recorded rows read as recorded under the same limit.
 //!
 //! A case that needs a process setting of its own (a working directory, an environment, a umask, a
 //! file size limit or SIGCHLD's disposition) runs a role: one case of the test executable, started
@@ -21,7 +24,9 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::*;
+use crate::heap::{limited, refusals};
 use crate::hit_gate::Kind;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, file, padded, sparse};
 use crate::measurement_frame::edits_support::string;
 use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::{Scratch, names_in};
@@ -252,6 +257,11 @@ impl Bench {
         self.scratch.0.join("stand-in.sh.made")
     }
 
+    /// The file that the stand-in of [`moving`] moves to the path of `--record=`.
+    fn fixture(&self) -> PathBuf {
+        self.scratch.0.join("stand-in.sh.record")
+    }
+
     fn rerun(&self, command: &[OsString], environ: &Environ) -> Result<Value, Refusal> {
         let evidence = text_of(&self.evidence);
         rerun(
@@ -294,6 +304,7 @@ fn ended_row(row: &Object, at: &Path) -> Value {
         &record,
         evidence,
     )
+    .expect("a row's record finds room")
 }
 
 fn holds_its_rows(case: &str) {
@@ -447,7 +458,7 @@ fn a_record_is_judged_by_the_exit_then_by_its_shape_and_then_by_its_verdict() {
 const CONTRADICTS: &str = "the game-day judge's exit ";
 
 /// [`judged_record`] returns a row's record where the row's object holds it or words the exit against
-/// its verdict, and `None` for every other record of a row at exit 0 or 1.
+/// its verdict, and `Ok(None)` for every other record of a row at exit 0 or 1.
 #[test]
 fn judged_record_returns_a_record_by_its_shape_alone() {
     let (mut shaped, mut refused) = (0, 0);
@@ -462,7 +473,8 @@ fn judged_record_returns_a_record_by_its_shape_alone() {
         let contradicted = wanted
             .get("missing")
             .is_some_and(|sentence| plain(sentence).starts_with(CONTRADICTS));
-        match (judged_record(&path), wanted.get("record")) {
+        let judged = judged_record(&path).expect("a row's record finds room");
+        match (judged, wanted.get("record")) {
             (Some(record), Some(admitted)) => assert_eq!(&record, admitted, "{}", name_of(row)),
             (Some(_), None) => assert!(contradicted, "the row {} has a record", name_of(row)),
             (None, admitted) => {
@@ -647,7 +659,7 @@ fn the_rerun_reads_its_own_record_past_the_read_limit() {
     let refused = read_file(&path, Form::Text, &what, Some(64)).expect_err("the limit refuses it");
     assert_eq!(refused.kind(), Kind::Refused);
     let parsed = json::parse_unique(&record).expect("the record is JSON");
-    assert_eq!(judged_record(&path), Some(parsed));
+    assert_eq!(judged_record(&path), Ok(Some(parsed)));
 }
 
 #[test]
@@ -666,17 +678,17 @@ fn judged_record_reads_a_regular_file_of_utf_8_json_alone() {
     let record = record_text("a seal");
     let folded = scratch.0.join("folder");
     folder(&folded);
-    assert_eq!(judged_record(&folded), None);
-    assert_eq!(judged_record(&scratch.0.join("absent")), None);
+    assert_eq!(judged_record(&folded), Ok(None));
+    assert_eq!(judged_record(&scratch.0.join("absent")), Ok(None));
     let wide = scratch.0.join("wide.json");
     let mut utf16 = vec![0xff, 0xfe];
     utf16.extend(record.encode_utf16().flat_map(u16::to_le_bytes));
     put(&wide, &utf16);
-    assert_eq!(judged_record(&wide), None);
+    assert_eq!(judged_record(&wide), Ok(None));
     let marked = scratch.0.join("marked.json");
     put(&marked, &[b"\xef\xbb\xbf", record.as_bytes()].concat());
     let parsed = json::parse_unique(&record).expect("the record is JSON");
-    assert_eq!(judged_record(&marked), Some(parsed));
+    assert_eq!(judged_record(&marked), Ok(Some(parsed)));
     let surrogate = scratch.0.join("surrogate.json");
     let bytes = record_text("a seal S").into_bytes();
     let at = bytes.iter().position(|&byte| byte == b'S').expect("marked");
@@ -684,14 +696,14 @@ fn judged_record_reads_a_regular_file_of_utf_8_json_alone() {
         &surrogate,
         &[&bytes[..at], b"\xed\xa0\x80", &bytes[at + 1..]].concat(),
     );
-    assert_eq!(judged_record(&surrogate), None);
+    assert_eq!(judged_record(&surrogate), Ok(None));
     let escaped = scratch.0.join("escaped.json");
     let record_escaped = record_text("a seal \\ud800");
     put(&escaped, record_escaped.as_bytes());
     let parsed = json::parse_unique(&record_escaped).expect("the record is JSON");
     assert_eq!(
         judged_record(&escaped),
-        Some(parsed),
+        Ok(Some(parsed)),
         "the escape is admitted"
     );
     for (levels, admitted) in [(json::MAX_DEPTH, true), (json::MAX_DEPTH + 1, false)] {
@@ -700,7 +712,7 @@ fn judged_record_reads_a_regular_file_of_utf_8_json_alone() {
         let record = record.replacen('{', &format!("{{\"deep\": {open}{shut}, "), 1);
         put(&nested, record.as_bytes());
         let wanted = admitted.then(|| json::parse_unique(&record).expect("the record is JSON"));
-        assert_eq!(judged_record(&nested), wanted, "{levels} levels");
+        assert_eq!(judged_record(&nested), Ok(wanted), "{levels} levels");
     }
 }
 
@@ -3246,4 +3258,149 @@ fn an_output_that_finds_no_room_is_the_marked_fault_behind_one_request() {
             "an output of the game-day judge cannot be read: Cannot allocate memory"
         )
     );
+}
+
+const MOVED_IMAGE: &str = "abababababababababababababababababababababababababababababababab";
+
+/// `moving` is the stand-in of the cases that run under a limit. It prints an image line, moves the
+/// file `<stand-in>.record` to the path of `--record=` and exits 0: the record is made ahead of the
+/// limit, and the child, whose requests no limit of the case's thread reaches, builds none of it.
+fn moving() -> String {
+    format!(
+        "for arg do\n  case $arg in --record=*) record=${{arg#--record=}} ;; esac\ndone\n\
+         printf 'sha256 {MOVED_IMAGE}\\n'\nmv -- \"$0.record\" \"$record\"\nexit 0\n"
+    )
+}
+
+/// `sparse_record` makes at `path` a file one byte longer than [`UNFIT_LIMIT`] that reads as zeros,
+/// so its read asks for more than the limit in one request.
+fn sparse_record(path: &Path) {
+    file(path, b"");
+    let made = File::options()
+        .write(true)
+        .open(path)
+        .expect("the record opens");
+    sparse(
+        &made,
+        u64::try_from(UNFIT_LIMIT + 1).expect("a length fits a u64"),
+    );
+}
+
+/// `padded_record` is the text of a HELD record whose first member, `padding`, is an array of four
+/// million zeros: its bytes fit under [`UNFIT_LIMIT`], and its parse asks for more.
+fn padded_record() -> String {
+    padded(&record_text("a seal"), "padding")
+}
+
+/// `fault_of` is the value of `outcome`, or its fault as the mark, the kind and the sentence.
+fn fault_of<T>(outcome: Result<T, Refusal>) -> Result<T, (bool, Kind, String)> {
+    outcome.map_err(|fault| (fault.is_unfit(), fault.kind(), fault.sentence().to_string()))
+}
+
+/// The marked fault as [`fault_of`] gives it: the mark, the kind `Fault` and no sentence.
+fn mark<T>() -> Result<T, (bool, Kind, String)> {
+    Err((true, Kind::Fault, String::new()))
+}
+
+/// Under [`UNFIT_LIMIT`] on the case's thread, a judge that exits 0 with an image line and a record
+/// one byte longer than the limit gives [`rerun`] the marked fault of the record's read: no
+/// sentence, exactly one refused request, and an empty `target` behind it. A rerun that drops the
+/// read's fault gives `missing` with the sentence that the judge fails, and one that words the
+/// fault gives a sentence and no mark.
+#[test]
+fn a_record_whose_bytes_find_no_room_is_the_marked_fault_of_the_rerun() {
+    let bench = Bench::new();
+    let command = bench.launcher(&moving());
+    sparse_record(&bench.fixture());
+    let (outcome, refused) = limited(UNFIT_LIMIT, || {
+        refusals(|| bench.rerun(&command, &environ()))
+    });
+    assert_eq!(fault_of(outcome), mark());
+    assert_eq!(refused, 1, "refused requests");
+    bench.emptied();
+}
+
+/// Under the same limit, a record whose bytes fit and whose parse asks for more gives [`rerun`] the
+/// marked fault of the parse, behind one refused request and with an empty `target`. With no limit
+/// the same record is admitted with its image, so the limit alone makes the fault.
+#[test]
+fn a_record_whose_parse_finds_no_room_is_the_marked_fault_of_the_rerun() {
+    let record = padded_record();
+    let bench = Bench::new();
+    let command = bench.launcher(&moving());
+    file(&bench.fixture(), record.as_bytes());
+    let (outcome, refused) = limited(UNFIT_LIMIT, || {
+        refusals(|| bench.rerun(&command, &environ()))
+    });
+    assert_eq!(fault_of(outcome), mark());
+    assert_eq!(refused, 1, "refused requests");
+    bench.emptied();
+    file(&bench.fixture(), record.as_bytes());
+    let (admitted, refused) = refusals(|| bench.rerun(&command, &environ()));
+    let admitted = admitted.expect("the rerun ends");
+    let admitted = members(&admitted);
+    let wanted = json::parse_unique(&record).expect("the padded record is JSON");
+    assert!(
+        admitted.get("record") == Some(&wanted),
+        "the padded record is admitted whole"
+    );
+    let image = Value::String(Text::from(MOVED_IMAGE));
+    assert_eq!(admitted.get("image_sha256"), Some(&image));
+    assert_eq!(refused, 0, "refused requests with no limit");
+    bench.emptied();
+}
+
+/// Under the same limit three recorded rows read through [`rerun`] as recorded, with no request
+/// refused: a judge that wrote no record, one whose record is no JSON, which the parse refuses
+/// with a sentence, and one that wrote a small record, which is admitted. A rerun that returns
+/// every fault of the record's read or parse gives the first two no object.
+#[test]
+fn under_the_limit_a_judge_that_wrote_no_record_or_no_json_or_a_small_record_reads_as_recorded() {
+    const FAILS: &str = "the game-day judge fails on the evidence directory ";
+    let unwritten = named("exit 0 with no record");
+    let unparsed = named("a record of no JSON");
+    let small = named("exit 0 with a held record and its image line");
+    let fails = |row: &Object| {
+        let sentence = members(expected(row)).get("missing");
+        sentence.is_some_and(|sentence| plain(sentence).starts_with(FAILS))
+    };
+    assert!(written(unwritten).is_none() && fails(unwritten));
+    assert!(written(unparsed).as_deref() == Some(b"{".as_slice()) && fails(unparsed));
+    assert!(members(expected(small)).get("record").is_some());
+    for row in [unwritten, unparsed, small] {
+        let bench = Bench::new();
+        let command = bench.launcher(&stand_in(row));
+        let (got, refused) = limited(UNFIT_LIMIT, || {
+            refusals(|| bench.rerun(&command, &environ()))
+        });
+        let relative = row_evidence(row).expect("a row of an ended child names its evidence");
+        let wanted = moved(expected(row), relative, &text_of(&bench.evidence));
+        assert_eq!(got, Ok(wanted), "the row {}", name_of(row));
+        assert_eq!(refused, 0, "the row {}: refused requests", name_of(row));
+        bench.emptied();
+    }
+}
+
+/// [`judged_record`] returns the marked fault for a record whose bytes find no room and for one
+/// whose parse does, and [`ended`] returns it at exit 0 and at exit 1, each behind one refused
+/// request. A wrapper that reads the mark as no record gives `Ok(None)` or `missing` in its place.
+#[test]
+fn judged_record_and_ended_return_the_marked_fault_of_a_record_that_finds_no_room() {
+    let scratch = Scratch::new("readiness-rerun");
+    let (unread, unparsed) = (scratch.0.join("sparse.json"), scratch.0.join("padded.json"));
+    sparse_record(&unread);
+    file(&unparsed, padded_record().as_bytes());
+    let evidence = text_of(&scratch.0.join("evidence"));
+    for (name, path) in [("the read", &unread), ("the parse", &unparsed)] {
+        let (probed, refused) = limited(UNFIT_LIMIT, || refusals(|| judged_record(path)));
+        assert_eq!(fault_of(probed), mark(), "{name}: the probe");
+        assert_eq!(refused, 1, "{name}: the probe's refused requests");
+        for code in [0, 1] {
+            let (read, refused) = limited(UNFIT_LIMIT, || {
+                refusals(|| ended(Some(code), b"", b"", path, &evidence))
+            });
+            assert_eq!(fault_of(read), mark(), "{name}: exit {code}");
+            assert_eq!(refused, 1, "{name}: exit {code}: refused requests");
+        }
+    }
 }

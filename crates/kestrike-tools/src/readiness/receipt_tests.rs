@@ -1854,7 +1854,8 @@ impl Admission {
         let held = self.held();
         let again = self
             .rerunning(&full, None)
-            .reran(Some(&Text::from(held.to_str().expect("UTF-8"))));
+            .reran(Some(&Text::from(held.to_str().expect("UTF-8"))))
+            .expect("the rerun ends");
         members(&again)
             .get("record")
             .unwrap_or_else(|| panic!("the rerun reads {again:?}"))
@@ -2013,7 +2014,10 @@ fn a_directory_sealed_again_after_its_collection_changed_is_refused_against_the_
     let resealed = admission.evidence(Some(&origin_row_dropped));
     let full = Admission::context(true);
     let evidence = Text::from(resealed.to_str().expect("UTF-8"));
-    let again = admission.rerunning(&full, None).reran(Some(&evidence));
+    let again = admission
+        .rerunning(&full, None)
+        .reran(Some(&evidence))
+        .expect("the rerun ends");
     let record = at(&again, &["record"]).clone();
     assert_eq!(at(&record, &["run_status"]), &word("COMPLETED"));
     assert_eq!(at(&record, &["verdict"]), &word("HELD"));

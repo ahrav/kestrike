@@ -87,7 +87,9 @@ const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 /// anonymous file nor be created under a fresh name, or its name cannot be unlinked; if an output file
 /// cannot be shared with the child; if a variable name holds `=` behind its first byte; if the child
 /// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; or if
-/// an output file cannot be read or closed. A symbolic link at the scratch directory's name, or a
+/// an output file cannot be read or closed. `rerun` returns [`Refusal::unfit`], which holds no
+/// sentence, where an output of the child, or the read or the parse of the record the child wrote at
+/// exit 0 or 1, finds no room in memory. A symbolic link at the scratch directory's name, or a
 /// failed removal of the scratch directory, replaces the earlier result with a fault.
 ///
 /// # Panics
@@ -131,9 +133,10 @@ pub fn rerun(
     reran(&request, refuse_ignored_sigchld())
 }
 
-/// `ended` interprets the result of [`rerun`]'s child as `{missing, image_sha256}` or
-/// `{record, identity, image_sha256}`. `code` is `python::returncode` of the status of a child that
-/// exited or that a signal ended, or `None` where its status was lost; a stopped child has no code.
+/// `ended` interprets the result of [`rerun`]'s child and returns `Ok` of `{missing, image_sha256}`
+/// or of `{record, identity, image_sha256}`. `code` is `python::returncode` of the status of a
+/// child that exited or that a signal ended, or `None` where its status was lost; a stopped child
+/// has no code.
 /// `printed` and `said` are the child's standard output and standard
 /// error, `written` is the path the child was given for its record, and `evidence` is the path a
 /// `missing` sentence quotes.
@@ -153,28 +156,34 @@ pub fn rerun(
 ///   `HELD` or code 1 accompanies another verdict. It refuses mismatched code and verdict pairs.
 /// - Every other code, and code 0 or 1 without such a record, gives `missing` with the code and the
 ///   last line.
+///
+/// # Errors
+///
+/// `ended` returns [`Refusal::unfit`] as it came where, at code 0 or 1, the read or the parse of the
+/// record at `written` fails a reservation of memory. Every other failure of that read or parse
+/// gives `missing` with the code and the last line, as for a child that wrote no record.
 pub fn ended(
     code: Option<i32>,
     printed: &[u8],
     said: &[u8],
     written: &Path,
     evidence: &Text,
-) -> Value {
+) -> Result<Value, Refusal> {
     let Some(code) = code else {
-        return with_image(Text::from(LOST), Value::Null);
+        return Ok(with_image(Text::from(LOST), Value::Null));
     };
     concluded(code, image_line(printed), said, written, evidence)
 }
 
 /// `concluded` is [`ended`] for a child that ended with `code`, where `image` is the digest of its
-/// image line.
+/// image line, and returns the marked fault of [`parsed`] as it came.
 fn concluded(
     code: i32,
     image: Option<&str>,
     said: &[u8],
     written: &Path,
     evidence: &Text,
-) -> Value {
+) -> Result<Value, Refusal> {
     // A launcher's exit 126 or 127 reports that the tool did not run, so `image` names no image of
     // the tool and the result holds null.
     let image = match image {
@@ -202,10 +211,10 @@ fn concluded(
             ": ",
             refused
         );
-        return with_image(sentence, image);
+        return Ok(with_image(sentence, image));
     }
     if matches!(code, 0 | 1)
-        && let Some(record) = parsed(written)
+        && let Some(record) = parsed(written)?
         && let Some([seal, run_status, verdict]) = identity(&record)
     {
         if (code == 0) != (*verdict == "HELD") {
@@ -215,7 +224,7 @@ fn concluded(
                 " contradicts its record's verdict ",
                 verdict.clone()
             );
-            return with_image(sentence, image);
+            return Ok(with_image(sentence, image));
         }
         let mut named = Object::new();
         named.insert("seal_sha256", Value::String(seal.clone()));
@@ -225,7 +234,7 @@ fn concluded(
         result.insert("record", record);
         result.insert("identity", Value::Object(named));
         result.insert("image_sha256", image);
-        return Value::Object(result);
+        return Ok(Value::Object(result));
     }
     let said = decoded();
     let sentence = text!(
@@ -236,7 +245,7 @@ fn concluded(
         ": ",
         last_line(&said)
     );
-    with_image(sentence, image)
+    Ok(with_image(sentence, image))
 }
 
 fn last_line(said: &str) -> &str {
@@ -245,16 +254,23 @@ fn last_line(said: &str) -> &str {
 
 /// `judged_record` reads the entire file at `path` and returns its record if it parses as a JSON
 /// object whose `seal` is an object and whose `run_status`, `verdict` and `seal.sha256` are strings.
-/// It returns `None` if reading, parsing or shape validation fails, and checks the record's shape
-/// alone.
-pub fn judged_record(path: &Path) -> Option<Value> {
-    parsed(path).filter(|record| identity(record).is_some())
+/// It returns `Ok(None)` if reading, parsing or shape validation fails, and the marked fault of
+/// [`parsed`] as it came, and checks the record's shape alone.
+pub fn judged_record(path: &Path) -> Result<Option<Value>, Refusal> {
+    Ok(parsed(path)?.filter(|record| identity(record).is_some()))
 }
 
-fn parsed(path: &Path) -> Option<Value> {
+/// `parsed` returns the JSON value of the whole file at `path`, and `Ok(None)` where the file fails
+/// to read or to parse. A fault of [`Refusal::unfit`] from either step goes on as it came: a record
+/// that finds no room is not a record the judge failed to write.
+fn parsed(path: &Path) -> Result<Option<Value>, Refusal> {
     let what = Text::from(RECORD_WHAT);
-    let bytes = read_file(path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT)).ok()?;
-    recovery_packages::parse(&bytes, &what).ok()
+    let read = read_file(path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT));
+    match read.and_then(|bytes| recovery_packages::parse(&bytes, &what)) {
+        Ok(record) => Ok(Some(record)),
+        Err(refusal) if refusal.is_unfit() => Err(refusal),
+        Err(_) => Ok(None),
+    }
 }
 
 /// `identity` returns `seal.sha256`, `run_status` and `verdict` of `record` where each is a string and
@@ -420,7 +436,7 @@ fn inside(
             strerror(&error)
         ))
     })?;
-    Ok(match ran {
+    match ran {
         Ran::Lost => ended(None, &[], &[], &paths.record, request.evidence),
         Ran::Ended { code, image, said } => concluded(
             code,
@@ -429,7 +445,7 @@ fn inside(
             &paths.record,
             request.evidence,
         ),
-    })
+    }
 }
 
 struct Paths {
