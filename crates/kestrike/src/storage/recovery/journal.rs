@@ -85,8 +85,8 @@ pub(crate) struct ReturnWords {
     pub(crate) awaited: AtomicBool,
     /// `fills` records whether an owner fill waits for room.
     pub(crate) fills: AtomicBool,
-    /// The calls of slot service in a row that gave back from the order until their funds ended and whose walk
-    /// covered no position. Service reads and writes it under the pool gate.
+    /// The calls of slot service in a row whose walk of the retired set covered no position. Service reads and writes
+    /// it under the pool gate.
     pub(crate) unwalked: AtomicU8,
 }
 

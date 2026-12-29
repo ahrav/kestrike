@@ -69,10 +69,12 @@
 //! out by a visit, which returns the slot or, where a right or an anchor
 //! holds it, leaves it to the walk, and stops at the first slot that still
 //! waits. So the funds of a call bound the slots it takes out. A walk behind
-//! a give-back that ended ahead of a due slot covers no position. While
-//! admission is open, the call behind [`UNWALKED_CALLS`] such calls in a row
-//! lets its walk go first, on the funds of one decision, and gives back from
-//! the order with the rest. That walk passes over each due slot that stands
+//! a give-back that ended ahead of a due slot covers no position, and one
+//! behind a give-back that took every due slot covers none where the rest
+//! funds no decision. While admission is open, the call behind
+//! [`UNWALKED_CALLS`] calls in a row whose walk covered no position lets its
+//! walk go first, on the funds of one decision, and gives back from the
+//! order with the rest. That walk passes over each due slot that stands
 //! in the order, for one probe, so no walk returns a slot whose link the
 //! order still holds. However many slots fall due ahead
 //! of each call, the walk thus covers a position in one call of the row and
@@ -372,8 +374,7 @@ const fn pass_decision(probe: usize) -> usize {
 pub(crate) const SERVICE_MINIMUM: usize =
     SERVICE_CONTROLS + pass_decision(RETIRED_PROBE) + pass_decision(PARKED_PROBE);
 
-/// The calls in a row whose give-back ended on its funds and left the walk no position, behind which a call's walk
-/// goes ahead of its give-back.
+/// The calls in a row whose walk covered no position, behind which a call's walk goes ahead of its give-back.
 const UNWALKED_CALLS: u8 = 7;
 
 /// Fixed steps one [`Storage::certify`] call that takes the gate pays: the
@@ -754,9 +755,9 @@ impl<P: Platform> Storage<P> {
         };
         let (cursor, covered) = if passes.retired && retired != 0 {
             let reached = walk.retired_pass(first, budget, held_back, &mut report);
-            let row = match walk.left && reached.1 == 0 {
-                true => (self.returns.unwalked.load(Ordering::Relaxed)).saturating_add(1),
-                false => 0,
+            let row = match reached.1 {
+                0 => (self.returns.unwalked.load(Ordering::Relaxed)).saturating_add(1),
+                _ => 0,
             };
             self.returns.unwalked.store(row, Ordering::Relaxed);
             reached
