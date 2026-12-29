@@ -292,6 +292,7 @@ impl Made {
              \"seed\": 6, \"bytes\": {SPAN}, \"commit\": \"{}\", \"executable_sha256\": \"{}\", \
              \"workload_sha256\": \"{digest}\", \"shape\": {{\"read_ops\": 64}}, \
              \"compare\": \"edges\", \"clock\": \"trusted\", \"journal\": \"closed\", \
+             \"fills_in_flight\": 8, \
              \"run_phases\": [\"load\", \"steady\", \"saturation\"], \
              \"owners\": [{}], \"phases\": [{}], \"latency\": {{\"count\": {}}}, \
              \"extent\": {{\"begin_us\": {}, \"end_us\": {}}}, \"refusal\": null, \"exit\": 0}}",
@@ -974,6 +975,10 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
             "cache-3" => swapped(text, "\"closed\"", "\"open\""),
             _ => text,
         }),
+        ("fills in flight", |name, text| match name {
+            "cache-3" => swapped(text, "\"fills_in_flight\": 8", "\"fills_in_flight\": 4"),
+            _ => text,
+        }),
         ("phases", |name, text| match name {
             "cache-3" => swapped(text, "[\"load\", \"steady\"", "[\"load\", \"refill\""),
             _ => text,
@@ -1339,6 +1344,7 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
         ("series.0.shape", "(read_ops 64)"),
         ("series.0.compare", "edges"),
         ("series.0.journal", "closed"),
+        ("series.0.fills_in_flight", "8"),
         ("series.0.queue_pairs", "2"),
         ("series.0.shape_selected", "true"),
         ("series.0.run_phases", "[load, steady, saturation]"),
@@ -1346,6 +1352,14 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
     ] {
         assert_eq!(said(&record, path), text, "{path}");
     }
+    let unstated: Edit = |_, text| {
+        text.replace(
+            "\"fills_in_flight\": 8",
+            "\"fills_in_flight\": \"unstated\"",
+        )
+    };
+    let record = judged(&edited("mixed", "ninety", unstated)).1;
+    stated(&record, &[("series.0.fills_in_flight", "unstated")]);
     refused("doubled", &["load and build"], &[next.clone(), next]);
     let third = Made {
         commit: "0000000000000000000000000000000000000000",

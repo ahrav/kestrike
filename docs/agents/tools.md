@@ -5127,8 +5127,9 @@ without words prints the rows, the states, the words of a void pair and of a ref
   series has to repeat. A drive's namespace is the NSID on the raw side and the number of the node's name on the
   cache's, since no record of an owner states an NSID. The two agree on a drive of one namespace.
 - One series holds one build, one shape, one count of queue pairs for each owner's drive, and one value each of
-  `compare`, `clock`, `journal` and `run_phases`. The record names them, `unstated` where the host's record has no
-  such member. Its `queue_pairs` holds the distinct counts and does not say which owner's drive held which.
+  `compare`, `clock`, `journal`, `fills_in_flight` and `run_phases`. The record names them, `unstated` where the
+  host's record has no such member. Its `queue_pairs` holds the distinct counts and does not say which owner's drive
+  held which.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
