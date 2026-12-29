@@ -2524,10 +2524,11 @@ fn first_link_down(arrays: &str) -> String {
 
 /// Runs a settled listing run of the tool runner on the commands of a
 /// capture's IPv6 program, through a [`SCRIPTED`] stand-in that prints
-/// `runs` one after another and the last of them on each further run.
+/// `runs` one after another and the last of them on each further run,
+/// held to `census` where the case gives one.
 /// Returns how the run ended, held against the last of `runs`, and how
 /// many runs it took.
-fn settled_through(runs: &[&str]) -> (Ended, usize) {
+fn settled_under(runs: &[&str], census: Option<Box<Census<'_>>>) -> (Ended, usize) {
     crate::exact_child::child_only();
     let fixture = Fixture::new(4096);
     let printed = fixture.root.join("scripted-runs");
@@ -2545,12 +2546,17 @@ fn settled_through(runs: &[&str]) -> (Ended, usize) {
     };
     let (noted_at, printed_at) = (text(&noted), text(&printed));
     let args = ["-c", SCRIPTED, "ip", &noted_at, &printed_at];
-    let answer = (RUNNER.start_settled_listing("sh", &args, None))
+    let answer = (RUNNER.start_settled_listing("sh", &args, census))
         .expect("premise: the stand-in starts")
         .feed(SHOWS6)
         .finish();
     let ran = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
     (Ended::of(&answer, last), ran)
+}
+
+/// [`settled_under`] with no census, so that every run counts.
+fn settled_through(runs: &[&str]) -> (Ended, usize) {
+    settled_under(runs, None)
 }
 
 /// An output that reads as one array for each command fed is compared
@@ -3250,5 +3256,83 @@ fn a_first_run_cut_short_of_the_closed_form_fails_the_run_at_the_bound() {
             (Ended::Unsettled, 6),
             "(how the settled listing run ended, its runs)"
         );
+    });
+}
+
+/// A census whose count of deletions moves across the second run of a
+/// read alone: the reading ahead of the first run and the one behind it
+/// count no deletion, and each reading from the one behind the second run
+/// on counts one.
+fn moved_across_the_second_run() -> Box<Census<'static>> {
+    let taken = Cell::new(0_u32);
+    Box::new(move || {
+        let at = taken.replace(taken.get() + 1);
+        Ok([3, 2, 0, 2, 0, 0, u32::from(at >= 2)])
+    })
+}
+
+/// A run the census moved across binds the answer by its links and its
+/// rules, as a run that counts does. In each row the census's count of
+/// deletions moves across the second run of a capture's IPv6 program
+/// alone, so that run does not count, and it alone prints what differs:
+/// every other run prints the first run's output, and the routes are the
+/// same in every run.
+///
+/// In the first row the second run lists the fixture's first device as
+/// down. The first and the third run count and agree, and the third holds
+/// the second run's link by its `ifindex`: the read settles on its third
+/// run and hands out that run's output. A read that held the link of a
+/// run that does not count whole would find it in no later run and fail
+/// behind six runs, and one that took such a run as the listing the next
+/// run is compared with, or counted it, would settle on its fourth run.
+///
+/// In the second row the second run lists a third device, and in the
+/// third row a rule that selects by the ENI in the place of one that
+/// selects by another device. No later run holds a link at that device's
+/// `ifindex`, or that rule, so the read fails behind six runs. A read
+/// that kept the routes alone of a run that does not count, or none of
+/// its elements, would settle on its third run, on a listing without a
+/// device or a rule that stood while it read.
+#[test]
+fn a_run_the_census_moved_across_binds_the_answer_by_its_links_and_its_rules() {
+    let id = "bind::interrupted_listing_tests::\
+              a_run_the_census_moved_across_binds_the_answer_by_its_links_and_its_rules";
+    exact_child::run(id, ALONE, || {
+        let up = arrays6(&links6(), &own6());
+        let down = first_link_down(&up);
+        let mut links = links6();
+        links.push(Link::ether(7, "ens7", "0a:00:00:00:00:07"));
+        let third = arrays6(&links, &own6());
+        let ruled = |device: &str| {
+            let mut rules = fake_routes::host_rules();
+            rules.insert(1, Rule::lookup(5, 7).iif(device));
+            let links = fake_links::json_numeric(&links6());
+            let routes = fake_routes::json(&own6());
+            format!("{links}{routes}{}", fake_routes::rules_json(&rules))
+        };
+        let (other, own) = (ruled("ens5"), ruled("ens6"));
+        // A row: its name, the output of every run that counts, the output of the second run,
+        // and how the read ends.
+        let rows = [
+            ("a link's state", &up, &down, (Ended::Listed, 3)),
+            ("a third device", &up, &third, (Ended::Unsettled, 6)),
+            ("a rule", &other, &own, (Ended::Unsettled, 6)),
+        ];
+        for (name, counted, uncounted, ended) in rows {
+            let (one, second) = (compared(counted, SHOWS6), compared(uncounted, SHOWS6));
+            assert!(
+                one != second
+                    && (one.iter().chain(&second)).all(|unit| matches!(unit, Unit::Element { .. })),
+                "premise: {name}: the two outputs read as elements and differ"
+            );
+            assert_eq!(
+                settled_under(
+                    &[counted, uncounted, counted],
+                    Some(moved_across_the_second_run())
+                ),
+                ended,
+                "{name}: (how the settled listing run ended, its runs)"
+            );
+        }
     });
 }
