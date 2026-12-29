@@ -29,6 +29,11 @@ impl RunWords {
     }
 }
 
+/// A nonempty kept run counts as taken when it cannot fit two bodies of `units` units each.
+pub(super) fn takes(kept: u64, units: u64) -> bool {
+    kept != 0 && 2 * units > kept
+}
+
 #[derive(Debug)]
 pub(super) struct Flying {
     pub(super) blocks: [u16; BLOCKS],
@@ -68,6 +73,8 @@ pub(super) struct Reading {
     pub(super) kept: u64,
     pub(super) taken: u64,
     pub(super) free: u64,
+    /// Free units outside whole charges.
+    pub(super) loose: u64,
     pub(super) waiting: u64,
     pub(super) most: u64,
     pub(super) now_us: u64,
@@ -138,6 +145,9 @@ pub(super) struct Ahead {
     goal: Goal,
     flying: Flying,
     lacks: u64,
+    /// `base` starts at zero and records [`Reading::loose`] from the latest reading with `wanted == 1` or
+    /// `missing == 0`.
+    base: u64,
 }
 
 impl Ahead {
@@ -162,6 +172,7 @@ impl Ahead {
                 runs: 0,
             },
             lacks: 0,
+            base: 0,
         }
     }
 
@@ -170,12 +181,20 @@ impl Ahead {
         (self.flying.runs, wanted)
     }
 
+    pub(super) fn credit(&self, at: &Reading) -> u64 {
+        at.loose.saturating_sub(self.base)
+    }
+
     pub(super) fn read(&mut self, at: &Reading) -> (u64, u64) {
         self.flying.land(at.under);
         self.goal.read(at);
         let (out, wanted) = self.stand(at);
+        let missing = wanted.saturating_sub(at.free + out);
+        if wanted == 1 || missing == 0 {
+            self.base = at.loose;
+        }
         self.lacks = match wanted > 1 && at.tail > 0 {
-            true => wanted.saturating_sub(at.free + out),
+            true => missing,
             false => 0,
         };
         (out, wanted)

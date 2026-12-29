@@ -452,6 +452,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) lending: super::write::Lending<'a>,
     pub(super) write_join: u32,
     pub(super) segment_end: u64,
+    pub(super) sent_end: u64,
     pub(super) adjoining: bool,
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
@@ -482,6 +483,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) unwound_writes: u32,
     /// Payload commands the owner's turn may still submit, set by `begin_write_turn`; a flush submits a run only while one is left. `None` on a volume that no owner turn drives, whose flushes submit every run.
     pub(super) turn_writes: Option<u32>,
+    pub(super) turn_us: Option<u64>,
+    pub(super) run_opened_us: Option<u64>,
+    pub(super) joins: u64,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
@@ -794,6 +798,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             lending: super::write::Lending::new(write_sets, lending.0, lending.1),
             write_join: storage.write_join,
             segment_end: 0,
+            sent_end: 0,
             adjoining: false,
             runs: (0..run_records(storage.write_join, depth))
                 .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
@@ -820,6 +825,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             stop_asked: false,
             unwound_writes: 0,
             turn_writes: None,
+            turn_us: None,
+            run_opened_us: None,
+            joins: 0,
             queue_full: false,
             #[cfg(test)]
             bound: written_room((
