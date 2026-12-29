@@ -8469,8 +8469,11 @@ fn the_rule_reads_the_calling_thread_s_user() {
 /// The one spelling the directory check does not walk as given is the entry of a descriptor of the calling
 /// thread, `/proc/thread-self/fd/<n>`, byte for byte: for it the check walks the lock's saved canonical path.
 /// Each neighbor of that form is walked as given and refused, since it names an entry of the process file
-/// system, though all but the last two lead to the locked directory. A form told by its path's components
-/// would take the spelling with a `/` behind the number as the entry itself. The lock keeps the absolute form
+/// system, though the first five of them lead to the locked directory. A form told by its path's components
+/// would take the spelling with a `/` behind the number as the entry itself. A form told by digits alone would
+/// take a number with a leading zero and one past the greatest a descriptor takes, neither of which
+/// `HeldDirectory::anchored` writes or the process file system leads anywhere, and a form that took an empty
+/// number would take the directory of the entries itself. The lock keeps the absolute form
 /// of the path it was given, which holds no `.` and no doubled `/` but a leading pair; that pair is no part of
 /// the form, and the check walks it as given.
 #[test]
@@ -8498,6 +8501,9 @@ fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk()
         format!("/proc/thread-self/fd/{held}/"),
         format!("/proc/thread-self/fd/{held}x"),
         "/proc/thread-self/fd".to_owned(),
+        format!("/proc/thread-self/fd/0{held}"),
+        format!("/proc/thread-self/fd/{}", i64::from(i32::MAX) + 1),
+        "/proc/thread-self/fd/".to_owned(),
     ];
     let reaches = |spelling: &String| {
         let reached = fs::metadata(spelling).map(|entry| (entry.dev(), entry.ino()));
@@ -8506,8 +8512,10 @@ fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk()
     };
     assert_eq!(
         spellings.each_ref().map(reaches),
-        [true, true, true, true, true, true, false, false],
-        "the premise: each spelling but the last two leads to the locked directory"
+        [
+            true, true, true, true, true, true, false, false, false, false, false
+        ],
+        "the premise: each of the first six spellings leads to the locked directory, and no later one"
     );
     let freed = super::fixture::acquired_once_free(&setup.root).unwrap();
     let mut lock = std::mem::replace(&mut setup.lock, freed);
@@ -8529,11 +8537,15 @@ fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk()
             refused,
             refused,
             refused,
+            refused,
+            refused,
+            refused,
             refused
         ],
         "the check of a lock given by the entry of a descriptor of the calling thread, by the same entry \
          under /proc/self and under the process's id, with a further name behind the number, with `..` \
-         behind it, with a `/` behind it, with a letter in the number, and with no number"
+         behind it, with a `/` behind it, with a letter in the number, with no number, with a zero ahead of \
+         the number, with a number past the greatest a descriptor takes, and with a `/` and no number"
     );
 }
 

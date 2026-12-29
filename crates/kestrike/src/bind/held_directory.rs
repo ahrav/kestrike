@@ -258,17 +258,19 @@ impl HeldDirectory {
     }
 
     /// Whether `path` has, byte for byte, the form of a path [`anchored`](Self::anchored) gives: the entry of
-    /// one descriptor of the calling thread, [`ANCHOR`], one `/` and decimal digits alone. Where `/proc` is
-    /// the kernel's process file system, the kernel leads such an entry to the descriptor's own directory,
-    /// and no user's link or directory stands on the way. The answer is of the spelling alone: it reads no
-    /// descriptor. A spelling with anything more, a trailing `/` or a doubled one among them, has no such
-    /// form.
+    /// one descriptor of the calling thread, [`ANCHOR`], one `/` and a descriptor's number as `anchored` writes
+    /// it, in decimal digits with no sign and no leading zero, and no greater than a descriptor's number can
+    /// be. Where `/proc` is the kernel's process file system, the kernel leads such an entry to the
+    /// descriptor's own directory, and no user's link or directory stands on the way. The answer is of the
+    /// spelling alone: it reads no descriptor. A spelling with anything more, a trailing `/` or a doubled one
+    /// among them, has no such form, and neither has one with no number behind the `/`.
     pub(super) fn anchors(path: &Path) -> bool {
         let spelled = path.as_os_str().as_bytes();
         let number = spelled
             .strip_prefix(ANCHOR.as_bytes())
             .and_then(|rest| rest.strip_prefix(b"/"));
-        number.is_some_and(|number| !number.is_empty() && number.iter().all(u8::is_ascii_digit))
+        let form = super::canonical_number::<std::os::fd::RawFd>;
+        number.is_some_and(|number| form(number).is_some())
     }
 
     /// `admits` returns `InvalidInput` for an empty name, `.`, `..`, or a name that holds `/` or a NUL byte.
