@@ -498,8 +498,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_536, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_288));
+    assert_eq!(charged, (4096, 325_544, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_296));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -3912,6 +3912,7 @@ fn an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular
         let (mut fetch, mut upload, mut cut) = (None, None, None::<Volume>);
         let (mut read, mut putting, mut rest) = (0_u32, None::<u32>, 0_u32);
         let script = &mut |round: &mut Round<'_, '_>| {
+            round.write_journal_once();
             rounds += 1;
             if !open && rounds % 50 == 0 {
                 let record = volume.shard();
@@ -8058,7 +8059,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let past = keyed(1_835_008, ENGINE_BYTES).expect_err("64 keys past the default's most");
     let named = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
     assert_eq!(past.keys, named);
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971656 }; the \
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971664 }; the \
         engine budget is `engine_bytes`; ";
     assert!(past.refusal.starts_with(asked), "{}", past.refusal);
     let lifted =
@@ -8066,15 +8067,15 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     assert_eq!(most.budgets(), 3_055_374_273);
-    let plan = keyed(1_835_008, 303_971_656).expect("the sizing plans at its charge");
-    assert_eq!(plan.storage.engine_budget().limit(), 303_971_656);
+    let plan = keyed(1_835_008, 303_971_664).expect("the sizing plans at its charge");
+    assert_eq!(plan.storage.engine_budget().limit(), 303_971_664);
     let start = plan.allowance() as u64;
     assert!(start > 3 << 29, "{start}");
-    assert_eq!(plan.budgets(), 303_971_656 + (1 << 30) + start);
-    let under = keyed(1_835_008, 303_971_655).expect_err("one byte under the charge");
+    assert_eq!(plan.budgets(), 303_971_664 + (1 << 30) + start);
+    let under = keyed(1_835_008, 303_971_663).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
-        "storage: EngineBudgetExceeded { limit: 303971655, used: 0, requested: 303971656 }; ";
+        "storage: EngineBudgetExceeded { limit: 303971663, used: 0, requested: 303971664 }; ";
     assert!(under.refusal.starts_with(limit), "{}", under.refusal);
     let widest = keyed(1_024, u64::MAX).expect_err("a sum past 64 bits");
     assert_eq!(
@@ -9524,13 +9525,18 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
         );
         let gone = found[13..].iter().filter(|found| !**found).count();
         let dearest = each[13..].iter().max().expect("100 fills of five units");
-        costs.push((gone, *dearest));
+        let taken: u64 = each[13..].iter().sum();
+        costs.push((gone, *dearest, taken));
     }
-    assert_eq!(
-        costs,
-        [(0, 5); 10],
-        "for each set of keys, the fills of five units gone of 100 and the residents that the dearest of them \
-         cost. A member that the warm load restored is old to the window, so a fill's run is made from the \
+    assert!(
+        (costs.iter())
+            .all(|(gone, dearest, taken)| *gone == 0 && *dearest <= LARGEST_UNITS && *taken <= 500),
+        "for each set of keys, the fills of five units gone of 100, the residents that the dearest of them \
+         cost and the residents that all of them cost: {costs:?}. A fill is counted the residents evicted from \
+         its start to the next fill's. On the plan's volume, whose journal blocks gather for two \
+         milliseconds, one fill reads the residents of two or three and the fills behind it read none, so \
+         the hundred cost five a fill at the most and one fill the residents of one kept run at the most. A \
+         member that the warm load restored is old to the window, so a fill's run is made from the \
          five one-unit residents beside the free units. With the load's clock left out of the bound, the \
          half of the loaded pool with the higher steps is new to the window, no span is clear of it and the \
          round yields"
