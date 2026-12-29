@@ -78,9 +78,12 @@
 //! receipt records and the log holds: a run of the role starts with its first case, so where
 //! the earlier of two runs left no `end` event, the later run's first start event tells the two
 //! apart. Where the log holds the start event a case
-//! records, no `end` event of the role and no other start event of the case may stand between
-//! that event and the exit event the case records: a receipt that keeps its own start event and
-//! names the exit event of a later run of the role is not credited by that run's `end` event. A
+//! records, that event must stand ahead of the exit event the case records, and no `end` event
+//! of the role and no other start event of the case may stand between the two: a receipt that
+//! keeps its own start event and names the exit event of another run of the role, a later one
+//! or an earlier one, is not credited by that run's `end` event. The place in the log decides,
+//! and no clock reading: a start event whose reading is spelled as an equal float still equals
+//! the log's event. A
 //! start event that equals the recorded one is no other, and a case whose start event the log
 //! does not hold, as in a log with no start events, has no such bound. An `end` event counts
 //! only on a line that a
@@ -376,10 +379,10 @@ struct Events {
 ///    and with no event of kind `start` of that episode, profile and role between two of them
 ///    that names another case than the second of the two, unless it equals a recorded `start`
 ///    that the log holds among its start events of that `start`'s case;
-///    for each recorded case whose `start` equals one of the log's start events of the case, no
-///    such `end` event, and no start event of the case that does not equal that `start`, may
-///    stand between the first line that holds it and the first line that holds the case's
-///    `end`, and the defect names the case; no
+///    for each recorded case whose `start` equals one of the log's start events of the case, the
+///    first line that holds it must stand ahead of the first line that holds the case's `end`,
+///    and no such `end` event, and no start event of the case that does not equal that `start`,
+///    may stand between the two, and the defect names the case; no
 ///    event of kind `start` of that episode, profile and role may stand between the last of
 ///    those lines and the first such `end` event behind it; and the `status` of that event, the
 ///    role's code when the lane appends the event, must be the integer 0. Python's `==` does not
@@ -1005,6 +1008,16 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
         let Some((started, start)) = place.start else {
             continue;
         };
+        // The lane appends a case's start event ahead of its exit event, so a start event that
+        // the log holds behind the exit event is another run's, whatever its clock reads.
+        if started >= place.exit {
+            return Some(text!(
+                str_of(place.case),
+                " records a start event that the observer's log ",
+                log,
+                " holds behind the exit event the case records"
+            ));
+        }
         let again = |(at, event): &(usize, Value)| {
             let within = started < *at && *at < place.exit;
             within && equal(member(event, "case"), place.case) && !equal(event, start)

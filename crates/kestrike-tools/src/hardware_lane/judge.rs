@@ -279,8 +279,8 @@ const OPTIONS: [Opt; 5] = [
 /// does not hold
 /// the recorded exit events in the receipt's order with no such `end` event between two of them
 /// and no start event of the role there for another case than the second of the two,
-/// one that holds such an `end` event, or another start event of a case, between the start event
-/// that case records, where the log holds it, and the exit event the case records,
+/// one that holds the start event a case records behind the exit event that case records, or
+/// such an `end` event or another start event of the case between the two,
 /// one that holds a start event of the role between the last exit event and that `end` event,
 /// or one whose first such `end` event holds another `status` than the integer 0, the role's
 /// code when the lane appends the event. Another run of the role that appends to that log at the

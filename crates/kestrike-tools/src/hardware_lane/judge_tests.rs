@@ -3460,7 +3460,10 @@ fn on_a_host_of_its_own(value: &Value) -> Value {
 /// start and the readiness event the owner's case records and the start event the client's case
 /// records, which are no exit events; and the owner's recorded exit event twice more, once under
 /// another profile and once under a role that no receipt of the judgment holds, which are exit
-/// events of no recorded case of the judged profile. The judge asks each log for the exit events
+/// events of no recorded case of the judged profile. The two start events stand ahead of the
+/// planted lines, as the lane appends a case's start event ahead of its exit event, and the
+/// other four behind them: a recorded start event that a log holds behind its case's exit
+/// event is a defect of that receipt's own reads. The judge asks each log for the exit events
 /// the receipts record and compares no log with another. A judge that refuses a receipt whose log
 /// differs from another receipt's log refuses the later judgments, and so does one that compares
 /// the exit events of the two logs, one that reads an event of another kind as an exit event, and
@@ -3489,11 +3492,10 @@ fn one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ() {
         client_ordinal < owner_ordinal && owner_reading < client_reading,
         "the client's exit event has the lower ordinal and the higher reading: {stamps:?}"
     );
+    let starts = [event_line(&both[0], "start"), event_line(&both[1], "start")];
     let more = [
         r#"{"episode": "e1", "kind": "end", "profile": "host-pair", "role": "client"}"#.to_owned(),
-        event_line(&both[0], "start"),
         event_line(&both[0], "ready"),
-        event_line(&both[1], "start"),
     ];
     let (_written, head, [[owner, _], [_, client]]) = laid_twice([both.clone(), both]);
     let credited = (0, CREDITED.to_owned(), String::new());
@@ -3521,7 +3523,8 @@ fn one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ() {
     }
     let more = more.iter().chain(&elsewhere);
     let more: Vec<&str> = more.map(String::as_str).collect();
-    fs::write(&log, format!("{events}{}\n", more.join("\n"))).expect("the log is written");
+    let fuller = format!("{}\n{events}{}\n", starts.join("\n"), more.join("\n"));
+    fs::write(&log, fuller).expect("the log is written");
     assert_eq!(
         judged_over(&head, [&owner, &client]),
         credited,
@@ -4691,6 +4694,70 @@ fn exit_events_of_two_runs_with_no_end_event_between_them_earn_one_receipt_no_cr
             "a start of another {from}"
         );
     }
+}
+
+/// A recorded start event that the log holds stands ahead of its case's exit event there. Two
+/// runs of the stopped owner stand in one log, each case's start event ahead of its exit event,
+/// the earlier ended with 0 and the later, a hundred readings on, with 5: the earlier run's
+/// receipt credits and the later run's is refused by its `end` event. The later run's receipt
+/// that keeps its own start events and names the earlier run's exit events, the log standing as
+/// it was, is refused by its first case, whose start event the log holds behind the exit event
+/// it names; and so is that receipt with each start event's reading spelled as an equal float,
+/// `101.0` for the log's `101`, which still equals the log's event and is no reading that the
+/// check of the two clocks compares. A judge that holds the two events to one run only where
+/// the start stands ahead of the exit credits both by the earlier run's `end` event of 0, and
+/// one that leaves the order to the clocks credits the floats.
+#[test]
+fn a_recorded_start_event_behind_its_exit_event_in_the_log_earns_no_credit() {
+    let (earlier, later) = (stamped(0), stamped(100));
+    let runs = two_runs(&earlier, &later);
+    let [[first, last, end], [first_again, last_again, end_again]] = &runs.lines;
+    let [own, again] = &runs.receipts;
+    let five = end_again.replacen(r#""status": 0"#, r#""status": 5"#, 1);
+    let [begun, next] = &start_lines(&earlier)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let [begun_again, next_again] = &start_lines(&later)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let log = format!(
+        "{begun}\n{first}\n{next}\n{last}\n{end}\n{begun_again}\n{first_again}\n{next_again}\n\
+         {last_again}\n{five}\n"
+    );
+    fs::write(&runs.log, log).expect("the log is written");
+    let judged = |receipt: &Path| judged_over(&runs.head, [receipt]);
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(judged(own), credited, "the earlier run's receipt");
+    let ended = stopped_refused(&format!(
+        "the role ended with the status 5, not 0, by its end event in the observer's log {}",
+        runs.log_of(again)
+    ));
+    assert_eq!(judged(again), ended, "the later run's receipt");
+    let section = object(member(object(&later), "hardware"));
+    let id = string(member(object(&array(member(section, "cases"))[0]), "id"));
+    let behind = stopped_refused(&format!(
+        "{id} records a start event that the observer's log {} holds behind the exit event the \
+         case records",
+        runs.log_of(again)
+    ));
+    let given = given_exits(&later, &[first, last], again, "given.json");
+    let integers = fs::read_to_string(&given).expect("the receipt reads");
+    let floats = [101, 103]
+        .iter()
+        .fold(integers.clone(), |receipt, reading| {
+            let integer = format!(r#""monotonic_ns":{reading}"#);
+            let spelled = receipt.replacen(&integer, &format!("{integer}.0"), 1);
+            assert_ne!(spelled, receipt, "a start event reads {reading}");
+            spelled
+        });
+    let floated = again.with_file_name("floats.json");
+    fs::write(&floated, floats).expect("the receipt is written");
+    assert_eq!(
+        judged(&floated),
+        behind,
+        "the earlier run's exit events, the start readings as equal floats"
+    );
+    assert_eq!(judged(&given), behind, "the earlier run's exit events");
 }
 
 /// A receipt copied out of its run directory has no transcript beside it, and the judge refuses it
