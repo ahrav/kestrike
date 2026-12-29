@@ -1,5 +1,6 @@
 //! The nine calls whose form differs between the two trees that the module is built in, in this tree's form.
-//! `host_form.start.rs` holds the same functions in the start commit's form.
+//! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds a case, of the
+//! literal outcome that `mismatched` answers here.
 
 use std::io::Write;
 use std::thread::Scope;

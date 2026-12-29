@@ -18,10 +18,12 @@
 //!   caller on another machine. No duties' turn behind the send does, and nothing else that the owner does there but the
 //!   rest of the poll that sent the reply.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
-//! - ONE-FRONT: a front counts and samples the flights that it started and no other. It is cut where the client holds
-//!   another number of flights than the front has standing, so a client goes from one front to the next once the first has
-//!   answered that it is done. A caller that leaves a front ahead of that turns the client itself until it holds no
-//!   flight. The first cut ends a front: each later step answers it again and does nothing else.
+//! - ONE-FRONT: a front counts and samples each flight that ends in a step of it. It is cut where the client holds
+//!   another number of flights than the front has standing. The comparison shows that the numbers agree and not whose the
+//!   flights are, so a client goes from one front to the next once the first has answered that it is done, and a front
+//!   that its caller left is stepped no more. A caller that leaves a front ahead of its end turns the client itself until
+//!   it holds no flight, past the cuts of a request that the client refuses for good, which end at that request's
+//!   deadline. The first cut ends a front: each later step answers it again and does nothing else.
 
 use std::collections::VecDeque;
 
@@ -115,8 +117,8 @@ impl<'r> Front<'r> {
     }
 
     /// One step: turns `client` and hands `take` the sample of each request of an open tape that ended, then starts what
-    /// is due while a flight is free, and turns `client` once more where it started something, so that it is sent in this
-    /// step. Returns whether the last request has ended. Ahead of the client's session a step turns the client alone, and
+    /// is due while a flight is free, and turns `client` once more where it started something, which offers it in this step
+    /// already. Returns whether the last request has ended. Ahead of the client's session a step turns the client alone, and
     /// a row that is due by then waits for the session inside its sample.
     ///
     /// # Errors
