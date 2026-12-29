@@ -10,6 +10,7 @@
 //! - STANDING-READS: mapping reads and controller calls require a mark matching the running boot's id.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::io;
 use std::path::Path;
@@ -20,6 +21,7 @@ use super::quiet::{self, Certificate, Controller, OnHost, Refusal};
 use super::quiet_port;
 use crate::bind::{
     BOOT_MARK_NAME, EniBinding, Host, InstanceMark, Mappings, OwnerLock, SysfsKernel,
+    recorded_owners,
 };
 use crate::native::Unopened;
 
@@ -84,6 +86,8 @@ struct Cards {
     _locks: Vec<OwnerLock>,
 }
 
+/// The network function of each owner below the root: of each `owner.<k>` that holds a record, whatever the pool shows
+/// of its files, and of each range that the pool shows, whose owner then has to hold one.
 fn cards(
     host: &Host,
     lock: &OwnerLock,
@@ -95,9 +99,13 @@ fn cards(
         let pool = pool.display();
         format!("the ranges of this state directory's earlier starts under {pool}: {error}")
     })?;
+    let recorded = recorded_owners(lock).map_err(|error| {
+        format!("the owners' records below this state directory did not list: {error}")
+    })?;
+    let owners: BTreeSet<u32> = ranges.into_iter().chain(recorded).collect();
     let (mut functions, mut locks) = (Vec::<Card>::new(), Vec::new());
     let first = root.eni.as_ref().zip(root.marks.eni);
-    for owner in ranges {
+    for owner in owners {
         let state = lock.state_dir().join(format!("owner.{owner}"));
         let lacked = |what: &dyn Display| format!("owner {owner} of the earlier process: {what}");
         let held = OwnerLock::acquire_unswept(&state).map_err(|error| {

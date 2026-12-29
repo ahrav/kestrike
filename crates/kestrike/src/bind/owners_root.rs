@@ -26,6 +26,8 @@ use super::boot_mark::{BootMarkRefusal, judged_marks};
 use super::held_directory::HeldDirectory;
 use super::host::Host;
 use super::lock::OwnerLock;
+#[cfg(any(test, kestrike_lab))]
+use super::mappings::MAPPINGS_NAME;
 use super::mappings::{Mappings, MappingsError};
 use crate::failover::record::{LocalRecord, RECORD_BYTES};
 use crate::storage::AttachShape;
@@ -97,6 +99,27 @@ pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsE
     };
     let drive = record(root)?.filter(|record| record.nvme.is_some());
     Ok(drive.map(|drive| OwnerPlace { root, index, drive }))
+}
+
+/// `recorded_owners` returns each `k` whose `owner.<k>` below `root`'s directory has an entry at the record's name. The
+/// caller reads the entry.
+///
+/// # Errors
+///
+/// An `owner.<k>` that does not open as a directory and an entry whose metadata does not read return their error.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) fn recorded_owners(root: &OwnerLock) -> io::Result<Vec<u32>> {
+    let mut recorded = Vec::new();
+    for (owner, directory) in (0..).zip(owners(root.state_dir())) {
+        let entry = HeldDirectory::open(&directory)
+            .and_then(|directory| directory.link_metadata(OsStr::new(MAPPINGS_NAME)));
+        match entry {
+            Ok(_) => recorded.push(owner),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(recorded)
 }
 
 /// ROOT-MARK: `unmarked` admits a directory that is no `owner.<k>` with no look above it.
