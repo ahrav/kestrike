@@ -2129,7 +2129,10 @@ costs one view's reads and one write more, and an owner whose every write
 fails sends one view and one step each view period. A start whose role read
 fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
-owners' rate costs starts, the planned restarts among them.
+owners' rate costs starts, the planned restarts among them. On a shard of
+single reach it costs reads first: a view whose read of the shard record
+the table throttles closes the owner's serving window for one view period
+([On a local NVMe device](../sizing.md#on-a-local-nvme-device)).
 
 An owner writes a throttled coverage page again, and it sizes its page jobs
 by what the table answered. Where the table throttled at least half of a
