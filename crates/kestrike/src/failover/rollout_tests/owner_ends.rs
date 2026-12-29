@@ -443,3 +443,44 @@ fn a_tenure_read_again_behind_an_older_view_counts_once() {
         assert_eq!(gate.halt(), None);
     }
 }
+
+#[test]
+fn a_report_that_names_no_build_leaves_the_end_to_the_report_that_names_it() {
+    let (mut gate, mut world, commands) = wave();
+    restarted(&mut gate, &mut world, commands, 2);
+    for (digest, ends, halt) in [
+        (None, 1, None),
+        (Some(NEW), 0, None),
+        (None, 1, None),
+        (Some(NEW), 0, Some(Reason::OwnerEnded)),
+    ] {
+        world.hosts.get_mut(&host(1)).unwrap().digest = digest;
+        for _ in 0..ends {
+            starts_again(&mut world, 1, FAULT);
+        }
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), halt, "{digest:?}");
+    }
+}
+
+#[test]
+fn one_end_counts_once_beside_the_ended_restart_that_a_log_brings_back() {
+    let (mut gate, mut world, commands) = wave();
+    let first = step(&mut gate, &mut world, commands).admitted[0];
+    starts_again(&mut world, 1, FAULT);
+    let next = step(&mut gate, &mut world, Vec::new()).admitted[0];
+    assert_eq!((first.shard.0, next.shard.0), (shard(1), shard(1)));
+    world.complete(&next);
+    for _ in 0..3 {
+        step(&mut gate, &mut world, Vec::new());
+    }
+    gate.rebuild([first, next], [], None, world.now_us).unwrap();
+    for _ in 0..2 {
+        step(&mut gate, &mut world, Vec::new());
+    }
+    for halt in [None, Some(Reason::OwnerEnded)] {
+        starts_again(&mut world, 1, FAULT);
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), halt);
+    }
+}
