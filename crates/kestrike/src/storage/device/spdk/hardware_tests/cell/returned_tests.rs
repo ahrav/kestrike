@@ -740,11 +740,12 @@ fn a_return_to_the_gated_owner_passes_its_stated_code_alone() {
     );
     assert_eq!(tenured(&exercise, open.clone(), None), open);
 
+    let ruled = Cell::new(FAILED);
+    super::binding::head_form! {
+        ruled.set((true, retired, Some("shown")));
+    }
     let (exit, result) = cycle.check(Arm::Event, None);
-    assert_eq!(
-        (exit, verdict(&result)),
-        (0, (true, retired, Some("shown")))
-    );
+    assert_eq!((exit, verdict(&result)), (0, ruled.get()));
 
     for (tenure, what) in [
         ((1, 2), "a role read of the former's tenure"),

@@ -74,7 +74,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// every block's order seeded with that id. Where the campaign's policy pin names a version above
 /// `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also takes the class,
 /// the field and the projected stratum of the cell key its `target` names, where that key passes the
-/// test [`cited`] applies to a cited cell's key. The pin decides the id's form, whatever policy
+/// test [`cited`] applies to those three words of a cited cell's key. For such a campaign [`cited`]
+/// also resolves the target only where the cited receipt's entry for the cell holds one of the four
+/// evidence kinds and the key names the receipt's campaign as a nonempty text; those three words
+/// are all that the id takes from the target. The pin decides the id's form, whatever policy
 /// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
 /// which strata are phases can change it. A pin whose version differs from the one the policy record
 /// at the campaign's commit states is a reason of the receipt, and so is a pin above
@@ -127,7 +130,13 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// fault of `lane` among them, becomes that gate cell's reason in
 /// `hit_gate.gate.cells`. Among the callees' faults is that of [`campaign_id`] for a target's key
 /// that names a term and whose field or stratum holds a lone surrogate, under a policy pin above
-/// `LAST_TARGETLESS`. `report` faults
+/// `LAST_TARGETLESS`. Among them too is the [`Refusal::unfit`] of [`identity_values`], where the
+/// decode of a cell key fails a reservation: the marked fault with an empty sentence that the parse
+/// of a campaign file's JSON gives for a failed reservation. It is returned for the target's key
+/// under a policy pin above `LAST_TARGETLESS`, ahead of the id and of every receipt behind it, a
+/// `retained` one included; for the cited cell's key in [`cited`]; and for a judged cell's key in
+/// [`columns`] and in the sizing hand-off. A key that is no JSON fails no reservation and names no
+/// cell. `report` faults
 /// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in
@@ -465,7 +474,7 @@ fn report_with(
     );
     let named = match fields.get("target") {
         Some(Value::Object(target)) if targeted => match target.get("cell") {
-            Some(Value::String(cell)) => term(cell),
+            Some(Value::String(cell)) => term(cell)?,
             _ => None,
         },
         _ => None,
@@ -669,7 +678,7 @@ fn report_with(
     )?;
     let mut sizing_cells = Vec::new();
     for (identity, _) in cells.iter() {
-        let field = identity_values(identity)
+        let field = identity_values(identity)?
             .get("field")
             .cloned()
             .ok_or_else(|| Refusal::fault(text!("the cell key ", identity, " holds no field")))?;
@@ -700,7 +709,7 @@ fn report_with(
                 }
             };
             if revision_contrast {
-                let (target, problem) = match cited(get("target"))? {
+                let (target, problem) = match cited(get("target"), targeted)? {
                     Ok(target) => (Value::Object(target), None),
                     Err(problem) => (Value::Null, Some(problem)),
                 };

@@ -38,7 +38,7 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::Shard;
-use crate::storage::store::{Store, Tally, WatermarkLog};
+use crate::storage::store::{Relost, Store, Tally, WatermarkLog};
 
 pub mod actuate;
 pub mod config;
@@ -54,7 +54,7 @@ mod reclaim;
 pub mod replace;
 mod silent;
 #[cfg(test)]
-pub(crate) use silent::{UNCOUNTED, UNWAITED};
+pub(crate) use silent::{UNCOUNTED, UNQUIET, UNWAITED, WAITS_US};
 mod slot;
 #[cfg(test)]
 pub(crate) use slot::UNCOUNTED as MOVES_UNCOUNTED;
@@ -99,9 +99,12 @@ pub struct ZoneLoop<S, L> {
     /// whose admission fails included.
     ticks: u64,
     counted_us: Option<u64>,
+    /// The shard the next call's shard reads start at while the directory lists it (READ-ROTATION in `observe`).
+    /// `None` in a new loop and behind a call whose store reads read each shard behind its start.
+    read_from: Option<Shard>,
     resends: u32,
     resent_us: u64,
-    marked: Option<(u64, u32)>,
+    relost: Relost,
     observed_us: Option<u64>,
     /// `ended_us` holds the first end timestamp that `ZoneLoop::ended` accepts for the tick of the last `observe`
     /// call. The next `observe` call consumes the timestamp.
@@ -120,6 +123,7 @@ pub struct ZoneLoop<S, L> {
     early: actuate::Early,
     unissued: replace::Unissued,
     hold_barred: replace::HoldBarred,
+    last_bars: replace::LastBars,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
     swept: Option<disks::Sweep>,
@@ -197,9 +201,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             instances,
             ticks: 0,
             counted_us: None,
+            read_from: None,
             resends: observe::RESENDS_A_TICK,
             resent_us: 0,
-            marked: None,
+            relost: Relost::default(),
             observed_us: None,
             ended_us: None,
             latest: None,
@@ -218,6 +223,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             early: actuate::Early::default(),
             unissued: replace::Unissued::new(),
             hold_barred: replace::HoldBarred::new(),
+            last_bars: replace::LastBars::new(),
             displaced: replace::Displaced::new(),
             swept: None,
             omitted: BTreeMap::new(),

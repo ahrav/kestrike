@@ -146,7 +146,7 @@ fn a_clock_is_the_host_s_where_this_process_and_its_children_share_the_first_nam
     let entry = |name: &str, target: &str| symlink(target, scratch.0.join(name)).expect(name);
     let clock = || host_clock(&scratch.0).map_err(|error| error.kind());
     assert_eq!(clock(), Err(std::io::ErrorKind::NotFound));
-    entry("uts", "/proc/self/ns/uts");
+    entry("mnt", "/proc/self/ns/mnt");
     assert_eq!(clock(), Ok(true), "a kernel with no time namespace");
     if own.join("time").exists() {
         entry("time", "/proc/self/ns/time");

@@ -134,11 +134,13 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 }
 
 /// `others_keep_owner` checks each shard the target owns in none of its reference versions: each later
-/// version names the owner of the last reference version. A shard has several reference versions only
+/// version names the owner of the last reference version, and names the target as standby only where
+/// the last reference version does. A shard has several reference versions only
 /// under a roles read at or after the stop; an owner change among them reads neither a finding nor an
 /// unknown, since the later versions compare with the last reference alone. The guardrail is met where a
-/// changed shard names the target as standby in none of its reference versions and stands outside
-/// [`Facts::unplaced`]. The rule reads `facts`
+/// shard whose owner changed names the target as standby in none of its reference versions and stands
+/// outside [`Facts::unplaced`]; a later version that names the target as standby meets none. The rule
+/// reads `facts`
 /// alone. Several reference versions mean the roles read was at or after the stop, which the caller
 /// grades through the reach.
 pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
@@ -151,7 +153,8 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
         }
         let roleless = refs.iter().all(|r| *checked_field(r, "standby") != target)
             && !facts.unplaced().contains(s);
-        let owner = checked_field(refs.last().expect("a history holds a reference"), "owner");
+        let last = refs.last().expect("a history holds a reference");
+        let (owner, standby) = (checked_field(last, "owner"), checked_field(last, "standby"));
         for v in history.after() {
             if checked_field(v, "owner") != owner {
                 let detail = said!(
@@ -164,6 +167,18 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
                     str_of(owner)
                 );
                 changed.push((roleless, detail));
+            }
+            if *standby != target && *checked_field(v, "standby") == target {
+                let detail = said!(
+                    s,
+                    " names standby ",
+                    str_of(&target),
+                    " at ",
+                    str_of(checked_field(v, "time")),
+                    ", the stopped host, not ",
+                    str_of(standby)
+                );
+                changed.push((false, detail));
             }
         }
     }

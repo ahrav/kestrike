@@ -7,9 +7,9 @@ use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, Outcome};
 use crate::net::frame::Status;
 use crate::net::link::Faults;
 use crate::net::owner::{OwnerConfig, OwnerError};
-use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
+use crate::net::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key, payload};
 use crate::net::parked::{PLANT, Plant};
-use crate::net::put_tests::{SOURCES, Scene, scene, scene_built, scene_with_client};
+use crate::net::put_tests::{SOURCES, Scene, scene_built, scene_with_client};
 use crate::net::requests::RequestId;
 use crate::net::serve::ServeConfig;
 use crate::net::session::Caps;
@@ -18,7 +18,7 @@ use crate::sim::round::Actor;
 use crate::storage::owner_fixture::{Fault, SimControl};
 use crate::storage::{CacheVersion, DeviceStatus, Operation};
 
-use super::{NAME, drive, fragment};
+use super::{NAME, drive, fragment, scene, scene_with};
 
 const TURN_US: u64 = 100;
 const WAIT_US: u64 = 30_000_000;
@@ -65,7 +65,7 @@ impl Disk {
     }
 }
 
-fn pending_reads(control: &SimControl) -> Vec<crate::storage::CommandToken> {
+pub(super) fn pending_reads(control: &SimControl) -> Vec<crate::storage::CommandToken> {
     (control.held().into_iter())
         .filter(|command| command.operation == Operation::Read && !command.posted)
         .map(|command| command.token)
@@ -454,6 +454,10 @@ fn ring_owner(gets: u32, replies: u32) -> OwnerConfig {
         },
         request_slots: 2 * gets,
         peer_requests: gets,
+        put: crate::net::put::PutConfig {
+            peer_puts: 0,
+            ..OWNER.put
+        },
         follow: crate::net::parked::FollowConfig::OFF,
         ..OWNER
     }
@@ -642,7 +646,7 @@ fn start_refuses_a_ring_narrower_than_one_peers_waiting_reads_need() {
     );
     assert_eq!(
         narrow.unwrap_err().to_string(),
-        "serve.replies is 1, below 2: a peer's reply ring holds one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, counted over the least of peer_requests, caps.slots and the read-backed count",
+        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests and caps.slots less those PUTs",
         "the refusal's message names both counts and the rule"
     );
     assert_eq!(
@@ -674,6 +678,7 @@ fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_rea
         peer_requests: share,
         put: crate::net::put::PutConfig {
             puts,
+            peer_puts: 0,
             window: 1,
             ..OWNER.put
         },
@@ -715,6 +720,58 @@ fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_rea
 }
 
 #[test]
+fn start_counts_a_peers_puts_into_the_ring_beside_the_reads_they_leave() {
+    let owner = |peer_puts: u32, replies: u32| OwnerConfig {
+        caps: Caps {
+            slots: 5,
+            ..OWNER.caps
+        },
+        serve: ServeConfig {
+            slots: 5,
+            replies,
+            ..OWNER.serve
+        },
+        request_slots: 10,
+        peer_requests: 5,
+        put: crate::net::put::PutConfig {
+            puts: 6,
+            peer_puts,
+            window: 1,
+            ..OWNER.put
+        },
+        follow: crate::net::parked::FollowConfig::OFF,
+        ..OWNER
+    };
+    let started = |peer_puts, replies| {
+        let storage = crate::storage::owner_fixture::storage_for_puts(4, 6);
+        started_over(owner(peer_puts, replies), &storage, (4, 8))
+    };
+    assert_eq!(
+        (started(2, 2), started(2, 3)),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 2,
+                floor: 3
+            }),
+            Ok(())
+        ),
+        "two PUTs of one peer and the three GETs its five places leave, which wait on reads at once, need a \
+         ring of three entries: one for each PUT and one for the reads"
+    );
+    assert_eq!(
+        (started(3, 3), started(3, 4)),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 3,
+                floor: 4
+            }),
+            Ok(())
+        ),
+        "three PUTs of one peer and the two GETs beside them need a ring of four entries"
+    );
+}
+
+#[test]
 fn a_slow_healthy_disk_draws_no_answer() {
     let counts = [10, 40, 400].map(|period| {
         let mut read = None;
@@ -743,9 +800,7 @@ fn mixed_owner(replies: u32) -> OwnerConfig {
             replies,
             ..OWNER.serve
         },
-        request_slots: 8,
-        peer_requests: 4,
-        ..OWNER
+        ..FOUR_SLOTS
     }
 }
 
@@ -826,8 +881,8 @@ fn parked_and_reading_gets_of_one_peer_outlive_their_ladders_over_the_narrowest_
     let complete = vec![Some(Outcome::Complete); 4];
     assert_eq!(
         (ring, runs),
-        (3, [(4, complete.clone()), (4, complete)]),
-        "a peer that can park two GETs and hold two more on reads needs a ring of three; over it two parked and two reading GETs admitted in one turn all stand undecided one and a half ladders in, in either slot order, and complete once the fill publishes and the disk resumes"
+        (4, [(4, complete.clone()), (4, complete)]),
+        "a peer that can hold one PUT, park two GETs beside it and hold one more on a read needs a ring of four; over it two parked and two reading GETs admitted in one turn all stand undecided one and a half ladders in, in either slot order, and complete once the fill publishes and the disk resumes"
     );
 }
 
@@ -839,9 +894,9 @@ fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() 
             burst: 1,
             ..OWNER.serve
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
-    crate::net::put_tests::scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(config, &PRINCIPALS, |mut scene| {
         drive(&mut scene, 6_000);
         let mut disk = Disk {
             once: true,
@@ -1175,6 +1230,12 @@ fn a_refused_ladder_ends_on_a_healthy_owner_and_an_admitted_one_outlasts_each_re
             scene_with_client(OWNER, client, SOURCES, &PRINCIPALS, |mut scene| {
                 let object = publish(&mut scene);
                 drive(&mut scene, 40);
+                // The scene's own GET leaves the reader's table, whose two wire slots it shared with the upload.
+                let template = scene.template_id(0);
+                assert!(
+                    scene.clients[0].retire(template),
+                    "premise: the scene's own GET ended"
+                );
                 drained(&mut scene);
                 for get in 0..4 {
                     let disk = Disk::slow(&scene, period);

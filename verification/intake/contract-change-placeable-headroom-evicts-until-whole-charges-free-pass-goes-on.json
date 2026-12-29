@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-placeable-headroom-evicts-until-whole-charges-free-pass-goes-on",
+  "kind": "contract-change",
+  "changed": "The invariant of the record placeable-headroom-evicts-until-whole-charges-free in its clauses on the counted units and on the window, with its transition and its tests. The counted units are now the placeable ones on every volume whose tables keep the order of place too, whatever its slots, its mean and its free units. Where they are the placeable ones, a window that has chosen its victims ends and a window inside its pass goes on; before, a window ended there in every phase. The full volume of four sizes bounds its victims by its fills and its free units, in place of 600 above the fills. The record takes two cases and one row of the domain report.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "placeable-headroom-evicts-until-whole-charges-free",
+    "reason": "On a slot table longer than one step a pass takes many calls. A small fill in each turn brings the policy back for a call, each pass then began anew, and a fill at the cap got no run: a model by the reader served 0 of 92 such fills over a pass of 50 calls, and 726 with the pass kept. The choice behind a pass reads each holder and the free units again, so a pass may go on over a victim that the policy took. On a volume that keeps the order of place the tail of the queue is the order of place, so the victims of the policy make whole charges, and a window takes victims out of that order."
+  }
+}

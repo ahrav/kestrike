@@ -146,6 +146,8 @@ struct Contract {
     /// The label tables whose first code is 0.
     zero_based: BTreeSet<String>,
     arrays: BTreeSet<String>,
+    /// `known_u8` entry counts saturate at 254.
+    saturating: BTreeMap<String, u64>,
 }
 
 fn kinds_of(
@@ -260,6 +262,11 @@ impl Contract {
             .filter(|(_, code)| code.as_u64() == Some(0))
             .map(|(name, _)| name.clone())
             .collect();
+        let wire = contract["wire"]["entry"].as_array().into_iter().flatten();
+        let saturating = wire
+            .filter(|row| row["encoding"] == "known_u8")
+            .filter_map(|row| Some((row["field"].as_str()?.to_owned(), u64::from(u8::MAX) - 1)))
+            .collect();
         Self {
             fields,
             counters,
@@ -267,6 +274,7 @@ impl Contract {
             labels,
             zero_based,
             arrays,
+            saturating,
         }
     }
 
@@ -572,6 +580,7 @@ fn structural(row: &Value, name: &str) -> bool {
         }
         ("again.reports", _) => row[AGAIN]["reports"] == 1,
         ("condition.at_least", Some("delta")) => condition["at_least"] == 1,
+        ("condition.saturated", Some("delta")) => true,
         ("condition.above", Some("ratio")) => condition["above"].as_f64() == Some(0.0),
         _ => false,
     }
@@ -640,7 +649,7 @@ fn validate_condition(
         Some("in") => &["op", "values"],
         Some("ratio") => &["op", "at_least", "above"],
         Some("above") => &["op", "value"],
-        Some("delta") => &["op", "at_least"],
+        Some("delta") => &["op", "at_least", "saturated"],
         _ => &["op"],
     };
     let keys = keys_of(condition);
@@ -694,7 +703,19 @@ fn validate_condition(
         (Some("delta"), Some(Kind::Number))
             if condition["at_least"].as_u64().is_some_and(|n| n >= 1) =>
         {
-            vec!["condition.at_least".into()]
+            let mut numbers = vec!["condition.at_least".to_owned()];
+            match (condition.get("saturated"), contract.saturating.get(signal)) {
+                (None, None) => {}
+                (Some(level), Some(most)) if level.as_u64() == Some(*most) => {
+                    numbers.push("condition.saturated".to_owned());
+                }
+                _ => refuse(
+                    out,
+                    id,
+                    "saturated names the largest value of a count that stands still there".into(),
+                ),
+            }
+            numbers
         }
         (Some("absent"), _) if scope_of(signal).is_none() => {
             refuse(out, id, "absent reads an entry or zone series".into());
@@ -1400,7 +1421,11 @@ impl<'r> Rule<'r> {
             (Some(reading), Some(identity)) => rise(state, identity, reading, counter, deltas),
             _ => 0,
         };
-        self.slot(state, at_us, rise)
+        let level = self.condition["saturated"].as_u64();
+        let saturated = reading
+            .zip(level)
+            .is_some_and(|(reading, level)| reading >= level);
+        self.slot(state, at_us, rise) || saturated
     }
 
     /// Whether the entry `scope` names a tenure the monitor saw no entry of in the report ahead: the row reads a
@@ -1411,11 +1436,6 @@ impl<'r> Rule<'r> {
     /// reading stays the baseline: on the first report of a writer boot, where a sequence gap stands directly
     /// ahead of the reading, where that report arrives behind the reading, and for a monitor whose first report of
     /// the writer boot carries the reading.
-    /// A limit: the validator refuses a `delta` row with a `where` filter or with a completeness guard
-    /// (`validate_missing`) and admits one with a guard on another field. The two shipped `delta` rows that read
-    /// such a count carry no guard, and no case pins the exception under one. A record that such a guard sets
-    /// aside still stands as the report ahead, while its reading is not held, so a row under one could count from
-    /// zero a count the monitor received.
     fn unseen(&self, scope: &Value, ahead: Option<&Tenures>) -> bool {
         let reset = PINNED[self.source].counters.get(self.signal);
         let counts = reset.is_some_and(|at| at == "tenure");
@@ -1672,7 +1692,7 @@ fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
 
 /// The receive time of each firing of `row` over the sealed `steps`, and of each sealed record, every one of
 /// which the readers accept.
-fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
+pub(crate) fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
     let inputs = accepted(&row["id"], steps);
     let on = evaluate(row, &inputs, Deltas::ResetAware);
     let on = on.iter().map(|fired| fired.at_us).collect();
@@ -1780,6 +1800,38 @@ fn a_held_load_entry_fires_load_refused_alone_and_its_one_count_reads_zero() {
             "served" => assert_eq!(value, &serde_json::json!(0), "{signal}"),
             _ => assert!(value.is_null(), "{signal} reads {value}"),
         }
+    }
+}
+
+/// The entry of a restart parked on a shard record that no host can complete on, as the host builds it for each
+/// of the two refused checks, with no tenure, sealed in one report more than the longest report window: of the
+/// report rows only `record-uncompletable` fires, once. The entry names no tenure, so no row that reads a counter
+/// of a tenure forms a series from it. The row's control holds the recovery part the host builds for the named
+/// checkpoint.
+#[test]
+fn a_restart_s_park_on_a_record_no_host_can_complete_on_pages_record_uncompletable_alone() {
+    use crate::failover::restart::Check;
+    use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    for check in [Check::Named, page_cap] {
+        let run = crate::host::link::tests::run(7);
+        let parked = crate::host::agent::tests::parked_uncompletable(&read, check.clone(), run);
+        let entry = parked.entry.expect("the park's entry");
+        assert_eq!(entry.tenure, None, "{check:?}: the entry carries no tenure");
+        if check == Check::Named {
+            assert_eq!(
+                entry.recovery,
+                controls::record_uncompletable().fault,
+                "the control's part is the park's"
+            );
+        }
+        let (firing, _) = report_rows_firing(entry);
+        assert_eq!(
+            firing,
+            [("record-uncompletable".to_owned(), 1)],
+            "{check:?}"
+        );
     }
 }
 
@@ -1982,7 +2034,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 95);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 100);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2025,6 +2077,7 @@ const PAGING: &[&str] = &[
     "enumeration-foreign",
     "registrant-foreign",
     "owner-report-stale",
+    "replacement-refused",
     "self-suspect-host",
     "replacement-held",
     "replacement-exhausted",
@@ -2039,6 +2092,7 @@ const PAGING: &[&str] = &[
     "fence-overdue",
     "shard-unserved",
     "moved-unserved",
+    "record-uncompletable",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2131,6 +2185,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "restarting-transfer-refused",
             "restarting-transfer-unknown",
             "overtaken",
+            "resumed-target",
         ],
     ),
     (
@@ -2148,6 +2203,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "resumed-store",
             "restarting-planned",
             "overtaken",
+            "resumed-target",
         ],
     ),
     (
@@ -2161,7 +2217,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "exhausted",
             "local",
             "bump",
-            "coverage",
             "stale",
             "restart",
             "predecessor",
@@ -2182,7 +2237,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "read",
             "activation",
             "confirm",
-            "named",
             "fencing",
             "fence",
             "unresolved-page",
@@ -2205,7 +2259,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ),
     ("report", "entries.withdrawal", &[]),
     ("status", "zones.store.alarm", &["clear"]),
-    ("report", "entries.recovery.kind", &["restart", "takeover"]),
+    ("report", "entries.recovery.kind", &["takeover"]),
     (
         "status",
         "zones.gate.state",
@@ -2229,7 +2283,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     (
         "report",
         "entries.phase",
-        &["starting", "held", "standby", "closing", "parked"],
+        &["starting", "held", "standby", "closing"],
     ),
     (
         "report",
@@ -2374,6 +2428,22 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
         ("first-format-held", "entries.phase", "held".into()),
+        ("record-uncompletable", "entries.phase", "held".into()),
+        (
+            "record-uncompletable",
+            "entries.recovery.kind",
+            "takeover".into(),
+        ),
+        (
+            "replacement-refused",
+            "entries.publication_due",
+            false.into(),
+        ),
+        (
+            "replacement-refused",
+            "entries.retention.first_damage",
+            "content".into(),
+        ),
     ]
 }
 
@@ -2612,7 +2682,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 12.into()
+            c["contracts"]["report"]["schema"] = 13.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -2891,6 +2961,34 @@ fn each_planted_row_fails_validation() {
             let at = row_at(c, "census-near-cap");
             c["rows"][at]["condition"]["at_least"] = 0.into();
         }),
+        (
+            "read-failed",
+            "saturated names the largest value of a count that stands still there",
+            &|c| {
+                let at = row_at(c, "read-failed");
+                c["rows"][at]["condition"]["saturated"] = 255.into();
+            },
+        ),
+        (
+            "write-failed",
+            "saturated names the largest value of a count that stands still there",
+            &|c| {
+                let at = row_at(c, "write-failed");
+                let row = &mut c["rows"][at];
+                row["condition"] = json!({"op": "delta", "at_least": 1});
+                row["basis"] =
+                    json!({"condition.at_least": "derived", "window.reports": "derived"});
+            },
+        ),
+        (
+            "read-defect",
+            "saturated names the largest value of a count that stands still there",
+            &|c| {
+                let at = row_at(c, "read-defect");
+                c["rows"][at]["condition"]["saturated"] = 254.into();
+                c["rows"][at]["basis"]["condition.saturated"] = "derived".into();
+            },
+        ),
         ("census-near-cap", "a ratio takes one fraction", &|c| {
             let at = row_at(c, "census-near-cap");
             c["rows"][at]["condition"]["at_least"] = 1.5.into();
@@ -3329,6 +3427,48 @@ fn report(entry: crate::failover::report::VolumeEntry) -> controls::Step {
         state: Box::new(controls::host_state()),
         entries: vec![entry],
     }
+}
+
+#[test]
+fn a_failed_row_fires_at_the_step_to_254_and_on_each_report_behind_it() {
+    let errors = |read: u8, write: u8| {
+        report(VolumeEntry {
+            read_errors: Some(read),
+            write_errors: Some(write),
+            ..controls::owner()
+        })
+    };
+    let (read, write) = (
+        row(&catalog(), "read-failed"),
+        row(&catalog(), "write-failed"),
+    );
+    let times = |row: &Value, steps: &[controls::Step]| firing_times(row, steps).0;
+    let stepped = [errors(252, 7), errors(253, 7), errors(254, 7)];
+    let received = firing_times(&read, &stepped).1;
+    assert_eq!(times(&read, &stepped), received[1..]);
+    assert_eq!(times(&write, &stepped), [0; 0]);
+    let behind = [
+        errors(253, 7),
+        errors(254, 7),
+        errors(254, 7),
+        errors(254, 8),
+    ];
+    let received = firing_times(&read, &behind).1;
+    assert_eq!(times(&read, &behind), received[1..]);
+    assert_eq!(times(&write, &behind), received[3..]);
+    let below = [errors(253, 0), errors(253, 0), errors(253, 0)];
+    assert_eq!(times(&read, &below), [0; 0]);
+    let first = [errors(254, 254)];
+    let received = firing_times(&read, &first).1;
+    assert_eq!(times(&read, &first), received);
+    assert_eq!(times(&write, &first), received);
+    let mut unsaturated = read.clone();
+    let condition = unsaturated["condition"].as_object_mut().unwrap();
+    condition.remove("saturated");
+    assert_eq!(
+        times(&unsaturated, &behind),
+        firing_times(&read, &behind).1[1..2]
+    );
 }
 
 /// A count of 5 in tenure A, then 0 and 3 in tenure B, fires a `delta >= 3` row: tenure B's series is its own, its
@@ -3969,7 +4109,7 @@ fn no_row_with_an_assumed_number_is_evaluated_above_ticket() {
 }
 
 /// A zone part of `zone` at `tick` from a tick that read the census and every shard's records.
-fn part(zone: u16, tick: u64) -> ZonePart {
+pub(crate) fn part(zone: u16, tick: u64) -> ZonePart {
     let mut part = ZonePart {
         tick,
         ..ZonePart::blank(crate::failover::standbys::Zone(zone))

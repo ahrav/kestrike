@@ -101,7 +101,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             Some((kept, value)) if kept.len() == bytes.len() => Ok(value.clone()),
             _ => memo.decoded(bytes),
         };
-        let read = self.fetch(Key::Volume(volume), decode, &mut 0);
+        let none = &mut super::Resends::none();
+        let read = self.fetch(Key::Volume(volume), decode, none);
         self.volumes = memo;
         self.settle_one(read)
     }
@@ -280,6 +281,7 @@ fn one_field_changed() -> Vec<(&'static str, VolumeRecord)> {
             key: PairKey::new(Epoch::new(1).unwrap(), Incarnation::new(2).unwrap()),
         },
         attach: 1,
+        limits: None,
     };
     let mut events = base().events;
     events[1].era = ERA + 1;
@@ -509,6 +511,7 @@ fn drawn(draws: &mut SplitMix64) -> VolumeRecord {
                 ),
             },
             attach: event.seq,
+            limits: None,
         })
         .collect();
     VolumeRecord {
