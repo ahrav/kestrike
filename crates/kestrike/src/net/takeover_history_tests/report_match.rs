@@ -292,6 +292,11 @@ fn read_whole(read: &[Range<u64>], unit: u32) -> bool {
     undelivered(read, &(unit..unit + 1), 1).is_empty()
 }
 
+fn touches(ranges: &[Range<u64>], unit: u32) -> bool {
+    let first = u64::from(unit) * IO_UNIT as u64;
+    ranges.iter().any(|bytes| bytes.contains(&first))
+}
+
 /// Whether a load that read `units` of its checkpoint read under the fixture's layout, by which
 /// [`block_unit`] places a journal block.
 fn placed(units: Option<&Range<u32>>) -> bool {
@@ -335,9 +340,11 @@ impl Load {
         let complete = !device.overflow && !emptied;
         let boundary = crate::net::adapters::boundary(&device);
         let read = read_ranges(&boundary);
-        let unread = slot
+        let mut unread = slot
             .as_ref()
             .map_or_else(|_| Vec::new(), |units| undelivered(&read, units, 2));
+        let refused = delivered(&boundary, false);
+        unread.retain(|&unit| !read_whole(&read, unit) || touches(&refused, unit));
         let (from, suffixes) = &serving.journal;
         let suffixes = match placed(slot.as_ref().ok()) {
             true => suffixes.as_slice(),
@@ -351,11 +358,7 @@ impl Load {
             .map(block_unit);
         let journal = certified.filter(|&unit| read_whole(&read, unit)).collect();
         let failures = failed_ranges(&boundary, &device.events);
-        let lost = |unit: &u32| {
-            let first = u64::from(*unit) * IO_UNIT as u64;
-            let holds = |bytes: &Range<u64>| bytes.start <= first && first < bytes.end;
-            failures.iter().any(holds)
-        };
+        let lost = |unit: &u32| touches(&failures, *unit);
         let replayed = suffixes.iter().enumerate().flat_map(|(level, suffix)| {
             let mut later = suffixes[level + 1..].iter();
             let end = match later.any(|later| later.session != suffix.session) {
@@ -3020,6 +3023,19 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
     let (world, counts) = loaded(World::new(50, false), &flipped, name);
     assert_eq!(counts, (50, 1), "{name}");
     wrong(world, 0, name);
+
+    let name = "the first unit left flipped under a loader that reads it once";
+    let mut world = World::new(50, false);
+    flipped(&mut world);
+    let (outcome, report, _) =
+        taken_over_under_lies(&mut world, Some(Plant::Unconfirmed), None, name);
+    let counts = (report.warm.installed, report.warm.failed_units);
+    assert_eq!(
+        (outcome, counts),
+        (MetadataOutcome::Open, (50, 0)),
+        "{name}"
+    );
+    assert_eq!(broken(&world), [FAILED_UNITS], "{name}");
 
     let name = "the first unit flipped twice";
     let twice = |world: &mut World| {

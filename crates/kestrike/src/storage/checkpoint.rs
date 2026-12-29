@@ -1634,6 +1634,7 @@ pub(crate) enum Plant {
     AllOrNothing,
     /// The load opens with one retained entry missing.
     OneShort,
+    Unconfirmed,
     /// A write whose outcome is unknown leaves the set as a refusal before sending does.
     AbandonUnknown,
     /// A chain rewrite past the cap drops its oldest suffix.
@@ -1664,6 +1665,11 @@ thread_local! {
 #[cfg(test)]
 fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+#[cfg(test)]
+pub(super) fn unconfirmed() -> bool {
+    planted(Plant::Unconfirmed)
 }
 
 /// Whether the `AbandonUnknown` plant is set; false outside tests.

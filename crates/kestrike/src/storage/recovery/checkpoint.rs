@@ -2796,6 +2796,8 @@ impl SlotDecode {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
         let second = self.take_issued(Reread::Units { first, count });
+        #[cfg(test)]
+        let second = second || super::super::checkpoint::unconfirmed();
         if !self.settled && first == 0 {
             match (bytes.get(..UNIT_LEN)).map(|unit| self.context.stated(unit)) {
                 Some(Ok(pair)) => self.settle(pair),
@@ -3015,6 +3017,10 @@ impl SlotDecode {
                 self.helper_failed |= out.refused && !repeat;
                 if out.rest.is_none() && self.spares.len() < SPARES {
                     self.spares.push(std::mem::take(&mut out.bytes));
+                }
+                #[cfg(test)]
+                if super::super::checkpoint::unconfirmed() {
+                    out.damage.clear();
                 }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
                 let defers = first_read && failed && !repeat;
