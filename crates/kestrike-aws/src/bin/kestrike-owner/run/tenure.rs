@@ -109,6 +109,7 @@ use kestrike::host::incarnation::{
 use kestrike::host::lab::{LabHanded, lab_clock};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
+use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
@@ -121,7 +122,7 @@ use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
 
 use super::hold::hold;
-use super::lines::{kept_panic, said};
+use super::lines::said;
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -403,6 +404,7 @@ where
         err,
         status,
     } = parts;
+    let panics = panic_note::mark(panic_note::owner().unwrap_or(0));
     let (arena, registration) = (dataplane.arena, dataplane.registration);
     let volume = inputs.holder().volume;
     let link = Link::default();
@@ -708,13 +710,7 @@ where
         (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
         (Parking::Standby, _) => Outcome::Standby,
         (Parking::Unstopped | Parking::Stopped, _) => Outcome::Ended {
-            cycle: Cycle::read(
-                cycle.get(),
-                tallied,
-                &exit,
-                left.as_ref(),
-                kept_panic().is_some(),
-            ),
+            cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
             exit,
             left,
             install,
