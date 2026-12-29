@@ -513,6 +513,48 @@ fn the_sizing_page_states_the_plan_s_figures() {
          of its own",
         grouped(room / 2)
     ));
+    // The model assumes a 23.44 s pass at 300 blocks per second.
+    let (half, margin) = (room / 2, SUFFIX.margin);
+    let lets = 23_440 * 300 / 1_000;
+    let reach = 2 * half - lets - margin;
+    page.states(&format!(
+        "twice the half, {} blocks, less the blocks that one pass lets in at the tenure's pace and the margin of \
+         {margin}, and never less than the half.",
+        grouped(2 * half)
+    ));
+    page.states(
+        "at seven instants of an owner of 7,142,858 objects of 2,048 bytes on the plan's simulated EBS volume, \
+         under 300 changes a second, with every request reading the half.",
+    );
+    let met = [8_400_u64, 9_000, 9_600, 10_200];
+    assert_eq!(
+        met.map(|above| above > half && above <= reach),
+        [true, true, false, false]
+    );
+    page.states(&format!(
+        "the head stood about {}, {}, {} and {} blocks above the cut.",
+        grouped(met[0]),
+        grouped(met[1]),
+        grouped(met[2]),
+        grouped(met[3])
+    ));
+    page.states(&format!(
+        "A pass of that owner lets in {} blocks at 300 a second, so its wider reach is {} blocks",
+        grouped(lets),
+        grouped(reach)
+    ));
+    let higher = 2 * half - lets * 104 / 100 - margin;
+    assert!((200..300).contains(&(reach - met[1])) && higher < met[1]);
+    page.states(
+        "the second of the four stands about 200 blocks inside, which a pace 4 in 100 higher takes away.",
+    );
+    let reads = |blocks: u64| blocks.div_ceil(64);
+    page.states(&format!(
+        "the next start reads {} and {} commands of 262,144 bytes above the cut, where a full region takes {}.",
+        reads(met[0]),
+        reads(met[1]),
+        reads(room)
+    ));
     let (paced, pressed) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
     let (paced, pressed) = (super::super::unit_ns(paced), super::super::unit_ns(pressed));
     page.states(&format!(
