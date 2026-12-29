@@ -4,7 +4,7 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,12 @@ use crate::measure::tape::quoted;
 use crate::process::{self, Interrupt, exited_within};
 use crate::tools::measure_judge;
 
+#[path = "../../../../../kestrike/src/bind/kind.rs"]
+#[allow(dead_code)]
+mod kind;
+#[path = "../../../../../kestrike/src/bind/local_fs.rs"]
+mod local_fs;
+
 const ENTRIES_MAX: u64 = 256;
 const PAGE_MIB: u64 = 2;
 const MEMORY_SPARE_MIB: u64 = 512;
@@ -34,7 +40,6 @@ const PAGES: &str = "sys/kernel/mm/hugepages/hugepages-2048kB";
 const ASK_AGAIN: Duration = Duration::from_millis(200);
 pub(super) const MAPPINGS: &str = "mappings";
 pub(super) const EBS_MODEL: &str = "Amazon Elastic Block Store";
-pub(super) const SERIAL_MAX: usize = 20;
 const UNSPLIT_VOLUME_DIGITS: usize = 15;
 const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
@@ -165,6 +170,24 @@ fn pooled(host: &Host) -> Result<(), String> {
     Ok(())
 }
 
+fn manifest(path: &Path, owner: u32) -> Result<(), String> {
+    let unread = |error: io::Error| format!("does not read: {error}");
+    let file = state::pinned(path).map_err(unread)?;
+    let meta = file.metadata().map_err(unread)?;
+    let refused = if !meta.is_file() {
+        "is no regular file"
+    } else if !local_fs::local(local_fs::type_of(file.as_fd()).map_err(unread)?) {
+        "is on a file system of another kind than kestrike-bind reads a manifest from"
+    } else if meta.mode() & 0o022 != 0 {
+        "can be written by its group or by others"
+    } else if meta.uid() != owner {
+        "is not root's own"
+    } else {
+        return Ok(());
+    };
+    Err(refused.to_owned())
+}
+
 fn opens(line: &str, codes: &[&str]) -> bool {
     let line = line.strip_prefix("kestrike-bind: ").unwrap_or_default();
     codes.iter().any(|code| line.starts_with(code))
@@ -260,11 +283,11 @@ impl Seat {
                 (format!("vol-{}", id.trim_start_matches('-')), None)
             }
             false => {
-                let grammar = |byte| (b'!'..=b'~').contains(&byte) && byte != b'=';
-                if !(1..=SERIAL_MAX).contains(&serial.len()) || !serial.bytes().all(grammar) {
+                if !kind::is_serial(serial) {
                     return Err(format!(
-                        "kestrike-bind takes no serial {serial:?}: a serial has 1 to {SERIAL_MAX} \
-                         characters from ! to ~ and no ="
+                        "kestrike-bind takes no serial {serial:?}: a serial has 1 to {} characters \
+                         from ! to ~ and no =",
+                        kind::SERIAL_MAX
                     ));
                 }
                 let digest = sha256::hex(serial.as_bytes());
@@ -425,8 +448,8 @@ impl<'c> Seats<'c> {
                  the standard error of fio or of kestrike-bind may take"
             ));
         }
-        let manifest = input::open_regular(&asked.manifest);
-        manifest.map_err(|error| format!("--wc-manifest {:?}: {error}", asked.manifest))?;
+        let manifest = manifest(&asked.manifest, host.manifest_owner);
+        manifest.map_err(|error| format!("--wc-manifest {:?} {error}", asked.manifest))?;
         (host.program)(&asked.bind).map_err(|why| why.replacen("--fio", "--bind", 1))?;
         if asked.allow_no_iommu {
             pooled(host)?;

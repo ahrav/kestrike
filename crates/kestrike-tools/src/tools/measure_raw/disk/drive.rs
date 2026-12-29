@@ -38,6 +38,7 @@ pub(super) struct Host {
     pub(super) overwrites: Limits,
     pub(super) clock: fn(Instant, Duration) -> Duration,
     pub(super) file_size: fn() -> io::Result<u64>,
+    pub(super) manifest_owner: u32,
 }
 
 impl Host {
@@ -55,6 +56,7 @@ impl Host {
             },
             clock: |begun, _| begun.elapsed(),
             file_size: soft_file_size,
+            manifest_owner: 0,
         }
     }
 

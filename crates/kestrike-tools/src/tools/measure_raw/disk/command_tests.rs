@@ -109,6 +109,7 @@ fn held_elsewhere(path: &Path) -> Result<(DeviceHold, u64), String> {
 impl Cell {
     fn new(label: &str) -> Cell {
         let scratch = Scratch::new(label);
+        let manifest_owner = fs::metadata(&scratch.0).expect("the scratch").uid();
         let host = Host {
             root: scratch.0.clone(),
             number,
@@ -128,6 +129,7 @@ impl Cell {
             },
             clock: |begun, asked| begun.elapsed().max(asked).max(Duration::from_secs(1)),
             file_size: || Ok(u64::MAX),
+            manifest_owner,
         };
         let cell = Cell { scratch, host };
         cell.write("sys/devices/virtual/dmi/id/product_name", "made.large\n");

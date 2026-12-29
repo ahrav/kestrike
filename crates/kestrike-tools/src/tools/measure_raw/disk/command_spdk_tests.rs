@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use super::super::super::boot_mark::MARK;
 use super::super::super::drive::Drive;
-use super::super::super::spdk::{
-    EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, SERIAL_MAX, Started,
-};
+use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started};
 use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
@@ -493,6 +491,53 @@ fn a_road_whose_manifest_or_controller_does_not_read_as_asked_is_refused_ahead_o
 }
 
 #[test]
+fn a_manifest_that_the_binder_refuses_by_its_owner_mode_or_place_is_refused_ahead_of_any_act() {
+    use std::os::unix::fs::PermissionsExt;
+    type Edit = fn(&mut Cell, &mut std::path::PathBuf);
+    let cases: [(Edit, &str); 5] = [
+        (
+            |_, manifest| {
+                let shared = fs::Permissions::from_mode(0o664);
+                fs::set_permissions(manifest, shared).expect("the mode");
+            },
+            "can be written by its group or by others",
+        ),
+        (
+            |_, manifest| {
+                let shared = fs::Permissions::from_mode(0o646);
+                fs::set_permissions(manifest, shared).expect("the mode");
+            },
+            "can be written by its group or by others",
+        ),
+        (|cell, _| cell.host.manifest_owner += 1, "is not root's own"),
+        (
+            |_, manifest| *manifest = "/proc/self/status".into(),
+            "is on a file system of another kind than kestrike-bind reads a manifest from",
+        ),
+        (
+            |cell, manifest| {
+                let link = cell.at("link");
+                std::os::unix::fs::symlink(&*manifest, &link).expect("the link");
+                *manifest = link;
+            },
+            "is no regular file",
+        ),
+    ];
+    for (edit, cause) in cases {
+        let mut cell = seated("measure-raw-manifest");
+        let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+        let mut asked = asked(&cell, Word::Point, "spdk", &line);
+        let manifest = &mut asked.spdk.as_mut().expect("the road").manifest;
+        edit(&mut cell, manifest);
+        let expected = format!("--wc-manifest {manifest:?} {cause}");
+        let refusal = done(&cell.host, Word::Point, &asked, Instant::now()).expect_err(cause);
+        assert_eq!(refusal, expected);
+        assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+        assert!(!cell.at("record").exists());
+    }
+}
+
+#[test]
 fn the_buffers_of_a_drawn_workload_are_sized_by_its_largest_request() {
     let cell = seated("measure-raw-drawn-memory");
     let shape = "--load random-read --depth 64 --queues 2";
@@ -742,7 +787,13 @@ fn a_drive_whose_serial_opens_with_a_space_is_refused_under_a_mark_without_it() 
 
 #[test]
 fn a_serial_that_the_binder_s_grammar_refuses_is_refused_ahead_of_any_act() {
-    for serial in ["SER IAL0", "SERIAL=0", "SERIAL0123456789ABCDE"] {
+    for serial in [
+        "SER IAL0",
+        " SERIAL0",
+        "SER\tIAL0",
+        "SERIAL=0",
+        "SERIAL0123456789ABCDE",
+    ] {
         let cell = seated("measure-raw-serial-grammar");
         cell.fact(0, "device/serial", &format!("{serial}\n"));
         cell.write("sys/class/nvme/nvme0/serial", &format!("{serial}\n"));
@@ -2455,16 +2506,11 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
     for notice in NOTICES {
         holds(&program, &format!("\"kestrike-bind: {notice}"));
     }
-    let kind = source("kestrike/src/bind/kind.rs");
-    holds(
-        &kind,
-        &format!("pub(crate) const SERIAL_MAX: usize = {SERIAL_MAX};"),
-    );
-    holds(&kind, "(1..=SERIAL_MAX).contains(&text.len())");
-    holds(
-        &kind,
-        ".all(|byte| (b'!'..=b'~').contains(&byte) && byte != b'=')",
-    );
+    let manifest = source("kestrike/src/bind/wc.rs");
+    holds(&manifest, "HeldDirectory::regular_at(path, false)");
+    holds(&manifest, "if !super::local_fs::local(kind) {");
+    holds(&manifest, "if meta.mode() & 0o022 != 0 {");
+    holds(&manifest, "if meta.uid() != 0 {");
     let mark = source("kestrike/src/bind/boot_mark.rs");
     holds(
         &mark,
