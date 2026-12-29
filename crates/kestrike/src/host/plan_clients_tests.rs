@@ -4,8 +4,8 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::Ordering;
 
 use super::{
-    CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, Round, SLOTS, Upload, Volume,
-    configured, get, lab, object_key, planned, planned_on, put, tenure, turning_key,
+    AskedTwice, CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, Round, SLOTS, Upload,
+    Volume, configured, get, lab, object_key, planned, planned_on, put, tenure, turning_key,
 };
 use crate::bind::DeviceKind;
 use crate::host::Exit;
@@ -481,6 +481,7 @@ fn five_at_once(gets_each: usize, puts_each: usize) -> Crowd {
 #[test]
 fn five_clients_past_their_shares_at_once_are_each_refused_one_request_and_served_their_whole_share()
  {
+    let _pace = AskedTwice::held();
     assert_eq!(
         five_at_once(26, 5),
         Crowd {
