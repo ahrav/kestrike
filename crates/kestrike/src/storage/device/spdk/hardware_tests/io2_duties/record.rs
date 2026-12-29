@@ -7,10 +7,12 @@
 use serde_json::{Value, json};
 
 use super::super::io2::tenure::SHARE_PERCENT;
+use super::host_form;
 use super::passes::TURN_US;
 use super::sizing::{Plan, TIME_CEILING_NS};
 
 use super::tenure::{STORE_DEADLINE_US, VIEW_US};
+use crate::net::owner_tests::OWNER;
 
 /// The two constants of the warm load that a test build compiles with values of its own, whatever its install tick: the
 /// pairs that a publication worker publishes between two reads of the readiness word, and the base buckets of one
@@ -41,6 +43,8 @@ pub(super) fn record(
     built: Built<'_>,
 ) -> Value {
     let [(_, publish_run), (_, run_bits)] = TEST_BUILD;
+    let mut put = OWNER.put;
+    let [small_puts, peer_small_puts, rest_ns] = host_form::classes(&mut put, plan.small_puts);
     json!({
         "spans": spans,
         "working": {
@@ -57,6 +61,11 @@ pub(super) fn record(
             "passes_planned": plan.layout.slots,
             "passes_used": used,
             "helpers_wait": waits,
+            "admission": {
+                "small_puts": small_puts,
+                "peer_small_puts": peer_small_puts,
+                "rest_ns": rest_ns,
+            },
             "test_build": {
                 "commit": built.commit,
                 "install_run": built.install_run,

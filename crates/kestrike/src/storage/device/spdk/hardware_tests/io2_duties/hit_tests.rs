@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use serde_json::json;
+
 use super::super::cell::merge::parts;
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{CellRig, Shape};
@@ -17,6 +19,7 @@ use super::super::gated::owner::boot_ticks;
 use super::client::Objects;
 use super::client_tests::{SEED, mixed, request};
 use super::hit::{HitSpan, Left, Played};
+use super::host_form;
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::small;
 use super::span::hits;
@@ -24,6 +27,7 @@ use super::tenure::{TICKS, tenure};
 use super::tenure_tests::doubled;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::host::Exit;
+use crate::net::owner_tests::OWNER;
 use crate::storage::WAIT_RECOVERY;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -85,27 +89,30 @@ fn gets(every_us: u64, keys: impl Iterator<Item = u64>) -> Vec<Row> {
 }
 
 /// What a case sets of its run.
-struct Run {
+pub(super) struct Run {
     /// The milliseconds between two unit writes of a pass, and none for the plan's own pace.
-    pace_ms: Option<u64>,
+    pub(super) pace_ms: Option<u64>,
     /// The plan's word that it times a span.
-    timed: bool,
+    pub(super) timed: bool,
     /// The most requests that stand at once.
-    flights: usize,
+    pub(super) flights: usize,
+    /// The small puts that the owner admits at once, and none where it counts each put as a large one.
+    pub(super) small_puts: u32,
     /// The time from the tenure's first turn at which it is stopped, whatever the span does.
-    patience: Duration,
+    pub(super) patience: Duration,
 }
 
-const RUN: Run = Run {
+pub(super) const RUN: Run = Run {
     pace_ms: None,
     timed: true,
     flights: 8,
+    small_puts: 0,
     patience: PATIENCE,
 };
 
 /// What a run left, with what the case's own watch read beside the span.
-struct Ran {
-    left: Left,
+pub(super) struct Ran {
+    pub(super) left: Left,
     /// Each naming of a capture: its instant, the capture and the duties' counts there.
     namings: Vec<(u64, u32, Counts)>,
     /// The instants of the watch's second call in each serving turn, the call behind the duties' turn.
@@ -121,18 +128,20 @@ type Counts = (Option<u64>, Option<u64>);
 
 /// Loads the keys of `shape` and plays `rows` as a hit span over one tenure of the simulated rig. The tenure ends clean
 /// behind the span.
-fn played(
+pub(super) fn played(
     (shape, residents): &(Shape, Vec<u64>),
     rows: &[Row],
     Run {
         pace_ms,
         timed,
         flights,
+        small_puts,
         patience,
     }: Run,
 ) -> Ran {
     let mut plan = Plan::new(shape, residents, 2 * shape.keys, 128).unwrap();
     plan.timed = timed;
+    plan.small_puts = small_puts;
     if let Some(pace_ms) = pace_ms {
         plan.paced_unit_ns = pace_ms * 1_000_000;
     }
@@ -166,6 +175,7 @@ fn played(
     let (mut namings, mut named) = (Vec::new(), None);
     let (mut turns, mut behind) = (Vec::new(), false);
     let (mut ahead, mut counts) = (HashSet::new(), (None, None));
+    let mut reported = None;
     let (stop, mut first) = (AtomicBool::new(false), None);
     let records = owner_records(&setup);
     let _clocked = Unstalled::held();
@@ -190,12 +200,17 @@ fn played(
             }
             Some(at_us)
         });
+        if over {
+            reported.get_or_insert_with(|| (turn.reported)());
+        }
         stop.store(over || since.elapsed() > patience, Ordering::Release);
     });
     assert_eq!(ended, Ok(Exit::Stopped));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+    let left = span.left();
+    assert_eq!(left.span.reported[1], reported.unwrap_or_default());
     Ran {
-        left: span.left(),
+        left,
         namings,
         turns,
         ahead,
@@ -249,6 +264,9 @@ fn judged(text: &str) -> String {
 /// The tenure calls the watch twice in each serving turn, first ahead of the duties' turn and then behind it, and the
 /// span asks the storage for the pass in the second call alone: inside the span it asked no more often than there were
 /// serving turns.
+///
+/// At both ends of the span the owner's report holds the one figure that the form names. It is none where the tree's owner
+/// has classes, since no fill of the load was small to it, and null where it has not.
 #[test]
 fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_counts() {
     let tape = gets(20_000, (0..550).map(|nth| nth * 37 % (KEYS + 20)));
@@ -297,6 +315,12 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         "{flight:?}"
     );
     assert!(!left.waits);
+    let [small_puts, ..] = host_form::classes(&mut { OWNER.put }, 0);
+    for figures in &span.reported {
+        let names: Vec<&String> = figures.as_object().unwrap().keys().collect();
+        assert_eq!(names, host_form::REPORTED);
+        assert_eq!(figures["refused_class"], json!(small_puts.map(|_| 0)));
+    }
     let sampled = phase(text, "steady");
     let count = rows.len() as u64;
     assert_eq!((span.counts.completed, span.counts.hits), (count, count));

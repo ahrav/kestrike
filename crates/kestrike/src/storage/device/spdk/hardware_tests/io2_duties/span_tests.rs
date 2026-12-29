@@ -71,6 +71,7 @@ fn spanned() -> Spanned {
             ..Counted::default()
         },
         cut: None,
+        reported: [json!({"refused_class": 4}), json!({"refused_class": 4})],
     }
 }
 
@@ -169,6 +170,7 @@ fn a_span_with_no_witness_whose_premise_broke_prints_no_row() {
 ///
 /// - a cut, whose text `RECORD` states;
 /// - a request that was refused or that failed, a get and a fill alike;
+/// - a report that counts one more fill refused for its class at the end of the span than at its opening;
 /// - reads that bound no share, whose reason `RECORD` states;
 /// - a bound a microsecond of the span under 95 percent;
 /// - a storage that showed a pass in flight for a microsecond less than 95 percent of the span;
@@ -212,6 +214,12 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
         ),
         (
             ended(|span| span.counts.fills_failed = 1),
+            &one,
+            "requests",
+            None,
+        ),
+        (
+            ended(|span| span.reported[1] = json!({"refused_class": 5})),
             &one,
             "requests",
             None,
@@ -263,7 +271,10 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     };
     let judged = Ok(vec![JUDGED.replace("p99", "p50"), JUDGED.to_owned()]);
     let span = spanned().json("io2", Some("ab12"), Some(&judged));
-    let stated = record(vec![span], (&plan, 5, false), built);
+    let mut stated = record(vec![span], (&plan, 5, false), built);
+    let working = stated["working"].as_object_mut().unwrap();
+    let limits = working.remove("admission");
+    assert!(limits.is_some_and(|limits| limits.is_object()));
     let expected = json!({
         "spans": [{
             "target": "io2.hit-latency-p99-duties-capture",
@@ -299,6 +310,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "failed": 0,
             "fills_refused": 0,
             "fills_failed": 0,
+            "reported": {"opening": {"refused_class": 4}, "end": {"refused_class": 4}},
         }],
         "working": {
             "in_flight_share_percent": 95,

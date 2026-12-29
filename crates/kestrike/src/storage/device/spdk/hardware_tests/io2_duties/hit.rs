@@ -17,6 +17,8 @@
 //! - ONE-PHASE: the samples file holds the span's requests as the phase `steady`, from which the judge reads the row. The
 //!   judge asks for all five phases, so the other four stand in the file with no row.
 
+use serde_json::Value;
+
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Cut;
 use super::super::cell::samples::{Samples, unwritten};
@@ -65,6 +67,8 @@ pub(super) struct HitSpan<'r> {
     counts: Counted,
     /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
     waits: bool,
+    /// The owner's report as [`Spanned::reported`] holds it.
+    reported: [Value; 2],
     cut: Option<Cut>,
 }
 
@@ -100,6 +104,7 @@ impl<'r> HitSpan<'r> {
             counts: Counted::default(),
             waits: false,
             cut: None,
+            reported: [Value::Null, Value::Null],
         })
     }
 
@@ -111,13 +116,18 @@ impl<'r> HitSpan<'r> {
         turn: &Turn<'_, '_>,
         clock: &mut dyn FnMut() -> Option<u64>,
     ) -> bool {
-        if self.stage != Stage::Over
-            && let Err(cut) = self.stepped(turn, clock)
-        {
+        if self.stage == Stage::Over {
+            return true;
+        }
+        if let Err(cut) = self.stepped(turn, clock) {
             self.cut = Some(cut);
             self.stage = Stage::Over;
         }
-        self.stage == Stage::Over
+        let over = self.stage == Stage::Over;
+        if over {
+            self.reported[1] = (turn.reported)();
+        }
+        over
     }
 
     fn stepped(
@@ -152,6 +162,8 @@ impl<'r> HitSpan<'r> {
         if !turn.behind {
             return Ok(());
         }
+        // A span that opens in this call begins at the clock's next reading, and the report is read ahead of it.
+        let reported = (self.stage == Stage::Loaded).then(|| (turn.reported)());
         let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
         self.passes.turn(at_us, turn);
         self.stage = match self.stage {
@@ -165,6 +177,7 @@ impl<'r> HitSpan<'r> {
                         "steady: a helpers' pool waits for its running job",
                     ));
                 }
+                self.reported[0] = reported.into();
                 let begin_us = self.passes.open(Requests::Hits);
                 self.samples.begin(PHASE, begin_us, None)?;
                 let Played {
@@ -215,6 +228,7 @@ impl<'r> HitSpan<'r> {
                 flight: self.passes.flight(),
                 counts: self.counts,
                 cut,
+                reported: self.reported,
             },
             samples: self.samples,
             used: self.passes.named(),

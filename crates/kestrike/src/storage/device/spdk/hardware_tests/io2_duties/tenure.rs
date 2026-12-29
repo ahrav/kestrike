@@ -183,6 +183,9 @@ pub(super) struct Turn<'t, 'l> {
     pub(super) storage: &'t Storage<TestPlatform>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
     stray: &'t dyn Fn(),
+    /// The figures of the owner's report that `RECORD` states, one object that the tree's form names
+    /// ([`host_form::reported`]).
+    pub(super) reported: &'t dyn Fn() -> serde_json::Value,
 }
 
 impl Turn<'_, '_> {
@@ -753,6 +756,7 @@ where
                             storage: &storage,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                             stray: &|| host_form::stray(&storage),
+                            reported: &|| host_form::reported(owner),
                         });
                         if behind && owed.get() {
                             host_form::owe(duties);
