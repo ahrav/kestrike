@@ -1591,23 +1591,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 transport,
             );
         }
-        if puts > 0 {
-            let (write, small) = bundle.volume.fill_buffers();
-            let small_puts = config.put.small_puts;
-            let large = small.map_or(puts, |_| puts - small_puts);
-            let short = [
-                (PutClass::Large, write, large.saturating_add(1)),
-                (PutClass::Small, small.unwrap_or(small_puts), small_puts),
-            ];
-            let short = short.into_iter().find(|(_, held, needed)| held < needed);
-            if let Some((class, buffers, needed)) = short {
-                let error = OwnerError::PutBuffers {
-                    class,
-                    buffers,
-                    needed,
-                };
-                return refuse(error, bundle, transport);
-            }
+        let short = config.put.short_class(bundle.volume.fill_buffers());
+        if let Some((class, buffers, needed)) = short {
+            let error = OwnerError::PutBuffers {
+                class,
+                buffers,
+                needed,
+            };
+            return refuse(error, bundle, transport);
         }
         if puts > 0
             && let Some(terms) = storage.floor_terms()

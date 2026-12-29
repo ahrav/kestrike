@@ -72,6 +72,23 @@ impl PutConfig {
         self.puts == 0 || write_cap >= u64::from(peers)
     }
 
+    /// Returns the first class whose pool is short as `(class, buffers, needed)`, with [`PutClass::Large`] first. `write` is the receive-write count and `small` the receive-small count, `None` where every record stages on the receive-write pool.
+    pub(crate) fn short_class(
+        &self,
+        (write, small): (u32, Option<u32>),
+    ) -> Option<(PutClass, u32, u32)> {
+        if self.puts == 0 {
+            return None;
+        }
+        let small_puts = self.small_puts;
+        let large = small.map_or(self.puts, |_| self.puts.saturating_sub(small_puts));
+        let classes = [
+            (PutClass::Large, write, large.saturating_add(1)),
+            (PutClass::Small, small.unwrap_or(small_puts), small_puts),
+        ];
+        classes.into_iter().find(|(_, held, needed)| held < needed)
+    }
+
     pub(super) fn fits(
         &self,
         (peers, slots): (u16, u32),

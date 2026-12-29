@@ -5348,6 +5348,48 @@ fn an_ebs_plan_holds_its_small_puts_beside_4_large_ones_with_no_stated_rate_and_
 }
 
 #[test]
+fn a_plan_s_receive_pools_hold_each_put_class_of_its_caps_and_one_buffer_fewer_is_short() {
+    use crate::storage::PutClass;
+    let small = Config {
+        keys_max: 1_834_944,
+        object_bytes: 4 * KIB,
+        ..configured()
+    };
+    let rows = [
+        (Some(DeviceKind::Ebs), configured(), (4, 0)),
+        (Some(DeviceKind::Nvme), configured(), (23, 0)),
+        (Some(DeviceKind::Hdd), configured(), (32, 0)),
+        (None, small.clone(), (4, 252)),
+        (Some(DeviceKind::Hdd), small, (32, 224)),
+    ];
+    for (kind, config, (large, small_puts)) in rows {
+        let entry = kind.map(mapped);
+        let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the configuration plans");
+        let put = plan.owner.put;
+        assert_eq!(
+            (put.puts - put.small_puts, put.small_puts),
+            (large, small_puts),
+            "{kind:?}"
+        );
+        let count = |of| plan.pools.iter().find(|pool| pool.kind == of);
+        let write = count(PoolKind::ReceiveWrite).map_or(0, |pool| pool.count);
+        let held = count(PoolKind::ReceiveSmall).map(|pool| pool.count);
+        assert_eq!(held, (small_puts > 0).then_some(small_puts), "{kind:?}");
+        assert_eq!(put.short_class((write, held)), None, "{kind:?}");
+        let short = Some((PutClass::Large, large, large + 1));
+        assert_eq!(put.short_class((large, held)), short, "{kind:?}");
+        if small_puts > 0 {
+            let short = Some((PutClass::Small, small_puts - 1, small_puts));
+            assert_eq!(
+                put.short_class((write, Some(small_puts - 1))),
+                short,
+                "{kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_engine_budget_leaves()
  {
     let rows = [
