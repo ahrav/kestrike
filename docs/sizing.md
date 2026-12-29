@@ -107,7 +107,9 @@ line `rest` gives the most objects that rest, each counted at
 `placed_bytes`, its line `engine` the engine
 charge beside its budget, and its line `layout` the `units`, `slots`,
 `slot_units` and `entries` of the volume record's layout with its delta
-blocks. For a sizing that the plan refuses it prints the plan's refusal and
+blocks. Its line `journal` gives the blocks a second of the journal that a
+volume of each kind carries over a full table of these keys, by the unit
+commands of its passes alone. For a sizing that the plan refuses it prints the plan's refusal and
 exits 1. It holds every other key of an owner's configuration at the values
 of an owner of one client, so its exit status 0 judges the three values
 alone. Its plan is of a volume of kind `ebs`, with no mapped device. An
@@ -237,6 +239,14 @@ nine tenths of its objects.
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max` less 2,598, and the rest of the volume
   stays empty.
+- **A plan holds the keys to no rate of the journal.** An `engine_bytes` above
+  the absent one admits more keys, and an owner of that many can lie past the
+  edge at which its passes still give the journal room at the kind's rate. At
+  20,000,000 keys that edge is some 1,400 blocks a second on `nvme`, where an
+  owner at its drive's rate wrote 3,734. No start refuses such a plan, and
+  past its edge the owner refuses PUTs under load. Hold `keys_max` against what
+  the journal's region of the kind carries
+  ([How a tenure ends](#how-a-tenure-ends)).
 - **The plan holds units free for the objects an owner removes.** The units
   of an evicted or invalidated object return once the journal block that
   holds its REMOVE record is durable, and until then they count against the
@@ -2101,6 +2111,60 @@ behind such a write:
   seconds at a time, again every 6 to 8 seconds, from some 3,000 PUTs a second
   at about a million objects and from between 400 and 2,000 at 1.5 million.
   Those are device readings of one run each and no bound.
+
+  **What the journal's region of an `nvme` owner carries.** The region is 65,536
+  blocks, and two passes have to fit it here as well. On one drive that writes
+  6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s a pass,
+  at 24,350 fills a second and at 43,830 alike. By 17 s a pass the millions of
+  objects times the blocks a second stay under 28,000:
+
+  | Fills a second of one owner | Blocks a second | Most objects by that count | What 14.5 million objects read |
+  | --- | --- | --- | --- |
+  | 24,350 | 1,135 | 24.6 million | none refused, 11,396 blocks free at the least |
+  | 43,830 | 1,929 | 14.5 million | 791 of 5.26 million fills refused |
+  | 91,600, the drive's rate | 3,734 | 7.4 million | not run over this region |
+
+  A small table does not free an owner near the drive's rate. A pass over 1.78
+  million objects took 2.3 to 2.4 s at 47,185 fills a second and up to 7.9 with
+  clients that send the next fill as soon as one ends.
+
+  Past the edge a deployer takes more owners or larger objects. Each owner has a
+  region of its own, and near its edge the log gathers more records in a block, so
+  its blocks fall with its part of the fills. A drive
+  filled with 79 million objects at nine tenths of its rate asks four owners by
+  this count, and a drive takes four ranges at the most (`Split::new` in
+  `crates/kestrike/src/failover/identity.rs`). A region of 262,144 blocks was
+  read as well: 14.5 million objects had no fill refused up to the drive's rate,
+  with 15,263 blocks free at the least. No plan can ask for it:
+  `AttachShape::delta_region` in `crates/kestrike/src/storage/device/shape.rs`
+  gives the kind its 65,536, and no key changes them. A start would read up to
+  1,074 MB of it back, 5.4 s at its share of 200 MB a second. These are times
+  seen on drives, one run each, and no bound.
+
+  **What the journal's region of an `hdd` owner carries.** Its region is 65,536
+  blocks too. The units of a pass take 2.98 s for each million objects, pressed
+  or not, so the millions of objects times the blocks a second stay under
+  11,000. A simulated owner of 1.78 million objects that took 7,895 fills a
+  second wrote some 340 blocks a second. The capture ceiling of 60 seconds
+  started each of its passes, with 45,000 blocks left, and a pass that slow
+  commands stretched to 27 s ended with 35,600 free. No disk was read for these
+  figures.
+
+  At the most blocks a second read or simulated for a kind, two passes stop
+  fitting its region at these counts of objects:
+
+  | Kind | Blocks a second | By the plan's count of the units | As read |
+  | --- | --- | --- | --- |
+  | `nvme` | 3,734 | 17.5 million | 7.4 million |
+  | `ebs` | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a second |
+  | `hdd` | 340 | 32 million | not read |
+
+  `kestrike-inspect plan` prints the plan's count for the keys it is given, on
+  its line `journal`: the blocks a second that each kind carries over a full
+  table. It counts a pass's units at the kind's pressed share and nothing beside
+  them, so a device carries less. The walk of the slots and the wait for each
+  unit command come on top: for 14,500,000 keys it gives 4,522 on `nvme`, where
+  the passes above leave room for 1,929.
 
   **A volume that clients drive to its full rate for minutes holds single
   commands back, and longer under a deeper table.** An `ebs` owner that states

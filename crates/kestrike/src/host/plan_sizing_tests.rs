@@ -3018,7 +3018,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (
             u64::from(layout.entries),
             u64::from(layout.slot_units),
-            rate.expect("a volume's pass has a middle interval"),
+            rate.expect("the plan states its journal rate"),
         )
     };
     let (large, small) = (carried(960_920), carried(200_000));
@@ -3057,6 +3057,110 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "a simulated owner of 1.78 million objects at 47,000 fills a second began 4.6 passes a minute where it began \
          2.8.",
+    );
+    let half = 65_536_u64 / 2;
+    assert_eq!(
+        half * 145 / 170 / 1_000,
+        27,
+        "half of the region over 17 s for 14.5 million objects, in thousands"
+    );
+    assert_eq!(
+        [1_135, 1_929, 3_734].map(|blocks| 28_000 * 10 / blocks),
+        [246, 145, 74],
+        "tenths of a million objects an owner"
+    );
+    assert_eq!(
+        790_u64.div_ceil(246),
+        4,
+        "the owners of 79 million objects, each under the count at 24,350 fills a second"
+    );
+    assert_eq!(28_000 / 20, 1_400, "the blocks a second at 20,000,000 keys");
+    assert_eq!(
+        (262_144_u64 * 4_096).div_ceil(1_000_000),
+        1_074,
+        "the bytes of the longer region in MB"
+    );
+    let units = 1_000_000_u64.div_ceil(41);
+    let carried = |share: u64, interval: u64| share * 1_000_000_000 / (units * interval);
+    assert_eq!(
+        [
+            carried(half, 20_480) * 10 / 3_734,
+            (carried(4_096, 61_036) + carried(4_096, 30_518)) * 10 / 3_400,
+            carried(half, 122_071) * 10 / 340,
+        ],
+        [175, 24, 323],
+        "tenths of a million objects a kind, by its pressed intervals"
+    );
+    page.states(
+        "**What the journal's region of an `nvme` owner carries.** The region is 65,536 blocks, and two \
+         passes have to fit it here as well.",
+    );
+    page.states(
+        "On one drive that writes 6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s \
+         a pass, at 24,350 fills a second and at 43,830 alike.",
+    );
+    page.states(
+        "By 17 s a pass the millions of objects times the blocks a second stay under 28,000:",
+    );
+    page.states(
+        "| Fills a second of one owner | Blocks a second | Most objects by that count | What 14.5 million \
+         objects read | | --- | --- | --- | --- | | 24,350 | 1,135 | 24.6 million | none refused, 11,396 \
+         blocks free at the least | | 43,830 | 1,929 | 14.5 million | 791 of 5.26 million fills refused | \
+         | 91,600, the drive's rate | 3,734 | 7.4 million | not run over this region | A small table does \
+         not free an owner near the drive's rate.",
+    );
+    page.states(
+        "A pass over 1.78 million objects took 2.3 to 2.4 s at 47,185 fills a second and up to 7.9 with \
+         clients that send the next fill as soon as one ends.",
+    );
+    page.states(
+        "A drive filled with 79 million objects at nine tenths of its rate asks four owners by this \
+         count, and a drive takes four ranges at the most (`Split::new` in \
+         `crates/kestrike/src/failover/identity.rs`).",
+    );
+    page.states(
+        "A region of 262,144 blocks was read as well: 14.5 million objects had no fill refused up to the \
+         drive's rate, with 15,263 blocks free at the least.",
+    );
+    page.states(
+        "`AttachShape::delta_region` in `crates/kestrike/src/storage/device/shape.rs` gives the kind its \
+         65,536, and no key changes them.",
+    );
+    page.states(
+        "A start would read up to 1,074 MB of it back, 5.4 s at its share of 200 MB a second.",
+    );
+    page.states(
+        "**What the journal's region of an `hdd` owner carries.** Its region is 65,536 blocks too.",
+    );
+    page.states(
+        "The units of a pass take 2.98 s for each million objects, pressed or not, so the millions of \
+         objects times the blocks a second stay under 11,000.",
+    );
+    page.states(
+        "A simulated owner of 1.78 million objects that took 7,895 fills a second wrote some 340 blocks a \
+         second.",
+    );
+    page.states(
+        "The capture ceiling of 60 seconds started each of its passes, with 45,000 blocks left, and a \
+         pass that slow commands stretched to 27 s ended with 35,600 free.",
+    );
+    page.states(
+        "| Kind | Blocks a second | By the plan's count of the units | As read | | --- | --- | --- | --- \
+         | | `nvme` | 3,734 | 17.5 million | 7.4 million | | `ebs` | 3,400 | 2.4 million | 1.5 million, \
+         at some 3,000 blocks a second | | `hdd` | 340 | 32 million | not read | `kestrike-inspect plan` \
+         prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
+         that each kind carries over a full table.",
+    );
+    let large = Sizing::of(960 * GIB, 14_500_000, 1024, 1 << 34).expect("the larger owner plans");
+    let [_, (_, nvme), _] = large.journal;
+    page.states(&format!(
+        "The walk of the slots and the wait for each unit command come on top: for 14,500,000 keys it \
+         gives {} on `nvme`, where the passes above leave room for 1,929.",
+        grouped(nvme)
+    ));
+    page.states(
+        "At 20,000,000 keys that edge is some 1,400 blocks a second on `nvme`, where an owner at its \
+         drive's rate wrote 3,734.",
     );
     page.states(
         "With the two that a pressed pass keeps out now, a simulated owner whose unit commands take 2.2 ms had no fill \
