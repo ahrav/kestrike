@@ -401,7 +401,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_free: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
-    /// The write share guarantees the fills' writes `depth - read_commands - metadata_commands` slots minus the driver's reservation share. [`write_room`](Self::write_room) also counts unclaimed metadata slots and, while `read_share` is `Lent`, lent read slots.
+    /// [`write_room`](Self::write_room) also counts unclaimed metadata slots and, while `read_share` is `Lent`, lent read slots.
     pub(super) write_commands: u32,
     /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
     pub(super) read_share: ReadShare,

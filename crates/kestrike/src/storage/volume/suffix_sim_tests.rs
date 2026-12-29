@@ -475,11 +475,6 @@ fn a_removed_slot_returns_only_after_its_remove_block_persisted_and_a_failed_wri
     .unwrap();
     // Read under the mutex directly, so no accessor republishes the due time the capture start stored.
     assert!(storage.pool().capture_lock().unwrap().suffix.pending());
-    assert_eq!(
-        dev.volume.stage_unit_write(&possible, &mut stage, 0),
-        Err(UnitRefused::Busy),
-        "a sealed block goes before a checkpoint-unit write"
-    );
     settle(&storage, &mut dev.volume, &dev.control);
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
@@ -5454,8 +5449,8 @@ fn a_delta_terminal_parked_behind_a_held_capture_mutex_is_applied_once_the_mutex
     let possible = PossiblyNamed::new((shard(), predecessor_session().get()), layout(), None);
     assert_eq!(
         dev.volume.stage_unit_read(&possible, (0, 0)),
-        Err(UnitRefused::Busy),
-        "a checkpoint unit waits behind the parked result"
+        Ok(()),
+        "a checkpoint unit is staged beside the parked result"
     );
     assert_eq!(prefix(), before, "no stage gave the log the result");
     assert_eq!(held.suffix.durable(), lsn);
@@ -7937,11 +7932,12 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
     assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
 }
 
+/// Each of the 12 ticks records one change and offers one write for unit 0. The journal cell writes one block per
+/// tick, for a total of 12.
 #[test]
-fn a_unit_command_and_a_suffix_block_take_the_journal_cell_by_turns_while_each_tick_seals_a_block()
-{
+fn a_block_sealed_in_each_tick_is_written_in_its_tick_beside_the_unit_cell_s_commands() {
     let storage = storage(1);
-    let buffers = arena_with(4, 9);
+    let buffers = two_maintenance_buffers();
     let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     storage.start_capture(1024, true, 1024).unwrap();
@@ -7978,13 +7974,27 @@ fn a_unit_command_and_a_suffix_block_take_the_journal_cell_by_turns_while_each_t
     let blocks = delta_units(&dev.control).len() - before;
     assert_eq!(
         (written, blocks, refused),
-        (vec![2, 5, 8, 11], 4, 8),
+        (vec![2, 4, 6, 8, 10, 12], 12, 6),
         "(the ticks that returned a unit write, the blocks written, the tries refused)"
     );
 }
 
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
+
+/// The arena of [`arena_with`]`(4, 9)` with two maintenance buffers, one for the journal cell's command and one for
+/// the unit cell's.
+fn two_maintenance_buffers() -> crate::storage::BufferArena<TestPlatform> {
+    use super::super::super::volume_fixture::{BUFFER, maintenance_len, pools_maintained};
+    let platform = TestPlatform::heap(4096);
+    pools_maintained(
+        platform,
+        (4, BUFFER),
+        (9, BUFFER),
+        (2, maintenance_len()),
+        0,
+    )
+}
 
 fn three_sealed_blocks<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -8058,52 +8068,52 @@ fn a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes(
     assert_eq!(unit_write_charge(Some((40_960, 20_480))), 4_096);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Marked {
-    Never,
-    Stands,
-    Released,
-    ShareRefused,
-}
-
-fn ticks_to_three_durable_blocks(marked: Marked) -> u32 {
+/// UNIT-BESIDE-JOURNAL: a read-back that the device answers late holds the unit cell. Three blocks sealed beside it
+/// take the journal cell one after another and persist while the read-back is outstanding, and the read-back then
+/// verifies its unit. With unit commands in the journal cell the three blocks stay unwritten behind the read-back.
+#[test]
+fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_answer() {
     let storage = storage(1);
-    let buffers = arena_with(4, 9);
+    let buffers = two_maintenance_buffers();
     let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
-    if marked != Marked::Never {
-        assert_eq!(
-            dev.volume.stage_unit_write(&possible, &mut stage, 0),
-            Err(UnitRefused::Busy)
-        );
-    }
-    match marked {
-        Marked::Released => dev.volume.release_unit_turn(),
-        Marked::ShareRefused => assert!(!dev.volume.unit_share_holds(u32::MAX)),
-        Marked::Never | Marked::Stands => {}
-    }
-    let mut ticks = 0;
-    while storage.with_suffix(|log| log.durable()) != Ok(first + 3) {
-        ticks += 1;
-        assert!(ticks < 64, "the three blocks persist");
-        tick(&mut dev.volume, &dev.control);
-    }
-    let units_written = delta_units(&dev.control);
-    let blocks = [DELTA + first, DELTA + first + 1, DELTA + first + 2];
-    assert_eq!(units_written[units_written.len() - 3..], blocks);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(log_ends(&storage), (first + 3, first + 3), "premise");
+    let slot = stage.slot();
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
         .unwrap();
-    ticks
-}
-
-#[test]
-fn a_turn_that_no_unit_command_takes_costs_the_waiting_block_one_stage_and_a_released_turn_none() {
-    let unmarked = ticks_to_three_durable_blocks(Marked::Never);
-    assert_eq!(ticks_to_three_durable_blocks(Marked::Stands), unmarked + 1);
-    assert_eq!(ticks_to_three_durable_blocks(Marked::Released), unmarked);
+    let written = (0..64).find_map(|_| {
+        tick(&mut dev.volume, &dev.control);
+        dev.volume.take_unit_for(&mut stage)
+    });
+    assert!(
+        matches!(written, Some(UnitDone::Written { count: 1, .. })),
+        "{written:?}"
+    );
+    dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+    tick(&mut dev.volume, &dev.control);
+    let (read_back, _) = *submitted(&dev.control, Operation::Read).last().unwrap();
+    dev.control.hold(read_back);
+    for now in 1..=3 {
+        assert!(matches!(storage.probe_append(now), Some(Ok(_))), "{now}");
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    }
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
     assert_eq!(
-        ticks_to_three_durable_blocks(Marked::ShareRefused),
-        unmarked
+        (log_ends(&storage), dev.volume.take_unit()),
+        ((first + 6, first + 6), None),
+        "(the log's head and durable end, the read-back's result) while the device holds the read-back"
+    );
+    dev.control.release(read_back);
+    let read = (0..64).find_map(|_| {
+        tick(&mut dev.volume, &dev.control);
+        dev.volume.take_unit_for(&mut stage)
+    });
+    assert!(
+        matches!(read, Some(UnitDone::Read { count: 1, .. })) && stage.unit_verified(0),
+        "{read:?}"
     );
 }
 
