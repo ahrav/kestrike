@@ -1,4 +1,4 @@
-//! The eight calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The nine calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -131,4 +131,10 @@ pub(super) fn attachment(
 /// byte: an error, since this cell has no outcome of its own for it.
 pub(super) fn mismatched() -> Outcome {
     Outcome::Error
+}
+
+/// Does nothing: a tenure of this storage uses each journal block and each checkpoint slot once, so it has no second use
+/// to end.
+pub(super) fn stray(storage: &Storage<TestPlatform>) {
+    let _ = storage;
 }

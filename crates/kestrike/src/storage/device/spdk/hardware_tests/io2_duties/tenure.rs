@@ -716,7 +716,7 @@ where
                             owed: &owed,
                             client: &wire,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
-                            stray: &|| storage.stray(),
+                            stray: &|| host_form::stray(&storage),
                         });
                         if behind && owed.get() {
                             host_form::owe(duties);
