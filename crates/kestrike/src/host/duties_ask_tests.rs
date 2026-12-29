@@ -47,7 +47,7 @@ fn tenure_under(
         let (storage, shared) = (stage.storage, stage.store.clone());
         let mut churn = Churn::new();
         let mut jobs = Vec::<Job>::new();
-        let mut asked = 0;
+        let mut asked = 0..0;
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
@@ -61,7 +61,11 @@ fn tenure_under(
                     true => shared.release(),
                     false => Vec::new(),
                 };
+                let sent = asking.asks.borrow().len();
                 let exit = duties.turn(owner, now);
+                if !stepping && duties.stepping {
+                    asked = sent..asking.asks.borrow().len();
+                }
                 if duties.open != Open::Opened {
                     return exit;
                 }
@@ -70,14 +74,13 @@ fn tenure_under(
                     let record = shard_record(&shared);
                     jobs.push(Job {
                         refusal: duties.step_refusal,
-                        asks: (asks[asked..].iter())
+                        asks: (asks[asked.clone()].iter())
                             .map(|&(_, ask, pace)| (ask, pace))
                             .collect(),
                         log: storage.with_suffix(|log| log.recorded()).unwrap(),
                         stored: (shard_version(&shared), own(&record, session)),
                         landed: Vec::new(),
                     });
-                    asked = asks.len();
                 }
                 if let Some(job) = jobs.last_mut() {
                     job.landed.extend(landed);

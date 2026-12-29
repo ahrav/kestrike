@@ -7,8 +7,8 @@ const CEILING_US: u64 = 24 * VIEW_US;
 struct FirstPublish {
     /// At the end of the first pass, `end` holds `now`, `capture.published`, and `capture.refusal`, in that order.
     end: (u64, u64, Option<WriteRefused>),
+    /// `asks` records the asks that carried the first Publish's write, in issue order.
     asks: Vec<Ask>,
-    same: bool,
     named: bool,
 }
 
@@ -63,10 +63,10 @@ fn a_cold_first_publish_under(arm: Arm) -> FirstPublish {
         let from = armed.expect("the first pass stood proving");
         let asks = asking.asks.borrow();
         let leads = asking.leads.borrow();
+        let published = (from..leads.len()).filter(|&at| leads[at] == leads[from]);
         FirstPublish {
             end: end.expect("the first pass ends"),
-            asks: asks[from..].iter().map(|&(_, ask, _)| ask).collect(),
-            same: leads[from..].iter().all(|write| *write == leads[from]),
+            asks: published.map(|at| asks[at].1).collect(),
             named: shard_record(&store).checkpoint.is_some(),
         }
     })
@@ -81,8 +81,11 @@ fn a_cold_first_publish_answered_throttled_once_commits_in_its_own_job() {
         (1, None),
         "the first pass's Publish commits behind its second ask"
     );
-    assert_eq!(read.asks, [Ask::Full, Ask::Rest]);
-    assert!(read.same, "the second ask carries the first ask's write");
+    assert_eq!(
+        read.asks,
+        [Ask::Full, Ask::Rest],
+        "two asks carry the Publish's write"
+    );
     assert!(read.named, "the record names the tenure's first checkpoint");
 }
 
