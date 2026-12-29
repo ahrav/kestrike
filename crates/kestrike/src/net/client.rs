@@ -817,6 +817,21 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.upload.first(&self.requests, id)
     }
 
+    #[inline]
+    pub(crate) fn rest_put(&mut self, id: RequestId, tag: u32) -> bool {
+        self.upload.rest(&self.requests, id, tag)
+    }
+
+    #[inline]
+    pub(crate) fn drain_rested(&mut self, each: impl FnMut(u32)) {
+        self.upload.drain_rested(each);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn put_idle(&self, id: RequestId, supplied: u32) -> bool {
+        self.upload.idle(&self.requests, id, supplied)
+    }
+
     /// Upload `id`'s fill serial, cumulative receipt base and grant.
     #[cfg(test)]
     pub(super) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {

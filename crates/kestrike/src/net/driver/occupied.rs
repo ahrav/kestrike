@@ -74,9 +74,9 @@ impl Occupied {
         self.words == other.words
     }
 
-    #[cfg(test)]
     pub(super) fn holds(&self, entry: u32) -> bool {
-        self.words[(entry / u64::BITS) as usize] & (1 << (entry % u64::BITS)) != 0
+        (self.words.get((entry / u64::BITS) as usize))
+            .is_some_and(|word| word & (1 << (entry % u64::BITS)) != 0)
     }
 
     /// The next member `walk` reads, or `None` once it has read the highest.
