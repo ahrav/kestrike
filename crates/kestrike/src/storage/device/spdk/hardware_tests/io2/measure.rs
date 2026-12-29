@@ -1704,7 +1704,7 @@ pub(crate) fn stepped(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Optio
 }
 
 /// The serial that the run's caller admitted for the volume, as `KESTRIKE_CELL_ADMITTED_SERIAL` names it: `None` where the variable is unset, and the refusal of a value of another form by the variable's name, in the words of this tree's cell. Both entries read it here once, ahead of the cell's input check and so of the state directory, and hand it to `cell_form::device`. The start commit's cell knows no such variable, so over it nothing else reads or refuses one.
-pub(super) fn serial_named(
+pub(crate) fn serial_named(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Option<String>, String> {
     let Some(value) = var("KESTRIKE_CELL_ADMITTED_SERIAL") else {
