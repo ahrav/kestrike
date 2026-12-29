@@ -2119,6 +2119,41 @@ fn the_sizing_page_states_the_plan_s_figures() {
         by_keys(feature),
         small - resting
     ));
+    let of_session = by_keys(session);
+    let (hits, changes_in_ten_s) = (
+        20 * session.1 / of_session,
+        (10 * session.1 + of_session / 2) / of_session,
+    );
+    let asked = (10 * hits + 2 * changes_in_ten_s) / 10;
+    let (mean, in_a_pass, passed) = (3_967_u64, 4_177_u64, 20_000_u64);
+    assert_eq!(
+        (of_session, hits, changes_in_ten_s, asked),
+        (28, 3_571, 1_786, 3_928)
+    );
+    assert!(
+        asked <= mean && mean < in_a_pass && (240..=260).contains(&(in_a_pass - asked)),
+        "the run's mean lies at the rule's count or above it, and a pass's seconds about 250 above the rule's count"
+    );
+    assert_eq!((passed / mean, passed / in_a_pass), (5, 4));
+    page.states(&format!(
+        "By that rule an owner of the session store's {of_session} \
+         ([How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes)) that serves 20 hits \
+         for each change, {} hits and 178.6 changes a second, asks {} commands a second; in runs on a \
+         simulated device it asked {} in the mean of a tenure and {} in the 5 seconds of each checkpoint pass, \
+         about 250 more. Seven such owners ask {} commands a second in the mean, so an instance type that passes \
+         {} to its volumes carries five of them, and four where their passes fall in the same seconds, whatever \
+         its network interfaces admit. Held to {} commands a second, a seventh of {}, that owner completed 69 in \
+         100 of its GETs, each in 2.86 ms in the mean where it took 0.16 ms with no bound, and the others found no \
+         place at their client; at 4,200 it completed each but 2 in 327,082.",
+        grouped(hits),
+        grouped(asked),
+        grouped(mean),
+        grouped(in_a_pass),
+        grouped(7 * mean),
+        grouped(passed),
+        grouped(passed / 7),
+        grouped(passed)
+    ));
     let us = 1_000_000_u64;
     let owner = |(objects, changes): (u64, u64), owners: u64| {
         let tenure = ends * owners * us / changes;

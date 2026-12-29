@@ -448,6 +448,22 @@ of this tree checks a host's owners against its instance's limits:
 `crates/kestrike/src/net/envelope.rs` holds a host budget of `ebs_iops` and
 `ebs_bytes_per_s` that test code alone builds.
 
+By that rule an owner of the session store's 28
+([How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes))
+that serves 20 hits for each change, 3,571 hits and 178.6 changes a second,
+asks 3,928 commands a second; in runs on a simulated device it
+asked 3,967 in the mean of a tenure and 4,177 in the 5 seconds of each
+checkpoint pass, about 250 more. Seven such owners ask 27,769 commands a
+second in the mean, so an instance type that passes 20,000 to its volumes
+carries five of them, and four where their passes fall in the same seconds,
+whatever its network interfaces admit. Held to 2,857 commands a second, a
+seventh of 20,000, that owner completed 69 in 100 of its GETs, each in 2.86
+ms in the mean where it took 0.16 ms with no bound, and the others found no
+place at their client; at 4,200 it completed each but 2 in 327,082. The even
+share of an instance's rate among its owners is an assumption of those runs,
+as is a device that answers its rate's commands a second with the oldest
+first, and no device ran.
+
 An owner states the memory policy of its own threads and writes nothing to
 the host. Where its polling thread takes its CPU, the thread sets that policy
 to `MPOL_LOCAL` (`CpuSet::seat_current` in
