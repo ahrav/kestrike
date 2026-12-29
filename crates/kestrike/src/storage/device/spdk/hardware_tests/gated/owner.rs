@@ -149,6 +149,9 @@ const CAPTURE: CaptureConfig = CaptureConfig {
 
 type Domain = Box<dyn FnMut(Option<DomainReport>)>;
 
+/// A case's reader of what `Duties::pass_walk` reads of the capture state.
+type PassWalk = Box<dyn FnMut(Option<(bool, Option<usize>)>)>;
+
 thread_local! {
     pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
     pub(super) static WIRE_REFUSED: Cell<bool> = const { Cell::new(false) };
@@ -185,6 +188,9 @@ thread_local! {
     /// The serving window of the tenures this thread runs, in microseconds of the turn clock, in the place of
     /// [`WINDOW_US`]. A case sets it to hold a tenure for longer than one window inside its own time.
     pub(super) static WINDOW: Cell<Option<u64>> = const { Cell::new(None) };
+    /// A tenure hands the hook what the duties' capture state reads of the pass on each serving turn, behind the
+    /// duties' turn and ahead of the turn's watch.
+    pub(super) static PASS_WALK: RefCell<Option<PassWalk>> = const { RefCell::new(None) };
 }
 
 /// The serving window of a tenure the calling thread runs: [`WINDOW`] where a case set it, else [`WINDOW_US`].
@@ -2429,6 +2435,11 @@ where
             starts,
             |owner, duties, now| {
                 dutied.set(true);
+                PASS_WALK.with_borrow_mut(|read| {
+                    if let Some(read) = read {
+                        read(duties.pass_walk());
+                    }
+                });
                 if let Some(status) = link.status.take() {
                     latest.set(Some(status));
                     let _ = state.send(status);

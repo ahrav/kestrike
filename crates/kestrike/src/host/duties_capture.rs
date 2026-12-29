@@ -494,6 +494,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    /// What the capture state reads of the pass, for a case that tells a hold's stage from the state and not from
+    /// the word of `held`: `None` while no pass stands, and for a standing pass whether its walk has ended, with
+    /// the members the walk's copy holds while the pass keeps that copy, which the encode's dispatch takes.
+    #[cfg(test)]
+    pub(crate) fn pass_walk(&self) -> Option<(bool, Option<usize>)> {
+        match &self.capture.as_ref()?.pass {
+            Pass::Idle => None,
+            Pass::Walking { .. } => Some((false, None)),
+            Pass::Walked { cut, .. } => Some((true, Some(cut.len()))),
+            _ => Some((true, None)),
+        }
+    }
+
     #[inline(never)]
     pub(super) fn capture<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,

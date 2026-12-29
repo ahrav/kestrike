@@ -23,7 +23,7 @@ use super::instants::{
 };
 use super::instants_tests::captured;
 use super::ops::{Counts, Link, PLANT, Plant};
-use super::owner::{LANE_ENDS, SERVICING, Tenured, VETTED, WINDOW};
+use super::owner::{LANE_ENDS, PASS_WALK, SERVICING, Tenured, VETTED, WINDOW};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::passes::{IDLE, Pass, Passing, Removal};
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -186,11 +186,34 @@ impl Scene {
 
 /// What the client of an armed tenure reads beside the owner's answers: the state directory; the counts of the
 /// writes and of the reads of checkpoint units that the simulated device was handed, which no record of the
-/// harness states; and the count of the publications of the owner's record that the tenure tried.
+/// harness states; the count of the publications of the owner's record that the tenure tried; and what the
+/// duties' capture state read of the pass.
 struct Seen<'s> {
     dir: &'s Path,
     units: &'s Handed,
     tried: &'s AtomicU32,
+    walks: &'s Walks,
+}
+
+/// What `Duties::pass_walk` reads of the capture state: `None` while no pass stands, and for a standing pass
+/// whether its walk has ended, with the members of the walk's copy while the pass keeps it.
+type Walk = Option<(bool, Option<usize>)>;
+
+/// The readings of the capture state that a tenure's serving turns took, each behind the duties' turn and ahead
+/// of the turn's watch: the last one, and the count of the turns whose seam showed the pass's hook the idle
+/// stage over a standing pass. The duties move the pass in their own turn alone, so the reading of one serving
+/// turn is the pass that the seam of the next reads, unless that turn adopts a Publish's completion, and such a
+/// turn shows the hook nothing.
+#[derive(Default)]
+struct Walks {
+    last: Mutex<Option<Walk>>,
+    idle_over_pass: AtomicU64,
+}
+
+impl Walks {
+    fn last(&self) -> Option<Walk> {
+        *self.last.lock().unwrap()
+    }
 }
 
 /// The writes and the reads of checkpoint units that the simulated device was handed, and the first block of the
@@ -214,6 +237,37 @@ impl Seen<'_> {
     fn handed(&self) -> (u64, u64) {
         (self.units(), self.units.read.load(Ordering::Acquire))
     }
+
+    /// What the capture state read of the pass on the tenure's last serving turn. A caller that read a record of
+    /// the owner first holds the reading of the record's turn or of a later one: a turn reads the state ahead of
+    /// its watch, which writes the record.
+    fn walk(&self) -> Walk {
+        self.walks.last().expect("a serving turn's reading")
+    }
+
+    /// The turns whose seam showed the pass's hook the idle stage over a standing pass.
+    fn idle_over_pass(&self) -> u64 {
+        self.walks.idle_over_pass.load(Ordering::Acquire)
+    }
+}
+
+/// `reading` has the tenure that the calling thread runs next read its capture state into `walks` on each serving
+/// turn. Where a watch installed the pass's hook, each showing of the idle stage is counted whose turn began
+/// with a standing pass, which the reading of the turn before states.
+fn reading(walks: &Arc<Walks>) {
+    if let Some(mut hook) = hold::PASS.take() {
+        let read = Arc::clone(walks);
+        hold::PASS.set(Some(Box::new(move |stage, published, unsettled| {
+            if stage == Stage::Idle && read.last().flatten().is_some() {
+                read.idle_over_pass.fetch_add(1, Ordering::AcqRel);
+            }
+            hook(stage, published, unsettled)
+        })));
+    }
+    let read = Arc::clone(walks);
+    PASS_WALK.set(Some(Box::new(move |walk| {
+        *read.last.lock().unwrap() = Some(walk);
+    })));
 }
 
 /// What an armed tenure left: the tenure, what its client returned, and the checkpoint the store named when the
@@ -348,6 +402,8 @@ fn armed<T: Send>(
     let park = Box::new(|| ());
     let watch = Watch::of(&dir, &based(&dir), (1, KEYS), instant, park).unwrap();
     let watching = watching(watch);
+    let walks = Arc::new(Walks::default());
+    reading(&walks);
     if let Some(wrap) = lane {
         let hook = hold::LANE.take().expect("the lane's hook of the watch");
         hold::LANE.set(Some(wrap(hook)));
@@ -379,6 +435,7 @@ fn armed<T: Send>(
                 dir: &dir,
                 units: &units,
                 tried: &tried,
+                walks: &walks,
             };
             after(&mut remote, &seen)
         });
@@ -397,6 +454,7 @@ fn armed<T: Send>(
     });
     drop(watching);
     unhooked();
+    PASS_WALK.take();
     assert!(
         !left.get(),
         "the lane's start left its hook on the tenure's thread: {tenured:?}"
@@ -539,15 +597,16 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
                 let asked = ask_for(seen.dir, &based(seen.dir), 1, Want::Pass)?;
                 let shows = |record: &Record| held_at(record, instant);
                 let held = recorded(seen.dir, shows, "of the hold")?;
+                let walk = seen.walk();
                 let (written, read) = seen.handed();
                 let hits = hits(remote, &acts)?;
                 let after = answered(seen.dir, Want::Record)?;
                 let pass = (written - idle.1.0, read - idle.1.1);
-                Ok((idle, (asked, held), hits, after, pass, seen.handed()))
+                Ok((idle, (asked, held, walk), hits, after, pass, seen.handed()))
             },
         );
         let first = ran.opened.expect("the tenure's first Publish");
-        let ((idle, at_idle), (asked, held), hits, after, (written, read), later) = ran.done;
+        let ((idle, at_idle), (asked, held, walk), hits, after, (written, read), later) = ran.done;
         assert_eq!(
             (pass(&idle).stage.as_str(), pass(&idle).reached, at_idle),
             (
@@ -579,9 +638,21 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
         );
         // The device, which no hook writes for, shows the stage: the unit writes and the read-backs it was handed
         // for the pass. A unit whose read-back is still to stage shows one read fewer than writes. At `walk-done`
-        // the device shows only that it was handed no unit, which a pass that walks or encodes leaves as well.
+        // the device was handed no unit, which a pass that walks or encodes leaves as well, and the capture state
+        // tells them apart: it reads a pass whose walk has ended and which keeps the walk's copy, as no pass does
+        // that still walks or that dispatched its encode. The copy holds one member for each key that the
+        // client's fill left resident, every key of the pattern but those it invalidates and fills no more.
         match instant {
-            Instant::WalkDone => assert_eq!(written, 0, "{word}: no unit is written"),
+            Instant::WalkDone => {
+                assert_eq!(written, 0, "{word}: no unit is written");
+                let resident = |key: &u64| acts.fate(*key) != Fate::Invalidated;
+                let members = (0..KEYS).filter(resident).count();
+                assert_eq!(
+                    walk,
+                    Some((true, Some(members))),
+                    "{word}: the hold stands behind the walk's end, over a copy of the resident keys"
+                );
+            }
             Instant::UnitWritten => assert_eq!(written, 1, "{word}: unit 0 alone is written"),
             _ => whole_stages.push((word, written)),
         }
@@ -889,6 +960,7 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         let mut store = above.map(|above| (above, crate::soak::gated_client(&setup.lock).unwrap()));
         let ran = armed(&setup, &mut rig, &mut doubled, scene, move |_, seen| {
             let early = answered(seen.dir, Want::Record)?;
+            let walk = seen.walk();
             // The control waits, to a bound, until the store names a capture above the armed leg's first: its
             // next pass published. The fixed wait behind it is the armed leg's watch.
             if let Some((above, (client, (shard, ..)))) = store.as_mut() {
@@ -907,18 +979,29 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
                 }
             }
             std::thread::sleep(WAIT);
-            Ok((early, answered(seen.dir, Want::Record)?, seen.units()))
+            let late = answered(seen.dir, Want::Record)?;
+            let walks = [walk, seen.walk()];
+            Ok((early, late, seen.units(), walks, seen.idle_over_pass()))
         });
         let first = ran.opened.expect("the tenure's first Publish");
         (ran.done, first, named(&setup))
     };
-    let ((early, late, units), first, last) = run(Some(Instant::WalkDone), None);
-    for record in [&early, &late] {
+    let ((early, late, units, walks, idle_over_pass), first, last) =
+        run(Some(Instant::WalkDone), None);
+    // The idle hold of a record is the seam's word, and a device that was handed no further unit is left by a
+    // pass that still walks as well. The capture state tells them apart: behind each record it reads no pass,
+    // and the seam showed the hook the idle stage on no turn that began with a standing pass.
+    for (record, walk) in [&early, &late].into_iter().zip(walks) {
         let pass = pass(record);
         assert_eq!((pass.stage.as_str(), pass.held), (IDLE, true), "{record:?}");
         assert_eq!((pass.before, pass.committed), (None, None), "{record:?}");
         assert!(!pass.reached, "{record:?}");
+        assert_eq!(walk, None, "the idle hold stands with no pass: {record:?}");
     }
+    assert_eq!(
+        idle_over_pass, 0,
+        "the seam showed the idle stage on a turn that began with a standing pass"
+    );
     assert!(pass(&late).turns > pass(&early).turns, "{early:?} {late:?}");
     assert_eq!(
         last,
@@ -930,7 +1013,7 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         u64::from(first.units),
         "the device was handed the units of the first Publish and of no other pass"
     );
-    let ((unarmed, _, unheld_units), _, unheld_last) = run(None, Some(first.capture));
+    let ((unarmed, _, unheld_units, ..), _, unheld_last) = run(None, Some(first.capture));
     assert_eq!((&unarmed.pass, &unarmed.removal), (&None, &None));
     let later = unheld_last.is_some_and(|last| last.capture > first.capture);
     assert!(
