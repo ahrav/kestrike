@@ -2055,6 +2055,7 @@
             "failover::rollout::tests::ends_beside::a_gate_that_takes_the_record_keeps_a_neighbour_s_end_and_one_over_the_log_reads_the_next_two",
             "failover::rollout::tests::ends_beside::a_neighbour_that_the_release_restarted_counts_as_the_build_s_own_alone",
             "failover::rollout::tests::ends_beside::a_resume_sets_the_ends_beside_back_and_counts_none_of_them_again",
+            "failover::rollout::tests::ends_beside::under_a_rollback_an_end_counts_only_where_the_owner_and_its_standby_both_run_the_target",
             "failover::rollout::tests::ends_beside::an_end_ahead_of_the_restart_beside_it_and_a_later_generation_count_nothing",
             "failover::rollout::tests::ends_beside::ends_of_neighbours_whose_owners_sit_on_two_hosts_halt_the_wave",
             "failover::rollout::tests::ends_beside::the_ends_beside_the_canary_halt_under_a_zone_hold",
