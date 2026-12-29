@@ -164,6 +164,8 @@ pub struct Driver<'m, D> {
     rest_us: u64,
     /// `gets` holds the entry of each get an engine holds, from the offer that admits the get to the step that retires its request.
     gets: Gets,
+    /// Among puts that waited for a source slot in the last step, `served` selects the lowest entry at or above the previous selection for first supply, wrapping to the lowest waiting entry.
+    served: Served,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
     /// The entries whose invalidates an engine call sent and that have no terminal yet, by key and interval: an invalidate joins in the offer that sends it and leaves at its ending, by its INVALIDATED, its deadline, a cancel, the next activation the driver sees at its own endpoint or the poll of that endpoint that withholds its session. A waiting invalidate of a key and interval is sent only once `Router::moved_from` reads the route as moved from the endpoint of each one held here; the limit of one for each endpoint of a slot rests on that read.
@@ -180,6 +182,28 @@ pub struct Driver<'m, D> {
     late_results: u64,
     failed_polls: u64,
     last_failure: Option<Option<i32>>,
+}
+
+#[derive(Default)]
+struct Served {
+    first: Option<u32>,
+    later: Option<u32>,
+    lowest: Option<u32>,
+}
+
+impl Served {
+    fn note(&mut self, at: u32) {
+        self.lowest.get_or_insert(at);
+        if self.first.is_none_or(|first| at >= first) {
+            self.later.get_or_insert(at);
+        }
+    }
+
+    fn next(&mut self) -> Option<u32> {
+        self.first = self.later.take().or(self.lowest.take());
+        self.lowest = None;
+        self.first
+    }
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
@@ -310,6 +334,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             stepped: Occupied::new(config.entries),
             rest_us: u64::MAX,
             gets: Gets::new(endpoints, request_slots),
+            served: Served::default(),
             waiting: VecDeque::with_capacity(entries),
             invalidates: Invalidates::new(config.entries),
             stops: Stops::new(endpoints),
@@ -392,7 +417,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.operations.get(id.entry, id.generation).is_none()
     }
 
-    /// One turn at `now_us`, which is at or after the time of every earlier call: makes the hub's one receive and polls each endpoint's client, in endpoint order; gives the session policy what each poll showed of its endpoint, a datagram it accepted, then an activating READY, which starts the endpoint's next session generation, or the engine's state `Failed` or `Opening`, and reads the READY check from the client's observer; steps, in entry order, every operation but a get or a put at rest (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed` the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged, and the invalidates still pending under a session the poll withheld, whose ending shows the policy a lost session; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval holds it back and its endpoint's transport has refused no INVALIDATE of this turn while the endpoint's session stood, as the module's text states, a get or a put only where no stop of this pass at its endpoint holds it back, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn; and behind the passed time sends one WHO HOLDS through the client of each endpoint whose record reads up and whose question is due. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
+    /// One turn at `now_us`, which is at or after the time of every earlier call: makes the hub's one receive and polls each endpoint's client, in endpoint order; gives the session policy what each poll showed of its endpoint, a datagram it accepted, then an activating READY, which starts the endpoint's next session generation, or the engine's state `Failed` or `Opening`, and reads the READY check from the client's observer; supplies first one put that waited for a source slot in the step before, and steps, in entry order, every operation but a get or a put at rest (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed` the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged, and the invalidates still pending under a session the poll withheld, whose ending shows the policy a lost session; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval holds it back and its endpoint's transport has refused no INVALIDATE of this turn while the endpoint's session stood, as the module's text states, a get or a put only where no stop of this pass at its endpoint holds it back, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn; and behind the passed time sends one WHO HOLDS through the client of each endpoint whose record reads up and whose question is due. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
     ///
     /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline, which is 0 while a HELLO waits to leave behind a poll whose transport refused no send, and else the retry time of the refused send; the deadline of each operation with no terminal, for the gets and the puts at rest through one kept time at or before each of their deadlines; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; the time at which an endpoint's next question is due while its record reads up; `now_us` while an ended request waits to retire, in a turn in which the policy opened a session, whatever retry time a send that the poll's transport refused left in the engine, and behind a turn whose receive returned a datagram, whether or not a client accepted it or the hub filed it, since one turn makes one receive call and the transport may hold more than that call returned; and THE INTERVAL'S TURN, `now_us` plus the interval of an endpoint's client ([`Client::capacity_interval_us`], the lesser of its fetch and upload retry intervals), for each of two waits for local capacity that no datagram brings back: an INVALIDATE this turn offered at that endpoint and the engine left unsent, whatever the cause, a session whose send sequence that offer spent among them, and a put whose next fragment the engine refused a source slot for in this turn's step. The turn at that time offers the INVALIDATE again, and supplies the fragment where the device has returned a slot. The operation's own deadline stands among the deadlines, so the lesser of the two is returned. An invalidate that waits behind a pending one of its key and interval asks for no turn of its own: the turn that ends the pending one offers it, and so does the first turn that finds the slot's route moved from the pending one's endpoint to another, which the READY that moves it brings. A GET GAINS NO WAKE, refused for a request slot or for receive room, and neither does a put that waits for a request slot: the driver takes and drops each fragment lease inside its own step, so the room that a get or a put that waits for a request slot needs returns where the driver retires the request that holds it, ahead of that turn's offers, which offer it again. Two limits stand. Where an INVALIDATE stays unsent, the pass behind the offers can end and retire a request that the INVALIDATE's offer ended with its session, so its room returns behind the offers, and the INVALIDATE's own time, at most its deadline, brings the turn that offers again a get or a put that waits for a request slot, and a get that waits for receive room. And the rule rests on a release board that carries no lease of an earlier client when the driver is built, and on no caller that holds a lease across the driver's turns: the return of such a lease brings no datagram and no turn. `None` when the driver knows of no such time. The returned time bounds no caller's sleep and gives no leave to sleep past it. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does, and it sees no change another holder makes to the shard routes its client shares, which ends the session's gets and puts at the next poll once the route stops admitting the session's tenure. So a caller turns again within a period of its own, whatever time a turn returned. A submit or a cancel behind the turn gives the next turn work at once, whatever time this one returned.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
@@ -498,6 +523,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             self.stepped.copy(&self.occupied);
             self.rest_us = u64::MAX;
         }
+        if self.served.lowest.is_some()
+            && let Some(at) = self.served.next()
+            && let Some((_, operation)) = self.operations.slot_mut(at)
+        {
+            operation.supply_ahead(&mut self.clients[operation.endpoint()]);
+        }
         let mut walk = Walk::default();
         while let Some(at) = self.read(&self.stepped, &mut walk) {
             let Some((_, operation)) = self.operations.slot_mut(at) else {
@@ -536,6 +567,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             if operation.starved() {
                 let interval_us = self.clients[endpoint].capacity_interval_us();
                 armed_us = armed_us.into_iter().chain([interval_us]).min();
+                self.served.note(at);
             }
             sent |= operation.invalidation().is_some();
             if operation.invalidation().is_none() {

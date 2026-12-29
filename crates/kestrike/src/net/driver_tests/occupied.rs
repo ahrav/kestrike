@@ -502,3 +502,53 @@ fn a_replaced_session_ends_each_put_at_rest_unknown_in_the_turn_of_its_ready() {
         }
     });
 }
+
+fn name(n: u32) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    key[..4].copy_from_slice(&n.to_le_bytes());
+    key[31] = 0x52;
+    key
+}
+
+#[test]
+fn a_put_that_waits_for_the_one_source_slot_is_supplied_while_later_puts_ask_for_it() {
+    let sizes = Sizes {
+        sources: Some(1),
+        ..eight_puts()
+    };
+    scene_sized(0x9E5B, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        let small = |scene: &mut Scene<'_, '_>, n: u32| {
+            let (put, bytes) = put_of(1_000, u64::from(n));
+            scene.submit(name(n), put, &bytes, 10_000_000)
+        };
+        let mut smalls: Vec<_> = (0..PUTS - 1).map(|n| small(&mut scene, n)).collect();
+        let mut next = PUTS - 1;
+        let (put, bytes) = put_of(11 * FRAGMENT_LEN as usize + 4, 99);
+        let large = scene.submit(name(u32::MAX), put, &bytes, 10_000_000);
+        let (mut published, mut ended) = (0, None);
+        for round in 0..600 {
+            scene.round();
+            for put in &mut smalls {
+                if let Taken::Done(terminal) = scene.take(*put) {
+                    assert_eq!(terminal.outcome, Outcome::Published);
+                    published += 1;
+                    *put = small(&mut scene, next);
+                    next += 1;
+                }
+            }
+            if let Taken::Done(terminal) = scene.take(large) {
+                assert_eq!(terminal.outcome, Outcome::Published);
+                ended = Some((round, published));
+            }
+        }
+        assert!(
+            ended.is_some(),
+            "the put of twelve fragments stands behind 600 rounds in which {published} puts of one fragment published"
+        );
+        assert!(
+            ended.is_some_and(|(_, before)| published >= before + 100),
+            "premise: puts of one fragment asked for the slot throughout, and {published} published, {ended:?} at the large put's end"
+        );
+    });
+}
