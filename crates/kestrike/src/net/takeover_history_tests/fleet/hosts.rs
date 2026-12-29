@@ -5807,7 +5807,7 @@ impl<'c> Fleet<'c> {
                 let up = self.hosts[holder].up == Up::Running;
                 serving && !rising && up && !lost.contains(&at) && !holding
             })
-            .map(|at| self.sample(at))
+            .map(|at| self.sample(live, at))
             .collect();
         let mut draws = self.draws.take().expect("the run's decisions");
         let due = self.draw_gets(&before, &mut draws);
