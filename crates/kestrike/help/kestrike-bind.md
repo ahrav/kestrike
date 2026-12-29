@@ -358,7 +358,14 @@ not seen by the bind. A read also takes the interface index of the
 device that carries the ENI's name on the ENI's PCI function, ahead of
 the listing of the ENI's own entries and behind the lookups, and the
 bind is refused with `neighbors` where one of the two cannot be read or
-they differ, as behind a rename. A release reads the host's links as the
+they differ, as behind a rename. A name that left the ENI's device and
+came back between the two gives the same index twice, so the read also
+takes the host's count of device events, `/sys/kernel/uevent_seqnum`,
+ahead of the first of them and behind the second, and the bind is
+refused with `neighbors` where the count moved or cannot be read. The
+kernel counts the events of every device there: a device that is added,
+removed or renamed anywhere on the host inside those few milliseconds
+refuses the bind as well, and the bind is then run again. A release reads the host's links as the
 JSON `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an

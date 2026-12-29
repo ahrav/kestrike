@@ -2274,8 +2274,17 @@ impl Host {
 /// listing and again behind the lookup, and refuses where one of the two
 /// gives none, as for a name the device holds as an alternative name
 /// alone, or where they differ. A name stands for one device at a time,
-/// so between two equal readings both programs asked for the ENI's
-/// device, unless the name left it and came back in between.
+/// and one that left the ENI's device and came back between two equal
+/// readings was renamed twice. The kernel sends a uevent for a rename
+/// before another rename starts, and `sys/kernel/uevent_seqnum` counts
+/// every uevent sent on the host: the read takes that counter ahead of
+/// the first index reading and behind the second, and refuses where it
+/// moved or reads as no number. Between two equal readings under one
+/// count both programs therefore asked for the ENI's device, and an entry
+/// the lookup found refuses for its hop only behind them. The counter
+/// counts the uevents of every device, so a device event elsewhere on the
+/// host inside those readings refuses the read as well; the read is not
+/// made again.
 ///
 /// Each program of a read has the tool runner's 30 seconds (`LIMITS` in
 /// `tool.rs`) from its own start: the proxy listing's runs together, the
@@ -2302,7 +2311,8 @@ impl Host {
 /// judgment: an unreadable listing, as one that `ip` flags as interrupted
 /// is, since each is a listing run, and as a proxy listing is whose runs
 /// settled on no array, a lookup that ends in anything but the entry or
-/// the not-found of each hop, a device that gives no index or two,
+/// the not-found of each hop, a device that gives no index or two, a
+/// count of uevents that moved across the two or reads as no number,
 /// an output outside the form, an entry outside its row, an entry of the
 /// proxy listing without the member `proxy`, an address that two entries
 /// of one listing hold, or a `netdev`
@@ -2331,10 +2341,15 @@ fn read_neighbors(
     let proxies = (kernel.start_settled_listing("ip", &IP_NEIGHBORS, None))
         .and_then(|ip| ip.feed(&proxies).finish())
         .map_err(|_| unreadable())?;
-    // The ordinary listing and the lookup name the device, and the index read on both sides of
-    // them shows that the name stood for the ENI.
-    let index = || (host.netdev_index_on(netdev, &eni.bdf)).ok_or_else(unreadable);
-    let device = index()?;
+    // The ordinary listing and the lookup name the device. A rename sends its uevent before
+    // another rename starts, so a name that gives the ENI's index on both sides of them, under a
+    // count of uevents that stood from ahead of the first reading to behind the second, named the
+    // ENI's device throughout.
+    let counter = host.sys.join("kernel/uevent_seqnum");
+    let sequence = || (host.kernel_text(&counter)).and_then(|text| text.parse::<u64>().ok());
+    let index = || host.netdev_index_on(netdev, &eni.bdf);
+    let before = sequence().ok_or_else(unreadable)?;
+    let device = index().ok_or_else(unreadable)?;
     let entries = kernel
         .list_at("ip", &IP_NEIGHBORS, &entries, at)
         .map_err(|_| unreadable())?;
@@ -2351,10 +2366,12 @@ fn read_neighbors(
     if let Some(entry) = proxies.iter().find(refuses) {
         return Err(EniError::Neighbor(entry.address));
     }
-    without_proxy(kernel, netdev, &asked)?;
-    if index()? != device {
+    // An entry the lookup found is the ENI's only where the name was: its refusal waits for that.
+    let looked = without_proxy(kernel, netdev, &asked);
+    if index() != Some(device) || sequence() != Some(before) {
         return Err(unreadable());
     }
+    looked?;
     for entry in &entries {
         let address = entry.address;
         let Some(hop) = hops.iter_mut().find(|hop| hop.address == address) else {

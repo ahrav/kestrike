@@ -321,6 +321,144 @@ fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_re
     );
 }
 
+/// Two equal readings of the index do not show that the name stood for
+/// the ENI's device between them: a name that left the device and came
+/// back was `ip`'s name for another device in between. The kernel sends a
+/// uevent for a rename before another rename starts, and the read takes
+/// the host's count of uevents ahead of its first index reading and
+/// behind its second. In the first two rows the ENI's device gives its
+/// name to another device and takes it back, once while `ip` lists the
+/// ordinary entries and once while it looks the hop up, and the count
+/// moves by the four renames. The hop has a proxy entry on the ENI's
+/// device that no listing shows, and the lookup answers as for the device
+/// that held the name meanwhile, with a not-found. Both index readings
+/// are the ENI's, and the read refuses with `neighbors`: one that held
+/// the name to its two index readings alone would take the hop's MAC, as
+/// the control does, in which the count stands. The third row moves the
+/// count alone, as a device event elsewhere on the host does, and refuses
+/// as well. A count that reads as no number refuses behind the proxy
+/// listing, with no ordinary listing made and no run of lookups started.
+#[test]
+fn a_name_that_leaves_the_device_and_returns_inside_a_read_refuses_the_read() {
+    let [hop, ..] = HOPS;
+    let runs = [READ[1].to_owned(), lookup(&[hop]).trim_end().to_owned()];
+    type Change = fn(&Path, &Path);
+    let renamed: Change = |device, counter| {
+        let (away, other) = (device.with_file_name("ens9"), device.with_file_name("ens5"));
+        let (away, other) = (away.as_path(), other.as_path());
+        for (from, to) in [
+            (device, away),
+            (other, device),
+            (device, other),
+            (away, device),
+        ] {
+            fs::rename(from, to).unwrap();
+        }
+        fs::write(counter, "7069\n").unwrap();
+    };
+    let elsewhere: Change = |_, counter| fs::write(counter, "7066\n").unwrap();
+    let rows: [(&str, Change, &str); 4] = [
+        ("renamed in the listing", renamed, &runs[0]),
+        ("renamed in the lookup", renamed, &runs[1]),
+        ("an event of another device", elsewhere, &runs[1]),
+        ("no event", |_, _| (), &runs[1]),
+    ];
+    for (what, change, during) in rows {
+        let (fixture, kernel, eni) = unlisted(&[hop]);
+        proxied(&fixture.root, &[hop]);
+        kernel.show_absent(1, 1);
+        let device = fixture.host.sys.join("class/net").join(ENI_NETDEV);
+        let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+        assert_eq!(
+            fs::read_to_string(&counter).unwrap(),
+            "7065\n",
+            "premise: the count at the read's start"
+        );
+        let changed = Box::new(move || change(&device, &counter));
+        (kernel.during_run).replace(Some((during.to_owned(), changed)));
+        let answer = match what {
+            "no event" => Ok(vec![(hop, mac(hop).0)]),
+            _ => Err(EniError::Unverifiable("neighbors")),
+        };
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            answer,
+            "{what}"
+        );
+        assert!(
+            kernel.during_run.borrow().is_none(),
+            "premise: the change fell into the run of {during}: {what}"
+        );
+        assert_eq!(
+            fixture.host.netdev_index_on(ENI_NETDEV, ENI_BDF),
+            Some(6),
+            "premise: the name is the ENI's device's again: {what}"
+        );
+        assert_eq!(*kernel.lookups.borrow(), [lookup(&[hop])], "{what}");
+    }
+    for count in ["", "x\n", "-1\n"] {
+        let (fixture, kernel, eni) = unlisted(&[hop]);
+        fs::write(fixture.host.sys.join("kernel/uevent_seqnum"), count).unwrap();
+        let runs = kernel.runs.borrow().len();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            Err(EniError::Unverifiable("neighbors")),
+            "{count:?}"
+        );
+        assert_eq!(kernel.runs.borrow()[runs..], READ[..1], "{count:?}");
+        assert!(kernel.lookup_starts.borrow().is_empty(), "{count:?}");
+    }
+}
+
+/// `ip` prints an entry under the name it was asked by, so an entry that
+/// a lookup finds is the ENI's only where the name stood for the ENI's
+/// device to the lookup's end. In each row the lookup finds a proxy entry
+/// of a hop under the ENI's name, in its one run or in the second run
+/// that follows a run with a hop absent, and inside that run the device
+/// of the name gets another index: the entry may be another device's,
+/// and the read refuses with `neighbors`. A read that handed the found
+/// entry on ahead of its second index reading would refuse for the hop
+/// by name, as each control does, whose device does not change.
+#[test]
+fn an_entry_found_under_a_name_that_changed_devices_refuses_with_neighbors() {
+    let [first, second, _] = HOPS;
+    // A row: the hops asked, the hop with an entry, and the runs of lookups the read makes.
+    let rows = [
+        (&HOPS[..1], first, vec![lookup(&HOPS[..1])]),
+        (&HOPS[..], second, vec![lookup(&HOPS), lookup(&[second])]),
+    ];
+    for (asked, held, lookups) in rows {
+        for changes in [true, false] {
+            let (fixture, kernel, eni) = unlisted(asked);
+            proxied(&fixture.root, &[held]);
+            let index = (fixture.host.sys.join("class/net"))
+                .join(ENI_NETDEV)
+                .join("ifindex");
+            let during = lookup(&[held]).trim_end().to_owned();
+            let changed = Box::new(move || {
+                if changes {
+                    fs::write(&index, "9\n").unwrap();
+                }
+            });
+            kernel.during_run.replace(Some((during, changed)));
+            let answer = match changes {
+                true => EniError::Unverifiable("neighbors"),
+                false => EniError::Neighbor(held),
+            };
+            assert_eq!(
+                fixture.host.next_hops(&kernel, &eni, asked),
+                Err(answer),
+                "{asked:?}, a change: {changes}"
+            );
+            assert!(
+                kernel.during_run.borrow().is_none(),
+                "premise: the change fell into the run that found the entry: {asked:?}"
+            );
+            assert_eq!(*kernel.lookups.borrow(), lookups, "{asked:?}, {changes}");
+        }
+    }
+}
+
 /// The lookup itself, through the system kernel and the host's own `ip`,
 /// against this kernel: two addresses set aside for documentation have no
 /// proxy entry on the loopback device, and each lookup's not-found is told

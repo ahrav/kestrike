@@ -2478,6 +2478,33 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
     });
 }
 
+/// Has the first run of lookups of a bind of `fixture`'s ENI ask another
+/// device: inside that run the ENI's device gives its name to the
+/// fixture's other ENA device and takes it back, the host's count of
+/// uevents moves by the four renames, and the run answers each of the
+/// bind's two hops with the not-found of the device that held the name.
+fn renamed_inside_the_lookup(fixture: &Fixture, kernel: &FakeKernel) {
+    kernel.show_absent(2, 1);
+    let net = fixture.host.sys.join("class/net");
+    let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+    let renamed = Box::new(move || {
+        for (from, to) in [
+            ("ens6", "ens9"),
+            ("ens5", "ens6"),
+            ("ens6", "ens5"),
+            ("ens9", "ens6"),
+        ] {
+            fs::rename(net.join(from), net.join(to)).expect("premise: the device is renamed");
+        }
+        let count: u64 = (fs::read_to_string(&counter).ok())
+            .and_then(|count| count.trim().parse().ok())
+            .expect("premise: the fixture holds a count of uevents");
+        fs::write(&counter, format!("{}\n", count + 4)).expect("premise: the count is written");
+    });
+    let during = format!("neigh get proxy {} dev ens6", PEERS[0]);
+    kernel.during_run.replace(Some((during, renamed)));
+}
+
 /// Two runs of the proxy listing that agree do not show a proxy entry
 /// absent. The kernel resumes a listing of several replies by a count of
 /// the entries of every network namespace, so an entry that leaves in
@@ -2504,6 +2531,16 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
 /// listing then shows no entry of the ENI's device, the lookup finds it,
 /// and the bind is refused for the hop. A read that looked up only the
 /// hops the listing shows no entry of would succeed.
+///
+/// In the sixth row another device is renamed onto the ENI's name while
+/// the first read looks its hops up, and back before the read's second
+/// reading of the index: the lookup asked that device, which holds no
+/// proxy entry, and answers each hop with a not-found, while the ENI's
+/// own entry of the hop stands. Both readings give the ENI's index. The
+/// host's count of uevents moved by the four renames, and the bind is
+/// refused with `neighbors`, before any driver write and with no record.
+/// A bind that held the name to its two index readings alone would take
+/// the hop's MAC and succeed.
 #[test]
 fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refused_by_its_lookup() {
     let id = "bind::interrupted_listing_tests::\
@@ -2512,6 +2549,8 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
         let hop = format!("{:?}", BindError::Eni(EniError::Neighbor(PEERS[0])));
         // A row: the file of the host's one proxy entry, the entry as the listing prints it, the
         // array every run prints in the place of the one that holds it, and the bind's answer.
+        // The last row is the one whose lookup asks another device under the ENI's name.
+        let renamed = BindError::Eni(EniError::Unverifiable("neighbors"));
         let rows = [
             ("proxy/ens6", PROXIED, NONE_LISTED, Err(hop.clone())),
             (
@@ -2533,16 +2572,25 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
                 "[{\"dst\":\"10.0.1.9\",\"dev\":\"ens9\",\"proxy\":null}]",
                 Err(hop),
             ),
+            (
+                "proxy/ens6",
+                PROXIED,
+                NONE_LISTED,
+                Err(format!("{renamed:?}")),
+            ),
         ];
         let mut ended = Vec::new();
         let (mut shown, mut expected) = (Vec::new(), Vec::new());
-        for (file, listed, other, answer) in rows {
-            let (seen, taken) = bound_beside(Vec::new(), |fixture, _| {
+        for (row, (file, listed, other, answer)) in rows.into_iter().enumerate() {
+            let (seen, taken) = bound_beside(Vec::new(), |fixture, kernel| {
                 fs::create_dir_all(fixture.root.join("proxy"))
                     .expect("premise: the directory of the proxy entries is made");
                 let proxied = Entry::at("10.0.1.9").flag("proxy").line();
                 fs::write(fixture.root.join(file), proxied)
                     .expect("premise: the hop's proxy entry is written");
+                if row == 5 {
+                    renamed_inside_the_lookup(fixture, kernel);
+                }
                 Some(Torn::swapping(
                     fixture,
                     Read::Neighbors,
