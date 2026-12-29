@@ -426,6 +426,12 @@ pub(super) struct Phase {
     published: usize,
     pub(super) closed: bool,
     waiting: [VecDeque<usize>; 3],
+    /// For each kind, the reading at which the last start took the place that the kind's next send misses, until no send of the kind waits for a place.
+    full: [Option<u64>; 3],
+    /// The reading at the latest start.
+    started: u64,
+    /// Whether every place of a send's kind was taken at its planned instant, or earlier sends of the kind still waited for one.
+    waited: Vec<bool>,
 }
 
 impl Phase {
@@ -471,15 +477,15 @@ impl Phase {
         self.answers[at].is_some_and(|answer| answer.end_kind == End::Unsent)
     }
 
-    /// Starts each send that is due at `now` and finds a place. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
+    /// Starts each send that is due at `until` and finds a place; `now` is the clock's reading. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
     pub(super) fn admit(
         &mut self,
-        now: u64,
+        (now, until): (u64, u64),
         kind_of: impl Fn(&Planned) -> Result<usize, String>,
         mut start: impl FnMut(usize, Planned, usize) -> bool,
     ) -> Result<bool, String> {
         let mut admitted = false;
-        while self.next_due() <= now {
+        while self.next_due() <= until {
             let (at, planned) = (self.next, self.send(self.next));
             let kind = kind_of(&planned)?;
             match self.stand(at) {
@@ -491,25 +497,41 @@ impl Phase {
             self.next += 1;
         }
         for kind in [GETS, LARGE, SMALL] {
-            let mut place = 0;
+            let (mut place, mut short) = (0, false);
             while let Some(&at) = self.waiting[kind].get(place) {
+                let send = self.send(at);
                 match self.stand(at) {
                     Stand::Wait => {
                         place += 1;
                         continue;
                     }
                     Stand::Leave => self.answers[at] = Some(UNSENT),
-                    Stand::Start if start(at, self.send(at), kind) => admitted = true,
-                    Stand::Start => break,
+                    Stand::Start if start(at, send, kind) => {
+                        let instant = self.begin.saturating_add(send.at);
+                        self.waited[at] = self.full[kind].is_some_and(|full| full <= instant);
+                        self.started = now;
+                        admitted = true;
+                    }
+                    Stand::Start => {
+                        self.full[kind].get_or_insert(self.started);
+                        short = true;
+                        break;
+                    }
                 }
                 self.waiting[kind].remove(place);
+            }
+            if !short {
+                self.full[kind] = None;
             }
         }
         Ok(admitted)
     }
 
     pub(super) fn answer(&mut self, send: usize, answer: Answer) {
-        self.answers[send] = Some(answer);
+        self.answers[send] = Some(Answer {
+            waited: self.waited[send],
+            ..answer
+        });
     }
 
     /// Hands on the answers that stand in the sends' order, and returns whether every send has one.
@@ -542,6 +564,7 @@ const UNSENT: Answer = Answer {
     end: 0,
     own: 0,
     copied: false,
+    waited: false,
     end_kind: End::Unsent,
 };
 
@@ -762,7 +785,7 @@ impl Turn<'_, '_> {
         let now_us = now / 1_000;
         let (wire, classes, begin) = (self.wire, self.classes, phase.begin);
         let admitted = phase.admit(
-            now,
+            (now, now),
             |planned| wire.kind(classes, planned),
             |send, planned, kind| self.start((send, begin), planned, kind, now_us),
         )?;
@@ -1035,17 +1058,21 @@ impl Turn<'_, '_> {
             0 => 0,
             ready => flight.last_data.saturating_sub(ready),
         };
-        phase.answers[flight.send] = Some(Answer {
-            sent: flight.sent,
-            first_data: flight.first_data,
-            end: match end_kind {
-                End::Unanswered => 0,
-                _ => session.client.transport().took.get(),
+        phase.answer(
+            flight.send,
+            Answer {
+                sent: flight.sent,
+                first_data: flight.first_data,
+                end: match end_kind {
+                    End::Unanswered => 0,
+                    _ => session.client.transport().took.get(),
+                },
+                own,
+                copied: flight.op == Op::Fill,
+                waited: false,
+                end_kind,
             },
-            own,
-            copied: flight.op == Op::Fill,
-            end_kind,
-        });
+        );
         session.held[flight.kind] -= 1;
         if let Some(id) = flight.id
             && !session.client.retire(id)
@@ -1099,10 +1126,13 @@ impl loads::Peer for Peer<'_> {
                 begin: 0,
                 next: 0,
                 answers: vec![None; mine.len()],
+                waited: vec![false; mine.len()],
                 mine,
                 published: 0,
                 closed,
                 waiting: Default::default(),
+                full: [None; 3],
+                started: 0,
                 sends: Arc::clone(&sends),
             })
             .collect();

@@ -80,6 +80,8 @@ pub(super) struct Answer {
     pub(super) end: u64,
     pub(super) own: u64,
     pub(super) copied: bool,
+    /// Whether the send's planned instant came while every place it could take in the owner was taken.
+    pub(super) waited: bool,
     pub(super) end_kind: End,
 }
 
@@ -612,7 +614,10 @@ pub(super) struct Stated {
     pub(super) standing_missed: u64,
     pub(super) refused: BTreeMap<u8, u64>,
     pub(super) late_ns: u64,
+    /// Sends the peer began late though the owner had a place for them.
     pub(super) late: u64,
+    /// Sends that began late behind a wait for a place in the owner. Their latency runs from the planned instant.
+    pub(super) waited: u64,
     pub(super) flood: [(u64, u64); 2],
     pub(super) copied: u64,
     /// Fills whose whole body lay in the owner's posted buffers when the peer began them.
@@ -689,6 +694,7 @@ impl Stated {
             refused: BTreeMap::new(),
             late: 0,
             flood: [(0, 0); 2],
+            waited: 0,
             copied: 0,
             laid: 0,
             unanswered: 0,
@@ -813,7 +819,9 @@ impl Stated {
             self.begun += u64::from(began);
             self.copied += u64::from(fill && answer.copied);
             let ready = if paced { release.unwrap_or(from) } else { from };
-            self.late += u64::from(began && answer.sent - ready > self.late_ns);
+            let late = began && answer.sent.saturating_sub(ready) > self.late_ns;
+            self.late += u64::from(late && !answer.waited);
+            self.waited += u64::from(late && answer.waited);
             self.laid += u64::from(fill && answer.first_data != 0 && !answer.copied);
             if self.pace == (Pace::Given { flood: true }) && began && send.at > head {
                 let (late, judged) = &mut self.flood[usize::from(fill)];
@@ -904,7 +912,8 @@ impl Stated {
             "refused": refused,
             "owner_refused": owner_refused,
             "hashed": {"owner": {"tag": tag, "crc": crc}, "asked": {"tag": asked, "crc": asked}},
-            "late": self.late,
+            "late_by_peer": self.late,
+            "waited_for_a_place": self.waited,
             "late_ns": self.late_ns,
             "copied": self.copied,
             "laid_ahead": {"fills": self.laid},

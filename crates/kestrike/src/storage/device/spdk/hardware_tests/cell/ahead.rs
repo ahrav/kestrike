@@ -29,12 +29,20 @@ const CLEAR_NS: u64 = 2_500;
 /// Posted buffers that laying ahead leaves for the frames of gets and of control.
 const KEPT: usize = 48;
 const LAID: usize = 24;
+/// A seal made ahead is used while fewer frames than this were sealed behind it: the owner drops a sequence that lies
+/// further back than its session's window, which holds at least 64 more than the fragments of a grant.
+const FRESH: u64 = 48;
 static ZEROS: [u8; MAX_DATAGRAM] = [0; MAX_DATAGRAM];
 
 struct Part {
     posted: Posted,
+    /// The bytes of the datagram, and of the fragment that ends it.
+    len: usize,
+    body: usize,
     crc: u32,
     digest: [u8; 16],
+    /// The send sequence of the heads that stand in the buffer.
+    sealed: Option<u64>,
 }
 
 /// The fragments of one body from index `from` on, in posted buffers of the owner's pool.
@@ -117,6 +125,8 @@ pub(super) struct Ahead<'e> {
     free: Vec<u16>,
     due: VecDeque<u16>,
     data: VecDeque<u16>,
+    sealing: VecDeque<u16>,
+    sequence: u64,
     generation: u64,
     spare: Vec<Posted>,
     laid: VecDeque<Laid>,
@@ -176,6 +186,8 @@ impl<'e> Ahead<'e> {
             free: (0..slots).rev().collect(),
             due: VecDeque::new(),
             data: VecDeque::new(),
+            sealing: VecDeque::new(),
+            sequence: 0,
             generation: 0,
             spare: Vec::new(),
             laid: VecDeque::new(),
@@ -255,12 +267,13 @@ impl<'e> Ahead<'e> {
     fn stamped(&mut self, header: Header) -> Option<Header> {
         let epoch = self.sessions.active(OWNER)?.epoch;
         let (owner_nonce, client_nonce) = self.sessions.nonces(OWNER)?;
+        self.sequence = self.sessions.next_sequence(OWNER).ok()?;
         Some(Header {
             principal: self.principal,
             key_epoch: self.ring.epoch(),
             owner_nonce,
             client_nonce,
-            sequence: self.sessions.next_sequence(OWNER).ok()?,
+            sequence: self.sequence,
             epoch,
             ..header
         })
@@ -448,7 +461,7 @@ impl<'e> Ahead<'e> {
                 Work::Put(Put {
                     step: Step::Begin,
                     serial: 0,
-                    cut: FRAGMENT_LEN,
+                    cut: self.cuts[usize::from(planned.class)],
                     grant: 0,
                     base: 0,
                     sent: 0,
@@ -499,6 +512,7 @@ impl<'e> Ahead<'e> {
                 first_data: flight.first_data,
                 end,
                 own: flight.own,
+                waited: false,
                 copied,
                 end_kind,
             },
@@ -695,6 +709,7 @@ impl<'e> Ahead<'e> {
                 put.serial = header.allocation;
                 put.step = Step::Prepare;
                 self.owes(slot);
+                self.sealing.push_back(slot);
             }
             (Work::Put(put), Kind::PutReady) => {
                 if put.step == Step::Prepare {
@@ -743,38 +758,36 @@ impl<'e> Ahead<'e> {
         let digest = (self.ring).data_digest(OWNER, endpoint, nonces, [bytes, &[]])?;
         Some(Part {
             posted: to,
+            len: at + pad + bytes.len(),
+            body: bytes.len(),
+            sealed: None,
             crc: self.crc.checksum(bytes),
             digest,
         })
     }
 
-    /// Sends up to `GROUP` fragments of the oldest fill whose grant admits one.
-    pub(super) fn data(&mut self) -> Result<bool, String> {
-        let Some(&slot) = self.data.front() else {
+    fn fresh(&self, part: &Part) -> bool {
+        (part.sealed).is_some_and(|sequence| self.sequence - sequence < FRESH)
+    }
+
+    /// Seals up to `GROUP` of the first `within` fragments that the fill in `slot` sends next, where no fresh seal stands, and lays those that lie in no buffer. Returns whether it sealed one.
+    fn seal_parts(&mut self, slot: u16, within: u32) -> Result<bool, String> {
+        let Some(flight) = self.flights[usize::from(slot)].as_mut() else {
             return Ok(false);
         };
-        let ready = (self.flights[usize::from(slot)].as_mut()).and_then(|flight| {
-            let (planned, generation) = (flight.planned, flight.generation);
-            match &mut flight.work {
-                Work::Put(put) if put.step == Step::Ready && put.sent < put.grant => {
-                    let (cut, sent) = (put.cut, put.sent);
-                    let laid = put.laid.take();
-                    Some((planned, generation, cut, sent, put.grant, put.serial, laid))
-                }
-                _ => None,
-            }
-        });
-        let Some((planned, generation, cut, first, grant, serial, laid)) = ready else {
-            self.data.pop_front();
+        let planned = flight.planned;
+        let request = Self::wire_id(slot, flight.generation);
+        let Work::Put(put) = &mut flight.work else {
             return Ok(false);
         };
+        let (cut, first, serial) = (put.cut, put.sent, put.serial);
+        let laid = put.laid.take();
         let mut copied = false;
         let mut laid = match laid {
             Some(laid) if laid.cut == cut && laid.from == first => laid,
             other => {
                 let parts = other.into_iter().flat_map(|laid| laid.parts);
                 self.spare.extend(parts.map(|part| part.posted));
-                copied = true;
                 Laid {
                     send: 0,
                     cut,
@@ -787,24 +800,25 @@ impl<'e> Ahead<'e> {
         let body = Self::body(self.bodies, &planned);
         let total = body.len() as u64;
         let count = FragmentGeometry::cut_fragments(cut, total) as u32;
+        let end = within.min(count.saturating_sub(first)) as usize;
         let mut heads = [[0; HEADER_LEN]; GROUP];
-        let mut parts: [Option<(Part, [usize; 2])>; GROUP] = [const { None }; GROUP];
-        let mut made = 0;
-        while made < GROUP && first + (made as u32) < grant.min(count) {
-            let index = first + made as u32;
-            let part = match laid.parts.pop_front() {
-                Some(part) => part,
-                None => {
-                    copied = true;
-                    match self.lay(&planned, cut, index) {
-                        Some(part) => part,
-                        None => break,
-                    }
+        let mut places = [0; GROUP];
+        let (mut made, mut at) = (0, 0);
+        while made < GROUP && at < end {
+            let index = first + at as u32;
+            if at == laid.parts.len() {
+                copied = true;
+                match self.lay(&planned, cut, index) {
+                    Some(part) => laid.parts.push_back(part),
+                    None => break,
                 }
-            };
+            }
+            if self.fresh(&laid.parts[at]) {
+                at += 1;
+                continue;
+            }
             let range = FragmentGeometry::cut_fragment(cut, index, total);
             let bytes = &body[range.start as usize..range.end as usize];
-            let offset = put_offset(range.start, cut);
             let header = Header {
                 allocation: serial,
                 total,
@@ -812,70 +826,152 @@ impl<'e> Ahead<'e> {
                 body_len: class.body as u32,
                 count,
                 index,
-                offset,
+                offset: put_offset(range.start, cut),
                 datagram_len: bytes.len() as u32,
-                ..frame_header(Kind::PutData, Self::wire_id(slot, generation), planned.key)
+                ..frame_header(Kind::PutData, request, planned.key)
             };
             let header = self.stamped(header).ok_or("the session made no frame")?;
+            let part = &mut laid.parts[at];
             encode_with_body_crc(self.crc, &header, [bytes, &[]], part.crc, &mut heads[made])
                 .map_err(|refused| format!("a fragment's frame: {refused:?}"))?;
-            parts[made] = Some((part, [put_pad(offset, count), bytes.len()]));
+            part.sealed = Some(header.sequence);
+            places[made] = at;
             made += 1;
+            at += 1;
         }
-        laid.from += made as u32;
-        self.tagged(&mut heads[..made], &mut parts)?;
-        let at = loads::clock().ok_or("the load's clock gave no reading")?;
+        self.tag_parts(&mut heads[..made], &places[..made], &mut laid.parts)?;
         if let Some(flight) = self.flights[usize::from(slot)].as_mut()
             && let Work::Put(put) = &mut flight.work
         {
-            put.sent += made as u32;
             put.copied |= copied;
-            put.laid = (!laid.parts.is_empty()).then_some(laid);
-            if made > 0 && flight.first_data == 0 {
-                flight.first_data = at;
-            }
-            if put.sent >= put.grant.min(count) {
-                if flight.own == 0 {
-                    flight.own = at - flight.ready;
-                }
-                self.data.pop_front();
-            }
+            put.laid = Some(laid);
         }
         Ok(made > 0)
     }
 
-    fn tagged(
+    /// Tags `heads` and writes each into the buffer of the part that `places` names.
+    fn tag_parts(
         &mut self,
         heads: &mut [[u8; HEADER_LEN]],
-        parts: &mut [Option<(Part, [usize; 2])>],
+        places: &[usize],
+        parts: &mut VecDeque<Part>,
     ) -> Result<(), String> {
         let unmade = "a fragment's tag was not made";
-        let mut tags = [[0; 16]; GROUP];
         let travels = (self.wire.endpoint, Direction::ClientToOwner);
-        for (at, head) in heads.iter_mut().enumerate() {
-            let (part, [_, body]) = parts[at].as_ref().ok_or(unmade)?;
-            let input = self
-                .ring
-                .mac_input_digested(head, *body, travels, &part.digest);
-            let tag = input.and_then(|input| self.ring.tag(OWNER, &input));
-            seal(head, tag.ok_or(unmade)?);
+        let mut inputs = heads.iter().zip(places).map(|(head, &place)| {
+            let part = &parts[place];
+            self.ring
+                .mac_input_digested(head, part.body, travels, &part.digest)
+        });
+        let Some(first) = inputs.next() else {
+            return Ok(());
+        };
+        let mut made = [first.ok_or(unmade)?; GROUP];
+        for (to, input) in made[1..].iter_mut().zip(inputs) {
+            *to = input.ok_or(unmade)?;
         }
-        let tags = &mut tags[..heads.len()];
-        (self
-            .ring
-            .header_tags(OWNER, self.wire.endpoint, heads, tags))
-        .ok_or(unmade)?;
+        let mut tags = [[0; HEADER_TAG_LEN]; GROUP];
+        let tags = &mut tags[..places.len()];
+        let ring = &self.ring;
+        ring.tags(OWNER, &made[..places.len()], tags)
+            .ok_or(unmade)?;
+        for (head, tag) in heads.iter_mut().zip(&*tags) {
+            seal(head, *tag);
+        }
+        ring.header_tags(OWNER, self.wire.endpoint, heads, tags)
+            .ok_or(unmade)?;
         let Ok(mut inside) = self.port.enter() else {
             return Ok(());
         };
-        for ((head, tag), part) in heads.iter().zip(tags).zip(parts) {
-            if let Some((mut part, [pad, body])) = part.take() {
-                inside.write(&mut part.posted, 0, head);
-                inside.write(&mut part.posted, HEADER_LEN, tag);
-                inside.hand(part.posted, HEADER_LEN + HEADER_TAG_LEN + pad + body);
-            }
+        for ((head, tag), &place) in heads.iter().zip(tags).zip(places) {
+            let posted = &mut parts[place].posted;
+            inside.write(posted, 0, head);
+            inside.write(posted, HEADER_LEN, tag);
         }
         Ok(())
+    }
+
+    /// Seals fragments of the oldest fill whose serial is known, ahead of the grant that lets them go.
+    pub(super) fn seal_ahead(&mut self) -> Result<bool, String> {
+        while let Some(&slot) = self.sealing.front() {
+            if self.seal_parts(slot, self.window)? {
+                return Ok(true);
+            }
+            self.sealing.pop_front();
+        }
+        Ok(false)
+    }
+
+    /// Hands over the fragments that the oldest granted fill has sealed, behind sealing up to `GROUP` of them where the next one is not.
+    pub(super) fn data(&mut self) -> Result<bool, String> {
+        let Some(&slot) = self.data.front() else {
+            return Ok(false);
+        };
+        let open = |flight: &Flight| match &flight.work {
+            Work::Put(put) if put.step == Step::Ready => put.grant.checked_sub(put.sent),
+            _ => None,
+        };
+        let granted = (self.flights[usize::from(slot)].as_ref()).and_then(open);
+        let Some(granted) = granted.filter(|granted| *granted > 0) else {
+            self.data.pop_front();
+            return Ok(false);
+        };
+        let sealed = |ahead: &Self| {
+            let flight = ahead.flights[usize::from(slot)].as_ref();
+            flight.map_or(0, |flight| match &flight.work {
+                Work::Put(Put {
+                    laid: Some(laid),
+                    cut,
+                    sent,
+                    ..
+                }) if laid.cut == *cut && laid.from == *sent => {
+                    let parts = laid.parts.iter().take(granted as usize);
+                    parts.take_while(|part| ahead.fresh(part)).count()
+                }
+                _ => 0,
+            })
+        };
+        let mut count = sealed(self);
+        if count == 0 {
+            self.seal_parts(slot, granted)?;
+            count = sealed(self);
+        }
+        let Self {
+            port,
+            flights,
+            data,
+            sealing,
+            ..
+        } = self;
+        let Some(flight) = flights[usize::from(slot)].as_mut() else {
+            return Ok(false);
+        };
+        let Work::Put(put) = &mut flight.work else {
+            return Ok(false);
+        };
+        let Ok(mut inside) = port.enter() else {
+            return Ok(false);
+        };
+        if let Some(laid) = &mut put.laid {
+            for part in laid.parts.drain(..count) {
+                inside.hand(part.posted, part.len);
+            }
+            laid.from += count as u32;
+        }
+        drop(inside);
+        let at = loads::clock().ok_or("the load's clock gave no reading")?;
+        put.sent += count as u32;
+        if count > 0 && flight.first_data == 0 {
+            flight.first_data = at;
+        }
+        if put.sent >= put.grant {
+            if flight.own == 0 {
+                flight.own = at - flight.ready;
+            }
+            data.pop_front();
+            sealing.push_back(slot);
+        }
+        Ok(count > 0)
     }
 
     pub(super) fn begin(&mut self) {
@@ -1014,7 +1110,7 @@ pub(super) fn run(
         for unit in 0..3 {
             let (now, begin) = (clock()?, here.begin);
             here.admit(
-                now.saturating_add(NEAR_NS),
+                (now, now.saturating_add(NEAR_NS)),
                 |planned| wire.kind(classes, planned),
                 |send, planned, kind| {
                     (0..count).any(|turn| {
@@ -1041,8 +1137,10 @@ pub(super) fn run(
                 match unit {
                     0 => drop(session.data()?),
                     1 => drop(session.receive()?),
-                    _ if clear && form == Form::Laid => {
-                        let _ = session.ahead(here, |send| send % count == at);
+                    _ if clear && session.data.is_empty() => {
+                        if !session.seal_ahead()? && form == Form::Laid {
+                            session.ahead(here, |send| send % count == at);
+                        }
                     }
                     _ => {}
                 }

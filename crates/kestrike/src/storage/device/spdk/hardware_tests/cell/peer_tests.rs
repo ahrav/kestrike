@@ -546,3 +546,24 @@ fn a_body_laid_for_a_fill_that_stays_unsent_gives_its_buffers_to_the_fills_behin
         }
     });
 }
+
+/// The owner gives each session one large PUT at a time. The first fill of each session finds its place free; the
+/// last ones fall due while the place is taken.
+#[test]
+fn a_send_due_while_its_place_is_taken_is_told_apart_from_one_the_peer_began_late() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        let sends: Vec<_> = (0..8)
+            .map(|at| Planned {
+                at: 1 + 10_000 * u64::from(at),
+                ..send(Op::Fill, 1 + at, 0)
+            })
+            .collect();
+        let answers = scene.answered(&sends);
+        let waited: Vec<_> = answers.iter().map(|answer| answer.waited).collect();
+        assert_eq!(
+            (&waited[..2], &waited[6..]),
+            (&[false; 2][..], &[true; 2][..])
+        );
+    });
+}

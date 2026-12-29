@@ -63,6 +63,7 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         end: sent + took,
         own: 0,
         copied: false,
+        waited: false,
         end_kind: if fill { End::Stored } else { End::Hit },
     }
 }
@@ -267,6 +268,18 @@ fn a_phase_fails_past_one_late_send_in_a_thousand() {
         assert_eq!((two.late, two.failed.clone()), (2, Some(failed)), "{bound}");
         assert_eq!(two.json(told())["late_ns"], bound, "{bound}");
     }
+    let answers: Vec<_> = (sends.iter())
+        .map(|send| Answer {
+            waited: true,
+            ..answered(send, 5_000, 40_000)
+        })
+        .collect();
+    let mut full = counted(pace, &sends, &answers);
+    assert_eq!((full.late, full.waited, &full.failed), (0, 1_000, &None));
+    assert_eq!(
+        full.gets.iter_mut().find_map(|times| times.quantile(500)),
+        Some(45_000)
+    );
 }
 
 #[test]
