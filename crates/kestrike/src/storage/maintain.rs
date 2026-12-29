@@ -235,6 +235,10 @@ pub(super) struct MaintainCursor {
     pub(super) allowance: AllowanceRound,
     pub(super) sweep: SweepWords,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
+    /// `leave_stage` sets `stages_first` when `leave_step` returns `Commit::Contended`, `Commit::History` or an
+    /// error. The next `leave_stage` call with a live pool clears `stages_first` and defers pending `leave_step`
+    /// retries.
+    stages_first: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at [`KEPT_MOST`].
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
@@ -261,6 +265,7 @@ impl MaintainCursor {
             allowance: AllowanceRound::none(),
             sweep: SweepWords::none(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
+            stages_first: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
             left_short: AtomicU64::new(0),
             evicted: AtomicU64::new(0),
@@ -1056,8 +1061,14 @@ impl<P: Platform> Storage<P> {
         let Some(live) = self.live_pool() else {
             return;
         };
+        let stages_first = &self.maintain.stages_first;
+        let tries = !stages_first.swap(false, Ordering::Relaxed);
         let mut from = 0;
         while let Some((at, bits, slot, low)) = live.failed_writes.leaving(from) {
+            if !tries {
+                report.more_work = true;
+                return;
+            }
             from = at + 1;
             let kept = Retention {
                 held: 0,
@@ -1069,6 +1080,7 @@ impl<P: Platform> Storage<P> {
                 Ok(commit @ Some(Commit::Contended | Commit::History)) => {
                     report.tally(kept, commit, true, removed);
                     report.more_work = true;
+                    stages_first.store(true, Ordering::Relaxed);
                 }
                 Ok(commit) => {
                     report.tally(kept, commit, true, removed);
@@ -1076,6 +1088,7 @@ impl<P: Platform> Storage<P> {
                 }
                 Err(_) => {
                     report.more_work = true;
+                    stages_first.store(true, Ordering::Relaxed);
                     return;
                 }
             }

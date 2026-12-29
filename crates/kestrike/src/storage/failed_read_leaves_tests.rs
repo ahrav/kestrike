@@ -1,3 +1,4 @@
+use super::budget::WorkBudget;
 use super::device::sim::{Captured, Fault, SimControl};
 use super::device::{AttachFacts, AttachShape, CommandToken, DeviceStatus, Operation};
 use super::hit_tests::published;
@@ -408,4 +409,59 @@ fn each_planted_sector_fails_one_get_and_the_hit_share_stays_within_four_thousan
         kept.failed,
         kept.hits
     );
+}
+
+fn fails_twice<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
+    let lease = published(storage, dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let ends = run(dev, from, |_| Some(Fault::Status(UNRECOVERED)));
+    assert_eq!(ends, [ReadStatus::DeviceError]);
+    assert!(
+        storage
+            .live_pool()
+            .unwrap()
+            .failed_writes
+            .leaving(0)
+            .is_some()
+    );
+}
+
+fn least(storage: &Storage<TestPlatform>) -> MaintainReport {
+    let mut budget = WorkBudget::new(storage.maintain_minimum());
+    match storage.maintain(&mut budget) {
+        Ok(Maintained::Open(report)) => report,
+        other => panic!("expected an open report, got {other:?}"),
+    }
+}
+
+#[test]
+fn ten_least_calls_run_each_stage_while_a_held_shard_gate_refuses_the_pending_eviction() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    fails_twice(&storage, &mut dev);
+    let gate = super::attempt_tests::gate(&storage).try_lock().unwrap();
+    let mut ran = [false; 5];
+    for call in 0..10 {
+        let report = least(&storage);
+        assert_eq!(report.evicted, 0, "{call}: {report:?}");
+        assert!(report.more_work, "{call}: {report:?}");
+        let stages = [
+            report.fills,
+            report.certify,
+            report.reclaim,
+            report.expiry,
+            report.headroom,
+        ];
+        for (at, stage) in stages.iter().enumerate() {
+            ran[at] |= stage.ran;
+        }
+    }
+    drop(gate);
+    assert_eq!(ran, [true; 5], "Fills, Certify, Reclaim, Expiry, Headroom");
+    assert_eq!(least(&storage).evicted + least(&storage).evicted, 1);
+    assert!(missing(&storage, 1));
+    settle(&mut dev.volume, &dev.control);
 }
