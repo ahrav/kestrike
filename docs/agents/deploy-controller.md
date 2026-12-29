@@ -2,7 +2,7 @@
 
 A deploy controller is the program that runs a deploy wave in a zone. It mints the wave's authorizations, sends the deploy gate its commands (`Start`, `Rollback`, `Handoff`, `Resume`, `Abandon`, `HostMove`, `HostMoved` and `Removed`) through `ZoneLoop::command`, opens and rebuilds the loop's deploy phase, and keeps a record and an action log of its own.
 
-This tree ships no such program. `ZoneLoop::command` has no production caller, and the reconciler service opens no deploy phase. The controller's contract is open work: the rollout runbooks name it O-12 and mark each command and each read that waits for it `TBD - BLOCKS EXECUTION`.
+This tree ships no such program. `ZoneLoop::command` has no production caller, and the reconciler service opens no deploy phase. The controller's contract is open work: the rollout runbooks name it O-12 and mark each command and each read that waits for it `TBD - BLOCKS EXECUTION`. Three named parameters of the runbooks wait for it as well, `{deploy_controller}`, `{controller_stop}` and `{controller_abandon}`, which [the parameters](../runbooks/failover/README.md#parameters) leave with no value until the contract stands.
 
 This document is for whoever writes that contract and builds the controller. It holds three things:
 
