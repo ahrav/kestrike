@@ -41,23 +41,21 @@
 //!   receives and services in, so recovery runs before the next receive.
 //! - A stop clears the function's bus-master enable, confirms it on
 //!   read-back and waits until the function shows no request of its own
-//!   pending before the driver stops and frees its queues, so neither
-//!   packet nor native queue memory is recycled while the device can still
-//!   reach it or still waits for a read of it. A stop that cannot show that,
+//!   pending before the driver stops and frees its queues. An ENA function
+//!   writes on behind a clear that read back, so the proof is the function's own
+//!   reset behind the driver's stop (`reset_behind`), and a page that the
+//!   driver frees ahead of that reset keeps its pin until the reset is shown.
+//!   A stop that cannot show one of these,
 //!   or whose driver stop fails, asks the supervisor to contain the host and
 //!   keeps the device lease, so the arena stays registered and held.
 //!   The stop holds the polling thread while the function's Transactions
 //!   Pending reads set, for the wait's bound of reads at most, about a
-//!   second, and then while the driver's first queue-destroy
-//!   admin command, whose completion the device cannot write with bus
-//!   mastering off, waits out one admin timeout (the device's, or 3 s when it
-//!   advertises none), plus the device reset's register-read timeouts when a
-//!   reset is pending; that pause is the quiesced recovery's, outside every
+//!   second; that pause is the quiesced recovery's, outside every
 //!   steady-state turn bound.
 //! - A restart after a proven stop resets the function, which clears the
 //!   device's queues, before bus mastering returns, then re-initializes,
 //!   reconfigures and starts the driver; it requires function-level reset
-//!   and the port's lease. Every stop clears bus mastering before it reports
+//!   and the port's lease. Every stop resets the function before it reports
 //!   proof, so a failed restart is followed by a fresh proof.
 //! - Where the log of a re-initialization goes is the choice of the
 //!   bring-up that attached the port. Where it lent the port a writer, each
@@ -91,6 +89,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use spdk_sys as sys;
 
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
+use super::ena_reset::{PortRegisters, reset_behind};
 use super::env::{Environment, Registrations, capture, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
@@ -331,6 +330,7 @@ enum Driver {
         reset: Box<dyn FnMut() -> (c_int, String)>,
         /// Returns the close's result.
         close: Box<dyn Fn() -> c_int>,
+        registers: std::rc::Rc<dyn super::ena_reset::DeviceRegisters>,
     },
 }
 
@@ -908,6 +908,8 @@ impl<'e> EnaPort<'e> {
         let socket = unsafe { sys::rte_socket_id() };
         let (rx_ring, tx_ring) = (self.report.rx_ring, self.report.tx_ring);
         let table = self.shared.map(Registrations::table);
+        // A start that fails frees the rings of a queue whose deletes the device answered. Their pages keep their pins until this port's stop has reset the function.
+        super::pin::keep();
         // SAFETY: the port is configured and stopped and holds its lease; the receive pool is the one `start` was given, which teardown releases only after this port's stop proof.
         unsafe {
             native(
@@ -921,6 +923,7 @@ impl<'e> EnaPort<'e> {
             native("start", sys::rte_eth_dev_start(id))?;
         }
         drop(table);
+        super::pin::give_back();
         self.state = State::Started;
         self.seen = self.read_causes().ok_or(PortError::Counters)?;
         // The first service after a start reads the reset-cause counters against this baseline; receives may reach the new ring at once.
@@ -977,6 +980,9 @@ impl<'e> EnaPort<'e> {
     /// then give all five; a name whose lookup has not concluded is
     /// looked up again at that read, which is no fetch.
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
+        if self.is_stopped() {
+            return None;
+        }
         all_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
@@ -989,6 +995,9 @@ impl<'e> EnaPort<'e> {
 
     /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the read by ID gives none ([`counted`]) and the IDs found read absent together.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
+        if self.is_stopped() {
+            return [None; ALLOWANCES.len()];
+        }
         each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
@@ -1051,7 +1060,7 @@ impl<'e> EnaPort<'e> {
             // zero has ended the device's events: the driver closed, and the
             // library released the port. A non-zero status does not tell
             // what was released.
-            // SAFETY: `State::Stopped` proves bus mastering is off when the driver frees the queues. Each native close consumes its port, so this call is the first native close through this handle. The leaked reset flag remains allocated for every unregister status.
+            // SAFETY: `State::Stopped` proves that the function was reset behind the driver's stop, with its admin and event queue addresses read 0, when the driver frees those queues. Each native close consumes its port, so this call is the first native close through this handle. The leaked reset flag remains allocated for every unregister status.
             Driver::Native => unsafe {
                 sys::rte_eth_dev_callback_unregister(
                     self.id,
@@ -1086,6 +1095,20 @@ fn port_at(bdf: &str) -> Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError
     // SAFETY: `id` names a port and `mac` is writable.
     native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
     Ok((id, info, mac.addr_bytes))
+}
+
+pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
+    match port_at(bdf) {
+        Ok((id, ..)) => Ok(PortRegisters(id)),
+        Err(error) => Err(io::Error::other(format!("{error:?}"))),
+    }
+}
+
+pub(crate) fn unstopped(mut lines: &Handoff, why: &str) {
+    let line = format!(
+        "no stop is shown of {why}; this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset\n"
+    );
+    let _ = lines.write(line.as_bytes());
 }
 
 /// The name of the driver that serves the port `info` was read from.
@@ -1195,6 +1218,9 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     fn egress_exceeded(&self) -> Option<u64> {
+        if self.is_stopped() {
+            return None;
+        }
         xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?).map(|[count]| count)
     }
 
@@ -1219,17 +1245,25 @@ unsafe impl Port for EnaPort<'_> {
         if self.state == State::Lost {
             return Err(Unproven);
         }
-        if self.pci.set_bus_master(false).is_err() {
-            self.lost();
+        if let Err(error) = self.pci.set_bus_master(false) {
+            self.lost(&format!("the clear of its bus mastering: {error}"));
             return Err(Unproven);
         }
+        super::pin::keep();
         // After a failed start, the port can be `Configured` or `Reinitialized` while the driver still counts it as started and retains queues until stop. A failed restart step leaves the port `Restarting`. The driver's stop returns zero for an unstarted port.
         // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
             // The driver kept its queues and the packets on them; bus mastering stays off.
-            self.lost();
+            self.lost("the driver's stop failed");
             return Err(Unproven);
         }
+        if self.state != State::Stopped
+            && let Err(error) = self.reset_device()
+        {
+            self.lost(&error.to_string());
+            return Err(Unproven);
+        }
+        super::pin::give_back();
         self.state = State::Stopped;
         Ok(())
     }
@@ -1374,16 +1408,28 @@ impl EnaPort<'_> {
     unsafe fn stop_driver(&mut self) -> c_int {
         let _table = self.shared.map(Registrations::table);
         match &mut self.driver {
-            // SAFETY: bus mastering is off and the function has no request pending, as the caller guarantees, so the driver's queue release recycles memory that the device can no longer reach and that no read of the device's still waits on.
+            // SAFETY: bus mastering is off and the function has no request pending, as the caller guarantees.
             Driver::Native => unsafe { sys::rte_eth_dev_stop(self.id) },
             #[cfg(test)]
             Driver::Scripted { stop, .. } => stop(&self.pci),
         }
     }
 
+    fn reset_device(&self) -> io::Result<()> {
+        let command = self.pci.register();
+        match &self.driver {
+            Driver::Native => reset_behind(command, &PortRegisters(self.id)),
+            #[cfg(test)]
+            Driver::Scripted { registers, .. } => reset_behind(command, &**registers),
+        }
+    }
+
     /// Marks the stop unproven and, when the port's queues may name arena memory, asks the supervisor to contain.
-    fn lost(&mut self) {
+    fn lost(&mut self, why: &str) {
         self.state = State::Lost;
+        if let Some(lines) = self.lines {
+            unstopped(lines, &format!("the function at {}: {why}", self.bdf()));
+        }
         if self.lease.is_some() {
             self.supervisor.contain();
         }
@@ -1440,6 +1486,7 @@ impl EnaPort<'_> {
                 stop: Box::new(|_| 0),
                 reset: Box::new(|| (-libc::ENODEV, String::new())),
                 close: Box::new(|| 0),
+                registers: std::rc::Rc::new(super::ena_reset::tests::Card::default()),
             },
             lines: None,
             shared: None,
@@ -1465,6 +1512,14 @@ impl EnaPort<'_> {
             unreachable!("a detached port's driver is scripted");
         };
         *scripted = Box::new(stop);
+        self
+    }
+
+    pub(crate) fn device(mut self, card: std::rc::Rc<super::ena_reset::tests::Card>) -> Self {
+        let Driver::Scripted { registers, .. } = &mut self.driver else {
+            unreachable!("a detached port's driver is scripted");
+        };
+        *registers = card;
         self
     }
 
