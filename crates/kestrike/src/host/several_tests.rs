@@ -169,13 +169,13 @@ fn the_cost_of_one_two_and_four_owners_on_a_local_drive_is_each_owner_s_figure_t
             one.pass,
             one.share
         ),
-        (35, 4_099, 28, kind),
+        (35, 4_099, 30, kind),
         "one owner of the cases' configuration on a drive of 5,625 GB: {one:?}"
     );
     for (owners, pages, journals, passes) in [
-        (1u8, 35, 4_099, 28),
-        (2, 70, 8_198, 56),
-        (4, 140, 16_396, 112),
+        (1u8, 35, 4_099, 30),
+        (2, 70, 8_198, 60),
+        (4, 140, 16_396, 120),
     ] {
         let cost = cost_of(owners);
         let count = u64::from(owners);
@@ -224,7 +224,8 @@ pub(crate) fn admitted(owners: u8) -> super::Admitted {
     let (setup, several) = (Setup::new(), ranges(owners));
     let cost = several.cost().unwrap();
     let permitted: Vec<u32> = (0..cost.processors() as u32).collect();
-    let locks = stated(setup.host(), cost.memory(), cost.hugepages());
+    let heap = 8;
+    let locks = stated(setup.host(), cost.memory(), cost.hugepages() + heap);
     let seating = Seating {
         permitted: &permitted,
         standing: 64,
@@ -309,7 +310,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         Vec::<String>::new(),
         "no refusal wrote an entry"
     );
-    let locks = stated(host, memory, pages);
+    let locks = stated(host, memory, pages + 2);
     let admitted = two.admitted(host, &locks, &four).ok();
     assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(
