@@ -168,6 +168,9 @@ impl OwnerConfig {
 pub(crate) mod tests;
 
 #[cfg(test)]
+#[path = "owner_answer_round_tests.rs"]
+mod answer_round_tests;
+#[cfg(test)]
 #[path = "owner_loss_grant_tests.rs"]
 mod loss_grant_tests;
 
@@ -607,6 +610,7 @@ pub(super) struct Windows {
 #[cfg(test)]
 thread_local! {
     pub(super) static WINDOW_TAGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ROUND_TAGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Header-only frames, ACKs and PUT control frames, whose tags came from one paired computation.
     pub(super) static PAIRED_BARE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// PUT DATA frames passed to authentication as a group of three.
@@ -8086,7 +8090,9 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         let mut staged: [Option<Staged<'_, 'a>>; N] = [None; N];
         let mut marks = Marks { held: 0, spent: 0 };
         let (mut pulled, mut more) = (0, true);
-        for (encoded, slot) in headers.iter_mut().zip(staged.iter_mut()) {
+        let mut run = AnswerRun::default();
+        let mut room = headers.iter_mut().zip(staged.iter_mut());
+        while let Some((encoded, slot)) = room.next() {
             // The frame is read where `next` returned it. Moving it out of the `Option` would copy the whole frame, its header included, to a second slot with loads wider than the stores that just wrote it.
             let mut next = frames.next();
             let Some(frame) = next.as_mut() else {
@@ -8094,6 +8100,12 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 break;
             };
             pulled += 1;
+            if N > SMALL_ROUND
+                && frame.header.count > SMALL_ROUND as u32
+                && run.fills_a_round(frame.peer, &frame.header)
+            {
+                room = [].iter_mut().zip([].iter_mut());
+            }
             let withheld = lost & !refusal(frame.header.kind as u8);
             if withheld | (sessions.tenure(frame.peer) != Some(tenure)) {
                 continue;
@@ -8159,6 +8171,8 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 Some([ta, tb]) => {
                     seal(a, ta);
                     seal(b, tb);
+                    #[cfg(test)]
+                    ROUND_TAGS.with(|count| count.set(count.get() + 2));
                 }
                 None => {
                     for (encoded, slot) in [(a, first), (b, at)] {
@@ -8516,6 +8530,8 @@ fn seal_tag(
     else {
         return false;
     };
+    #[cfg(test)]
+    ROUND_TAGS.with(|count| count.set(count.get() + 1));
     seal(encoded, tag);
     true
 }
@@ -8528,6 +8544,28 @@ const SMALL_ROUND: usize = 8;
 
 /// For a `size_hint` upper bound in `SMALL_ROUND + 1..=BATCH_ROUND`, the round fills one quarter as many array slots as a `SEND_ROUND` round.
 const BATCH_ROUND: usize = 16;
+
+/// A transport call ends after [`SMALL_ROUND`] consecutive nonfinal DATA fragments for the same `(peer, request)`.
+#[derive(Default)]
+struct AnswerRun {
+    of: Option<(PeerId, u64)>,
+    fragments: usize,
+}
+
+impl AnswerRun {
+    #[inline]
+    fn fills_a_round(&mut self, peer: PeerId, header: &Header) -> bool {
+        let of = (header.kind == Kind::Data && header.index + 1 < header.count)
+            .then_some((peer, header.request));
+        self.fragments = match of {
+            Some(_) if of == self.of => self.fragments + 1,
+            Some(_) => 1,
+            None => 0,
+        };
+        self.of = of;
+        self.fragments == SMALL_ROUND
+    }
+}
 
 /// `EMPTY` fills a round's unused `Outgoing` slots.
 const EMPTY: Outgoing<'static, 'static> = Outgoing {
