@@ -280,11 +280,7 @@ fn a_packet_stays_held_until_its_job_s_verdict_is_taken() {
 #[test]
 #[should_panic(expected = "a packet given back with a job out")]
 fn negative_control_a_hold_dropped_with_its_job_out_races_the_pass_s_read() {
-    let signs = [
-        "Causality violation",
-        "currently reading from cell",
-        "a job out keeps its hold",
-    ];
+    let signs = ["Causality violation", "currently reading from cell"];
     control("a packet given back with a job out", &signs, || {
         checker_kernel(Owner::GivesThePacketBack, false);
     });
