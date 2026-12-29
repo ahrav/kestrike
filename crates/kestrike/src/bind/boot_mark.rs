@@ -4,8 +4,8 @@
 //! stand where no device was taken. A device with no IOMMU in front of it can go on writing the memory an
 //! ended process held, so a start that finds a mark of the running boot takes no memory for a device and
 //! touches none. The mark names a boot. The mark of the instance a bind bound
-//! ([`InstanceMark`](super::InstanceMark)) is another record: it names a kernel device object, and no file
-//! holds it. The boot id's form is the one the mappings record's boot field has.
+//! ([`InstanceMark`](super::InstanceMark)) is another record: it names a kernel device object. Each format 5
+//! mappings entry records the bound function's instance mark. The boot id's form is the one the mappings record's boot field has.
 //!
 //! Invariants:
 //!

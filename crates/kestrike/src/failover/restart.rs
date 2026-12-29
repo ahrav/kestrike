@@ -194,6 +194,7 @@
 use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
+use crate::failover::fresh::{close, resume::resumes};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
@@ -461,6 +462,7 @@ pub enum Check {
     /// malformed page, or a `C_page` below the encoded empty page, is shard-record state every replacement volume
     /// reads unchanged; the shard stays unavailable until an operator rewrites the page or the record.
     Coverage(FenceRefused),
+    Confirm(StoreError),
 }
 
 /// The step of the lineage arm that refused. Each one holds with `flip` `None`. `Full` refuses before the arm's bump
@@ -852,7 +854,7 @@ impl Restart<'_> {
             })?;
             read
         } else {
-            committed
+            committed.clone()
         };
         let restarted = Restarted::complete(
             client,
@@ -861,8 +863,13 @@ impl Restart<'_> {
             self.intervals,
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
+        let read = match resumes() && shard.value().checkpoint.is_none() {
+            true => close(client, &committed).map_err(|error| refuse(Check::Confirm(error)))?,
+            false => read,
+        };
         Ok(Restarted {
             lineage: arm,
+            read,
             ..restarted
         })
     }
@@ -1362,7 +1369,8 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::FirstReport(_)
         | Check::Bump(_)
         | Check::Preempt(_)
-        | Check::SecondReport(_) => Disposition::Hold,
+        | Check::SecondReport(_)
+        | Check::Confirm(_) => Disposition::Hold,
         Check::Records(_)
         | Check::Deposed
         | Check::Fresh

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -212,7 +212,9 @@ shard record's `pages:`.
   it (`Coverage::excludes` in `storage/cache/coverage.rs`): the owner admits no FILL of such a key, and a warm
   load restores no object of one. A PUT BEGIN of a key whose coverage page the owner knows saturated ends with
   status 27, `AttemptExhausted`, which a service does not retry, where no check ahead of the page's ended it:
-  at a limit on live requests the same BEGIN ends with status 7, `RequestPressure`. The page's store key names
+  at a limit on live requests the same BEGIN ends with status 7, `RequestPressure`. A refused fill leaves the key's
+  older version where the owner still serves one, and gets go on answering it until the tenure ends. The service ends
+  it with an invalidation that covers it, which a saturated page still acknowledges. The page's store key names
   the shard and the page number, and no generation and no volume: `page#<shard>#<page>`. No write through the
   store client clears a page's saturation. So a restart, a standby's takeover and a replacement volume each
   fence the same page and read it saturated, and no step of this tree brings a saturated page back. A shard

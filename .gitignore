@@ -1,7 +1,6 @@
 /target
 target/
 **/*.rs.bk
-/crates/kestrike/fuzz/Cargo.lock
 
 # Private working references are not published.
 /docs/specs/

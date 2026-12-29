@@ -77,14 +77,16 @@ mod verification {
     }
 
     fn cause() -> Option<LoadCause> {
-        let cause = match kani::any::<u8>() % 4 {
+        let cause = match kani::any::<u8>() % 5 {
             0 => Some(LoadCause::Saved),
             1 => Some(LoadCause::Limit),
             2 => Some(LoadCause::Clock),
+            3 => Some(LoadCause::Later),
             _ => None,
         };
         match cause {
-            Some(LoadCause::Saved | LoadCause::Limit | LoadCause::Clock) | None => cause,
+            Some(LoadCause::Saved | LoadCause::Limit | LoadCause::Clock | LoadCause::Later)
+            | None => cause,
         }
     }
 
@@ -110,6 +112,7 @@ mod verification {
             outcome: outcome(),
             cause: cause(),
             unread_units: kani::any(),
+            failed_read: kani::any(),
             unread_blocks: kani::any(),
             authority: state(),
             identity: kani::any(),
@@ -123,10 +126,10 @@ mod verification {
         if !matches!(account.outcome, MetadataOutcome::Unloadable(_)) {
             return Some(Held::Outcome);
         }
-        if account.cause.is_none() || account.cause == Some(LoadCause::Clock) {
+        if !matches!(account.cause, Some(LoadCause::Saved | LoadCause::Limit)) {
             return Some(Held::Cause);
         }
-        if account.unread_units > 0 || account.unread_blocks > 0 {
+        if account.unread_units > 0 || account.failed_read || account.unread_blocks > 0 {
             return Some(Held::Unread);
         }
         if account.authority == State::Withdrawn || account.authority == State::Closed {
@@ -161,6 +164,7 @@ mod verification {
         kani::cover!(
             verdict == Verdict::Hold(Held::Unread)
                 && account.unread_units == 0
+                && !account.failed_read
                 && account.unread_blocks > u64::from(u32::MAX),
             "a count of unread blocks above 32 bits holds alone"
         );

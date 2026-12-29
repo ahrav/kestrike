@@ -91,7 +91,12 @@
       "path": "crates/kestrike/src/net/serving.rs",
       "operations": [
         "let _ = ASKED.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);",
-        "REQUESTED.store(true, Ordering::Release);",
+        "REQUESTED.store(true, Ordering::SeqCst);",
+        "place.word.store(true, Ordering::SeqCst);",
+        "if place.taken.swap(true, Ordering::SeqCst) {",
+        "place.word.store(false, Ordering::SeqCst);",
+        "if REQUESTED.load(Ordering::SeqCst) {",
+        "self.0.taken.store(false, Ordering::SeqCst);",
         "if ACTIVE.swap(true, Ordering::Relaxed) {",
         "REQUESTED.store(false, Ordering::Relaxed);",
         "ASKED.store(0, Ordering::Relaxed);",
@@ -102,7 +107,10 @@
         {"fn": "installed_on", "actor": "the thread that starts a serving loop or the acceptance mode's SIGTERM guard", "evidence": "pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {"},
         {"fn": "drop", "actor": "the thread that drops the serving loop", "evidence": "impl Drop for Serving {"},
         {"fn": "claimed", "actor": "the thread that sets SIGTERM's action for a hosted start, ahead of that start's serving guard", "evidence": "pub(crate) fn claimed() -> std::io::Result<Claim> {"},
-        {"fn": "drop", "actor": "the thread that drops the claim", "evidence": "impl Drop for Claim {"}
+        {"fn": "drop", "actor": "the thread that drops the claim", "evidence": "impl Drop for Claim {"},
+        {"fn": "registered", "actor": "the thread that registers one owner's stop word", "evidence": "pub fn registered() -> std::io::Result<Self> {"},
+        {"fn": "flag", "actor": "the owner a stop word was handed to, for a stop of its own, on that owner's thread", "evidence": "pub fn flag(&self) -> &AtomicBool {"},
+        {"fn": "drop", "actor": "the thread that drops a stop word", "evidence": "impl Drop for StopWord {"}
       ],
       "writers_at_once": "many",
       "disposition": "covered",
@@ -110,7 +118,7 @@
         "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains"
       ],
       "witness": {"check": "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains", "test": "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains", "kind": "fault", "observes": "assert_eq!( served, 8, \"the loop stops at the first check after the signal\" );"},
-      "argument": "REQUESTED is one word the handler raises with an async-signal-safe store and the loop polls; it publishes ASKED and no other payload. ASKED is one word the handler sets from 0 to its signal's number by a compare-exchange ahead of that store, so the first number set stays until the next install clears it. The handler's store of REQUESTED is Release, and the reader of the name loads REQUESTED with Acquire ahead of ASKED, so a reader that finds the request a handler of the live install set then reads that handler's number in ASKED or an earlier one's; it takes that number for a signal's name alone and for no decision. The loop's own poll of REQUESTED stays Relaxed. ACTIVE's Relaxed swap elects the one serving loop that owns the SIGTERM disposition and orders only ACTIVE itself: a handoff from one loop's restore in drop to the next loop's install across threads rests on sigaction being a kernel-serialized system call, a platform assumption outside the language model. A claim takes ACTIVE by the same swap and installs no handler: while it lives no serving loop stands and none installs, so its holder sets SIGTERM's action and takes no live guard's handler away, and its drop gives the word back. An earlier loop's handler still running when drop restores the action can store ASKED and REQUESTED after the next start clears them, so the next loop may see that earlier signal under its name, and a handler that made its exchange ahead of that clear and its store of REQUESTED behind it leaves the request set over a 0 in ASKED, which the reader names SIGTERM; that epoch residual stays with the signal lifecycle owner."
+      "argument": "REQUESTED is one word the handler raises with an async-signal-safe store and the loop polls; it publishes ASKED and no other payload. ASKED is one word the handler sets from 0 to its signal's number by a compare-exchange ahead of that store, so the first number set stays until the next install clears it. The handler's store of REQUESTED is SeqCst, which orders what a Release store orders, and the reader of the name loads REQUESTED with Acquire ahead of ASKED, so a reader that finds the request a handler of the live install set then reads that handler's number in ASKED or an earlier one's; it takes that number for a signal's name alone and for no decision. The loop's own poll of REQUESTED stays Relaxed. ACTIVE's Relaxed swap elects the one serving loop that owns the SIGTERM disposition and orders only ACTIVE itself: a handoff from one loop's restore in drop to the next loop's install across threads rests on sigaction being a kernel-serialized system call, a platform assumption outside the language model. A claim takes ACTIVE by the same swap and installs no handler: while it lives no serving loop stands and none installs, so its holder sets SIGTERM's action and takes no live guard's handler away, and its drop gives the word back. An earlier loop's handler still running when drop restores the action can store ASKED and REQUESTED after the next start clears them, so the next loop may see that earlier signal under its name, and a handler that made its exchange ahead of that clear and its store of REQUESTED behind it leaves the request set over a 0 in ASKED, which the reader names SIGTERM; that epoch residual stays with the signal lifecycle owner. Behind its store of REQUESTED the handler stores every place of the table of stop words. A registration takes a free place by a swap of its taken flag, clears the place's word and then reads REQUESTED, and sets the word where it reads the request set. The handler's stores and the registration's clear and read are SeqCst: in their one order a handler's store into the word that precedes the clear follows that handler's store of REQUESTED, which the read then sees, and every other handler's store into the word follows the clear, so a registered word reads set wherever the handler ran about its registration, on whichever thread. An owner stores into its own word alone, and a drop frees the place by a store that the next registration's swap reads. net::serving_words_tests holds the three orders on one thread by a signal raised at each, and host::incarnation::tests::owners holds a signal handled on another thread and a stop of one owner beside a serving sibling; an interleaving of a handler on another thread inside a registration's two steps rests on this argument."
     },
     {
       "surface": "net/client shard route binding",
