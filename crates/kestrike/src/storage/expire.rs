@@ -58,12 +58,14 @@
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
 //!
-//! When [`Tables::places`] is nonzero, the step calls [`oldest`] before the
-//! cursor's walk: the scan passes each member `retention` keeps from the
-//! queue's oldest member toward its head, and the first member past them is
-//! the candidate when the sample has reached its deadline. When that
-//! member's deadline lies ahead of the sample, the step runs the cursor's
-//! walk.
+//! When [`Tables::places`] is nonzero, the step calls [`Storage::by_place`]
+//! before the cursor's walk. Its first scan starts at the queue's oldest
+//! member and passes each member `retention` keeps; the first member past
+//! them is the candidate when the sample has reached its deadline. When that
+//! member's deadline lies ahead of the sample, a second scan of at most
+//! [`HAND_REACH`] members starts at the hand, the member that stood behind the
+//! step's last victim, and passes living members as well. When neither scan
+//! names a candidate, the step runs the cursor's walk.
 
 use std::sync::atomic::Ordering;
 
@@ -85,7 +87,7 @@ use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
-    /// Slots the cursor passed over and members [`oldest`] read.
+    /// Slots the cursor passed over and members [`scan`] read.
     pub visited: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
@@ -177,9 +179,10 @@ impl<P: Platform> Storage<P> {
                 return None;
             }
             let visits = funded_visits(budget, reserve).min(most);
-            let by_place = match tables.places() {
-                0 => None,
-                _ => oldest(tables, live, sample, visits, &mut report),
+            let ordered = tables.places() != 0;
+            let by_place = match ordered {
+                false => None,
+                true => self.by_place(tables, live, sample, visits, &mut report),
             };
             let looked = report.visited;
             let chosen = by_place.or_else(|| {
@@ -192,6 +195,10 @@ impl<P: Platform> Storage<P> {
                     &mut next,
                 )
             });
+            if ordered && let Some(victim) = &chosen {
+                let behind = hand_behind(live, victim);
+                self.maintain.expiry_hand.store(behind, Ordering::Relaxed);
+            }
             pay_visits(budget, report.visited);
             if owed != 0 {
                 live.pay_sweep(owed, report.visited - looked);
@@ -339,23 +346,77 @@ pub(super) fn sweep(
     candidate
 }
 
-/// `oldest` scans from the queue's oldest member toward its head, at most
-/// `visits` members, past each member `retention` keeps, to the first member
-/// whose removal the deadline alone decides. That member is the candidate
-/// when `sample` has reached its deadline, and otherwise the scan names
-/// none.
+/// Members the scan from the hand reads in one step.
+const HAND_REACH: usize = 8;
+
+/// The hand that names no member.
+pub(super) const NO_HAND: u64 = u64::MAX;
+
+impl<P: Platform> Storage<P> {
+    /// The step's candidate in queue order: the first scan starts at the
+    /// queue's oldest member and ends at the first member `retention` does
+    /// not keep; the second starts at the hand, reads at most
+    /// [`HAND_REACH`] members and passes living members.
+    fn by_place(
+        &self,
+        tables: &mut Tables<'_>,
+        live: &Pool,
+        sample: u64,
+        visits: usize,
+        report: &mut ExpiryReport,
+    ) -> Option<Victim> {
+        let tail = tables.queue().tail();
+        if let Some(victim) = scan(tables, live, sample, (tail, visits, false), report) {
+            return Some(victim);
+        }
+        let hand = self.maintain.expiry_hand.load(Ordering::Relaxed);
+        let from = hand_member(tables, live, hand)?;
+        let reach = (visits - report.visited).min(HAND_REACH);
+        scan(tables, live, sample, (from, reach, true), report)
+    }
+}
+
+/// The member `hand` names, while its slot is resident at the incarnation
+/// the hand holds and the queue links it.
+fn hand_member(tables: &mut Tables<'_>, live: &Pool, hand: u64) -> Option<u32> {
+    let (slot, incarnation) = ((hand >> 32) as usize, hand as u32);
+    let current = live.records().get(slot)?.ident.load(Ordering::Relaxed);
+    let stands = is_resident(current)
+        && word::incarnation(current) == incarnation
+        && tables.queue().is_member(slot);
+    stands.then_some(slot as u32)
+}
+
+/// The hand behind `victim`: its head-side neighbour's slot and incarnation,
+/// or [`NO_HAND`] when `victim` is the queue's newest member.
+fn hand_behind(live: &Pool, victim: &Victim) -> u64 {
+    let records = live.records();
+    match records[victim.id.slot().0].prev() {
+        POLICY_NONE => NO_HAND,
+        newer => {
+            let current = records[newer as usize].ident.load(Ordering::Relaxed);
+            u64::from(newer) << 32 | u64::from(word::incarnation(current))
+        }
+    }
+}
+
+/// `scan` reads at most `visits` members from `from` toward the queue's
+/// head and passes each member `retention` keeps. The first member past
+/// them is the candidate when `sample` has reached its deadline. When its
+/// deadline lies ahead of `sample`, the scan passes it where `past_living`
+/// holds and otherwise names none.
 ///
-/// The queue must link only `Resident` slots. `oldest` panics under the gate
+/// The queue must link only `Resident` slots. `scan` panics under the gate
 /// if a link violates that invariant.
-fn oldest(
+fn scan(
     tables: &mut Tables<'_>,
     live: &Pool,
     sample: u64,
-    visits: usize,
+    (from, visits, past_living): (u32, usize, bool),
     report: &mut ExpiryReport,
 ) -> Option<Victim> {
     let records = live.records();
-    let mut member = tables.queue().tail();
+    let mut member = from;
     let mut left = visits;
     while member != POLICY_NONE && left > 0 {
         left -= 1;
@@ -375,6 +436,7 @@ fn oldest(
                 prefetch_after_choice(tables, live, slot);
                 return Some(Victim::read(live, slot, word::incarnation(current)));
             }
+            None if past_living => {}
             None => return None,
         }
         member = newer;

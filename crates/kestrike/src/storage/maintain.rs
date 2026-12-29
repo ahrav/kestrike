@@ -150,6 +150,7 @@ use super::evict::{
     Admit, AllowanceRound, BESIDE, Commit, EvictError, EvictReport, HAND_PASS, SELECT_MIN,
     SweepWords,
 };
+use super::expire::NO_HAND;
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -260,6 +261,9 @@ pub(super) struct MaintainCursor {
     pub(super) hand_back: AtomicU64,
     pub(super) refused: AtomicU64,
     pub(super) hand_backs: AtomicU64,
+    /// The expiry sweep's hand: the slot, in the high half, and the incarnation of the member that stood behind
+    /// the sweep's last victim where the tables place in address order, or [`NO_HAND`].
+    pub(super) expiry_hand: AtomicU64,
     window: std::sync::Mutex<Window>,
     /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.
     seen: Seen,
@@ -293,6 +297,7 @@ impl MaintainCursor {
             hand_back: AtomicU64::new(super::evict::NO_HAND_BACK),
             refused: AtomicU64::new(0),
             hand_backs: AtomicU64::new(0),
+            expiry_hand: AtomicU64::new(NO_HAND),
             window: std::sync::Mutex::new(Window::idle()),
             seen: Seen::none(),
         }
