@@ -2722,6 +2722,10 @@ in-memory link, and the client at `peer` over UDP. Each peer's share is half the
 and half the PUTs. A fill beyond the slots that the journal's durable end has returned is refused and reaches
 the client as no acknowledgment.
 
+Two limits of the record. No start refuses a record whose `gets` and `puts` leave the client's share below the
+full load: such a tenure never reads the full load, and its run is void. The storage poll keeps the gated
+owner's 8 submits and 8 terminals a turn, where the plan's poll takes as many as its table holds.
+
 **The ring.** With `ring` the owner maps `cell-cut-ring.<ordinal>`, a new file of 65,728 bytes, and its
 driver's wrapper writes one entry at each completion poll: the monotonic time read behind the poll and the
 commands still open, as reads, payload writes, metadata commands and reservation commands. A read and a write
