@@ -182,7 +182,7 @@ slot in such a stop ends `StoragePressure` at its start and stores nothing.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,504 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,402,512 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -248,7 +248,7 @@ than under that charge, and 219 such owners 73,410,271,899.
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,552 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+3,109,428,560 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
 allowance is about 8,488 MB, the capture's headroom 3,880,034,268 bytes
 and the sum about 16,663 MB.
 
@@ -1092,7 +1092,8 @@ behind such a write:
   a pass ahead of the clock a block seals at the kind's age, as before; past
   that one block seals for each charge, and the records that arrive
   meanwhile share it. A block rests one charge behind its first record at
-  the most, and 50 milliseconds at the most. A block that is full, a pass's
+  the most, and at the most the cap of its device's kind: 50 milliseconds on
+  an NVMe device and a rotating disk, 10 on an EBS volume. A block that is full, a pass's
   cut and a planned exit seal at once, and an INVALIDATE is acknowledged
   behind its stored page as before. By the paced writes of its units alone,
   an owner of 8,000,000 keys, whose pass of 195,122 units is counted at
@@ -1101,6 +1102,18 @@ behind such a write:
   where the age of 250 microseconds seals 4,000. An owner of 4,096 keys or
   more whose pass is counted under 1.52 s is charged less than the kind's
   age and seals as before.
+  On an EBS volume, whose age is two milliseconds, an owner of 4,096 keys
+  or more whose pass is counted under 12.19 s is charged less than that age
+  and seals as before, and one whose pass is counted at 60.97 s is charged
+  the cap of 10 milliseconds. From that pass on the charge is longer than
+  the cap, and a block that is not full seals at the cap: the tenure seals
+  up to 100 blocks a second, more than its pace counts for a pass, and where
+  its changes outrun the blocks that its settled passes give back, the owner
+  sheds load. A PUT that finds the journal's room short waits for it and
+  then ends failed with none of its bytes sent, and a removal that needs a
+  record is refused, each ahead of its acknowledgment. The cure is a shorter
+  pass or fewer keys. Both passes are calculated from the region's blocks;
+  no owner ran for them.
   On the plan's simulated device, with the pass's unit lengthened so that a
   pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
   and under 4,500 changes of cached keys a second was acknowledged 0.9986

@@ -38,11 +38,16 @@ fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_at_two_milliseconds_o
  {
     let config = configured();
     let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
-    assert_eq!(nvme.limits.flush_ns, 250_000);
+    assert_eq!(
+        (nvme.limits.flush_ns, nvme.limits.rest_ns),
+        (250_000, 50_000_000)
+    );
     assert_eq!(bounds_of(&config, Some(DeviceKind::Hdd)), SUFFIX);
+    assert_eq!(SUFFIX.limits.rest_ns, 50_000_000);
     let gathered = SuffixBounds {
         limits: SuffixLimits {
             flush_ns: 2_000_000,
+            rest_ns: 10_000_000,
             ..SUFFIX.limits
         },
         ..SUFFIX
@@ -114,9 +119,14 @@ fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_81
     assert_eq!(sized(4_096, nvme), (16_387, row, 250_000));
     assert_eq!(sized(2_048, nvme), (8_195, row, 250_000));
     assert_eq!(sized(2_047, nvme), (8_191, WIDE, 250_000));
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
-        assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
-        assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");
+    let kinds = [
+        (None, 2_000_000),
+        (Some(DeviceKind::Ebs), 2_000_000),
+        (Some(DeviceKind::Hdd), 1),
+    ];
+    for (kind, flush_ns) in kinds {
+        assert_eq!(sized(4_096, kind), (16_387, WIDE, flush_ns), "{kind:?}");
+        assert_eq!(sized(2_048, kind), (8_195, WIDE, flush_ns), "{kind:?}");
     }
 }
 

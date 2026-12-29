@@ -2745,7 +2745,7 @@ fn a_paced_log_seals_at_the_flush_interval_within_its_lead_and_one_block_a_charg
 
 #[test]
 fn a_block_of_a_paced_log_rests_one_charge_behind_its_first_record_whatever_sealed_ahead_of_it() {
-    for (pass_ns, rest_ns) in [(PASS_NS, CHARGE_NS), (20 * PASS_NS, LIMITS.rest_ns)] {
+    for (pass_ns, rest_ns) in [(PASS_NS, CHARGE_NS), (20 * PASS_NS, kind_limits().rest_ns)] {
         let mut log = paced(pass_ns);
         for at in 0..300 {
             log.append(FIRST_NS, &insert(at, 8 * at as u64)).unwrap();
@@ -2786,9 +2786,17 @@ fn paced_on_a_volume(pass_ns: u64) -> SuffixLog {
 fn a_paced_block_on_a_volume_rests_its_charge_from_its_first_record_no_less_than_two_and_no_more_than_ten_milliseconds()
  {
     let charges = [
-        (PASS_NS / 5, VOLUME_NS, "a charge of 1 ms rests the interval"),
+        (
+            PASS_NS / 5,
+            VOLUME_NS,
+            "a charge of 1 ms rests the interval",
+        ),
         (PASS_NS, CHARGE_NS, "a charge of 5 ms rests the charge"),
-        (20 * PASS_NS, VOLUME_REST_NS, "a charge of 100 ms rests the cap"),
+        (
+            20 * PASS_NS,
+            VOLUME_REST_NS,
+            "a charge of 100 ms rests the cap",
+        ),
     ];
     for (pass_ns, rest_ns, row) in charges {
         let mut log = paced_on_a_volume(pass_ns);
@@ -2823,12 +2831,68 @@ fn a_block_that_fills_under_a_pace_on_a_volume_is_queued_at_the_record_that_fill
         log.append(appended, &insert(at, 8 * at as u64)).unwrap();
         records += 1;
     }
-    assert!(records > 2, "premise: a block holds several records: {records}");
+    assert!(
+        records > 2,
+        "premise: a block holds several records: {records}"
+    );
     assert_eq!(
         (log.head(), log.due()),
         (301, Some(0)),
         "the block is queued at the instant of its first record, {VOLUME_REST_NS} ns ahead of its rest's end"
     );
+}
+
+#[test]
+fn a_cut_and_a_seal_queue_the_open_block_of_a_paced_log_on_a_volume_ahead_of_both_of_its_times() {
+    for (pass_ns, rest_ns) in [(PASS_NS, CHARGE_NS), (20 * PASS_NS, VOLUME_REST_NS)] {
+        let mut log = paced_on_a_volume(pass_ns);
+        let appended = FIRST_NS + 1_000_000;
+        log.append(appended, &insert(300, 2_400)).unwrap();
+        assert!(VOLUME_NS < rest_ns);
+        assert_eq!(
+            log.due(),
+            Some(appended + rest_ns),
+            "premise: the block rests past the flush interval"
+        );
+        assert_eq!(log.seal_cut(), 301, "{pass_ns}: a pass's cut");
+        assert_eq!((log.queued(), log.due()), ((1, 0), Some(0)), "{pass_ns}");
+        write_sealed(&mut log);
+        log.append(appended, &insert(301, 2_408)).unwrap();
+        assert_eq!(log.due(), Some(appended + rest_ns), "premise, {pass_ns}");
+        log.seal();
+        assert_eq!(
+            (log.head(), log.queued(), log.due()),
+            (302, (1, 0), Some(0)),
+            "{pass_ns}: the seal of an exit and of a teardown"
+        );
+    }
+}
+
+#[test]
+fn a_paced_log_on_a_volume_whose_charge_passes_the_cap_refuses_the_record_at_its_capacity_and_takes_it_behind_the_next_floor()
+ {
+    let mut log = paced_on_a_volume(20 * PASS_NS);
+    let mut now = FIRST_NS + 1_000_000;
+    for lsn in 300..1_632_u64 {
+        let record = insert(lsn as usize, 8 * lsn);
+        assert_eq!(log.append(now, &record), Ok(position(lsn, 0)));
+        assert_eq!(log.due(), Some(now + VOLUME_REST_NS), "block {lsn}");
+        now += VOLUME_REST_NS;
+        log.flush_due(now);
+        assert_eq!(log.head(), lsn + 1, "block {lsn} goes at the cap");
+        write_sealed(&mut log);
+    }
+    assert_eq!(
+        (now - FIRST_NS - 1_000_000) / 1_000_000,
+        13_320,
+        "1,332 blocks in 13.32 s, where their charges of 100 ms are 133.2 s"
+    );
+    assert_eq!((log.capacity(), log.head()), (1_632, 1_632));
+    let record = insert(1_632, 8 * 1_632);
+    refused(&mut log, now, &record, SuffixRefusal::Capacity);
+    log.covered(800);
+    log.extend(2_432);
+    assert_eq!(log.append(now, &record), Ok(position(1_632, 0)));
 }
 
 #[test]

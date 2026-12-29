@@ -89,7 +89,7 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
     let past_budget = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
     assert_eq!(past_budget.keys, ENGINE);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438856 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438864 }; \
         the engine budget is `engine_bytes`";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -495,7 +495,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ENGINE_BYTES)
     ));
     let least = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
-    assert!(least.refusal.contains("requested: 268438856 }"), "{least}");
+    assert!(least.refusal.contains("requested: 268438864 }"), "{least}");
     page.states(
         "two builds of 27 and 28 December 2026 moved the charge that the plan's cases hold for one sizing from \
          268,438,792 to 268,438,800 and to 268,438,816 bytes, by 8 and by 16 bytes, and a \
@@ -1256,6 +1256,30 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(1_000_000 / wait),
         unpaced / 100,
         unpaced % 100
+    ));
+    let (rest_ns, most_ns) = (ebs.limits.rest_ns, SUFFIX.limits.rest_ns);
+    assert_eq!(nvme.limits.rest_ns, most_ns);
+    page.states(&format!(
+        "and at the most the cap of its device's kind: {} milliseconds on an NVMe device and a rotating disk, \
+         {} on an EBS volume",
+        most_ns / 1_000_000,
+        rest_ns / 1_000_000
+    ));
+    let counted = |charge_ns: u64| charge_ns * 3 * blocks / 8 / 10_000_000;
+    let (aged, capped) = (counted(gather), counted(rest_ns));
+    page.states(&format!(
+        "On an EBS volume, whose age is two milliseconds, an owner of 4,096 keys or more whose pass is counted \
+         under {}.{:02} s is charged less than that age and seals as before, and one whose pass is counted at \
+         {}.{:02} s is charged the cap of {} milliseconds.",
+        aged / 100,
+        aged % 100,
+        capped / 100,
+        capped % 100,
+        rest_ns / 1_000_000
+    ));
+    page.states(&format!(
+        "the tenure seals up to {} blocks a second, more than its pace counts for a pass",
+        1_000_000_000 / rest_ns
     ));
     page.states(
         "an owner of 32,633 members under 3,500 and under 4,500 changes of cached keys a second was \
