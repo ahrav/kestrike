@@ -29,16 +29,18 @@ pub enum PoolKind {
     PacketHeader,
     /// Buffers reserved for reservation commands, separate from metadata work.
     Reservation,
+    ReceiveSmall,
 }
 
 impl PoolKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ReadResponse,
         Self::ReceiveWrite,
         Self::Maintenance,
         Self::PacketReceive,
         Self::PacketHeader,
         Self::Reservation,
+        Self::ReceiveSmall,
     ];
     /// The kinds a storage volume needs.
     pub const STORAGE: [Self; 3] = [Self::ReadResponse, Self::ReceiveWrite, Self::Maintenance];
@@ -53,6 +55,7 @@ impl PoolKind {
             Self::PacketReceive => 3,
             Self::PacketHeader => 4,
             Self::Reservation => 5,
+            Self::ReceiveSmall => 6,
         }
     }
 }
