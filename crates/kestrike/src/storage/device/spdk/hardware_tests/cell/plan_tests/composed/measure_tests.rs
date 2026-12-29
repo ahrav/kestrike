@@ -559,7 +559,9 @@ fn the_input_check_reads_the_journal_s_word_and_journals_the_plan_s_shape_under_
     assert_eq!(read.journal, Word::Plan);
     assert!(read.plan.shape.journaled());
     let journaled = read.plan.shape.admitted().unwrap();
-    assert_eq!(u64::from(journaled.slots), crate::host::plan::SLOTS);
+    binding::head_form! {
+        assert_eq!(u64::from(journaled.slots), crate::host::plan::SLOTS);
+    }
     assert!(journaled.units > unjournaled.units, "{journaled:?}");
     let stated = check(&[("JOURNAL", "plan")]).unwrap();
     assert_eq!(
