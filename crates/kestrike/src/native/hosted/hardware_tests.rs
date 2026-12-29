@@ -547,7 +547,9 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                     PacketMempool::receive(view, &registration, device, c"kestrike-rx", budget);
                 let receive = receive.map_err(Refused::ReceivePool)?;
                 let started = start_port(&mut port, &receive, &registration, &host, &mappings);
-                eprintln!("startup report:\n{}", started.map_err(Refused::PortStart)?);
+                let report = started.map_err(Refused::PortStart)?;
+                // A refused write is dropped: an unwind here would park the case behind a port that started.
+                let _ = writeln!(std::io::stderr(), "startup report:\n{report}");
                 Ok(Raised {
                     registration,
                     port,
