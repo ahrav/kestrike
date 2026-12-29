@@ -54,7 +54,7 @@ pub(super) fn now_us() -> u64 {
 }
 
 /// Runs a tenure over the simulated rig for the keys of `shape`, `residents` of them of each class, and as many fills
-/// again, and has `watch` run each turn until it answers true. The tenure then ends clean.
+/// again, and has `watch` run in both calls of each turn until it answers true. The tenure then ends clean.
 ///
 /// # Panics
 ///

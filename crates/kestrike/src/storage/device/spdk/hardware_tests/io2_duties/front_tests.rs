@@ -170,8 +170,11 @@ struct Played {
 /// # Panics
 ///
 /// Where the load hands out a sample or ends without an acknowledgment of each key, and where a sample is handed over
-/// that [`Wired::sampled`] refuses, or in a turn in which the client received nothing, or that ends at another reading
-/// than the clock's last, or at one that the clock gave ahead of the client's receive.
+/// that [`Wired::sampled`] refuses, or in a call in which the client received nothing, or that ends at another reading
+/// than the clock's last, or at one that the clock gave ahead of the client's receive. Where a sample is handed over
+/// behind the duties' turn: the owner sends at most eight datagrams a poll, the client receives as many a call, and so the
+/// call ahead of the duties' turn reads all that the owner sent. And where that call is the first to see a new
+/// checkpoint, which the duties' turn alone hands the owner's report, so it did not stand ahead of it.
 fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Played {
     let sized = mixed(keys);
     let mut classes = sized.0.classes.clone();
@@ -196,6 +199,10 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
         // `None` stands below each capture, and a report that names none, or an older one, moves nothing.
         let capture = named.map(|named| named.capture);
         let fresh = capture > newest;
+        assert!(
+            turn.behind || !fresh,
+            "a duties' turn ahead of the first call"
+        );
         newest = newest.max(capture);
         let wired = &mut left.wired[usize::from(!left.stretches.is_empty())];
         let net = Rc::clone(&client.net);
@@ -211,8 +218,9 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
             Some(stretch) => {
                 left.checkpoints += usize::from(fresh);
                 let take = &mut |sample: Sample| {
+                    assert!(!turn.behind, "read behind the duties' turn: {sample:?}");
                     wired.sampled(&net, &sample);
-                    assert!(received() > before, "read a turn late: {sample:?}");
+                    assert!(received() > before, "read a call late: {sample:?}");
                     let read = (clock.last_us.get(), clock.received.get());
                     assert_eq!((sample.end_us, received()), read, "read behind the end");
                     stretch.samples.push(sample);
@@ -298,7 +306,8 @@ fn each_key_that_a_load_filled_hits_with_its_exact_bytes_at_the_row_s_intended_t
 /// the get's end and holds the get's intended time, and it ends acknowledged at the read of the owner's `PutResult` frame.
 /// A get of a key that the tape filled, in the next stretch, which begins behind the last end of this one, then hits.
 /// Meanwhile the duties' passes go on: the owner's report names two new checkpoints of the tenure while the stretches
-/// play, each a half second of new keys, so that a pass always has a change to publish.
+/// play, each a half second of new keys, so that a pass always has a change to publish. Each end is read ahead of the
+/// duties' turn that follows the owner's send of it, as [`played`] asserts, so no sample holds that turn.
 ///
 /// The owner refuses a fill that comes to its publication around a cold tenure's first Publish, ahead of its log's
 /// opening. Such a fill counts as refused, and its key stays absent.

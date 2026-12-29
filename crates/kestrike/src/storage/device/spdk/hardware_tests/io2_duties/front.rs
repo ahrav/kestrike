@@ -1,5 +1,6 @@
-//! The front that plays a tape's rows through the client of a tenure's owner: one step of a timed loop for each serving
-//! turn, on the owner's thread, since the serving loop and the cell's timed loop each own theirs.
+//! The front that plays a tape's rows through the client of a tenure's owner: one step of a timed loop for each call of
+//! the tenure's watch, two in a serving turn, on the owner's thread, since the serving loop and the cell's timed loop each
+//! own theirs.
 //!
 //! Invariants:
 //!
@@ -10,7 +11,11 @@
 //! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front was given. A row that is due then waits, and
 //!   the wait stands inside its sample.
 //! - ENDS-AT-READ: a sample's end is the reading of the front's clock that stands directly behind the client's poll in
-//!   which it read the request's end. One reading ends each request of that poll.
+//!   which it read the request's end. One reading ends each request of that poll. Where the front is stepped in both calls
+//!   of the watch, a request is timed from its intended time to the client's first read behind the owner's send of its
+//!   reply. A duties' turn that the request waits out ahead of its service stands inside that interval, as it does for a
+//!   caller on another machine. No duties' turn behind the send does, and nothing else that the owner does there but the
+//!   rest of the poll that sent the reply.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
 //! - ONE-FRONT: a front counts and samples the flights that it started and no other. It is cut where the client holds a
 //!   flight of another front, so a client goes from one front to the next once the first has answered that it is done.

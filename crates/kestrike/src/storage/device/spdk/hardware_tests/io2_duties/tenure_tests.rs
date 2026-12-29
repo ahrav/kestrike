@@ -230,7 +230,8 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
                 FAULT.set(Some(Fault::WriteRefused));
                 Instant::now()
             });
-            if let Some(checkpoint) = turn.checkpoint()
+            if turn.behind
+                && let Some(checkpoint) = turn.checkpoint()
                 && checkpoint.session == turn.session
                 && named.last() != Some(&checkpoint)
             {
@@ -356,8 +357,9 @@ fn a_tenure_whose_owner_withdrew_ends_as_a_fault() {
 
 /// A thread that comes to run a lane or a helper's job itself behind the tenure's first check ends the tenure as a fault
 /// behind its driver's stop. The rig's start of the driver sets the flag ahead of the lane's start, and then no turn is
-/// watched. The first watched turn sets it ahead of the capture pool's start, and then no second turn is watched.
-/// `stop` stands unset, so a tenure that took no notice would serve on with the encode on the owner's thread.
+/// watched. The first call of the watch sets it ahead of the capture pool's start, and then neither the duties' turn
+/// behind that call nor a second call runs. `stop` stands unset, so a tenure that took no notice would serve on with the
+/// encode on the owner's thread.
 #[test]
 fn a_thread_that_comes_to_run_a_helper_s_job_itself_ends_the_tenure() {
     let shape = shape();

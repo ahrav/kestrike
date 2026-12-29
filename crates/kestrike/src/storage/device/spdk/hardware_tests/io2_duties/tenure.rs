@@ -157,13 +157,20 @@ pub(super) trait Adapter<'a, R: CellRig<'a>> {
     fn unwrap(&self, disk: Self::Disk) -> R::Disk;
 }
 
-/// What a serving turn shows its watch, behind the duties' turn.
+/// What a serving turn shows its watch, in each of its two calls. The first follows the owner's poll, ahead of the
+/// duties' turn, so a client that is turned in it reads what the owner has just sent. The second follows the duties' turn,
+/// so a client that is turned in it sends what fell due meanwhile ahead of the owner's next poll. A serving turn is the
+/// unit that is counted, with both calls of the watch inside it.
 pub(super) struct Turn<'t, 'l> {
     /// The tenure's session.
     pub(super) session: u64,
+    /// Whether the duties' turn of this serving turn has run: false in the first call and true in the second. A watch that
+    /// reads the duties' state, the captures, the checkpoint and what it owes them, reads it where this is true.
+    pub(super) behind: bool,
     /// The duties' counts of refused and abandoned captures.
     pub(super) captures: Captures,
-    /// Set by a watch that asks the duties for a pass over a tenure that changed nothing ([`host_form::owe`]).
+    /// Set in the second call by a watch that asks the duties for a pass over a tenure that changed nothing
+    /// ([`host_form::owe`]). Set in the first call, it asks for none.
     pub(super) owed: &'t Cell<bool>,
     /// The one client of the owner's endpoint, over its end of the owner's link. It sends and receives nothing but where
     /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
@@ -434,9 +441,11 @@ fn seed<S: Store, L: WatermarkLog>(
 /// reads. One that is set while the tenure opens waits for that turn, or for the refusal that ends the open. Cutting the
 /// open short on it could leave its volume with the rig.
 ///
-/// `watch` runs behind each duties' turn that returned, on this thread. A tenure whose set-up failed, or whose thread
-/// came to run a lane or a helper's job itself, ends with no call of it at that turn. `watch` does bounded work and never
-/// waits, as [`serve`](crate::host::serve()) asks of its hook: the owner takes no turn and reads no stop meanwhile.
+/// `watch` runs twice in each serving turn, on this thread: behind the owner's poll and behind the duties' turn
+/// ([`Turn::behind`]). A tenure whose set-up failed, or whose thread came to run a lane or a helper's job itself, ends
+/// with no further call of it, and where the thread came to that in the first call, ahead of the duties' turn. `watch`
+/// does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its hook: the owner takes no turn and
+/// reads no stop meanwhile.
 ///
 /// # Errors
 ///
@@ -679,22 +688,31 @@ where
                 },
                 |owner, now| {
                     turned.set(true);
-                    let duties = match (&mut duties, threaded()) {
-                        (Ok(duties), Ok(())) => duties,
-                        (Err(why), _) => return Some(Exit::Fault(why.clone())),
-                        (_, Err(why)) => return Some(Exit::Fault(why)),
+                    let duties = match &mut duties {
+                        Ok(duties) => duties,
+                        Err(why) => return Some(Exit::Fault(why.clone())),
                     };
-                    let exit = duties.turn(owner, now);
-                    let owed = Cell::new(false);
-                    watch(&Turn {
-                        session,
-                        captures: duties.captures(),
-                        owed: &owed,
-                        client: &wire,
-                        named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
-                    });
-                    if owed.get() {
-                        host_form::owe(duties);
+                    let mut exit = None;
+                    for behind in [false, true] {
+                        // The first call of the watch can set a flag, so both are read again ahead of the duties' turn.
+                        if let Err(why) = threaded() {
+                            return Some(Exit::Fault(why));
+                        }
+                        if behind {
+                            exit = duties.turn(owner, now);
+                        }
+                        let owed = Cell::new(false);
+                        watch(&Turn {
+                            session,
+                            behind,
+                            captures: duties.captures(),
+                            owed: &owed,
+                            client: &wire,
+                            named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
+                        });
+                        if behind && owed.get() {
+                            host_form::owe(duties);
+                        }
                     }
                     let stands = match (owner.authority_state(), duties.open()) {
                         (State::Withdrawn | State::Closed, _) => {

@@ -8,7 +8,8 @@
 //! tenure's layout, storage, policy and endpoint for a workload's population, sizes and concurrency. `client` is the
 //! product's wire client over the owner's memory link, with a flight for each of the workload's concurrent requests, and
 //! `front` plays a tape's rows through it at their intended times, or a load's in a closed loop. Both live on the
-//! owner's thread, where the watch steps the front once a turn. The module holds no timed span of a measure.
+//! owner's thread, where the watch steps the front in each of its two calls a serving turn. The module holds no timed span
+//! of a measure.
 //!
 //! The module's files are laid over the tree of the start commit that the kind's baseline is built from, so they call
 //! only what that tree and this one hold with one signature. One file is the exception and has two forms:

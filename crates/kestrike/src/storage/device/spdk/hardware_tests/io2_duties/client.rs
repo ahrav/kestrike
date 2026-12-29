@@ -58,8 +58,9 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// A get whose owner answers nothing is resent 30 times, behind a first wait of 3 ms that doubles to 24 ms, and then ends
 /// as failed, which comes to 693 ms. A fill's control frame is resent each 3 ms up to the request's deadline: the owner
 /// answers a repeated PREPARE only once the fill is ready for its data, and it can hold a fill in silence until then,
-/// while the fill waits for a free run, a write command or a buffer. A resend falls due once a poll at most, and each
-/// poll of this client follows one of the owner on the same thread, so no stall of that thread spends the get's ladder.
+/// while the fill waits for a free run, a write command or a buffer. A resend falls due once a poll at most, and at most
+/// two polls of this client stand between two of the owner on the same thread, so a stall of that thread spends two
+/// resends of the get's ladder at most.
 /// The session's opening gives up behind 50 resends 20 ms apart.
 fn config(owner: &OwnerConfig) -> ClientConfig {
     ClientConfig {
