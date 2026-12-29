@@ -15,8 +15,9 @@ struct Input {
     sha256: String,
 }
 
-/// The SHA-256 of the whole list `workload-io2.json`. The list keeps the bytes of the kind's seal. A change of the list
-/// is a new seal or an append of the kind, and it changes this digest in the same commit.
+/// The SHA-256 of the whole list `workload-io2.json`. The list keeps the bytes of the kind's standing seal. An append
+/// that adds target rows alone leaves the list and this digest as they are. The list changes only in the commit of a new
+/// seal of the kind or of an append that restates or adds its inputs, and that commit changes this digest.
 const SEALED_LIST: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f500da88e60e37";
 
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
