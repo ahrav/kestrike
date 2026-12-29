@@ -1992,14 +1992,14 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// the kernel crate: under the negation of the lab cfg it sets the three signals a write can be answered with
 /// ignored through the C library and returns status 2 where one cannot be set, and it then writes the refusal
 /// and returns status 2. `answered`, which
-/// answers the six lab words (`init`, `reset`, `format-set`, `run`, `supervise` and `status`), opens with the
+/// answers the lab words, opens with the
 /// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
 /// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
 /// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
 /// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
 /// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
-/// whose other arm calls the lab module's `invoked`, which answers `init` and `reset`, and behind it the
+/// whose other arm calls the lab module's `invoked`, and behind it the
 /// `invoked` of the module `run` and then of the module `supervise`, and behind the match the lab build's own
 /// refusal line with the lab module's status for a refused command line, where no arm answers.
 #[test]

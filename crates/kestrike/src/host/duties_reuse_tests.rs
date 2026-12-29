@@ -1,7 +1,7 @@
 use super::*;
 use crate::failover::records::{FIRST_SLOT_UNIT, Reach};
 use crate::host::duties::Set;
-use crate::host::duties::capture::{Ahead, Pace, publish_ahead_due};
+use crate::host::duties::capture::{Ahead, Pace, beside_over, publish_ahead_due};
 use crate::storage::device::sim::{Captured, Fault};
 use crate::storage::device::{DeviceStatus, Operation};
 use crate::storage::{IO_UNIT, LSN_LIMIT};
@@ -281,7 +281,7 @@ fn tenure(
             };
             let pass_us = u128::from(PASS_US);
             let record = (true, Some(floor));
-            if publish_ahead_due(&log, record, MARGIN, pass_us, windows, moving) {
+            if publish_ahead_due(&log, record, MARGIN, pass_us, windows, (moving, false)) {
                 pass = Some((head, now + PASS_US));
                 pace.pass_starts();
             }
@@ -418,11 +418,105 @@ fn a_tenure_that_published_no_checkpoint_starts_its_pass_at_once_over_a_log_that
     };
     let windows = [(4 * REGION, PASS_US); 3];
     let pass_us = u128::from(PASS_US);
-    let due = |cut| publish_ahead_due(&log, (true, cut), MARGIN, pass_us, windows, true);
+    let due = |cut| publish_ahead_due(&log, (true, cut), MARGIN, pass_us, windows, (true, false));
     assert_eq!(
         (due(None), due(Some(1_000))),
         (true, false),
         "over an empty log the tenure's first pass is due at once, and a pass behind its own checkpoint waits \
          for the margin"
+    );
+}
+
+#[test]
+fn a_moving_log_that_turns_leads_its_capacity_by_half_its_region_while_its_pass_is_untimed() {
+    // A region of 4,096 blocks whose capacity counts the floor 1,000: the last block is 5,095. A pass of 10 ms
+    // at 100 blocks a second lets one block in, so its own lead is the margin and that block.
+    const SPAN: u64 = 4_096;
+    let at = |head: u64| Ahead {
+        head,
+        room: Some((1_000 + SPAN - head, LSN_LIMIT + 1 - (1_000 + SPAN))),
+        turning: Some((1_000, 0)),
+        reach: SPAN / 2,
+    };
+    let windows = [(100, 1_000_000); 3];
+    let own = MARGIN + 1;
+    let due = |head, cut, moving, half| {
+        publish_ahead_due(
+            &at(head),
+            (true, cut),
+            MARGIN,
+            10_000,
+            windows,
+            (moving, half),
+        )
+    };
+    let (above, on) = (1_000 + SPAN - SPAN / 2 - 1, 1_000 + SPAN - SPAN / 2);
+    for cut in [None, Some(1_000)] {
+        assert_eq!(
+            (due(above, cut, true, true), due(on, cut, true, true)),
+            (false, true),
+            "with 2,049 blocks left the pass waits, and with 2,048, half the region, it is due: {cut:?}"
+        );
+        assert_eq!(
+            (
+                due(on, cut, true, false),
+                due(1_000 + SPAN - own - 1, cut, true, false)
+            ),
+            (false, false),
+            "a tenure whose pass is timed keeps the pass's own lead: {cut:?}"
+        );
+        assert!(
+            due(1_000 + SPAN - own, cut, true, false) && due(1_000 + SPAN - own, cut, true, true),
+            "the pass's own lead holds with and without the half: {cut:?}"
+        );
+    }
+    assert!(
+        !due(on, Some(1_001), true, true),
+        "a capacity that does not yet count the published cut starts no pass"
+    );
+    let bounded = Ahead {
+        turning: None,
+        ..at(on)
+    };
+    let once = |half| {
+        publish_ahead_due(
+            &bounded,
+            (true, Some(1_000)),
+            MARGIN,
+            10_000,
+            windows,
+            (true, half),
+        )
+    };
+    assert_eq!(
+        (once(true), once(false)),
+        (false, false),
+        "a log with a bound takes no lead from the half"
+    );
+}
+
+#[test]
+fn the_time_beside_a_pass_s_units_follows_the_units_up_to_twice_those_of_the_measured_pass() {
+    // A pass over 100 units took 300 ms beside its units, 3 ms a unit.
+    let over = |units| beside_over(300_000, units, 100);
+    assert_eq!(
+        [over(100), over(150), over(200)],
+        [(300_000, false), (450_000, false), (600_000, false)],
+        "150 units take 450 ms and 200 take 600 ms"
+    );
+    assert_eq!(
+        [over(201), over(50_000)],
+        [(600_000, true); 2],
+        "past twice the measured units the time stays at twice, and the table has outgrown the measure"
+    );
+    assert_eq!(
+        [over(99), over(1)],
+        [(300_000, false); 2],
+        "a table that shrank keeps the measured time"
+    );
+    assert_eq!(
+        (beside_over(300_000, 50_000, 0), beside_over(7, 3, 2)),
+        ((300_000, false), (11, false)),
+        "a measure with no unit count is taken as it stands, and a part of a microsecond counts as one"
     );
 }

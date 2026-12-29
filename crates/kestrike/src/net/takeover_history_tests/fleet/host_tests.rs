@@ -15168,6 +15168,14 @@ pub(super) fn three_declaring_hosts_nominate_none_on_declared_evidence_on(root: 
     assert_eq!(windows.len(), 3, "{windows:?}");
     for (taken, &(shard, from, until)) in windows.iter().enumerate() {
         let mut moved = report.clone();
+        for tenure in hosts::publishers(report, shard) {
+            hosts::carried(&mut moved, shard, tenure, None);
+        }
+        assert_eq!(
+            hosts::expected(&moved),
+            Verdict::Pass,
+            "the Publishes of shard {shard} taken out alone change no verdict"
+        );
         let versions = &mut moved.evidence.histories[shard as usize - 1].1;
         let at = from.max(1);
         let before = versions[at - 1];

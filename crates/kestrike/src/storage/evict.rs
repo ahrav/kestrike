@@ -122,6 +122,8 @@ const VISIT_UPDATES: usize = 1;
 pub(crate) const SELECT_PER_VISIT: usize = VISIT_VISITS + VISIT_VALIDATIONS + VISIT_UPDATES;
 
 /// The selection part of the least allowance that makes one decision.
+pub(super) const NO_HAND_BACK: u64 = u64::MAX;
+
 pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
 
 /// The final mark try: one gate attempt and one update.
@@ -327,6 +329,7 @@ impl<P: Platform> Storage<P> {
         let mut report = EvictReport::default();
         let mut ahead = POLICY_NONE;
         let mut behind_refused = None;
+        let mut plain = None;
         let mut ordered = false;
         let mut counted = false;
         let refuse_replacing = true;
@@ -362,6 +365,17 @@ impl<P: Platform> Storage<P> {
             if ordered && self.maintain.restart_at_tail.swap(false, Ordering::Relaxed) {
                 tables.queue().set_hand(POLICY_NONE);
             }
+            let back = self
+                .maintain
+                .hand_back
+                .swap(NO_HAND_BACK, Ordering::Relaxed);
+            if back != NO_HAND_BACK {
+                let slot = (back >> 32) as usize;
+                let victim = AllocationId::new(SlotIndex(slot), back as u32);
+                if tables.owner(slot) == victim && tables.queue().is_member(slot) {
+                    tables.queue().set_hand(slot as u32);
+                }
+            }
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
             let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
@@ -381,6 +395,8 @@ impl<P: Platform> Storage<P> {
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
             if report.passed_over > 0 {
                 behind_refused = chosen.map(|victim| victim.id);
+            } else {
+                plain = chosen.map(|victim| victim.id);
             }
             chosen
         })?;
@@ -404,6 +420,19 @@ impl<P: Platform> Storage<P> {
                 Ok(Some(past)) => ahead = past,
                 Ok(None) => {}
                 Err(error) => report.hand_gate = Some(error),
+            }
+        }
+        if let Some(victim) = plain
+            && matches!(framed.commit, Some(Commit::History | Commit::Contended))
+        {
+            match self.hand_back(live, victim, budget) {
+                Ok(true) => ahead = victim.slot().0 as u32,
+                Ok(false) => {}
+                Err(error) => {
+                    report.hand_gate = Some(error);
+                    let word = (victim.slot().0 as u64) << 32 | u64::from(victim.incarnation());
+                    self.maintain.hand_back.store(word, Ordering::Relaxed);
+                }
             }
         }
         self.prefetch_past_hand(live, ahead);
@@ -524,6 +553,30 @@ impl<P: Platform> Storage<P> {
         // SAFETY: the index mapping is owned and initialized while the
         // storage is live, which `&self` guarantees.
         unsafe { shard.gate(&index.mapping) }.is_poisoned()
+    }
+
+    fn hand_back(
+        &self,
+        live: &Pool,
+        victim: AllocationId,
+        budget: &mut WorkBudget,
+    ) -> Result<bool, GateError> {
+        budget
+            .debit(WorkKind::CoordinationAttempt)
+            .expect("the commit bundle covered the mark try");
+        let access = try_pool(live)?;
+        budget
+            .debit(WorkKind::Update)
+            .expect("the commit bundle covered the mark try");
+        let mut access = access.poison_on_unwind();
+        let mut tables = access.tables();
+        let slot = victim.slot().0;
+        let back = tables.owner(slot) == victim && tables.queue().is_member(slot);
+        if back {
+            tables.queue().set_hand(slot as u32);
+        }
+        access.release();
+        Ok(back)
     }
 
     fn hand_past(

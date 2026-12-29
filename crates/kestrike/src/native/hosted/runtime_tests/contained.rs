@@ -14,8 +14,10 @@ use super::{
     link_up, stop_returned,
 };
 use crate::native::bringup::{self, ReleaseStage};
-use crate::native::bringup_tests::{self, UP};
+use crate::native::bringup_tests::{self, UP, run_in_scratch};
+use crate::native::dma::DmaPolicy;
 use crate::native::env::Environment;
+use crate::native::pin_tests::{Event, Made};
 use crate::native::registration::RegistrationStep;
 use crate::native::registration_tests::{new_arena, ready};
 use crate::native::watchdog::Supervisor;
@@ -260,6 +262,65 @@ fn a_contained_runtime_ends_every_request_and_returns_its_stop_while_its_supervi
 #[should_panic(expected = "a waiter's request ended Expired behind the containment")]
 fn negative_control_a_containment_that_omits_the_wake_leaves_a_waiter_to_its_deadline() {
     an_unproven_stop_contains(Some(Plant::OmitsTheWake), 500_000);
+}
+
+const PINNED: &str =
+    "native::hosted::runtime_tests::contained::the_pin_stands_behind_a_containment";
+
+/// On a host with no guest IOMMU a hosted start pins its arena and each page its library takes, here over the made kernel and library, whose journal holds each pin, each unpin and the ring's end. A stop whose port's stop stays unproven contains the runtime: the stop returns on the notice while the supervisor holds the polling thread, and the release is held at the port's stop. The journal reads as it read where the start returned, with each range pinned and the ring standing, while the supervisor holds and again behind its return and the polling thread's end, where the stages drop.
+///
+/// The case rejects a release, and a drop of the stages, that takes a range out of the ring or ends the ring behind a stop that is not proven. It runs in a child of its own, since the pin's table is the process's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_pin_stands_behind_a_containment() {
+    run_in_scratch(PINNED, Duration::from_secs(120), || {
+        let made = Made::new();
+        let supervisor = Arc::new(Holding::default());
+        let given: Arc<dyn Supervisor> = supervisor.clone();
+        let scene = Scripted {
+            staged: Some(bringup_tests::Plant::Refuse(ReleaseStage::PortStop)),
+            supervisor: Some(given),
+            made: Some(made.clone()),
+            ..Scripted::new()
+        };
+        let held = LetGo(supervisor);
+        let mut admitting = config();
+        admitting.dataplane.dma = DmaPolicy {
+            allow_no_iommu: true,
+        };
+        let runtime = scene.start(admitting, None, None);
+        let runtime = runtime.expect("the start needs no owner");
+        let pinned = made.journal.events();
+        let pins = pinned
+            .iter()
+            .filter(|event| matches!(event, Event::Pin(..)));
+        assert!(
+            pins.count() > 1,
+            "premise: the arena and a page of the library are pinned: {pinned:?}"
+        );
+        let given_back = |event: &Event| matches!(event, Event::Unpin(..) | Event::End);
+        assert!(!pinned.iter().any(given_back), "premise: {pinned:?}");
+        let stopped = stopping(runtime);
+        assert_eq!(held.0.asked(), [None], "the port asked the supervisor once");
+        let report = stopped.recv_timeout(PROMPT);
+        assert_eq!(
+            report,
+            Ok(on_the_notice()),
+            "the stop joined no held thread"
+        );
+        assert_eq!(made.journal.events(), pinned, "while the supervisor holds");
+        held.0.let_go();
+        ended(&scene);
+        assert_eq!(released(&scene), (0, 0, 1), "the release is held");
+        assert_eq!(
+            made.journal.events(),
+            pinned,
+            "behind the supervisor's return"
+        );
+    });
 }
 
 /// `start` returns `StartError::Contained` while `Holding` still blocks the polling thread in its release.

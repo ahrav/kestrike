@@ -42,7 +42,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler format-set\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -123,6 +123,16 @@ fn digest(text: &str) -> Option<String> {
     crate::file::key(text).map(|_| text.to_owned())
 }
 
+fn named(hosts: &mut Vec<Host>, host: &str) -> Option<()> {
+    let digits = !host.is_empty() && host.bytes().all(|digit| digit.is_ascii_digit());
+    let host = digits.then(|| host.parse().ok().and_then(Host::new))??;
+    if hosts.contains(&host) {
+        return None;
+    }
+    hosts.push(host);
+    Some(())
+}
+
 fn words(mut args: &[String]) -> Option<Words> {
     let mut words = Words::default();
     let (mut prior, mut sha256) = (None, None);
@@ -138,12 +148,11 @@ fn words(mut args: &[String]) -> Option<Words> {
                 rest
             }
             [flag, host, rest @ ..] if flag == "--retire" => {
-                let digits = !host.is_empty() && host.bytes().all(|digit| digit.is_ascii_digit());
-                let host = digits.then(|| host.parse().ok().and_then(Host::new))??;
-                if words.retire.contains(&host) {
-                    return None;
-                }
-                words.retire.push(host);
+                named(&mut words.retire, host)?;
+                rest
+            }
+            [flag, host, rest @ ..] if flag == "--lost" => {
+                named(&mut words.lost, host)?;
                 rest
             }
             [flag, rest @ ..] if flag == "--uncompared" && !words.uncompared => {
@@ -162,7 +171,8 @@ fn words(mut args: &[String]) -> Option<Words> {
 }
 
 const WORDS: &str = "optional `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, and `--uncompared`, which excludes `--prior`";
+                     retires, `--lost <host>` beside it for each such host that the compared directory does \
+                     not list `draining`, and `--uncompared`, which excludes `--prior`";
 
 fn check(args: &[String]) -> Result<Command, String> {
     let parsed = match args {
