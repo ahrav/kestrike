@@ -5442,3 +5442,63 @@ fn a_pad_behind_a_hole_classes_it_as_any_checked_block_does_and_a_pad_inside_an_
     assert!(!cut.installable());
     assert_eq!(cut.entries, [x]);
 }
+
+/// A block of one REMOVE of `gone` and one record of `kind` with an INSERT body, the last block of a suffix
+/// behind one of an INSERT, at the header version `version`.
+fn beside_a_later_kind(gone: &CaptureEntry, kind: u8, version: u32) -> Medium {
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(0, 0, 1))]));
+    let mut packer = Packer::default();
+    let (code, body) = remove(gone, Cause::Invalidate).body().unwrap();
+    push(&mut packer, 1, (code, &body));
+    let (_, body) = Record::Insert(wide(2, 16, 1)).body().unwrap();
+    push(&mut packer, 2, (kind, &body));
+    packer.seal();
+    let mut unit = seal(
+        Crc32c::detect(),
+        block(1),
+        &packer.sealed.pop_front().unwrap(),
+    );
+    unit[8..12].copy_from_slice(&version.to_le_bytes());
+    medium.units.insert(1, unit);
+    medium
+}
+
+#[test]
+fn a_block_that_holds_a_later_kind_is_damage_at_any_lsn_and_installs_nothing() {
+    let gone = wide(1, 8, 1);
+    for (kind, reads) in [(1, true), (4, false), (5, false), (0, false), (255, false)] {
+        for certified in 0..=2 {
+            let medium = beside_a_later_kind(&gone, kind, 3);
+            let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
+            assert_eq!(
+                load.installable(),
+                reads,
+                "kind {kind} certified {certified}"
+            );
+            if !reads {
+                let hole = Hole {
+                    lsn: 1,
+                    cause: BlockHole::Content,
+                };
+                assert_eq!(load.report.damage, vec![hole]);
+                assert_eq!(load.report.damage_cause(), Some(LoadCause::Saved));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_block_of_a_later_header_version_at_or_above_the_certified_end_is_the_tail_and_the_rest_installs()
+ {
+    let gone = wide(1, 8, 1);
+    for certified in 0..=2 {
+        let medium = beside_a_later_kind(&gone, 1, 4);
+        let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
+        assert_eq!(load.installable(), certified < 2, "certified {certified}");
+        if certified < 2 {
+            assert!(load.entries.contains(&gone), "the removed entry is back");
+            assert_eq!(load.report.tails.len(), 1);
+        }
+    }
+}
