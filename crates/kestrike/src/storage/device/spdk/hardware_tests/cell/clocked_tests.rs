@@ -330,6 +330,7 @@ fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_o
             entries: 128,
             commands: 96,
             pairs: crate::storage::AttachShape::queue_pairs(kind),
+            part: shape.buffer_bytes,
         });
         Some(facts)
     }
@@ -530,7 +531,7 @@ fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its
         let mut facts = facts_for(MEDIA, values.buffer_bytes);
         (facts.kind, _) = crate::host::plan::planned_shape(word);
         if let Some(pairs) = pairs {
-            facts.identify.grant(QueueGrant { entries: 128, commands: 96, pairs });
+            facts.identify.grant(QueueGrant { entries: 128, commands: 96, pairs, part: 131_072 });
         }
         let (disk, _control) = sim_attached(config, media(MEDIA), facts);
         let storage = shape.storage(false).unwrap();
@@ -772,7 +773,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
         let mut facts = facts_for(capacity, 262_144);
         facts.kind = kind;
         let pairs = AttachShape::queue_pairs(kind);
-        facts.identify.grant(QueueGrant { entries: 256, commands: 192, pairs });
+        facts.identify.grant(QueueGrant { entries: 256, commands: 192, pairs, part: 262_144 });
         Some(facts)
     }
     let shape = read.plan.shape;

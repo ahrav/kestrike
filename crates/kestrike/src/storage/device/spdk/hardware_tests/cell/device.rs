@@ -1078,7 +1078,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
         let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
-        let (io, short) = queued(io, granted(disk.attach_facts()));
+        let granted = granted(disk.attach_facts());
+        let part = granted.map(|(_, queue)| queue.part);
+        let (mut io, short) = queued(io, granted);
+        io["part_bytes"] = serde_json::json!(part);
         self.io = Some(io);
         if short {
             let _ = self.stop_driver(disk);

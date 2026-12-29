@@ -860,6 +860,7 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
             entries: 8,
             commands: 6,
             pairs,
+            part: 131_072,
         };
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
