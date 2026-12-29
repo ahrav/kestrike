@@ -1,6 +1,6 @@
 //! These tests check the owner's turn order for fills.
 
-use super::frame::{Header, Kind, Status};
+use super::frame::{Header, Kind, PUT_AHEAD, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US,
@@ -226,6 +226,69 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
         assert_eq!(scene.owner.put_report().published, 3);
         assert!(scene.visible(7), "the offer the look took publishes");
     });
+}
+
+#[test]
+fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind_its_prepare() {
+    let acting = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    scene_roomy_over(
+        lending_storage(6, 4, 6),
+        acting,
+        &PRINCIPALS,
+        |mut scene| {
+            let (first, second, third) = (
+                payload(12_000, 4206),
+                payload(12_000, 4207),
+                payload(1_000, 4208),
+            );
+            let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
+            let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
+            upload_held(&mut scene, one, &first, count);
+            upload_held(&mut scene, two, &second, count);
+            assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
+            scene.replies(PEER);
+            scene.replies(OTHER);
+            let at = request(0, 1);
+            let begin = scene.frame(PEER, Kind::PutBegin, at, 7, |_| {});
+            let lengths = scene.frame(PEER, Kind::PutPrepare, at, 7, |header| {
+                prepare(0, third.len() as u32, 60_000)(header);
+                header.flags = PUT_AHEAD;
+                header.grant = 1;
+            });
+            let (data, body) = scene.fragment_from(PEER, at, 0, 7, &third, 0);
+            let data = Header {
+                flags: PUT_AHEAD,
+                ..data
+            };
+            scene.inject(PEER, &begin);
+            scene.inject(PEER, &lengths);
+            scene.inject_edited(PEER, &data, &body, |_| {});
+            record();
+            scene.turns(1);
+            let steps = recorded();
+            assert!(
+                steps.contains(&Step::Looked),
+                "premise: the turn looks between its two publishes: {steps:?}"
+            );
+            scene.turns(8);
+            let put = scene.owner.put_report();
+            assert_eq!(
+                (put.ahead_held, put.ahead_dropped, put.published),
+                (0, 0, 3),
+                "the fragment that came with its PREPARE is taken at that PREPARE's grant, with no second copy"
+            );
+            assert!(
+                scene.visible(7),
+                "the upload whose fragment the look left publishes"
+            );
+        },
+    );
 }
 
 #[test]

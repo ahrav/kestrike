@@ -66,8 +66,8 @@ use super::datagram::{
     DatagramError, Datagrams, HEADER_LEN, MAX_PACKED_GETS, Outgoing, Payload, PeerId, Received,
 };
 use super::frame::{
-    AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, Foreign, Frame, Header, KIND_AT, Kind,
-    MAX_SLOT_CAP, MAX_WINDOW, MacInput, Status, encode, encode_with_body_crc, parse,
+    AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, KIND_AT, Kind,
+    MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status, encode, encode_with_body_crc, parse,
     principal_and_key_epoch, put_body_at, raw_sequence, seal,
 };
 use super::geometry::{
@@ -4048,7 +4048,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         for at in kept..end {
             let meta = self.meta[at];
             let offer = self.scratch[at].as_ref().is_some_and(|lease| {
-                is_put_data(lease.bytes()) && !self.ages_deferred(at, lease.bytes(), meta)
+                is_offered_data(lease.bytes()) && !self.ages_deferred(at, lease.bytes(), meta)
             });
             if !offer {
                 continue;
@@ -7569,6 +7569,14 @@ fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>>(
 #[inline]
 fn is_put_data(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::PutData as u8))
+}
+
+#[inline]
+fn is_offered_data(bytes: &[u8]) -> bool {
+    is_put_data(bytes)
+        && bytes
+            .get(FLAGS_AT)
+            .is_some_and(|flags| flags & PUT_AHEAD == 0)
 }
 
 #[inline]
