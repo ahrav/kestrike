@@ -3234,7 +3234,8 @@ impl SimControl {
     ///
     /// # Panics
     ///
-    /// When `out` holds fewer than `kept` bytes.
+    /// When the device gave the range and `out` holds fewer than `kept`
+    /// bytes.
     pub(crate) fn try_device_onto(
         &self,
         range: std::ops::Range<usize>,

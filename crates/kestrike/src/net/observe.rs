@@ -273,7 +273,8 @@ impl FirstFailure {
 pub(crate) struct Lenses {
     bindings: Vec<Binding>,
     facts: Vec<SlotFact>,
-    /// The records of the bindings in `verified`, back to back.
+    /// The records of the bindings in `verified`, back to back; behind
+    /// them, a record the last [`boundary`] read and refused.
     media: Vec<u8>,
     /// Each binding whose record the last [`boundary`] verified, in the
     /// binding lens's order, with the record's key and the place of its
@@ -293,8 +294,10 @@ impl Lenses {
     }
 
     /// The binding, key and payload of each record the last [`boundary`]
-    /// verified, in the binding lens's order: every binding from the first
-    /// up to the one that boundary stopped at. Each is what
+    /// verified, in the binding lens's order: every binding's where it
+    /// passed, and where it failed in its walk the bindings' ahead of the
+    /// failure, the one whose key or bytes the registry refused among them
+    /// and the one whose record failed its checks left out. Each is what
     /// [`Media::bound_record`] returns for its binding until a controller
     /// action changes the storage or the device.
     pub(crate) fn verified(&self) -> impl Iterator<Item = (Binding, [u8; 32], &[u8])> {
