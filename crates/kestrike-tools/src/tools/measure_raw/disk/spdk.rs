@@ -239,8 +239,12 @@ impl Started {
 
     fn log(&self) -> Result<String, String> {
         let log = input::file(Path::new(&pinned(&self.err)), RECORD_MAX_BYTES)?;
-        Ok(String::from_utf8_lossy(&log).trim().replace('\n', "; "))
+        Ok(String::from_utf8_lossy(&log).trim().to_owned())
     }
+}
+
+fn joined(log: &str) -> String {
+    log.replace('\n', "; ")
 }
 
 impl Seat {
@@ -315,7 +319,7 @@ impl Seat {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 let said = binder.log().unwrap_or_else(|unread| unread);
-                let own = said.split("; ").find(|line| !opens(line, &NOTICES));
+                let own = said.lines().find(|line| !opens(line, &NOTICES));
                 let own = own.filter(|line| {
                     !line.ends_with("unreadable") && !line.ends_with("namespaces count=0")
                 });
@@ -325,7 +329,7 @@ impl Seat {
                     Some(1) if opens(own, &REFUSALS) => Answer::Refused,
                     _ => Answer::Silent,
                 };
-                return Err((answer, format!("{status}: {said}")));
+                return Err((answer, format!("{status}: {}", joined(&said))));
             }
             Ok(None) => format!("it did not end in {within:?}"),
             Err(error) => format!("its exit is not read: {error}"),
@@ -570,7 +574,7 @@ impl<'c> Seats<'c> {
         let mut run = Started::new(command, &self.seats[0].state, "fio", LOG_ROOM_BYTES)?;
         let ended = self.watched(&mut run.child, begun + limit, reached);
         let elapsed = (self.host.clock)(begun, own_s(jobs).unwrap_or_default());
-        let log = run.log();
+        let log = run.log().map(|log| joined(&log));
         let line = match &log {
             Ok(log) => UNSTOPPED.into_iter().find(|line| log.contains(line)),
             Err(unread) => Some(unread.as_str()),

@@ -369,9 +369,27 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
             1,
             false,
         ),
+        (
+            "owner lock: kept the staging entry \"mappings.tmp\" in /run/state: bytes its record's \
+             proof refuses; see RB-bind-volume step 3\nkestrike-bind: identity: in-use device=drive0",
+            1,
+            false,
+        ),
+        (
+            "owner lock: kept the staging entry \"mappings.tmp\" in /run/state: bytes its record's \
+             proof refuses; see RB-bind-volume step 3\nkestrike-bind: identity: namespaces count=2",
+            1,
+            true,
+        ),
+        (
+            "identity: kind-model kind=nvme model=\"unreadable; x\"",
+            1,
+            true,
+        ),
     ] {
         let cell = seated("measure-raw-refuses");
-        let behavior = format!("echo 'kestrike-bind: {said}' >&2; exit {status}\n");
+        let quoted = said.replace('\'', "'\\''");
+        let behavior = format!("echo 'kestrike-bind: {quoted}' >&2; exit {status}\n");
         cell.write("binder-behavior", &behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
         let mut asked = asked(&cell, Word::Point, "spdk", &line);
@@ -2144,6 +2162,14 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
     for notice in NOTICES {
         holds(&program, &format!("\"kestrike-bind: {notice}"));
     }
+    holds(
+        &mappings,
+        "pub const KEPT_ACT: &str = \"see RB-bind-volume step 3\";",
+    );
+    holds(
+        &mappings,
+        "write!(f, \"kept the staging entry {name:?} in {directory}: {cause}\")?;",
+    );
     let [in_use, open_file] = IN_USE;
     assert_eq!(open_file, "Identity(OpenFile(");
     holds(
