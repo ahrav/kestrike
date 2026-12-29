@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use std::ffi::CString;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -120,7 +121,42 @@ impl<'e, 't, S> Raised<'e, 't, S> {
         S: Stages<P>,
     {
         let lcore = stages.lcore(shared.registrations);
-        let lcore = lcore.map_err(|code| PortRefused::new(owner, Why::Lcore(code)))?;
+        let mut lcore = lcore.map_err(|code| PortRefused::new(owner, Why::Lcore(code)))?;
+        let begun = Cell::new(false);
+        let kept = (&mut lcore, &begun);
+        let risen = catch_unwind(AssertUnwindSafe(|| {
+            Self::risen(stages, owner, of, shared, arena, registration, budget, kept)
+        }));
+        match risen {
+            Ok(risen) => risen,
+            Err(unwound) => {
+                if let Some(lcore) = lcore.take().filter(|_| !begun.get()) {
+                    // SAFETY: the unwind left `risen` ahead of this thread's first call of the driver's start, so the
+                    // thread started no port on the lcore.
+                    unsafe { lcore.release() }
+                }
+                resume_unwind(unwound)
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments of `raise` and the thread's lcore with its mark"
+    )]
+    fn risen<P: Platform>(
+        mut stages: S,
+        owner: usize,
+        of: PortOf<'e>,
+        shared: &Shared<'e>,
+        arena: &'t BufferArena<P>,
+        registration: &mut ArenaRegistration<'t>,
+        budget: &mut EngineBudget,
+        (lcore, begun): (&mut Option<Lcore<'e>>, &Cell<bool>),
+    ) -> Result<Self, PortRefused>
+    where
+        S: Stages<P>,
+    {
         let attached = port::attached(
             &mut stages,
             (shared.registrations, shared.probe),
@@ -134,7 +170,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
             Ok(port) => port,
             Err(error) => {
                 // SAFETY: this thread started no port on the lcore.
-                if let Some(lcore) = lcore {
+                if let Some(lcore) = lcore.take() {
                     unsafe { lcore.release() }
                 }
                 return Err(PortRefused::step(owner, StartError::PortAttach(error)));
@@ -151,7 +187,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
             registration,
             &mut port,
             &mut staged,
-            |_| {},
+            |stage| begun.set(begun.get() || stage == Stage::ReceivePool),
         );
         match rigged {
             Ok(rig) => {
@@ -164,7 +200,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
                     port: Some(port),
                     left,
                     rig,
-                    lcore,
+                    lcore: lcore.take(),
                 })
             }
             Err(unrigged) => {
@@ -172,7 +208,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
                     &mut stages,
                     (Some(port), &left),
                     unrigged.pools,
-                    lcore,
+                    lcore.take(),
                     registration,
                 );
                 Err(PortRefused {

@@ -687,21 +687,7 @@ fn an_owner_that_the_ports_do_not_name_is_refused_with_no_step() {
 fn each_owner_s_thread_holds_an_lcore_of_its_own_and_keeps_its_processor_until_its_port_is_down() {
     const ID: &str = "native::bringup_tests::owner_ports::each_owner_s_thread_holds_an_lcore_of_its_own_and_keeps_its_processor_until_its_port_is_down";
     crate::exact_child::run(ID, Duration::from_secs(120), || {
-        let mut opts = spdk_sys::spdk_env_opts {
-            opts_size: size_of::<spdk_sys::spdk_env_opts>(),
-            ..Default::default()
-        };
-        // SAFETY: `opts` is a sized options structure and its name is a static C string.
-        let started = unsafe {
-            spdk_sys::spdk_env_opts_init(&mut opts);
-            opts.name = c"kestrike-owner-ports".as_ptr();
-            opts.no_pci = true;
-            opts.no_huge = true;
-            opts.mem_size = 64;
-            opts.shm_id = -1;
-            spdk_sys::spdk_env_init(&opts)
-        };
-        assert_eq!(started, 0);
+        native_environment();
         let permitted = processors();
         let own = [permitted[0], *permitted.last().unwrap()];
         let env = Environment::detached();
@@ -746,6 +732,85 @@ fn each_owner_s_thread_holds_an_lcore_of_its_own_and_keeps_its_processor_until_i
         assert!(first < spdk_sys::RTE_MAX_LCORE && second < spdk_sys::RTE_MAX_LCORE);
         assert_ne!(first, second);
         assert_eq!([on, beside], own.map(|processor| vec![processor]));
+    });
+}
+
+fn native_environment() {
+    let mut opts = spdk_sys::spdk_env_opts {
+        opts_size: size_of::<spdk_sys::spdk_env_opts>(),
+        ..Default::default()
+    };
+    // SAFETY: `opts` is a sized options structure and its name is a static C string.
+    let started = unsafe {
+        spdk_sys::spdk_env_opts_init(&mut opts);
+        opts.name = c"kestrike-owner-ports".as_ptr();
+        opts.no_pci = true;
+        opts.no_huge = true;
+        opts.mem_size = 64;
+        opts.shm_id = -1;
+        spdk_sys::spdk_env_init(&opts)
+    };
+    assert_eq!(started, 0);
+}
+
+#[cfg_attr(miri, ignore = "starts a native environment in a child")]
+#[test]
+fn an_unwind_ahead_of_the_driver_s_start_gives_the_thread_s_lcore_back_and_one_behind_it_keeps_the_lcore_with_the_port_s_lease_counted()
+ {
+    const ID: &str = "native::bringup_tests::owner_ports::an_unwind_ahead_of_the_driver_s_start_gives_the_thread_s_lcore_back_and_one_behind_it_keeps_the_lcore_with_the_port_s_lease_counted";
+    crate::exact_child::run(ID, Duration::from_secs(120), || {
+        native_environment();
+        let env = Environment::detached();
+        let records = [record(0x67, 0), record(0x67, 1)];
+        let rigged = Rigged::new(env.registrations(), &records);
+        let struck = |stage: Stage| {
+            let plant = Some(Plant::Strikes(stage));
+            rigged.tell(
+                0,
+                Told {
+                    lcore: true,
+                    plant,
+                    ..Told::default()
+                },
+            );
+            thread::scope(|scope| {
+                let rigged = &rigged;
+                let thread = scope.spawn(move || {
+                    let arena = new_arena_of_config();
+                    let mut registration = registered(rigged.shared.registrations, &arena);
+                    let mut budget = EngineBudget::unlimited();
+                    let up = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let up = Ports::<TestPlatform>::up(
+                            rigged,
+                            0,
+                            &arena,
+                            &mut registration,
+                            &mut budget,
+                        );
+                        up.map(drop)
+                    }));
+                    assert!(up.is_err(), "{stage:?}: the planted stage unwinds");
+                    (lcore_id(), registration.devices())
+                });
+                thread.join().unwrap()
+            })
+        };
+        assert_eq!(
+            struck(Stage::PortAttach),
+            (u32::MAX, 0),
+            "an unwind of the attach leaves its thread no lcore and its registration no device, so the owner starts again and takes one slot"
+        );
+        let (kept, devices) = struck(Stage::PortStart);
+        assert!(
+            kept < spdk_sys::RTE_MAX_LCORE && devices == 1,
+            "behind the driver's start the thread keeps its lcore, and the port's lease stays counted, which ends the owner held: lcore {kept}, {devices} devices"
+        );
+        let again = struck(Stage::PortAttach);
+        assert_eq!(
+            again,
+            (u32::MAX, 0),
+            "a later unwind of an attach gives its slot back as the first did"
+        );
     });
 }
 
