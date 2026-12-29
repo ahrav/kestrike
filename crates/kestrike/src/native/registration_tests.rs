@@ -842,7 +842,7 @@ fn only_a_complete_verified_registration_earns_the_address_witness() {
     );
 }
 
-pub(super) fn watchdog() -> Watchdog {
+pub(crate) fn watchdog() -> Watchdog {
     Watchdog::standing()
 }
 

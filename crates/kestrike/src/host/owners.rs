@@ -26,9 +26,9 @@ use super::link::{Incarnation, Status, StatusCell};
 use super::supervise::{Core, Event, Output, Policy, State, Unpublished};
 use super::time_namespace::{Refused, Source};
 use crate::failover::report::Ended;
-use crate::native::DeviceStopped;
+use crate::native::{ArenaRegistration, DeviceStopped, Retained, Unregistered, Watchdog};
 use crate::storage::device::Native;
-use crate::storage::{DRAIN_BOUND_US, Drive, HeadSlots, Seat, Turn};
+use crate::storage::{CloseOut, DRAIN_BOUND_US, Drive, HeadSlots, Platform, Seat, Storage, Turn};
 
 pub trait Holding {
     type Seat: Send;
@@ -395,6 +395,35 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 }
             };
         }
+    }
+}
+
+/// `Cleaned` pairs the storage's remaining bytes with the registration's outcome.
+pub struct Cleaned<'a> {
+    pub storage: usize,
+    pub undone: Result<Unregistered<'a>, Retained<'a>>,
+}
+
+pub fn clean_up<'a, P: Platform>(
+    storage: &mut Storage<P>,
+    mut registration: ArenaRegistration<'a>,
+    proof: Option<DeviceStopped>,
+    watchdog: &Watchdog,
+    closing: &mut dyn FnMut(),
+) -> Cleaned<'a> {
+    let mut close = CloseOut::default();
+    let closed = loop {
+        match close.step(storage) {
+            Ok(false) => closing(),
+            ended => break ended,
+        }
+    };
+    let storage = closed.map_or_else(|_| storage.mapped_bytes(), |_| 0);
+    closing();
+    let _ = proof.map(|proof| registration.device_stopped(proof));
+    Cleaned {
+        storage,
+        undone: registration.unregister(watchdog),
     }
 }
 

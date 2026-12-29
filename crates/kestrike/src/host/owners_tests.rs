@@ -624,3 +624,82 @@ fn an_end_that_leaves_the_table_no_room_ends_the_process_by_plan() {
         "{lines:?}"
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Whole,
+    Unproven,
+    Held,
+}
+
+#[test]
+fn a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof() {
+    use crate::native::RegistrationStep;
+    use crate::storage::test_platform::Op;
+    use crate::storage::warm_sim::{log_of, storage};
+    use crate::storage::{CLOSE_PASSES, Released};
+
+    let own = RangeTenure {
+        range: 0,
+        tenure: 1,
+    };
+    let mut twin = storage(1);
+    let (mut close, mut steps) = (CloseOut::default(), 0);
+    while !close.step(&mut twin).unwrap() {
+        steps += 1;
+    }
+    for end in [End::Whole, End::Unproven, End::Held] {
+        let mut storage = storage(1);
+        let log = log_of(&storage);
+        let mapped: usize = log.mapped().iter().map(|(_, len)| len).sum();
+        let maps = log.mapped().len();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let lease = registration.range_attached(own);
+        let proof = (end != End::Unproven).then(|| lease.drained(own));
+        if end == End::Held {
+            std::mem::forget(storage.register().unwrap());
+        }
+        let mut statuses = 0;
+        let watchdog = registration_tests::watchdog();
+        let mut closing = || statuses += 1;
+        let cleaned = clean_up(&mut storage, registration, proof, &watchdog, &mut closing);
+        let kept = match end {
+            End::Held => (mapped, maps),
+            End::Whole | End::Unproven => (0, 0),
+        };
+        assert_eq!(
+            (cleaned.storage, log.live()),
+            kept,
+            "{end:?}: the bytes the storage keeps mapped"
+        );
+        assert_eq!(
+            log.ranges(Op::Unmap).is_empty(),
+            end == End::Held,
+            "{end:?}"
+        );
+        let least = if end == End::Held {
+            CLOSE_PASSES
+        } else {
+            steps + 1
+        };
+        assert!(
+            statuses >= least && (end == End::Held || statuses == least),
+            "{end:?}: {statuses} statuses for {least} steps"
+        );
+        let refused = cleaned.undone.map(drop).map_err(|kept| kept.error.step);
+        let released = arena.release().map_err(|blocked| blocked.registrations);
+        match end {
+            End::Unproven => assert_eq!(
+                (refused, released.map(drop)),
+                (Err(RegistrationStep::DeviceStop), Err(1)),
+                "the arena stays held without the tenure's proof"
+            ),
+            End::Whole | End::Held => assert_eq!(
+                (refused, released.ok()),
+                (Ok(()), Some(Released::Complete)),
+                "{end:?}: the arena comes back"
+            ),
+        }
+    }
+}
