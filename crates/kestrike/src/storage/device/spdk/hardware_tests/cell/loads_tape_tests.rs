@@ -125,9 +125,13 @@ const SATURATED: &str = "\
 
 #[test]
 fn a_tape_plays_through_the_tenure_and_its_answers_stand_in_the_samples_form() {
-    let (cut, text, whole) = played(scripted(steady));
+    let (cut, text, whole) = played(scripted(|index, send| match index {
+        4 => answered(send, 0, 40_000),
+        _ => steady(index, send),
+    }));
     assert_eq!((cut, whole), (None, true));
-    assert_eq!(text, [HEAD, LOADED, STEADY, SATURATED].concat());
+    let steady = STEADY.replace("\"refused\"", "\"hit\"");
+    assert_eq!(text, [HEAD, LOADED, &steady, SATURATED].concat());
 }
 
 #[test]

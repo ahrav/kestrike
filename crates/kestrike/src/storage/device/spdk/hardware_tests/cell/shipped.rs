@@ -357,7 +357,6 @@ impl Plan {
 #[derive(Debug, Default)]
 pub(super) struct Control {
     pub live: AtomicBool,
-    pub kills: AtomicBool,
     pub stop: AtomicBool,
     /// While set, the stop ends the life with a fault.
     pub kill: AtomicBool,
@@ -381,11 +380,7 @@ impl Flags for Control {
     }
 
     fn stop(&self) {
-        let end = match self.kills.load(Ordering::Acquire) {
-            true => &self.kill,
-            false => &self.stop,
-        };
-        end.store(true, Ordering::Release);
+        self.stop.store(true, Ordering::Release);
     }
 }
 
@@ -882,8 +877,8 @@ where
     let began = monotonic_ns();
     let work = Cell::new(Work::default());
     let heavy = Cell::new(0_u64);
-    let spans = RefCell::new(Vec::<[u64; 4]>::new());
-    let mut span = [0_u64; 4];
+    let spans = RefCell::new(Vec::<[u64; 5]>::new());
+    let mut span = [0_u64; 5];
     let hashed = RefCell::new(Vec::new());
     let mut hashed_before = (0_u64, 0_u64);
     let live_us = Cell::new(None::<u64>);
@@ -937,7 +932,13 @@ where
                 let asked = control.phase.load(Ordering::Acquire);
                 if asked != phase {
                     let from = monotonic_ns();
-                    let spent = [counted.busy_ns, heavy.get(), counted.worked, done];
+                    let spent = [
+                        counted.busy_ns,
+                        heavy.get(),
+                        counted.worked,
+                        done,
+                        counted.turns,
+                    ];
                     let after = refusals(owner);
                     let (open, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
@@ -950,7 +951,7 @@ where
                         placed(at, stated.collect(), &mut seconds.borrow_mut());
                         placed(at, since(&before, &after), &mut refused.borrow_mut());
                         let mut spans = spans.borrow_mut();
-                        spans.resize(at, [0; 4]);
+                        spans.resize(at, [0; 5]);
                         spans.push(std::array::from_fn(|at| spent[at].saturating_sub(span[at])));
                     }
                     span = spent;
@@ -1058,12 +1059,14 @@ where
     let stopped = stopped.take().unwrap_or(Ok(()));
     let mut work = work.get();
     let reading = reading_ns();
-    let phase_work = (spans.take().into_iter()).map(|[busy, heavy, worked, wall]| {
+    let phase_work = (spans.take().into_iter()).map(|[busy, heavy, worked, wall, turns]| {
         let made = heavy + worked.saturating_mul(reading);
         serde_json::json!({
             "busy_ns": busy.saturating_sub(made),
             "own_ns": made,
             "wall_ns": wall,
+            "turns": turns,
+            "worked": worked,
         })
     });
     let phase_work = phase_work.collect();

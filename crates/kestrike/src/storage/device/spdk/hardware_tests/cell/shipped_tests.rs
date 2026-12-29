@@ -518,6 +518,7 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
     let files = [
         "counted.rs",
         "loads.rs",
+        "loads_tape.rs",
         "memory.rs",
         "peer.rs",
         "shipped.rs",

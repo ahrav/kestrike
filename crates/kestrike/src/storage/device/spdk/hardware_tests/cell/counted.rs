@@ -479,9 +479,10 @@ fn turn(
             .report
             .as_ref()
             .is_ok_and(|report| report.closed_cleanly);
-        let clean = closed && tenure.cut.is_none() && !failed;
-        lives.push((tenure, clean));
-        if !clean {
+        let whole = closed && tenure.cut.is_none();
+        lives.push((tenure, whole && !failed));
+        // A late phase fails the run, and the next life still runs behind it.
+        if !whole {
             break;
         }
     }

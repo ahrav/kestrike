@@ -246,7 +246,7 @@ fn lived(
     }
     ground.media = Some(Rc::clone(&sim.media));
     let control = Control::default();
-    control.kills.store(kills, Ordering::Release);
+    control.kill.store(kills, Ordering::Release);
     let device = RefCell::new(Turned {
         over: Simulated {
             sim,
@@ -566,32 +566,25 @@ fn listed(text: &str) -> Vec<(String, Vec<String>)> {
 
 #[test]
 fn a_tape_plays_on_an_hdd_volume_and_each_answer_is_a_row_of_the_samples() {
-    let steady = TAPE.find("[0,").expect("the first open row");
-    let closed = TAPE.find("{\"section\":\"saturation\"");
-    let closed = closed.expect("the last section");
-    let unopened = format!("{}{}", &TAPE[..steady], &TAPE[closed..]);
-    let unopened = unopened.replace("\"rows\":4,\"rate\":10", "\"rows\":0,\"rate\":10");
-    for (text, behind) in [(TAPE, STEADY), (unopened.as_str(), SATURATED)] {
-        let tape = Tape::parse(text).expect("the tape");
-        let plays = Plays {
-            ceiling: 2,
-            flood: false,
-        };
-        let sections = Sections::of(&tape, 2, plays).expect("the sections");
-        let named = sections.asks();
-        let asks: Vec<Ask<'_>> = named.iter().map(|&(_, ask)| ask).collect();
-        let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
-        let (laid, asked) = (tape.load(), tape.saturation());
-        let load = Load::new(laid, asked, vec![SMALL, LARGE], pool, Compare::Whole);
-        let mut load = load.expect("a load");
-        let lived = lived(&mut ground(NARROW), &mut load, &asks, (&[], false));
-        assert!(timely(lived.cut.as_deref()), "{:?}", lived.cut);
-        let to = (tape.header(), "one", FILE_LIMIT);
-        let samples = samples(to, &named, load.classes(), &lived.rounds).expect("the samples");
-        let owed = [LAID, behind].map(|(name, rows)| {
-            let rows = rows.iter().map(|row| (*row).to_owned()).collect::<Vec<_>>();
-            (name.to_owned(), rows)
-        });
-        assert_eq!(listed(samples.text()), owed);
-    }
+    let tape = Tape::parse(TAPE).expect("the tape");
+    let plays = Plays {
+        ceiling: 2,
+        flood: false,
+    };
+    let sections = Sections::of(&tape, 2, plays).expect("the sections");
+    let named = sections.asks();
+    let asks: Vec<Ask<'_>> = named.iter().map(|&(_, ask)| ask).collect();
+    let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
+    let (laid, asked) = (tape.load(), tape.saturation());
+    let load = Load::new(laid, asked, vec![SMALL, LARGE], pool, Compare::Whole);
+    let mut load = load.expect("a load");
+    let lived = lived(&mut ground(NARROW), &mut load, &asks, (&[], false));
+    assert!(timely(lived.cut.as_deref()), "{:?}", lived.cut);
+    let to = (tape.header(), "one", FILE_LIMIT);
+    let samples = samples(to, &named, load.classes(), &lived.rounds).expect("the samples");
+    let owed = [LAID, STEADY, SATURATED].map(|(name, rows)| {
+        let rows = rows.iter().map(|row| (*row).to_owned()).collect::<Vec<_>>();
+        (name.to_owned(), rows)
+    });
+    assert_eq!(listed(samples.text()), owed);
 }
