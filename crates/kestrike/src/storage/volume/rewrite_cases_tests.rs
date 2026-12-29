@@ -2,15 +2,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::super::MetadataOutcome;
-use super::super::device::sim::{Fault, Media};
+use super::super::device::sim::{Attempt, Fault, Media};
 use super::super::device::{BufferArena, Operation};
-use super::super::failed_read_leaves_tests::held;
+use super::super::failed_read_leaves_tests::{UNRECOVERED, held};
 use super::super::kept::kept_len;
 use super::super::lease::ExtentLease;
 use super::super::lookup_tests::lookup;
 use super::super::maintain_tests::{generous, watermarks};
 use super::super::owner::Storage;
-use super::super::owner_fixture::{held_units, units_free};
+use super::super::owner_fixture::{held_units, units_free, write_holds};
 use super::super::publish_tests::{TRIES, budget, key};
 use super::super::recovery::session_at;
 use super::super::store_tests::record;
@@ -23,7 +23,7 @@ use super::ReadStatus;
 use super::authority_tests::Clock;
 use super::read_count_tests::{THREE_UNITS, first_byte, publish, storage};
 use super::rewrite_tests::{
-    Ends, faulted, media, missing, poll, primed, ranges, read_times, report, steps, tokens,
+    BAR, Ends, faulted, media, missing, poll, primed, ranges, read_times, report, steps, tokens,
     until_rewrite_out, writes,
 };
 use super::touches::PAGE_TOUCHES;
@@ -202,7 +202,8 @@ fn an_authority_lost_under_a_rewrite_that_is_out_answers_no_held_hit_and_changes
 }
 
 #[test]
-fn an_invalidation_under_a_rewrite_keeps_the_place_until_the_terminal_and_the_hit_completes() {
+fn an_invalidation_under_a_rewrite_keeps_the_place_until_the_terminal_and_its_held_hit_ends_with_no_byte()
+ {
     let storage = storage();
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
@@ -210,7 +211,6 @@ fn an_invalidation_under_a_rewrite_keeps_the_place_until_the_terminal_and_the_hi
     dev.volume.rewrite_in_place(true);
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let extent = held_units(&storage, lease.id());
-    let payload = bytes(THREE_UNITS, 1);
     primed(&mut dev, &lease);
     let sent = writes(&dev);
     let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
@@ -245,7 +245,13 @@ fn an_invalidation_under_a_rewrite_keeps_the_place_until_the_terminal_and_the_hi
     assert!(ends.done.is_empty(), "the hit is held to the terminal");
     dev.control.release(rewrite);
     steps(&mut dev, 4, &mut ends);
-    assert!(ends.complete(hit, &payload), "{:?}", ends.done);
+    assert_eq!(
+        ends.status(hit),
+        Some(ReadStatus::Quiesced),
+        "a hit held past an acknowledged invalidation is not released: {:?}",
+        ends.done
+    );
+    assert!(ends.bytes.is_empty(), "no byte of the record leaves");
     assert_eq!(report(&dev).rewrites, 2);
     settle(&mut dev.volume, &dev.control);
     for _ in 0..8 {
@@ -431,7 +437,7 @@ fn cold_over<'s, 'a>(
 }
 
 #[test]
-fn a_hit_that_times_out_under_its_rewrite_leaves_the_place_held_until_the_terminal() {
+fn a_hit_that_times_out_under_its_rewrite_quarantines_the_write_and_its_record_leaves() {
     let storage = storage();
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
@@ -445,6 +451,7 @@ fn a_hit_that_times_out_under_its_rewrite_leaves_the_place_held_until_the_termin
     let mut ends = Ends::default();
     let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
     dev.control.hold(rewrite);
+    let quarantined = dev.volume.counters().quarantines;
     poll(&mut dev, 50, &mut ends);
     assert_eq!(
         ends.status(hit),
@@ -452,10 +459,17 @@ fn a_hit_that_times_out_under_its_rewrite_leaves_the_place_held_until_the_termin
         "{:?}",
         ends.done
     );
+    assert_eq!(
+        dev.volume.counters().quarantines,
+        quarantined + 1,
+        "the deadline quarantines the write that is out"
+    );
     drop(lease);
-    storage
-        .invalidate(&key(1), TRIES, &mut budget())
-        .expect("an acknowledged invalidation");
+    let _ = storage.maintain(&mut generous());
+    assert!(
+        missing(&storage, 1),
+        "the record left at the next maintenance call, its write still out"
+    );
     for _ in 0..8 {
         let _ = storage.maintain(&mut generous());
         poll(&mut dev, 50, &mut ends);
@@ -469,11 +483,21 @@ fn a_hit_that_times_out_under_its_rewrite_leaves_the_place_held_until_the_termin
         poll(&mut dev, 50, &mut ends);
         let _ = storage.maintain(&mut generous());
     }
+    let (holds, units) = write_holds(&storage);
+    assert_eq!(holds.len(), 1, "behind the terminal the place is held");
+    let (held_start, len) = holds[0];
     assert!(
-        units_free(&storage, extent),
-        "behind the terminal the place returns"
+        extent.0 <= held_start && held_start + len <= extent.0 + u64::from(extent.1),
+        "the hold {holds:?} lies in the extent {extent:?}"
     );
-    assert_eq!(report(&dev).rewrites, 2, "the write landed whole");
+    assert_eq!(units, len);
+    assert!(!units_free(&storage, extent));
+    let after = report(&dev);
+    assert_eq!(
+        (after.rewrites, after.failed, after.rewrites_abandoned),
+        (1, 0, 1),
+        "a write that landed behind its quarantine counts as abandoned and as no rewrite"
+    );
 }
 
 #[test]
@@ -671,5 +695,74 @@ fn a_fill_that_found_no_write_room_and_went_away_does_not_stop_the_act() {
         "no write is held, so no fill waits for one"
     );
     drop(lease);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_record_whose_rewrite_ended_unwritten_is_no_source_again_and_its_first_write_lands_late() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.rewrite_in_place(true);
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let other = publish(&storage, &mut dev, 2, THREE_UNITS);
+    let (start, beside) = (first_byte(&storage, &lease), first_byte(&storage, &other));
+    let payload = bytes(THREE_UNITS, 1);
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let mut ends = Ends::default();
+    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+    dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+    steps(&mut dev, 4, &mut ends);
+    assert!(ends.complete(hit, &payload), "{:?}", ends.done);
+    let failed = report(&dev);
+    assert_eq!((failed.rewrites, failed.failed), (1, 1));
+    assert!(
+        !missing(&storage, 1),
+        "premise: the record is listed until a maintenance call"
+    );
+    read_times(&mut dev, &lease, BAR);
+    let later = report(&dev);
+    assert_eq!(
+        writes(&dev),
+        sent + 1,
+        "no second write goes to a place whose first write may still land"
+    );
+    assert_eq!(
+        (later.rewrites, later.due, later.given_up, later.failed),
+        (1, failed.due, failed.given_up, 1),
+        "a bar of hits later the record was due no more: {later:?}"
+    );
+    assert_eq!(
+        later.past_bar,
+        failed.past_bar + u64::from(BAR),
+        "each of those hits read a place that stands past its bar"
+    );
+    let late = Attempt {
+        start,
+        bytes: media(&dev, beside),
+    };
+    dev.control.land_attempt(&late);
+    let lost = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    steps(&mut dev, 8, &mut ends);
+    assert!(
+        ends.status(lost)
+            .is_some_and(|status| status != ReadStatus::Complete),
+        "the late landing of the first write fails the next hit: {:?}",
+        ends.done
+    );
+    assert!(!ends.bytes.contains_key(&lost), "and no byte of it leaves");
+    assert_eq!(
+        report(&dev).rewrites,
+        1,
+        "no rewrite of the place was reported behind the one that failed"
+    );
+    drop(lease);
+    let _ = storage.maintain(&mut generous());
+    assert!(missing(&storage, 1), "the record left");
+    assert_eq!(dev.read(&other), bytes(THREE_UNITS, 2));
+    drop(other);
     settle(&mut dev.volume, &dev.control);
 }

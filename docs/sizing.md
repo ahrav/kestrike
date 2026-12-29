@@ -815,7 +815,8 @@ blocks a stretch since their laying.
 The rewrites cost writes: 3.8 in 100 of the bytes read for objects of two
 pages, 2.1 at 16 KiB and under 1 from 64 KiB on. The volume counts the bytes
 it wrote so as a figure of their own, beside the blocks touched, the most
-of one stretch and the rewrites it gave up (`Volume::read_count`); set the
+of one stretch, the rewrites it gave up and the rewrites it abandoned at a
+hit's deadline (`Volume::read_count`); set the
 bytes against the drive's for drive-writes a day. The owner does not read
 the drive's rated writes, so that rating stands as unknown until a person
 reads it from the vendor. A rewrite goes only while a write slot beyond the
@@ -829,8 +830,22 @@ microseconds, and then for the one write. A rewrite whose wait runs out is
 given up and counted, its hits go on, and it is tried again a few readings
 later; an object whose reads always take longer is not rewritten. A rewrite that the device fails or
 ends short takes its object out of the index, as a read that fails twice
-does, and the next get fills it anew. The tests cut a rewrite by a failed,
-a short and a torn command. What a loss of the host's power under a rewrite
+does, and the next get fills it anew. From that end the object's place takes
+no second rewrite, since the write that failed may still land there. A hit
+whose deadline passes while its rewrite is out ends at that deadline: the
+owner cancels the write, counts the rewrite as abandoned and takes the
+object out of the index the same way, so a drive that writes slowly shows in
+that figure and in misses. A hit that was held for its object's rewrite is
+answered while the object is in the index. Where an invalidation, a
+replacing upload or an eviction took the object out while the hit was held,
+the hit ends with no byte and its get is answered `Closed`. The tests cut a
+rewrite by a failed,
+a short and a torn command. A process that is killed under a rewrite can
+leave other bytes on a block of a published object. The next read of that
+object finds them by the header or by a block's checksum and serves no byte
+of it, and the object leaves the index as after a read that fails twice;
+where the drive's own unit of update spans two places, the neighbour is lost
+the same way. What a loss of the host's power under a rewrite
 leaves has not been read.
 
 A rate that a document of this tree gives for small hits on `nvme` holds for

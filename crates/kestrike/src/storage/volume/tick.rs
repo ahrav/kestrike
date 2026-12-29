@@ -40,7 +40,7 @@ use super::read::{
     Carried, ChunkFold, ChunkTables, Command, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
     ReadStatus, Stage, Tail, VerifiedReadInfo, Verifying, exposed,
 };
-use super::rewrite::Rewrite;
+use super::rewrite::{Rewrite, listed};
 use super::touches::Touches;
 use super::write::Ending;
 
@@ -450,11 +450,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 .generation_of(slot)
                 .and_then(|generation| self.reads.get(slot, generation))
                 .filter(|record| matches!(record.stage, Stage::Verifying(_) | Stage::Verified(_)))
-                .map(|record| record.authority);
-            let authorized = verifying.is_none_or(|authority| {
+                .map(|record| {
+                    let unlisted = matches!(record.stage, Stage::Verified(_))
+                        && !(record.right).is_some_and(|id| listed(self.storage, id));
+                    (record.authority, unlisted)
+                });
+            let authorized = verifying.is_none_or(|(authority, _)| {
                 self.admit_authority_at_sample(crate::failover::serving::Operation::Read, authority)
                     .is_ok()
             });
+            let unlisted = verifying.is_some_and(|(_, unlisted)| unlisted);
             let verdict = match self.rewrite {
                 true => (self.reads.slot(slot))
                     .filter(|record| {
@@ -508,7 +513,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 Stage::Verifying(_) if !authorized => {
                     record.end(ReadStatus::Quiesced);
                 }
-                Stage::Verified(_) if !authorized || closed => {
+                Stage::Verified(_) if !authorized || closed || unlisted => {
                     record.stage = Stage::Ending(ReadStatus::Quiesced);
                 }
                 Stage::Verified(_) => {
@@ -569,6 +574,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                                     due: now,
                                     token: None,
                                     submitting: false,
+                                    quarantined: false,
                                 })
                             },
                         );
