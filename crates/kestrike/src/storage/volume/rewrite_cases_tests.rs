@@ -5,9 +5,10 @@ use super::super::MetadataOutcome;
 use super::super::device::sim::{Fault, Media};
 use super::super::device::{BufferArena, Operation};
 use super::super::failed_read_leaves_tests::held;
+use super::super::kept::kept_len;
 use super::super::lease::ExtentLease;
 use super::super::lookup_tests::lookup;
-use super::super::maintain_tests::generous;
+use super::super::maintain_tests::{generous, watermarks};
 use super::super::owner::Storage;
 use super::super::owner_fixture::{held_units, units_free};
 use super::super::publish_tests::{TRIES, budget, key};
@@ -17,7 +18,7 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
     Device, Unit, arena, arena_with, attach_under, bootstrap, receive_all, settle,
 };
-use super::super::writable_tests::{bytes, reserve};
+use super::super::writable_tests::{bytes, reserve, wide_config, wide_from};
 use super::ReadStatus;
 use super::authority_tests::Clock;
 use super::read_count_tests::{THREE_UNITS, first_byte, publish, storage};
@@ -473,4 +474,172 @@ fn a_hit_that_times_out_under_its_rewrite_leaves_the_place_held_until_the_termin
         "behind the terminal the place returns"
     );
     assert_eq!(report(&dev).rewrites, 2, "the write landed whole");
+}
+
+#[test]
+fn a_rewrite_that_is_decided_keeps_its_write_slot_while_it_waits_for_an_open_read() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.rewrite_in_place(true);
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let payload = bytes(THREE_UNITS, 1);
+    primed(&mut dev, &lease);
+    let first = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let open = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let sent = tokens(&dev, Operation::Read);
+    let fills = writes(&dev);
+    dev.control.hold(sent[1]);
+    let mut ends = Ends::default();
+    steps(&mut dev, 3, &mut ends);
+    assert!(ends.done.is_empty(), "premise: the rewrite is decided");
+    dev.volume.bound_open_writes(1);
+    dev.control.release(sent[1]);
+    steps(&mut dev, 6, &mut ends);
+    assert_eq!(
+        writes(&dev),
+        fills + 1,
+        "the rewrite goes out on the slot it took at its decision"
+    );
+    assert!(ends.complete(first, &payload) && ends.complete(open, &payload));
+    assert_eq!(report(&dev).rewrites, 2);
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.rewrite_in_place(true);
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let payload = bytes(THREE_UNITS, 1);
+    dev.control.clear_capture();
+    let mut reads: Vec<_> = (0..3)
+        .map(|_| dev.volume.read(lease.duplicate(), u64::MAX).unwrap())
+        .collect();
+    let sent = tokens(&dev, Operation::Read);
+    assert_eq!(sent.len(), 3, "premise: the read share is full");
+    for token in &sent {
+        dev.control.hold(*token);
+    }
+    reads.push(dev.volume.read(lease.duplicate(), u64::MAX).unwrap());
+    assert_eq!(
+        tokens(&dev, Operation::Read).len(),
+        3,
+        "premise: the fourth hit waits"
+    );
+    assert_eq!(dev.volume.rewrite_admits(lease.id()), None);
+    for token in &sent {
+        dev.control.release(*token);
+    }
+    let mut ends = Ends::default();
+    steps(&mut dev, 8, &mut ends);
+    for op in reads {
+        assert!(ends.complete(op, &payload), "{op:?}: {:?}", ends.done);
+    }
+    assert_eq!(dev.volume.rewrite_admits(lease.id()), Some(true));
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_record_whose_last_unit_is_read_from_memory_is_no_source() {
+    let mut config = wide_config(8, 128);
+    config.volume.maintenance = Some(watermarks(64, 1));
+    config.volume.kept_tails = 8;
+    let storage = wide_from(2, &config);
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = (8_000..9_000usize)
+        .find(|len| {
+            let layout = storage.record.layout(0, *len as u32);
+            layout.record_units() == 3 && kept_len(layout.record_len(), 3).is_some()
+        })
+        .expect("premise: a three-unit record whose last unit holds 128 bytes or fewer");
+    let lease = publish(&storage, &mut dev, 1, len);
+    assert_eq!(dev.read(&lease), bytes(len, 1));
+    dev.volume.rewrite_in_place(true);
+    let fills = writes(&dev);
+    dev.control.clear_capture();
+    for _ in 0..8 * PAGE_TOUCHES {
+        assert_eq!(dev.read(&lease), bytes(len, 1));
+    }
+    let commands = ranges(&dev);
+    assert!(
+        commands
+            .iter()
+            .all(|(operation, range)| *operation == Operation::Read && range.byte_len() == 8_192),
+        "premise: each hit reads two units from the device and the last from memory"
+    );
+    assert_eq!(writes(&dev), fills);
+    let found = report(&dev);
+    assert_eq!((found.rewrites, found.due), (0, 0));
+    assert!(found.past_bar > 0, "premise: past its bar: {found:?}");
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn an_object_whose_open_reads_take_3_000_ticks_each_time_is_not_rewritten_and_each_attempt_counts()
+{
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.rewrite_in_place(true);
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let payload = bytes(THREE_UNITS, 1);
+    primed(&mut dev, &lease);
+    let fills = writes(&dev);
+    let mut ends = Ends::default();
+    for round in 1..=3u64 {
+        let base = round * 10_000;
+        dev.control.clear_capture();
+        let first = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let open = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let sent = tokens(&dev, Operation::Read);
+        dev.control.hold(sent[1]);
+        poll(&mut dev, base, &mut ends);
+        poll(&mut dev, base, &mut ends);
+        poll(&mut dev, base + 1_999, &mut ends);
+        assert_eq!(
+            ends.status(first),
+            None,
+            "round {round}: held at 1,999 ticks"
+        );
+        poll(&mut dev, base + 2_000, &mut ends);
+        assert!(
+            ends.complete(first, &payload),
+            "round {round}: the hit goes on at 2,000 ticks: {:?}",
+            ends.done
+        );
+        dev.control.release(sent[1]);
+        for _ in 0..3 {
+            poll(&mut dev, base + 3_000, &mut ends);
+        }
+        assert!(ends.complete(open, &payload), "round {round}");
+        let found = report(&dev);
+        assert_eq!(
+            (found.rewrites, found.given_up, writes(&dev)),
+            (1, round, fills),
+            "round {round}: given up and counted, and no rewrite sent"
+        );
+        for _ in 0..3 {
+            let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+            for _ in 0..3 {
+                poll(&mut dev, base + 3_000, &mut ends);
+            }
+            assert!(ends.complete(op, &payload), "round {round}");
+        }
+        assert_eq!(report(&dev).rewrites, 1, "round {round}: one touch short");
+    }
+    drop(lease);
+    for _ in 0..4 {
+        poll(&mut dev, 40_000, &mut ends);
+    }
 }

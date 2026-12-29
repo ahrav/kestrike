@@ -265,7 +265,7 @@ fn a_rewrite_goes_behind_the_open_read_of_its_object_and_a_new_read_goes_behind_
 }
 
 #[test]
-fn a_rewrite_that_waits_200_ticks_for_an_open_read_is_given_up_and_its_hits_go_on() {
+fn a_rewrite_that_waits_2_000_ticks_for_an_open_read_is_given_up_and_its_hits_go_on() {
     let storage = storage();
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
@@ -283,8 +283,8 @@ fn a_rewrite_that_waits_200_ticks_for_an_open_read_is_given_up_and_its_hits_go_o
     poll(&mut dev, 1_000, &mut ends);
     poll(&mut dev, 1_000, &mut ends);
     let new = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
-    assert_eq!(REWRITE_WAIT, 200);
-    for now in [1_001, 1_100, 1_199] {
+    assert_eq!(REWRITE_WAIT, 2_000);
+    for now in [1_001, 2_000, 2_999] {
         poll(&mut dev, now, &mut ends);
         assert!(ends.done.is_empty(), "held at {now}: {:?}", ends.done);
         assert_eq!(
@@ -293,7 +293,7 @@ fn a_rewrite_that_waits_200_ticks_for_an_open_read_is_given_up_and_its_hits_go_o
             "the new read waits at {now}"
         );
     }
-    poll(&mut dev, 1_200, &mut ends);
+    poll(&mut dev, 3_000, &mut ends);
     assert!(ends.complete(first, &payload), "{:?}", ends.done);
     assert_eq!(tokens(&dev, Operation::Read).len(), 3, "the new read goes");
     let given_up = report(&dev);
@@ -301,14 +301,14 @@ fn a_rewrite_that_waits_200_ticks_for_an_open_read_is_given_up_and_its_hits_go_o
     assert_eq!(writes(&dev), fills, "no rewrite was sent");
     dev.control.release(sent[1]);
     for _ in 0..4 {
-        poll(&mut dev, 1_200, &mut ends);
+        poll(&mut dev, 3_000, &mut ends);
     }
     assert!(ends.complete(open, &payload) && ends.complete(new, &payload));
     let mut later = Vec::new();
     for _ in 0..3 {
         let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
         for _ in 0..4 {
-            poll(&mut dev, 1_200, &mut ends);
+            poll(&mut dev, 3_000, &mut ends);
         }
         assert!(ends.complete(op, &payload));
         later.push(report(&dev).rewrites);
@@ -320,7 +320,7 @@ fn a_rewrite_that_waits_200_ticks_for_an_open_read_is_given_up_and_its_hits_go_o
     );
     drop(lease);
     for _ in 0..4 {
-        poll(&mut dev, 1_200, &mut ends);
+        poll(&mut dev, 3_000, &mut ends);
     }
 }
 
