@@ -337,9 +337,27 @@ fn the_ceiling_is_the_higher_plateau_and_within_two_percent_the_lower_p99() {
         let reached = made.map(|(bound, bytes_per_s, p99_ns)| Reached {
             bound,
             bytes_per_s,
-            p99_ns,
+            p99_ns: Some(p99_ns),
         });
         assert_eq!(better(&reached), road, "{made:?}");
     }
     assert_eq!(better(&[]), None);
+}
+
+#[test]
+fn a_road_without_a_p99_loses_a_tie_to_a_road_that_has_one() {
+    let road = |bytes_per_s, p99_ns| Reached {
+        bound: Bound::Drive,
+        bytes_per_s,
+        p99_ns,
+    };
+    for (roads, expected) in [
+        ([road(1000, None), road(1000, Some(90))], Some(1)),
+        ([road(1020, None), road(1000, Some(90))], Some(1)),
+        ([road(1000, Some(90)), road(1020, None)], Some(0)),
+        ([road(1021, None), road(1000, Some(90))], Some(0)),
+        ([road(1000, None), road(1000, None)], Some(0)),
+    ] {
+        assert_eq!(better(&roads), expected, "{roads:?}");
+    }
 }

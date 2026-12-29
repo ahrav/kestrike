@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use super::super::NAME;
 use super::super::bounded::{unfinished, within};
 use super::super::run::{RELEASE, helped, said};
-use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
+use super::asked::{self, Asked, Condition, MIB, Point, SIZE_LEAST, Word, processors};
 use super::climb::{Bound, ClimbLimits, Reached, better, climbed, reaches, rises};
 use super::drive::{Counts, Drive, Host, held_name};
 use super::rung::{Block, Group, Job, Load, Side, groups, summed};
@@ -43,6 +43,13 @@ const PASS: (u64, u64) = (131_072, 32);
 const FIO_MAX_CPUS: usize = 1024;
 const OVERWRITE_QUEUES: u64 = 4;
 const OVERWRITE_DEPTH: u64 = 32;
+const FIRST_RUNG: Point = Point {
+    load: Load::CLIMBED[0],
+    size: Some(SIZE_LEAST),
+    depth: 1,
+    queues: 1,
+    rate: None,
+};
 
 struct Part {
     block: Block,
@@ -96,7 +103,7 @@ struct Log {
 struct Rung {
     shape: (u64, u64),
     bytes_per_s: u64,
-    p99_ns: u64,
+    p99_ns: Option<u64>,
     queue_ids: Vec<u64>,
     rates: String,
     text: String,
@@ -176,6 +183,16 @@ fn joined<T>(first: Result<T, String>, second: Result<(), String>) -> Result<T, 
     }
 }
 
+fn road_text(road: Road, bound: &str, reached: Option<Reached>) -> String {
+    format!(
+        "{{\"road\": {}, \"bound\": {}, \"bytes_per_s\": {}, \"p99_ns\": {}}}",
+        quoted(road.name()),
+        quoted(bound),
+        stated(reached.map(|reached| reached.bytes_per_s)),
+        stated(reached.and_then(|reached| reached.p99_ns))
+    )
+}
+
 fn reached(asked: &Asked) -> String {
     format!("the command reached its {} s", asked.limit.as_secs())
 }
@@ -245,10 +262,12 @@ impl Command<'_> {
 
     fn fits(&mut self, word: Word) -> Result<(), String> {
         let most = self.cpus(0).len() as u64;
-        let alone = self.asked.spdk.as_ref().is_some_and(|spdk| spdk.alone);
+        let limits = match &self.seats {
+            Some(seats) if seats.alone() => seats.limits(most),
+            _ => ClimbLimits::from(most),
+        };
         let queues = match (word, self.asked.point) {
-            (Word::Sweep, _) if alone => doubled(most.min(self.drives[0].controller()?.io_queues)),
-            (Word::Sweep, _) => doubled(most),
+            (Word::Sweep, _) => doubled(limits.queues),
             (_, Some(point)) => point.queues,
             (_, None) => 1,
         };
@@ -315,13 +334,13 @@ impl Command<'_> {
         let each = parts.as_ref().map_or(1, Vec::len) as u64;
         let drives = self.drives.len() as u64;
         let jobs = each * queues * drives;
-        let kernel = self.asked.spdk.as_ref().is_none_or(|spdk| !spdk.alone);
+        let kernel = self.roads().contains(&Road::Kernel);
         if kernel || word != Word::Sweep {
             runs(jobs)?;
         }
         let requests = match (&parts, self.asked.point) {
             (Some(parts), Some(point)) => (parts.iter().map(size).sum(), point.depth),
-            _ if word == Word::Sweep => (largest.max(MIB), DEPTH_MAX),
+            _ if word == Word::Sweep => (largest.max(MIB), limits.depth),
             _ => (0, 0),
         };
         self.buffers(requests, queues)?;
@@ -746,7 +765,7 @@ impl Command<'_> {
         let steps: &[Step] = match (self.asked.condition, ahead) {
             (Condition::Fresh, _) => &[Step::Discard, Step::Fill],
             (Condition::Preconditioned | Condition::Sustained, None) => &[Step::Pass, Step::Pass],
-            (Condition::Preconditioned, Some(_)) if self.roads().len() > 1 => {
+            (Condition::Preconditioned, Some(_)) if self.roads().len() > 1 && !self.refused() => {
                 &[Step::Pass, Step::Pass]
             }
             (Condition::AsFound | Condition::Preconditioned | Condition::Sustained, _) => &[],
@@ -943,11 +962,17 @@ impl Command<'_> {
 
     fn ceiling(&self, climbs: &[Climb], first: &Climb) -> String {
         let better = self.better(climbs, first);
-        let own = climbs.iter().filter(|climb| climb.pairs(first));
-        let mut roads: Vec<String> = own.map(Climb::summary).collect();
-        if self.kept_from_spdk(climbs, first) {
-            roads.push("{\"road\": \"spdk\", \"bound\": \"none\"}".to_owned());
-        }
+        let kept = self.kept_from_spdk(climbs, first);
+        let roads = self.roads().iter().map(|&road| {
+            let mut own = climbs.iter().filter(|climb| climb.pairs(first));
+            match own.find(|climb| climb.road == road) {
+                Some(climb) => climb.summary(),
+                None if kept => {
+                    format!("{{\"road\": {}, \"bound\": \"none\"}}", quoted(road.name()))
+                }
+                None => road_text(road, Bound::Cut.name(), None),
+            }
+        });
         format!(
             "{{\"load\": {}, \"size\": {}, \"road\": {}, \"ceiling\": {}, \"roads\": {}}}",
             quoted(first.load.name()),
@@ -1038,23 +1063,8 @@ impl Climb {
         rung.map(|rung| format!("{{{}}}", rung.rates))
     }
 
-    fn bound(&self) -> &'static str {
-        match self.bound {
-            Bound::Drive => "drive",
-            Bound::Unsettled(_) => "unsettled",
-            Bound::Cut => "cut",
-        }
-    }
-
     fn summary(&self) -> String {
-        let reached = self.reached();
-        format!(
-            "{{\"road\": {}, \"bound\": {}, \"bytes_per_s\": {}, \"p99_ns\": {}}}",
-            quoted(self.road.name()),
-            quoted(self.bound()),
-            stated(reached.map(|reached| reached.bytes_per_s)),
-            stated(reached.map(|reached| reached.p99_ns))
-        )
+        road_text(self.road, self.bound.name(), self.reached())
     }
 
     fn text(&self) -> String {
@@ -1084,7 +1094,7 @@ impl Climb {
             quoted(self.road.name()),
             quoted(self.load.name()),
             sized(self.size),
-            quoted(self.bound()),
+            quoted(self.bound.name()),
             stated(ran_out),
             stated(pages),
             stated(self.processor_queues.as_ref()),
@@ -1179,7 +1189,7 @@ fn rung(
     Ok(Rung {
         shape: (point.depth, point.queues),
         bytes_per_s,
-        p99_ns: every.percentile_ns(99).unwrap_or(u64::MAX),
+        p99_ns: every.percentile_ns(99),
         queue_ids,
         rates,
         text,
@@ -1252,16 +1262,17 @@ fn admitted<'c>(
         fio: fio.display().to_string(),
         _fio: held,
     };
+    if let Some(spdk) = &asked.spdk {
+        command.seats = Some(Seats::admitted(host, spdk, &command.drives, &INTERRUPT)?);
+    }
     command.fits(word)?;
     command.queues = command.mapped()?;
     host.line("proc/self/io")?;
-    if let Some(spdk) = &asked.spdk {
-        let seats = Seats::admitted(host, spdk, &command.drives, &INTERRUPT)?;
+    if let Some(seats) = &command.seats {
         if let Some(point) = asked.point {
             seats.grants(point.queues * command.parts(point)?.len() as u64)?;
-            seats.memory_mib(command.pinned(point)?)?;
         }
-        command.seats = Some(seats);
+        seats.memory_mib(command.pinned(asked.point.unwrap_or(FIRST_RUNG))?)?;
     }
     Ok(command)
 }
