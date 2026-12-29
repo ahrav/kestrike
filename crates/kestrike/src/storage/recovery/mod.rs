@@ -122,6 +122,7 @@ pub(crate) mod io_share;
 #[cfg(test)]
 mod io_share_tests;
 pub use io_share::HostShare;
+pub(in crate::storage) use io_share::priced;
 pub(crate) use io_share::{IoClass, IoShare};
 mod journal;
 #[cfg(test)]

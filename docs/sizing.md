@@ -1858,9 +1858,12 @@ share, once it has less than a quarter left or at most the blocks a paced
 pass lets in. On a volume that states its bytes a second the upper of the two
 rates is an eighth of them where that is more than 256 MiB, and the lower one
 half of the upper: 524,288,000 and 262,144,000 bytes a second on a volume of
-4,194,304,000. At either rate the write of each run goes beside the read-back
-of the run ahead of it, so the pass has two commands out: where a command
-takes 2.2 ms, the 584 runs of 1,532,000 objects take 1.3 seconds, and 2.6
+4,194,304,000. While such a pass is pressed, the journal's blocks and the
+pass's units are charged alike, so the two together stay within the pressed
+rate. Outside a pressed pass a block is charged its whole bytes. At either
+rate the write of each run goes beside the read-back of the run ahead of it,
+so the pass has two commands out: where a command takes 2.2 ms, the 584 runs
+of 1,532,000 objects take 1.3 seconds, and 2.6
 one command at a time. The second command takes a place of the fills' writes
 while it is out. Where one pass follows another, a pressed pass over the whole
 slot carries a journal of 8,526 blocks a second for a table of 968,000 slots

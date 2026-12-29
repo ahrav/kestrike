@@ -233,16 +233,6 @@ enum Again {
     Lost,
 }
 
-pub(super) fn priced(price: Option<(u64, u64)>, bytes: u64) -> u64 {
-    match price {
-        Some((fast, paced)) if fast < paced => {
-            let charged = (u128::from(bytes) * u128::from(fast)).div_ceil(u128::from(paced));
-            u64::try_from(charged).unwrap_or(bytes)
-        }
-        _ => bytes,
-    }
-}
-
 /// JOURNAL-ROOM: the room a checkpoint-unit command charged `bytes` asks of `share` where the journal's next command
 /// carries up to `blocks` blocks (`AttachShape::unit_beside`): both, so the share holds that command behind the charge. It
 /// is at most what an empty share holds, so a pass on a small share still ends.
@@ -1258,7 +1248,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe { charged, .. } => charged,
             Target::Root | Target::Clear | Target::Survey | Target::Delta(_) => false,
         }
-        .then(|| priced(price, u64::from(command.recorded.range.byte_len())));
+        .then(|| {
+            super::super::recovery::priced(price, u64::from(command.recorded.range.byte_len()))
+        });
         let facts = self.table.attach_facts();
         let blocks = facts.map_or(0, |facts| {
             super::super::device::AttachShape::unit_beside(facts.kind, self.journal_run)
