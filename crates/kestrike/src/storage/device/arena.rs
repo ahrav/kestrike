@@ -24,20 +24,22 @@
 //! A release the kernel refuses is reported with the mapping's base, length and code, and the mapping stays charged.
 //! Page indices in every error count backing pages from the base.
 //!
-//! Under the kernel's binding a child forked behind step 4 holds no mapping of
-//! the arena, whichever call made the mapping. One forked ahead of step 4
-//! holds the inaccessible range. Of the anonymous mapping of `initialize` it
-//! holds no page: `map_hugepages` returns the mapping with no page populated,
-//! and the population is step 6. Of the shared mapping of `initialize_held`
-//! it shares the held file's pages with this process, and none of them
-//! copy-on-write. An arena is returned only behind step 4, and a
+//! Under the kernel's binding a child forked behind step 4 does not inherit
+//! the arena's own range, whichever call made the mapping. One forked ahead
+//! of step 4 holds the inaccessible range. Of the anonymous mapping of
+//! `initialize` it holds no page: `map_hugepages` returns the mapping with no
+//! page populated, and the population is step 6. Of the shared mapping of
+//! `initialize_held` it shares the held file's pages with this process, and
+//! none of them copy-on-write. An arena is returned only behind step 4, and a
 //! device registration takes a returned arena, so no page of a registered
 //! arena is shared copy-on-write with a child. On a held start no write of
-//! the parent moves a frame, and the advice keeps a child from holding a
-//! shared mapping of memory a device addresses. The frame defect is the
-//! anonymous mapping's: with no IOMMU a device
-//! addresses each page by the frame the registration read once, and a write
-//! of the parent to a page a child shared could be served from another frame.
+//! the parent moves a frame, and the advice keeps a child forked behind
+//! step 4 from inheriting the arena's own range of the held file. It reaches
+//! that one range alone: it covers no other mapping of the file and no child
+//! forked ahead of it. The frame defect is the anonymous mapping's: with no
+//! IOMMU a device addresses each page by the frame the registration read
+//! once, and a write of the parent to a page a child shared could be served
+//! from another frame.
 //! The advice guards that one defect and supports no fork of a process that
 //! holds an arena: what a forked copy does, and how it ends, stays outside
 //! what the arena promises.
@@ -66,10 +68,12 @@ pub const ARENA: &str = "arena";
 /// Owner of one verified hugepage mapping and the platform that made it.
 ///
 /// The mapping is excluded from a fork ahead of its bind, so a child forked
-/// behind a successful initialization holds no mapping of the backing. That
-/// guards a registered page against a copy-on-write share and supports no
-/// fork: an arena or a buffer handle that a child inherits names memory the
-/// child does not hold, and no use of one there is supported.
+/// behind a successful initialization does not inherit the arena's own
+/// range. That guards a registered page against a copy-on-write share and
+/// supports no fork: an arena or a buffer handle that a child inherits names
+/// memory the child does not hold, and no use of one there is supported. The
+/// advice reaches that one range alone: on a held start it covers no other
+/// mapping of the file, and on either road no child forked ahead of it.
 ///
 /// Dropping an arena leaves its mapping mapped and charged until the process
 /// exits; [`release`](Self::release) is the one path that unmaps it. The
@@ -470,7 +474,7 @@ impl<P: Platform> BufferArena<P> {
             });
         }
         let nodes = *self.config.nodes();
-        // SAFETY: `base` and `len` are the original base and full extent of the live mapping `self.platform` returned, still owned by the arena.
+        // SAFETY: `base` and `len` are the original base and full extent of the live mapping `self.platform` returned from `map_hugepages` or from `map_held_hugepages`, still owned by the arena.
         unsafe { self.platform.advise_dont_fork(base, len) }
             .map_err(os(InitPhase::ForkExclusion, region))?;
         // SAFETY: as above.

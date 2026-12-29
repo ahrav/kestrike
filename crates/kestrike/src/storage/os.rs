@@ -85,7 +85,17 @@ impl HugepageSize {
 /// page-aligned, private, exactly `len` bytes long, zero-filled, and disjoint
 /// from every other unreleased mapping this implementation handed out. A
 /// [`map_hugepages`](Self::map_hugepages) result must meet the same
-/// requirements with alignment to the requested hugepage size.
+/// requirements with alignment to the requested hugepage size. A
+/// [`map_held_hugepages`](Self::map_held_hugepages) result must be live,
+/// page-aligned, exactly `len` bytes long and disjoint from every other
+/// unreleased mapping this implementation handed out. It need not be private
+/// or zero-filled: a shared mapping of a file holds the file's bytes.
+///
+/// Those three methods are the permitted sources of a mapping. Where a
+/// method's safety section names a mapping from
+/// [`map_hugepages`](Self::map_hugepages), directly or by reference to
+/// another method's section, a mapping from
+/// [`map_held_hugepages`](Self::map_held_hugepages) meets it as well.
 ///
 /// A safe `impl` does not compile:
 ///
