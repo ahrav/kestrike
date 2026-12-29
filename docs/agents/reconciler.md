@@ -2079,7 +2079,15 @@ job's writes, the writes of pages tried again behind a throttle left out,
 the next job carries as many pages as that job had answered. Where it
 throttled none of those writes, or no write of the job, the next job
 carries twice as many, up to sixteen
-(`Done::Page` in `crates/kestrike/src/host/duties.rs`). So a table at its
+(`Done::Page` in `crates/kestrike/src/host/duties.rs`). While sixteen
+throttled pages wait, a job begins no other page and writes the waiting
+pages whose hold ended, the oldest first (`Duties::cover` in the same
+file), so a write the table admits carries the page that waited longest:
+one owner offered 89 invalidates a second on 1,429 write units a second,
+its eighth of a table of 11,429, is acknowledged 17,324 of 21,362 in 240 s
+in the cases' model, 15.2 entries a page write. Sixteen pages that the
+table throttles without end hold the writes
+of every other page. So a table at its
 write limit acknowledges an owner's invalidates at the rate it admits their
 pages. DynamoDB counts a write unit for each KB of the item, so a page of
 400 KB takes 400, and a table of 40,000 write units a second admits 100
