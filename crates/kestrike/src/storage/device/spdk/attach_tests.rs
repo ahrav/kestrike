@@ -2444,6 +2444,12 @@ fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     use crate::failover::restart::Driver;
     for (error, driver) in [
         (SpdkAttachError::AlreadyAttached, Some(Driver::LiveQueues)),
+        (SpdkAttachError::Stale, Some(Driver::StaleRecord)),
+        (SpdkAttachError::Mappings, None),
+        (
+            SpdkAttachError::Authority(crate::failover::admission::AdmissionError::Binding),
+            None,
+        ),
         (SpdkAttachError::OtherController, None),
         (
             SpdkAttachError::DeviceLock(std::io::ErrorKind::PermissionDenied),
@@ -3478,9 +3484,11 @@ fn a_connect_makes_no_device_lock_entry_ahead_of_its_stale_refusal_where_a_mount
     );
 }
 
-/// A mount table that cannot be read refuses the connect `Stale` and a restart's attach `Authority(Instance)`:
-/// each identity refusal wins over the refusal of the connect's driver check, which judges the same table and
-/// owes `KernelBinding`. The case reads which refusal each call returns and counts no read of the driver. Both
+/// A mount table that cannot be read refuses the connect and a restart's attach `Stale`: each identity refusal
+/// wins over the refusal of the connect's driver check, which judges the same table and owes `KernelBinding`.
+/// The restart's attach refuses at its admission, which a host that shows no instance and boot ends, and the
+/// refusal carries the stale record's driver condition, as a mappings file of another instance or boot does.
+/// The case reads which refusal each call returns and counts no read of the driver. Both
 /// identifier files read the recorded values, so the refusal rests on the table alone. The empty call log shows
 /// no call of the controller's native interface ahead of either refusal; the transport address parse, which the
 /// connect makes through the SPDK binding itself, is outside that log.
@@ -3488,7 +3496,7 @@ fn a_connect_makes_no_device_lock_entry_ahead_of_its_stale_refusal_where_a_mount
 fn the_identity_refusal_of_a_connect_and_of_a_restart_attach_wins_over_the_driver_check_s_where_the_host_s_mount_table_cannot_be_read()
  {
     use crate::bind::authority_tests::{Setup, remove_mount_table};
-    use crate::failover::admission::AdmissionError;
+    use crate::failover::restart::Driver;
     type Refusal = fn(&Setup) -> Option<SpdkAttachError>;
     let rows: [(&str, Refusal); 2] = [
         ("0000:ae:00.7", attach_refusal),
@@ -3504,13 +3512,16 @@ fn the_identity_refusal_of_a_connect_and_of_a_restart_attach_wins_over_the_drive
         );
         (refusal(&setup), calls(), attached().contains(bdf))
     });
-    let instance = SpdkAttachError::Authority(AdmissionError::Instance);
+    let refused = (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false);
+    assert_eq!(
+        rows.each_ref()
+            .map(|(refusal, ..)| refusal.as_ref().and_then(Driver::of_attach)),
+        [Some(Driver::StaleRecord); 2],
+        "the driver condition of each refusal"
+    );
     assert_eq!(
         rows,
-        [
-            (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false),
-            (Some(instance), Vec::new(), false),
-        ],
+        [refused.clone(), refused],
         "the connect, then the restart's attach"
     );
 }
@@ -3691,7 +3702,7 @@ fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_nat
 /// behind it: the refused restart makes no entry, so it takes no device lock. The first round reads its own entry
 /// standing, so the path each round reads is the one the lock makes. The first round takes its lock, and each
 /// round reads its mappings, ahead of setting the step, so a panic of either leaves no step set. A file that is
-/// stale at the authority read refuses there, as `Authority(Binding)`.
+/// stale at the authority read refuses there, with the same error.
 #[test]
 fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale() {
     let boot = "6f2a9a1c-0000-4000-8000-0000000000ff";

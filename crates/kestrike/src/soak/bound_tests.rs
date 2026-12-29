@@ -4620,6 +4620,79 @@ fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_st
     );
 }
 
+#[test]
+fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given() {
+    let tokens = crate::oracle::guard_tests::tokens;
+    // The body of the function at `head`, split at the one place that holds `asked`.
+    let asked_once = |source: &str, head: &str, asked: &str| {
+        let text = &source[source.find(head).unwrap()..];
+        let body = tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+        let parts: Vec<&str> = body.split(asked).collect();
+        let [ahead, behind] = parts[..] else {
+            panic!("{head}: the body holds {asked} once: {body}");
+        };
+        (ahead.to_owned(), behind.to_owned())
+    };
+    // Each start asks through the soak's one check, of the reading its caller hands it.
+    let rows = [
+        (
+            include_str!("bound.rs"),
+            "\npub(super) fn bound_run<",
+            "posture_admitted(observed,policy)?;",
+            "Environment::initialize_reserved(",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "posture_admitted(observed,policy)?;",
+            "inspection_arena(",
+        ),
+    ];
+    for (source, head, asked, taken) in rows {
+        let (ahead, behind) = asked_once(source, head, asked);
+        assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
+        assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
+    }
+    // The check asks FRAME-HELD of its one reading, ahead of the rule of the address modes.
+    let (ahead, behind) = asked_once(
+        include_str!("bound.rs"),
+        "\npub(super) fn posture_admitted(",
+        "frames_held(observed,policy.allow_no_iommu)?;",
+    );
+    assert!(
+        !ahead.contains(".admitted("),
+        "the rule of the address modes ahead of FRAME-HELD: {ahead}"
+    );
+    assert!(
+        behind.contains("observed.admitted(policy)"),
+        "the rule of the address modes behind FRAME-HELD, of the same reading: {behind}"
+    );
+    // A start's file calls it once, in the entry the program calls, which hands it the native reading.
+    let callers = [
+        (
+            include_str!("bound.rs"),
+            "\npub fn soak_bound(",
+            "bound_run",
+            "bound_run(&lock,config,(&bound,||DmaObserved::read(&NativeDma)),",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub fn device_acceptance(",
+            "opened",
+            "letobserved=||DmaObserved::read(&NativeDma);\
+             opened(&host,lock,provenance,device,allow_no_iommu.value,observed,out,)",
+        ),
+    ];
+    for (source, head, start, handed) in callers {
+        let words = tokens(source);
+        let calls = words
+            .windows(3)
+            .filter(|call| call[0] != "fn" && call[1] == start && call[2] == "(");
+        assert_eq!(calls.count(), 1, "{start}: the calls in the start's file");
+        asked_once(source, head, handed);
+    }
+}
+
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
     sim_run_for(storage, receipt, Duration::from_millis(200))
 }
