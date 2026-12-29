@@ -6,7 +6,7 @@ use crate::net::frame::{Kind, Status};
 use crate::net::link::Faults;
 use crate::net::owner_tests::{FOUR_SLOTS, client_config, key, payload};
 use crate::net::requests::RequestId;
-use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+use crate::net::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::storage::CacheVersion;
 
 use super::{ROUND_US, SIZES, Scene, Sizes, scene_sized, scene_with, slot_zero};
@@ -693,14 +693,27 @@ fn puts_behind_an_upload_whose_replies_one_dead_flow_lost_take_another_wire_slot
     );
 }
 
-/// What a put whose resends ran out left: its terminal, the time of the round whose turn first left its PUT BEGIN on the link, the gets that completed beside it, the PUT CANCELs that reached the owner, the owner's count of the puts it began, cancelled and published, and the session policy's standing behind the round that wrote the terminal.
+/// What a put whose resends ran out left: its terminal, the time of the round whose turn first left its PUT BEGIN on the link, the time of the first round whose turn received a PUT ERROR of the owner with that PUT ERROR's status as the wire carried it, the gets that completed beside it, the PUT CANCELs that reached the owner, the owner's count of the puts it began, cancelled and published, and the session policy's standing behind the round that wrote the terminal.
 struct Spent {
     terminal: Terminal,
     began_us: u64,
+    answered: Option<(u64, u16)>,
     gets: u32,
     cancels: usize,
     puts: (u64, u64, u64),
     standing: Standing,
+}
+
+/// Each PUT ERROR that stands on the link toward the driver, due or delayed: its request field, its send sequence and its status as the wire carries it.
+fn put_errors(scene: &Scene<'_, '_>) -> Vec<(u64, u64, u16)> {
+    let mut standing = Vec::new();
+    scene.net.borrow_mut().retain(0, |bytes| {
+        let header = Message::decode(0, 0, 0, bytes).header;
+        let error = header.filter(|header| header.kind == Kind::PutError);
+        standing.extend(error.map(|error| (error.request, error.sequence, error.status)));
+        true
+    });
+    standing
 }
 
 /// A put of `fresh` in a scene of `sizes` over a link under `rules`, rounded until it ends, with a get of a stored object in flight beside it from the round behind its submit: each get that ends is complete, and the next is asked in the round that took it.
@@ -718,15 +731,22 @@ fn put_beside_gets(sizes: Sizes, rules: Vec<Rule>, fresh: &[u8]) -> Spent {
             let put = scene.submit(key(3), put_of(7, fresh), fresh, WAIT_US);
             let submitted = scene.turn;
             let (mut began_us, mut get, mut gets) = (None, None, 0);
+            let mut answered = None;
             let terminal = loop {
                 assert!(
                     scene.turn <= submitted + WAIT_US / ROUND_US,
                     "the put ends by its deadline"
                 );
                 let now = scene.now();
+                let errors = put_errors(&scene);
                 scene.round();
                 if !scene.begins.is_empty() {
                     began_us.get_or_insert(now);
+                }
+                // The driver's receive alone takes a datagram off the link toward it, so a PUT ERROR that stood there ahead of the round and stands there no longer was received by the round's turn.
+                let left = put_errors(&scene);
+                if let Some(error) = errors.iter().find(|error| !left.contains(error)) {
+                    answered.get_or_insert((now, error.2));
                 }
                 if let Some(Taken::Done(terminal)) = get.map(|get| scene.take(get)) {
                     assert_eq!(
@@ -747,6 +767,7 @@ fn put_beside_gets(sizes: Sizes, rules: Vec<Rule>, fresh: &[u8]) -> Spent {
             spent = Some(Spent {
                 terminal,
                 began_us: began_us.expect("a PUT BEGIN left ahead of the put's ending"),
+                answered,
                 gets,
                 cancels: put_cancels(&scene),
                 puts: (puts.begun, puts.cancelled, puts.published),
@@ -862,4 +883,120 @@ fn a_put_that_heard_nothing_since_its_admission_ends_unknown_where_its_resends_a
         },
         "the put's silence opened a session in the turn that ended it"
     );
+}
+
+/// The link holds each PUT BEGIN back for good, so the upload's resends run out at an owner that never began it, while the gets beside the put are answered. The owner answers the upload's PUT CANCEL that it cannot tell the outcome, which settles nothing and clears the wire identity the client kept. The put ends `Unknown` with no status and no endpoint in the turn that receives that answer, more than a round ahead of the end of its wait. It rejects a wait that does not read whether the client still keeps the upload's identity, which holds the put to the end of the interval.
+#[test]
+fn a_put_whose_put_cancel_draws_the_owner_s_unknown_outcome_ends_unknown_in_the_answer_s_turn() {
+    let fresh = payload(1_000, 0xB0C);
+    let begin = Selector::All(vec![Selector::Kind(Kind::PutBegin), Selector::Toward(1)]);
+    let held = Rule::new(begin, Effect::Delay(u64::MAX));
+    let spent = put_beside_gets(SIZES, vec![held], &fresh);
+    assert!(spent.gets > 0, "gets completed beside the put");
+    ended_as(&spent, (Outcome::Unknown, None, None), (1, (0, 0, 0)));
+    assert_eq!(
+        spent.answered,
+        Some((spent.terminal.decided_us, Status::UnknownOutcome as u16)),
+        "the put ends in the turn that receives the owner's answer that it cannot tell the outcome"
+    );
+    let (retry_us, spent_us) = resends_spent_us();
+    let (waited_us, due_us) = (
+        spent.terminal.decided_us - spent.began_us,
+        spent_us + retry_us,
+    );
+    assert!(
+        waited_us + ROUND_US < due_us,
+        "the put ends {waited_us} us behind its first BEGIN, and its wait ends {due_us} us behind it"
+    );
+}
+
+/// As the case of the failed put, with the owner's PUT ERROR held on the link until the turn at which the put's wait ends: a first run reads when the answer arrives with no delay, and the second delays it by the rounds from there to the wait's end. A turn polls its client ahead of its step, so that turn finds the owner's answer in the engine, and the put ends on it: `Failed` with status 18 and the owner's endpoint. It rejects a driver that tests the interval ahead of the engine's outcome, which writes `Unknown` in that turn with the answer in hand.
+#[test]
+fn a_put_whose_owner_s_answer_is_first_polled_in_the_turn_that_ends_its_wait_ends_on_that_answer() {
+    let fresh = payload(1_000, 0xB0C);
+    let (retry_us, spent_us) = resends_spent_us();
+    let due_us = spent_us + retry_us;
+    let authority = Rule::new(toward_the_client(Kind::PutAuthority), Effect::Drop);
+    let prompt = put_beside_gets(SIZES, vec![authority.clone()], &fresh);
+    let (answered_us, _) = prompt
+        .answered
+        .expect("the owner's answer reached the client");
+    let prompt_us = answered_us - prompt.began_us;
+    assert!(
+        prompt_us < due_us,
+        "premise: with no delay the answer arrives {prompt_us} us behind the first BEGIN, ahead of the wait's end {due_us} us behind it"
+    );
+    // A datagram the owner sends reaches the driver's next turn under no delay and under a delay of one link turn alike, so `late` link turns move its arrival by `late - 1` rounds.
+    let late = (due_us - prompt_us) / ROUND_US + 1;
+    let held = Rule::new(toward_the_client(Kind::PutError), Effect::Delay(late));
+    let spent = put_beside_gets(SIZES, vec![authority, held], &fresh);
+    assert_eq!(
+        spent.answered,
+        Some((spent.began_us + due_us, Status::Cancelled as u16)),
+        "premise: the owner's answer is first polled in the turn at which the put's wait ends"
+    );
+    assert!(spent.gets > 0, "gets completed beside the put");
+    ended_as(
+        &spent,
+        (Outcome::Failed, Some(Status::Cancelled), Some(0)),
+        (1, (1, 1, 0)),
+    );
+    assert_eq!(
+        spent.terminal.decided_us,
+        spent.began_us + due_us,
+        "the put ends in the turn that polled the owner's answer"
+    );
+}
+
+/// The link loses each PUT READY toward the client, so the put hears its owner's PUT AUTHORITY and the resends of its PREPARE run out with no datagram accepted behind that AUTHORITY: no PUT CANCEL leaves and no answer comes. The table holds no other operation, so the turn that finds the resends spent returns the end of the put's wait, one upload retry interval later, and the next turn the driver takes, at that time, ends the put `Unknown`. It rejects a `wake_us` that returns the deadline alone, under which the driver names no turn at the end of the wait.
+#[test]
+fn the_turn_that_finds_a_heard_put_s_resends_spent_returns_the_end_of_its_wait_and_the_turn_there_ends_it()
+ {
+    let fresh = payload(1_000, 0xB0C);
+    let (retry_us, spent_us) = resends_spent_us();
+    scene_with(0x1055, slot_zero, &[], |mut scene| {
+        scene.open(1);
+        let ready = Rule::new(toward_the_client(Kind::PutReady), Effect::Drop);
+        install(&scene, vec![ready]);
+        let put = scene.submit(key(3), put_of(7, &fresh), &fresh, WAIT_US);
+        // The time of the round whose turn first left the put's PREPARE on the link; the loop ends at the round one resend budget behind it, with that round's time and the time its turn returned.
+        let mut prepared_us = None;
+        let (spent_at_us, returned_us) = loop {
+            let now = scene.now();
+            assert!(now < WAIT_US, "the resends run out ahead of the deadline");
+            let returned_us = scene.round();
+            if sent(&scene, Kind::PutPrepare) > 0 {
+                prepared_us.get_or_insert(now);
+            }
+            assert_eq!(
+                scene.take(put),
+                Taken::Pending,
+                "the put is pending to the turn that finds its resends spent"
+            );
+            if prepared_us.is_some_and(|prepared_us| now == prepared_us + spent_us) {
+                break (now, returned_us);
+            }
+        };
+        let ends_us = spent_at_us + retry_us;
+        assert_eq!(
+            returned_us,
+            Some(ends_us),
+            "the turn that finds the resends spent returns the end of the put's wait"
+        );
+        scene.turn_at(ends_us);
+        scene.round();
+        let Taken::Done(terminal) = scene.take(put) else {
+            panic!("the turn at the end of the put's wait ends it");
+        };
+        assert_eq!(
+            (
+                terminal.outcome,
+                terminal.status,
+                terminal.endpoint,
+                terminal.decided_us
+            ),
+            (Outcome::Unknown, None, None, ends_us)
+        );
+        assert_eq!(put_cancels(&scene), 0, "no PUT CANCEL left");
+    });
 }
