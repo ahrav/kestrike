@@ -2131,6 +2131,150 @@ fn the_sizing_page_states_the_plan_s_figures() {
          the 60 seconds that the agent gives a restart from {} objects on.",
         grouped(largest(slow, most, 1 << 32) + 1)
     ));
+    // The delta region of a local volume: a new volume's plan on each local kind beside the plan by a record of
+    // the region every volume held before.
+    let local = |keys: u64, kind: DeviceKind, earlier: bool| {
+        let config =
+            configured(64 * GIB, keys, 1_024, ENGINE_BYTES).expect("the sizing configures");
+        let mapped = crate::host::recover_reach_tests::mapped(kind);
+        let plan = match earlier {
+            true => {
+                let recorded = sized(64 * GIB, keys, 1_024).layout;
+                Plan::recorded(&config, CpuSet::empty(), Some(&mapped), &recorded)
+            }
+            false => Plan::of(&config, CpuSet::empty(), Some(&mapped)),
+        };
+        plan.expect("the sizing plans on a local device")
+    };
+    let blocks = |plan: &Plan| crate::failover::records::delta_blocks(&plan.layout());
+    let (hdd, nvme) = (DeviceKind::Hdd, DeviceKind::Nvme);
+    let (least, million) = (16_384, 1_000_000);
+    let longer = blocks(&local(least, hdd, false));
+    assert_eq!(
+        [
+            blocks(&local(least - 1, hdd, false)),
+            blocks(&local(least, nvme, false)),
+            blocks(&local(million, nvme, false)),
+            blocks(&local(least, hdd, true)),
+            blocks(&local(least, nvme, true)),
+        ],
+        [longer - 4, longer, longer, delta, delta],
+        "the region of each local kind, new and by the record"
+    );
+    assert_eq!(
+        local(4_096, hdd, false).layout(),
+        local(4_096, hdd, true).layout()
+    );
+    assert_ne!(
+        local(4_097, hdd, false).layout(),
+        local(4_097, hdd, true).layout()
+    );
+    page.states(&format!(
+        "A new volume on a device of the kind `nvme` or `hdd` lays out four delta blocks a key up to {}, {} with \
+         the three by which the root's unit rounds its prefix up, from {} keys on, and a volume on `ebs` up to {}, \
+         {} with the three. The figures of this page that name {} delta blocks are those of an EBS volume.",
+        grouped(longer - 3),
+        grouped(longer),
+        grouped(least),
+        grouped(delta - 3),
+        grouped(delta),
+        grouped(delta)
+    ));
+    page.states(&format!(
+        "it reads the layout of its volume's record ahead of its plan and plans the region that layout states, \
+         the one of its kind or the {} blocks that every volume held before a kind had a region of its own.",
+        grouped(delta - 3)
+    ));
+    let prefix = |earlier: bool| local(million, hdd, earlier).layout().units * unit;
+    let charged = |kind, earlier| local(million, kind, earlier).allowance() as u64;
+    let more = charged(hdd, false) - charged(hdd, true);
+    assert_eq!(more, charged(nvme, false) - charged(nvme, true));
+    page.states(&format!(
+        "The longer region adds {} bytes to the prefix and, for an owner of {} keys of 1,024 bytes on 64 GiB, {} \
+         bytes to the most a start charges, since a warm start is charged the records of every block of a full \
+         region: on `hdd` {} bytes over {} blocks where {} take {}, and on `nvme` {} where they take {}.",
+        grouped(prefix(false) - prefix(true)),
+        grouped(million),
+        grouped(more),
+        grouped(charged(hdd, false)),
+        grouped(longer),
+        grouped(delta),
+        grouped(charged(hdd, true)),
+        grouped(charged(nvme, false)),
+        grouped(charged(nvme, true))
+    ));
+    let sum = |kind, earlier| local(least, kind, earlier).budgets();
+    assert_eq!(sum(hdd, true), sum(nvme, true));
+    page.states(&format!(
+        "The three budgets of an owner of {} such keys sum to {} bytes on `hdd` and {} on `nvme`, where {} held a \
+         region of {} blocks.",
+        grouped(least),
+        grouped(sum(hdd, false)),
+        grouped(sum(nvme, false)),
+        grouped(sum(hdd, true)),
+        grouped(delta)
+    ));
+    let region = longer * unit;
+    let reads = |blocks: u64| [long, short].map(|command| (blocks * unit).div_ceil(command));
+    let ([rotating, drive], [was_rotating, was_drive]) = (reads(longer), reads(delta));
+    page.states(&format!(
+        "A restart behind a tenure that filled the longer region reads {} bytes of delta blocks, in {} commands of \
+         {} bytes on `hdd` and {} of {} on `nvme`, two outstanding.",
+        grouped(region),
+        grouped(rotating),
+        grouped(long),
+        grouped(drive),
+        grouped(short)
+    ));
+    let slow = |objects: u64| two_ms(read(objects).1 + rotating, 10) <= 60_000;
+    page.states(&format!(
+        "With the {} commands behind the checkpoint's, at 10 ms a command the two reads pass the 60 seconds that \
+         the agent gives a restart from {} objects on.",
+        grouped(rotating),
+        grouped(largest(slow, most, 1 << 32) + 1)
+    ));
+    page.states(&format!(
+        "A first open reads the whole region ahead of its two roots, one command at a time: {} commands on `hdd` \
+         and {} on `nvme`, where {} blocks took {was_rotating} and {was_drive}.",
+        grouped(rotating),
+        grouped(drive),
+        grouped(delta)
+    ));
+    page.states(&format!(
+        "Over a region whose every unit holds such a block the first start sends {} commands on `hdd` and {} on \
+         `nvme`, {} bytes, and the second {} and {}.",
+        grouped(3 * rotating),
+        grouped(3 * drive),
+        grouped(3 * region),
+        grouped(rotating),
+        grouped(drive)
+    ));
+    // One command at a time: the count times the answer time, in milliseconds.
+    assert_eq!(
+        [rotating, drive, 3 * rotating, 3 * drive],
+        [1_025, 2_049, 3_075, 6_147]
+    );
+    page.states(
+        "Where the device answers a command in 1 ms, the open over a region with no such block takes 1.0 s on \
+         `hdd` and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a command they take 10.3 \
+         s and 20.5 s, and 30.8 s and 61.5 s.",
+    );
+    page.states(&format!(
+        "While the device answers the bootstrap's commands the owner renews its status each second, for {} s \
+         from its start, and the agent reads a process silent {} s behind its last status.",
+        crate::host::agent::PROGRESS_US / 1_000_000,
+        crate::host::agent::RESTART_GRACE_US / 1_000_000
+    ));
+    page.states(&format!(
+        "A build from before the kinds' regions lays out at most {} delta blocks on every kind. Over a volume that \
+         holds more, its start ends as a fault at the vetting of the volume record, ahead of every write, and its \
+         words say that no `keys_max` plans the recorded layout and that its delta region holds {longer} blocks, \
+         or four a key and three more under {} keys. A zone goes back to such a build with its `ebs` volumes and \
+         with each local volume of {} keys or fewer as they are",
+        grouped(delta - 3),
+        grouped(least),
+        grouped((delta - 3) / 4)
+    ));
     let parted = |objects: u64| read(objects).0 + journal <= 60 * share.bytes;
     assert_eq!(
         (eight * 1_000 / share.bytes, twenty * 1_000 / share.bytes),
