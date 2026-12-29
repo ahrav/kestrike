@@ -1419,6 +1419,18 @@ none on a volume of 98,304 slots, which keeps 96 free, 2 from 102,400 slots
 on and 208 from 524,288 slots on. Beside the 23 puts of a volume of 16,000
 operations a second it is 16 on a volume of 98,304 slots and 233 from
 542,720 slots on.
+Where a file states 54,000 operations and 884,736,000 bytes a second or more,
+the owner's thread is full ahead of the volume, and an upload more only waits
+at the owner. There the slots of all sessions hold 64 puts beside their gets,
+32 for each of two clients, while the owner keeps 128 places for the puts of
+each. A client that offers more keeps the rest in its own queue, its gets
+among them, in the order of their submit.
+With no stated rate a session has slots for every place of its puts, and the
+count is the caller's to choose. In runs on a simulated volume that ends each
+command 100 microseconds behind its submit, three a row over 1,000,000 keys,
+two clients that each offered 32 puts of 4,096 bytes published 73,940 a
+second at the median and 99 of 100 gets beside them ended within 673
+microseconds; with 128 each it was 64,415 puts and 3,846 microseconds.
 A plan with small puts rests a slot for each unit its kind rests, up to
 the slots above its keys: a small record can hold one unit.
 A plan holds as many small puts as its engine budget leaves fill records

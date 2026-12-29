@@ -207,8 +207,8 @@ use crate::storage::portable::{ProviderShape, StartReading};
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
-    CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, KindFacts, LoadLimits, NextStart, NodeMask,
+    CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, Follows, HostGrant, HostShare,
+    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_MAX,
     PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
     RecoveryLimits, ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock,
     ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
@@ -341,6 +341,26 @@ const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline
 const STATED: [&str; 2] = [RATE[0], RATE[1]];
 /// `WINDOW` sets the PUT window in fragments. The owner advertises [`GET_WINDOW`] as its session window.
 const WINDOW: u32 = 16;
+/// `UPLOADS` budgets `UPLOAD_US` microseconds for each small upload.
+const UPLOAD_US: u64 = 600;
+/// `UPLOADS` estimates concurrent uploads at [`Rest::OWNER_REMOVES`] fills per second and [`UPLOAD_US`] microseconds per upload.
+const UPLOADS: u32 = (Rest::OWNER_REMOVES * UPLOAD_US / 1_000_000) as u32;
+const _: () = assert!(PUTS_MAX <= UPLOADS && UPLOADS == 64 && UPLOAD_US < UPLOAD_RETRY_US);
+const OUTRUN: (u64, u64) = (
+    Rest::OWNER_REMOVES / 2,
+    Rest::OWNER_REMOVES * 2 * IO_UNIT as u64,
+);
+
+const fn uploads(follows: Follows, operations: Option<u64>, bytes: Option<u64>) -> u32 {
+    match (follows, operations, bytes) {
+        (Follows::Stated, Some(operations), Some(bytes))
+            if operations >= OUTRUN.0 && bytes >= OUTRUN.1 =>
+        {
+            UPLOADS
+        }
+        _ => u32::MAX,
+    }
+}
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
 const CUT_AN_ENTRY: usize = 88;
@@ -742,8 +762,9 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
 ///
 /// The owner's table holds a slot for each GET and each PUT. A client's share of the GETs, of the large PUTs and
 /// of the small PUTs is that count divided by `clients.max(2)`, rounded down; one configured client holds every
-/// GET. A session gets `gets / clients.max(2)` GETs and a client's PUTs. The owner's table keeps the remainder of
-/// each division.
+/// GET.
+///
+/// A session holds up to `gets / clients.max(2)` GETs and up to `uploads / clients.max(1)` of the client's PUTs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Requests {
     gets: u32,
@@ -756,6 +777,7 @@ struct Requests {
     /// PUTs of one client.
     peer_puts: u32,
     peer_small_puts: u32,
+    session_puts: u32,
     /// Payload commands of one turn.
     commands: usize,
 }
@@ -765,7 +787,7 @@ impl Requests {
     ///
     /// `of` returns a message when a client's share of a nonzero count is zero. The message names the client
     /// count, the smallest nonzero count and the most clients it admits.
-    fn of(shaped: &Shaped, clients: usize) -> Result<Self, String> {
+    fn of(shaped: &Shaped, clients: usize, uploads: u32) -> Result<Self, String> {
         let (gets, large, small) = (shaped.gets, shaped.puts, shaped.small_puts);
         let parts = u32::try_from(clients.max(2)).unwrap_or(u32::MAX);
         let classes = [("GETs", gets), ("large PUTs", large), ("small PUTs", small)];
@@ -780,14 +802,17 @@ impl Requests {
                  {most} clients"
             ));
         }
+        let (session_gets, peer_puts) = (gets / parts, large / parts + small / parts);
+        let each = uploads / u32::try_from(clients.max(1)).unwrap_or(u32::MAX);
         Ok(Self {
             gets,
             puts: large + small,
             small_puts: small,
             peer_gets: if clients <= 1 { gets } else { gets / parts },
-            session_gets: gets / parts,
-            peer_puts: large / parts + small / parts,
+            session_gets,
+            peer_puts,
             peer_small_puts: small / parts,
+            session_puts: peer_puts.min(each),
             commands: match shaped.read_buffer_bytes < shaped.shape.buffer_bytes {
                 true => COMMANDS.max(COMMAND_BYTES / shaped.read_buffer_bytes.max(1) as usize),
                 false => COMMANDS,
@@ -802,7 +827,7 @@ impl Requests {
 
     /// The request slots a session gets.
     fn session(&self) -> u32 {
-        self.session_gets + self.peer_puts
+        self.session_gets + self.session_puts
     }
 
     /// `config` with every count that follows the GETs and the PUTs set from these: the table's slots, a
@@ -918,7 +943,12 @@ pub(super) fn lowered(
     shaped: &Shaped,
     clients: usize,
 ) -> Result<OwnerConfig, String> {
-    Ok(Requests::of(shaped, clients)?.counted(config))
+    let each = config
+        .caps
+        .slots
+        .saturating_sub(config.follow.peer_followers);
+    let uploads = each.saturating_mul(u32::try_from(clients.max(1)).unwrap_or(u32::MAX));
+    Ok(Requests::of(shaped, clients, uploads)?.counted(config))
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
@@ -1311,7 +1341,12 @@ impl Plan {
         let shaped = AttachShape::derive(Some(kind), &driver, CHUNK, &grant)
             .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))?;
         let shape = shaped.shape;
-        let requests = Requests::of(&shaped, config.clients.len()).map_err(|words| {
+        let uploads = uploads(
+            AttachShape::facts(kind).follows,
+            config.volume_iops,
+            config.volume_bytes_per_sec,
+        );
+        let requests = Requests::of(&shaped, config.clients.len(), uploads).map_err(|words| {
             let follow = counts_follow(AttachShape::follows_stated_rate(kind));
             refused(&CLIENTS)(format!("{words}; {follow}"))
         })?;
