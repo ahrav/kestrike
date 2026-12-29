@@ -27,6 +27,7 @@ fn limits(queue_blocks: usize, uncertified: u64) -> SuffixLimits {
         queue_blocks,
         oldest_ns: OLDEST_NS,
         uncertified,
+        rest_ns: 50_000_000,
     }
 }
 
