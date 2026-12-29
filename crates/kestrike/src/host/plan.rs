@@ -10,7 +10,8 @@
 //!
 //! - ONE-SHAPE: [`Plan::of`] calls the attach shape's rule ([`AttachShape::derive`]) once, with the queue and the
 //!   transfer of its kind's row, the reservation commands and the Report deadline of a shard of shared reach,
-//!   the plan's two byte grants, the two rates the configuration states and its clients. Every count of the
+//!   the plan's two byte grants, the two rates the configuration states, its clients and the free-slot mark
+//!   of its layout, which holds the PUTs to one for each two slots the volume keeps free. Every count of the
 //!   start is that one result's or follows from its GETs and PUTs: the storage's read shares, the command table
 //!   and the queue asked of the driver, the arena's read, write and maintenance buffers, the receive pool, the
 //!   endpoint's request slots, the clients' and a session's shares, the followers, the bursts of a storage
@@ -202,10 +203,10 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, LoadLimits, NextStart, NodeMask, PUTS_MAX,
-    PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
-    RecoveryLimits, ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock,
-    ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
+    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, LoadLimits, NextStart, NodeMask, PhysicalClock,
+    PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig, RecoveryLimits,
+    ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock, ShapeRefusal,
+    Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
     ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
@@ -254,6 +255,8 @@ const JOURNAL_MAX: u64 = 16_384;
 const JOURNAL_LONG: u64 = 65_536;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
+// A grant that states nothing of its volume counts the spare slots, which every layout keeps free.
+const _: () = assert!(HostGrant::SPARE_SLOTS == SPARE);
 
 /// When `Form::top` is true, the layout reserves `top(keys)` removal slots above `keys + SPARE`. The count is
 /// the same on every device kind ([`AttachShape::rest_above`]).
@@ -1390,7 +1393,8 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let pools = pools(commands, report, &shaped);
+        let receive = receive(&shaped, &grant, AttachShape::facts(kind).puts);
+        let pools = pools(commands, report, &shaped, receive);
         let backing = arena_of(&storage, &pools).validate();
         let backing = backing
             .map(|arena| arena.charge())
@@ -1545,6 +1549,13 @@ impl Plan {
     /// The arena's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed on.
     fn arena(&self) -> BufferConfig<'_> {
         arena_of(&self.storage, &self.pools)
+    }
+
+    /// The buffers of the plan's packet receive pool ([`receive`]).
+    fn receive(&self) -> u32 {
+        (self.pools.iter())
+            .find(|pool| pool.kind == PoolKind::PacketReceive)
+            .map_or(0, |pool| pool.count)
     }
 
     /// Builds the wire's addressing for the plan's port and its clients' addresses, as the bring-up's wire stage
@@ -1780,7 +1791,7 @@ impl Plan {
     pub fn dataplane(&self) -> DataplaneConfig<'_> {
         DataplaneConfig {
             arena: self.arena(),
-            receive: receive(&self.shaped),
+            receive: self.receive(),
             reserve: RECEIVE.1,
             descriptors: 256,
             batch: self.owner.batch as usize,
@@ -2144,11 +2155,16 @@ impl Composes for Next {
     }
 }
 
-fn receive(shaped: &Shaped) -> u32 {
+/// The buffers of the packet receive pool for `shaped` under `grant`, on a kind whose row holds at most `most`
+/// large PUTs: the control reserve, data buffers for the large PUTs, and [`SMALL_FRAGMENTS`] buffers for each
+/// small PUT; [`RECEIVE`] holds the least count. On a kind that joins its writes the large PUTs' share is a window
+/// for each PUT that the row, its write buffers and the volume's free slots back
+/// ([`AttachShape::puts_backed`]), so two plans of one grant over two queues hold one pool. On a kind that lends
+/// its receive buffers to its writes it is [`PutConfig::lent_buffers`] of the PUTs.
+fn receive(shaped: &Shaped, grant: &HostGrant, most: u32) -> u32 {
     let large = match shaped.shape.write_join {
         0 => u32::try_from(PutConfig::lent_buffers(shaped.puts, WINDOW)).unwrap_or(u32::MAX),
-        _ => PUTS_MAX
-            .min(shaped.write_buffers / 2)
+        _ => AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots)
             .saturating_mul(WINDOW),
     };
     let data = large.saturating_add(shaped.small_puts.saturating_mul(SMALL_FRAGMENTS));
@@ -2157,8 +2173,8 @@ fn receive(shaped: &Shaped) -> u32 {
 
 /// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the
 /// attach shape's length, `commands` buffers for the reservation commands, each long enough for a report of
-/// `report` bytes, and the two packet kinds.
-fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
+/// `report` bytes, and the two packet kinds, with `receive` buffers in the packet receive pool.
+fn pools(commands: u32, report: u32, shaped: &Shaped, receive: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -2176,7 +2192,7 @@ fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
             shaped.maintenance_buffers(),
             buffer_bytes,
         ),
-        pool(PoolKind::PacketReceive, receive(shaped), BUFFER_BYTES),
+        pool(PoolKind::PacketReceive, receive, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),
     ];
