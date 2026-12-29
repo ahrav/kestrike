@@ -793,7 +793,7 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn fill_first(&mut self)", "digest": "3f6e2b1dbfc606edc6216585f86075ebb643b17009ededa394bd5bf01a47da61"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn move_head(&mut self, next: u32, first: u32, taken: u32)", "digest": "ee2bc5183c575cd9eb18a72f422ee1899e2a6f45ebb965e9cff097c0fb7ce4f2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn flush_writes(&mut self)", "digest": "4dd55d5b9171e4016cccc8a0061cff120afb1560ed83c5c3014fa93f7cb0128f"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn ending_before_submit(", "digest": "61d12c9084d4a9faeb597c3bc82ff815e2b6d68fbe23b6a3aac5dad1bf5cbb2b"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn ending_before_submit(", "digest": "c37233b6a47f73bf533637c0e1e12f346458dff9eb7e0f47a879c168069d59c8"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_reads_loss(&mut self) -> bool", "digest": "a98be6f6784857561b395201cd5a797b4be60b67315a62682c5561d837694f01"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R", "digest": "73a9c40e5d30344eef57276ca235824171fde15b9a00317a259d1c8cb3244d8b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn refuse_members(&mut self, index: u32, refusal: Refusal)", "digest": "b915c73522e4c21df2607ddedbf3bc0165c490e7048340e9b9287570fa1c7ee6"},
