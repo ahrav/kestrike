@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-handoff-drain-crash-with-one-harmed-journal-block-serves-one-membership-or-refuses",
+  "kind": "contract-change",
+  "changed": "The invariant of planned-handoff-drain-crash-with-one-harmed-journal-block-serves-one-membership-or-refuses in verification/obligations.json takes four passages, and none of its cells and outcomes changes. The first says that a drain whose pass under way ends unpublished ahead of the exit's step Capture is of none of the three kinds, so no cell runs over it. The second states the row of a transfer over a capture pass under way that the exit does not drop: the record that the transfer leaves names that pass's counter at that pass's cut, one Publish commits from the request to the stop of mutations, and the standby serves the ledger's objects at the withdrawal by equality. The third states a pass that fails ahead of the exit's step Capture, behind which the exit publishes a pass of its own, and says that the suffix model holds no trace of it. The fourth reads the model's road for the row from suffix-handoff-cut-model, a bounded check, names the replay in planned-handoff-and-suffix-manifest-trace-correspondence, a simulation result, and the entry of docs/DECISIONS.md that states the bounds of both, and makes no claim of its own on the model.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-drain-crash-with-one-harmed-journal-block-serves-one-membership-or-refuses",
+    "reason": "The record's property names the checkpoint that a transfer hands over where a pass is under way at its stop of fills, and the record lists the two tests and the control: a_transfer_over_a_pass_under_way_hands_over_that_pass_s_checkpoint_and_every_fill_above_its_cut, a_transfer_whose_pass_under_way_fails_ahead_of_its_capture_step_publishes_a_pass_of_its_own and control_an_exit_that_asks_for_another_pass_fails_by_its_counter_and_its_count_of_publishes."
+  }
+}
