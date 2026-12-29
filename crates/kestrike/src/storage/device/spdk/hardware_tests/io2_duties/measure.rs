@@ -36,6 +36,7 @@ use super::super::cell::measure::{
 use super::super::cell::owner::Cpus;
 use super::super::cell::record::{Ended, IDENTITY, RECORD, Released, SAMPLES, identity, membered};
 use super::super::cell::said;
+use super::super::cell::shape::Record;
 use super::super::cell::state;
 use super::super::cell::tools::{
     Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
@@ -50,7 +51,7 @@ use super::hit::Left;
 use super::host_form;
 use super::record::{Built, record};
 use super::rows::{ROWS, copy_of, id};
-use super::sizing::Plan;
+use super::sizing::{Plan, RECORD as SHAPE};
 use crate::storage::warm_cycle;
 
 /// The variable that names the volume's serial.
@@ -299,7 +300,6 @@ pub(super) struct Stated {
     pub(super) manifest_sha256: Option<String>,
     pub(super) targets_sha256: Option<String>,
     pub(super) load_start: Option<String>,
-    pub(super) io: Option<Value>,
     pub(super) cpus: Cpus,
     pub(super) hugepages: Option<Value>,
 }
@@ -370,7 +370,7 @@ impl End<'_> {
             "workload_sha256": stated.workload_sha256,
             "wc_manifest_sha256": stated.manifest_sha256,
             "targets_sha256": stated.targets_sha256,
-            "io": stated.io,
+            "shape": Record::parse(SHAPE.as_bytes()).ok().map(|shape| shape.json()),
             "cpus": {
                 "owner": stated.cpus.owner(),
                 "recovery": stated.cpus.recovery().len(),
@@ -494,13 +494,12 @@ fn measured(var: Var<'_>) -> i32 {
         ..inputs
     };
     let steps = Io2::over(Binder::new(host, inputs.state.clone()));
-    let mut stated = Stated {
+    let stated = Stated {
         executable_sha256,
         workload_sha256: sha256_of(&bytes),
         manifest_sha256: manifest.as_ref().ok().map(|read| read.sha256().to_owned()),
         targets_sha256,
         load_start: load(),
-        io: None,
         cpus,
         hugepages,
     };
@@ -541,11 +540,16 @@ fn measured(var: Var<'_>) -> i32 {
                 );
                 let directory = std::fs::File::open(guard.held()).ok();
                 let run = |volume: &mut Volume<'_, '_>| spanned(volume, &asked, &mut clock_us);
-                let io = &mut stated.io;
                 // The tenure opens over a store of its own, which leaves with the next run's zeroing, so no session of
                 // the stand's store is owed behind it.
-                let (left, stopped) =
-                    tenured(&of, io, &mut custody, directory.as_ref(), run, |_| None)?;
+                let (left, stopped) = tenured(
+                    &of,
+                    &mut None,
+                    &mut custody,
+                    directory.as_ref(),
+                    run,
+                    |_| None,
+                )?;
                 let ran = (left.map(|left| (left, asked.plan))).map_err(|cut| cut.what);
                 Ok((ran, stopped))
             });

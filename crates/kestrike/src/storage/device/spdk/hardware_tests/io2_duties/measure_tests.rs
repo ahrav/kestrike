@@ -322,7 +322,6 @@ fn stated() -> Stated {
         manifest_sha256: Some("c".repeat(64)),
         targets_sha256: None,
         load_start: Some("0.10 0.20 0.30".to_owned()),
-        io: Some(json!({"made": true})),
         cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
         hugepages: None,
     }
@@ -378,6 +377,7 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     assert_eq!(working["passes_planned"], plan.layout.slots);
     assert_eq!(working["passes_used"], used);
     assert_eq!(record["commit"], "0123456789".repeat(4));
+    assert_eq!(record["shape"]["read_ops"], 16);
     for member in ["cut", "teardown", "release", "targets_sha256"] {
         assert_eq!(record[member], Value::Null, "{member}");
     }
