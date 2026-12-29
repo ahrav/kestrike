@@ -799,6 +799,7 @@ fn sent<A: AsRef<std::ffi::OsStr>>(
 /// again, with the request the live guard holds left set, and admitted behind the first one's drop, where it
 /// clears the flag.
 fn guarded_stop() {
+    crate::run::tests::one_case_child();
     let busy = || {
         let second = LabStop::install()
             .err()
@@ -1741,7 +1742,7 @@ fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_di
 /// The word `format-set` answers with what its word returns, called once: [`DONE`] for a word that printed
 /// its set and [`REFUSED`] for one that printed none. The text the kernel crate writes for the SHA-256 of
 /// this process's executable, computed here from the bytes of the file the kernel names, opens with the form
-/// line and that digest's line ahead of 25 rows and reads back, through the kernel crate's reader of one set,
+/// line and that digest's line ahead of 26 rows and reads back, through the kernel crate's reader of one set,
 /// as that digest and the set the build declares. With a word behind `format-set` the word answers nothing
 /// and prints nothing, so the binary refuses that invocation as it refuses every other.
 ///
@@ -1774,7 +1775,7 @@ fn format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_be
         lines.next(),
         Some(format!("executable-sha256={hexadecimal}").as_str())
     );
-    assert_eq!(lines.count(), 25);
+    assert_eq!(lines.count(), 26);
     let set = Declared::read(set).map(|declared| (declared.digest, declared.set));
     assert_eq!(set, Ok((digest, FormatSet::current())));
     let behind = [OsString::from("--config")].into_iter();

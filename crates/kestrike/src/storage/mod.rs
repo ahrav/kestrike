@@ -428,7 +428,9 @@
 //!   fits, the exact best fit among indexed runs shorter than `2^24 - 1`
 //!   units, and falls back to address-ordered first fit through the
 //!   summaries when the index holds none; a return sets its extent's bits,
-//!   so free neighbours coalesce, and indexes the joined run. Every
+//!   so free neighbours coalesce, and indexes the joined run. A volume of
+//!   several parts indexes each free run's units inside one part and places
+//!   by the rule for several parts in the `extent` module's head. Every
 //!   reservation and return counts the words and nodes it visits, updates
 //!   included, within the bound derived for its extent and at most
 //!   `alloc_search_words`, which validation checks against the bound for the
@@ -876,6 +878,8 @@ test_module! { mod park_decision_tests; }
 test_module! { mod parked_cancel_tests; }
 #[cfg(all(test, loom))]
 mod parked_model;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod parts_volume_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pending;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1148,6 +1152,8 @@ pub use attempt::{
 pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use capture::SUFFIX_BUSY;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use closing::{CloseBlockers, CloseError, CloseStage, ClosingReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1313,6 +1319,8 @@ pub(crate) use recovery::checkpoint::{
 pub(crate) use recovery::checkpoint_tests::{later_unit_0, unit_0_parts};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta::room as delta_room;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta_replay::BOUNDS_CHARGED as SUFFIX_BOUNDS_CHARGED;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1328,7 +1336,9 @@ pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::look::{HeldBack, Unwritten};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog};
+pub(crate) use recovery::suffix::BOUND_VERSION as SUFFIX_BOUND_VERSION;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog, SuffixShort};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::{SuffixRefusal, sealed_cut};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1394,9 +1404,9 @@ pub use volume::{
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{ChunkFold, contain};
+pub(crate) use volume::{ByteBound, Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
+pub(crate) use volume::{ChunkFold, contain};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

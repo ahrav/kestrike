@@ -37,6 +37,7 @@ use crate::measure::input;
 use crate::measure::workload::Workload;
 use crate::python::hex;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
+use crate::tools::measure_raw_pair::plan::within_ceilings;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const TAPE_MAX_BYTES: u64 = 1 << 32;
@@ -54,7 +55,8 @@ saturation_s and workload_sha256, the SHA-256 of the workload file's bytes in 64
 hexadecimal digits. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits and hyphens;
 the tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise. plan
 refuses a workload file whose restart_span_s is above its steady_s, as measure-pair refuses a
-driver's file of such a workload.
+driver's file of such a workload. It refuses a workload file whose sizes.volume_gib is above 95
+or whose rates.requests_per_second is above 13,900 as well, which is exit 2.
 dry runs the driver on a stand-in client and creates the samples file of form 2 at the path of
 --samples, which must name no entry. The tape is the output of measure-tape tape for the plan's
 workload: dry refuses a tape whose header names another workload digest than the plan's last
@@ -175,11 +177,13 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
 }
 
 /// The plan of the run `run` on the workload file at `workload`, read by the workload reader,
-/// with the SHA-256 of the file's bytes as that reader computes it.
+/// with the SHA-256 of the file's bytes as that reader computes it. A workload above the span's
+/// or the rate's ceiling is refused under the file's path, as the reader's refusals are.
 pub(super) fn plan(workload: &Path, run: &OsStr) -> Result<Plan, String> {
     let named = |reason: String| format!("{workload:?}: {reason}");
     let bytes = input::file(workload, FILE_MAX_BYTES).map_err(named)?;
     let read = Workload::read(&bytes).map_err(|refusal| named(refusal.to_string()))?;
+    within_ceilings(&read).map_err(named)?;
     if read.restart_span_s() > read.steady_s() {
         return Err(named(SPARE.to_owned()));
     }
