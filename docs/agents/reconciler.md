@@ -873,10 +873,10 @@ how it meets each:
   every host's answer of that tick with it. For a zone that lists no host
   the loop calls it with an empty list.
 - It carries the reports of a whole zone on each tick. A report is at most
-  78,562 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`) and
+  78,571 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`) and
   the directory lists at most 4,096 hosts (`MAX_HOSTS` in
   `crates/kestrike/src/failover/zone_loop/directory.rs`), so the reports
-  of one call can hold 322 MB (4,096 x 78,562 bytes), which the loop holds
+  of one call can hold 322 MB (4,096 x 78,571 bytes), which the loop holds
   in memory until it has read them. The figure counts the reports' bytes
   alone, and nothing that a source or the loop allocates around them.
 - Its requests for a whole zone end inside the tick beside the zone's

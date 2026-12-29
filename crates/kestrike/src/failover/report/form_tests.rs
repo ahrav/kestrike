@@ -99,6 +99,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let fourteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
+    let fifteen = sealed_as::<ENTRY_13>(15, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -106,7 +107,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             eleven.len(),
             twelve.len(),
             thirteen.len(),
-            fourteen.len()
+            fourteen.len(),
+            fifteen.len()
         ),
         (
             336 + 518,
@@ -114,11 +116,22 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             345 + 548,
             354 + 573,
             354 + 611,
-            354 + 611
+            354 + 611,
+            363 + 611
         )
     );
     let sixth = Reader::default().accept(&fourteen, key).unwrap();
     assert_eq!((sixth.schema, sixth.entries), (14, vec![counting]));
+    let seventh = Reader::default().accept(&fifteen, key).unwrap();
+    assert_eq!((seventh.schema, seventh.host), (15, counted));
+    assert_eq!(seventh.entries, vec![counting]);
+    let behind = 48 + 274;
+    assert_eq!(fifteen[6..behind], fourteen[6..behind]);
+    assert_eq!(fifteen[behind..behind + 9], [0; 9]);
+    assert_eq!(
+        fifteen[behind + 9..fifteen.len() - TAG_LEN],
+        fourteen[behind..fourteen.len() - TAG_LEN]
+    );
     // A schema-13 report has the bytes of a schema-14 one between its schema field and its tag.
     let body = 6..thirteen.len() - TAG_LEN;
     assert_eq!(thirteen[body.clone()], fourteen[body]);
@@ -186,13 +199,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let part = &eleven[eleven.len() - TAG_LEN - 30..eleven.len() - TAG_LEN];
     assert_eq!(part, expected);
     assert_eq!(eleven[48 + 256..48 + 265], [1, 0, 0, 0, 0, 0, 0, 0, 7]);
-    for found in [8_u16, 15] {
+    for found in [8_u16, 16] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
     }
-    for found in [9_u16, 10, 12, 13, 14] {
+    for found in [9_u16, 10, 12, 13, 14, 15] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
@@ -694,7 +707,7 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
     );
     assert_eq!(
         (20 * 4_096 - bytes.len(), 20 * 4_096 - MAX_LEN),
-        (8_222, 3_358),
+        (8_222, 3_349),
         "REPORT-BOUNDED's 81,920 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
