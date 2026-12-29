@@ -1,20 +1,24 @@
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::check::{BROKEN, NO_VERDICT, Run, checked};
+use super::check::{BROKEN, NO_VERDICT, Run, UNWRITTEN, checked};
 use super::lock::packages;
-use super::table::{CELL, IO2_ROW, Lock, ROWS, Row};
-use crate::environ::Environ;
+use super::table::{CELL, IO2_ROW, Install, Lock, ROWS, Row};
+use crate::environ::{Environ, set};
+use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::{Scratch, names_in};
 use crate::process::{INTERRUPT, Interrupt, install_handlers};
 use crate::python::hexdigest;
 use crate::restart::{Start, case_id, exempt, started_again};
 use crate::stand_in::executable as installed;
+use crate::temp_dir::make_temp_dir;
 use crate::tools::baseline_executor::environment::children;
 use crate::tools::baseline_executor::overlay::{IO2, IO2_PACKAGE, Overlay, Patch};
+use crate::tools::pre_push_checks::{scratch_refusal, unsignalled};
 
 const TESTS: &str = "mod first;\nmod last;\n";
 const VOLUME: &str = "one\ntwo\n";
@@ -37,18 +41,22 @@ const LIMIT: &str = "30m";
 const ABSENT: &str = "1234567890123456789012345678901234567890";
 
 /// The stand-in for the build's supervisor: it records its words and starts the command behind
-/// the tool's four words, or exits with the code its `.exit` file states.
+/// the tool's four words. Where its `.exit` file stands, it runs the command to its end and then
+/// exits with the code that file states, as a supervisor that stopped the build at its limit.
 const SUPERVISOR: &str = "#!/bin/sh\n\
     printf '%s\\n' \"$*\" >> \"$0.args\"\n\
-    if [ -f \"$0.exit\" ]; then exit \"$(cat \"$0.exit\")\"; fi\n\
     shift 4\n\
+    if [ -f \"$0.exit\" ]; then \"$@\"; exit \"$(cat \"$0.exit\")\"; fi\n\
     exec \"$@\"\n";
 
-/// The stand-in for Cargo: it records its words and its working directory and runs the plan of
-/// the package it is asked for, or the plan `metadata` for that command.
+/// The stand-in for Cargo: it records its words, its working directory and the three places the
+/// tool names for Cargo, and runs the plan of the package it is asked for, or the plan `metadata`
+/// for that command.
 const CARGO: &str = "#!/bin/sh\n\
     printf '%s\\n' \"$*\" >> \"$0.args\"\n\
     pwd >> \"$0.cwd\"\n\
+    printf '%s\\n' \"$CARGO_TARGET_DIR\" \"$CARGO_BUILD_BUILD_DIR\" \"$CARGO_RESOLVER_LOCKFILE_PATH\" \
+    >> \"$0.places\"\n\
     plan=$1\n\
     while [ $# -gt 0 ]; do [ \"$1\" = -p ] && plan=$2; shift; done\n\
     [ -f \"$0.$plan\" ] || exit 0\n\
@@ -69,11 +77,23 @@ fn host_git() -> PathBuf {
         .expect("the host's PATH holds git")
 }
 
+/// The fixture's root: a directory of mode 0700 beside the test executable, in the build's own
+/// directory, removed with what it holds when it is dropped. It stands there, and not under the
+/// shared temporary directory, because the tool refuses a scratch directory below a directory
+/// that others can write.
+struct Root(PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A scratch checkout of two commits. The first is the start commit: the file of test modules, a
 /// file a patch changes, and nothing at a laid path. The second, `head`, holds the module with
 /// both forms and its patch, a golden file beside it, and the module's line.
 struct Fixture {
-    _scratch: Option<Scratch>,
+    _root: Option<Root>,
     root: PathBuf,
     top: PathBuf,
     tmp: PathBuf,
@@ -97,7 +117,7 @@ impl Fixture {
         ];
         let start = fs::read_to_string(root.join("start")).unwrap_or_default();
         Self {
-            _scratch: None,
+            _root: None,
             root,
             top,
             tmp,
@@ -107,13 +127,21 @@ impl Fixture {
     }
 
     fn new() -> Self {
-        let scratch = Scratch::new("start-form-overlays");
-        let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+        let beside = std::env::current_exe().expect("the test executable's path");
+        let beside = beside.parent().expect("the executable's directory");
+        let made = make_temp_dir("start-form-overlays-", beside).expect("a directory beside it");
+        let root = fs::canonicalize(&made).expect("the fixture's root resolves");
+        let made = Root(made);
         for name in ["top", "bin", "home", "tmp"] {
-            fs::create_dir(root.join(name)).expect("a directory of the fixture is made");
+            let directory = root.join(name);
+            fs::create_dir(&directory).expect("a directory of the fixture is made");
+            // A umask of 002 leaves a new directory writable by its group, and the tool refuses
+            // a scratch directory of that mode.
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+                .expect("the directory's mode is set");
         }
         let mut fixture = Self::over(root);
-        fixture._scratch = Some(scratch);
+        fixture._root = Some(made);
         fixture.git(&["init", "--quiet", "--template=", "--initial-branch=main"]);
         fixture.write("src/tests.rs", TESTS);
         fixture.write("src/volume.rs", VOLUME);
@@ -125,10 +153,38 @@ impl Fixture {
             fixture.write(path, text);
         }
         fixture.write("Cargo.lock", LOCK);
+        fixture.write("native/digest.sh", "#!/bin/sh\n");
         fixture.committed();
         installed(&fixture.root.join("bin/tools"), SUPERVISOR);
         installed(&fixture.root.join("bin/cargo"), CARGO);
         fixture
+    }
+
+    /// `admitted` is [`Fixture::new`] where the tool's two rules of a scratch directory admit the
+    /// fixture's, and `None` where they refuse it for a directory above the test executable, as
+    /// on a host whose build directory stands below a directory that others can write. A case
+    /// then holds what such a host leaves it: the one line ahead of every row, exit 3 and no
+    /// build.
+    fn admitted() -> Option<Self> {
+        let fixture = Self::new();
+        let refused = {
+            let _unsignalled = unsignalled();
+            scratch_refusal(Some(fixture.tmp.clone().into()), "run").is_some()
+                || !foreign_toolchain_paths(&fixture.tmp)
+                    .expect("the scratch directory's lineage reads")
+                    .is_empty()
+        };
+        if !refused {
+            return Some(fixture);
+        }
+        let (exit, out, _) = fixture.run(&[fixture.row("one")]);
+        assert_eq!(exit, NO_VERDICT, "{out}");
+        assert!(
+            out.starts_with("start-form-overlays: no verdict: "),
+            "{out}"
+        );
+        assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+        None
     }
 
     /// `git` runs Git in the checkout, in the environment the tool gives its children.
@@ -195,20 +251,52 @@ impl Fixture {
     /// `run` runs the tool's core over `rows` and returns its exit with what it wrote on standard
     /// output and on standard error.
     fn run(&self, rows: &[Row<'_>]) -> (u8, String, String) {
-        let interrupt = Interrupt::new();
+        self.run_in(rows, &self.caller, &Interrupt::new())
+    }
+
+    /// `run_in` is [`Fixture::run`] for a caller's environment and a record of signals.
+    fn run_in(
+        &self,
+        rows: &[Row<'_>],
+        caller: &Environ,
+        interrupt: &Interrupt,
+    ) -> (u8, String, String) {
+        let mut out = Vec::new();
+        let (exit, said) = self.run_into(rows, caller, interrupt, &mut out);
+        let out = String::from_utf8(out).expect("the tool writes text");
+        (exit, out, said)
+    }
+
+    /// `run_into` runs the tool's core with `out` as its standard output and returns its exit
+    /// with what it wrote on standard error. It holds the guard of the pre-push cases that store
+    /// a signal in the record the scratch rule reads.
+    fn run_into(
+        &self,
+        rows: &[Row<'_>],
+        caller: &Environ,
+        interrupt: &Interrupt,
+        out: &mut dyn Write,
+    ) -> (u8, String) {
+        let _unsignalled = unsignalled();
         let image = self.root.join("bin/tools");
         let run = Run {
             rows,
             top: &self.top,
-            caller: &self.caller,
+            caller,
             image: image.as_os_str(),
             limit: LIMIT,
-            interrupt: &interrupt,
+            interrupt,
         };
-        let (mut out, mut said) = (Vec::new(), Vec::new());
-        let exit = checked(&run, &mut out, &mut said);
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes text");
-        (exit, text(out), text(said))
+        let mut said = Vec::new();
+        let exit = checked(&run, out, &mut said);
+        (exit, String::from_utf8(said).expect("the tool writes text"))
+    }
+
+    /// The fixture's caller with `value` as its `TMPDIR`.
+    fn caller_at(&self, value: &Path) -> Environ {
+        let mut caller = self.caller.clone();
+        set(&mut caller, "TMPDIR", value.into());
+        caller
     }
 
     /// `plan` gives the stand-in for Cargo the shell text it runs for `package`.
@@ -235,16 +323,31 @@ const LOCK: &str = "version = 4\n\n[[package]]\nname = \"kept\"\nversion = \"1.0
     source = \"registry+https://example.invalid/index\"\nchecksum = \"aa\"\n\n\
     [[package]]\nname = \"left-out\"\nversion = \"2.0.0\"\n";
 
-/// One compiler message of the build, as Cargo writes it on one line: an error with `code`, or
-/// none for an empty one, whose primary span stands at `file` and `line`, inside a macro
+/// One span of a compiler message, primary, at `file` and `line`, inside the macro expansion
+/// `expansion`, a JSON value.
+fn span((file, line): (&str, u64), expansion: &str) -> String {
+    format!(
+        "{{\"file_name\":\"{file}\",\"line_start\":{line},\"is_primary\":true,\
+         \"expansion\":{expansion}}}"
+    )
+}
+
+/// One compiler message of the build at `level`, as Cargo writes it on one line, with `code`, or
+/// none for an empty one, and the spans `spans`, a JSON list's members.
+fn message_of(level: &str, code: &str, said: &str, spans: &str) -> String {
+    let code = match code {
+        "" => "null".to_owned(),
+        code => format!("{{\"code\":\"{code}\",\"explanation\":null}}"),
+    };
+    format!(
+        "{{\"reason\":\"compiler-message\",\"package_id\":\"pkg\",\"message\":{{\"message\":\
+         \"{said}\",\"code\":{code},\"level\":\"{level}\",\"spans\":[{spans}]}}}}"
+    )
+}
+
+/// One error of the build: its primary span stands at `file` and `line`, inside a macro
 /// expansion whose call site is `site` where one is given.
 fn message(code: &str, said: &str, at: Option<(&str, u64)>, site: Option<(&str, u64)>) -> String {
-    let span = |(file, line): (&str, u64), expansion: &str| {
-        format!(
-            "{{\"file_name\":\"{file}\",\"line_start\":{line},\"is_primary\":true,\
-             \"expansion\":{expansion}}}"
-        )
-    };
     let expansion = site.map_or("null".to_owned(), |site| {
         format!(
             "{{\"span\":{},\"macro_decl_name\":\"m!\"}}",
@@ -252,14 +355,7 @@ fn message(code: &str, said: &str, at: Option<(&str, u64)>, site: Option<(&str, 
         )
     });
     let spans = at.map_or(String::new(), |at| span(at, &expansion));
-    let code = match code {
-        "" => "null".to_owned(),
-        code => format!("{{\"code\":\"{code}\",\"explanation\":null}}"),
-    };
-    format!(
-        "{{\"reason\":\"compiler-message\",\"package_id\":\"pkg\",\"message\":{{\"message\":\
-         \"{said}\",\"code\":{code},\"level\":\"error\",\"spans\":[{spans}]}}}}"
-    )
+    message_of("error", code, said, &spans)
 }
 
 /// The plan of a build that prints `messages` and fails as Cargo does behind a compiler error.
@@ -274,13 +370,27 @@ fn failing(messages: &[String]) -> String {
 /// worktree is left. The build is `cargo check` of the package's library test target at the test
 /// profile, with Cargo's JSON messages, under the supervisor and the limit, in a start tree that
 /// holds the overlay: the module's line ahead of the line the row names, the start form over the
-/// exchanged file, the patched file and the file laid beside the module.
+/// exchanged file, the patched file and the file laid beside the module. Cargo starts with its
+/// target directory, its build directory and its lock's path inside that tree. A warning in a
+/// laid file, an artifact's line and the build's closing line change nothing of a pass.
 #[test]
 fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
-    let fixture = Fixture::new();
-    let keeps = "for file in src/tests.rs src/kind/form.rs src/volume.rs golden/tape.txt; do \
-                 cat \"$file\"; done > \"$0.tree\"\nprintf '%s\\n' \"$CARGO_TARGET_DIR\" > \"$0.target\"\n";
-    fixture.plan("one", keeps);
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let warned = message_of(
+        "warning",
+        "unused_variables",
+        "unused variable",
+        &span(("src/kind/measure.rs", 1), "null"),
+    );
+    let keeps = format!(
+        "for file in src/tests.rs src/kind/form.rs src/volume.rs golden/tape.txt; do \
+         cat \"$file\"; done > \"$0.tree\"\ncat <<'MESSAGES'\n{warned}\n\
+         {{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"one\"}}}}\n\
+         {{\"reason\":\"build-finished\",\"success\":true}}\nMESSAGES\n"
+    );
+    fixture.plan("one", &keeps);
     let rows = [fixture.row("one"), fixture.row("two")];
     let start = fixture.start;
     let passed = format!("one: compiles over {start}\ntwo: compiles over {start}\n");
@@ -298,17 +408,16 @@ fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
         MODULE[0].1
     );
     assert_eq!(fixture.recorded("cargo.tree"), laid);
-    let (cwd, target) = (
-        fixture.recorded("cargo.cwd"),
-        fixture.recorded("cargo.target"),
-    );
-    let tree = cwd.lines().next().expect("the build's working directory");
+    let cwd = fixture.recorded("cargo.cwd");
+    let trees: Vec<&str> = cwd.lines().collect();
     let under = format!("{}/kestrike-start-form-", fixture.tmp.display());
-    assert!(
-        tree.starts_with(&under) && tree.ends_with("/tree"),
-        "{tree}"
-    );
-    assert_eq!(target, format!("{tree}/target\n"));
+    let rowed = |tree: &&str| tree.starts_with(&under) && tree.ends_with("/tree");
+    assert!(trees.len() == 2 && trees.iter().all(rowed), "{trees:?}");
+    let places: String = trees
+        .iter()
+        .map(|tree| format!("{tree}/target\n{tree}/target\n{tree}/Cargo.lock\n"))
+        .collect();
+    assert_eq!(fixture.recorded("cargo.places"), places);
 }
 
 /// A row whose start commit the checkout lacks, as in a shallow clone, gets `no verdict` with the
@@ -316,7 +425,9 @@ fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
 /// that read a failed `git worktree add` as a pass or as a break fails here.
 #[test]
 fn a_row_whose_start_commit_the_checkout_lacks_gets_no_verdict_and_no_build() {
-    let fixture = Fixture::new();
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
     let mut shallow = fixture.row("one");
     shallow.overlay.start = ABSENT;
     let rows = [shallow, fixture.row("two")];
@@ -338,9 +449,13 @@ fn a_row_whose_start_commit_the_checkout_lacks_gets_no_verdict_and_no_build() {
 /// A build that fails otherwise than by an error in a laid file is no break: an error in a file
 /// that is not laid, an error with no place, a build the supervisor ended at its limit, and a
 /// build that fails with no compiler message each give `no verdict` with their cause and exit 3.
+/// A build that the supervisor ended at its limit behind an error in a laid file prints that
+/// error and the limit's line, and the error makes the row a break.
 #[test]
 fn a_build_that_fails_by_no_error_in_a_laid_file_gets_no_verdict_with_its_cause() {
-    let fixture = Fixture::new();
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
     let rows = [fixture.row("one")];
     let outside = message(
         "E0425",
@@ -371,16 +486,33 @@ fn a_build_that_fails_by_no_error_in_a_laid_file_gets_no_verdict_with_its_cause(
 
     fs::write(fixture.root.join("bin/tools.exit"), "124").unwrap();
     let limit = format!("one: no verdict: the build passed its limit of {LIMIT}\n");
-    assert_eq!(fixture.run(&rows), (NO_VERDICT, limit, String::new()));
+    assert_eq!(
+        fixture.run(&rows),
+        (NO_VERDICT, limit.clone(), String::new())
+    );
+    let laid = message(
+        "E0599",
+        "no method named ring",
+        Some(("src/kind/measure.rs", 4)),
+        None,
+    );
+    fixture.plan("one", &failing(&[laid]));
+    let both = format!("one: src/kind/measure.rs:4: error[E0599]: no method named ring\n{limit}");
+    assert_eq!(fixture.run(&rows), (BROKEN, both, String::new()));
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
 /// A file under a laid path that is changed and not committed, or that Git does not track,
 /// refuses its row ahead of the worktree: the tool lays `HEAD`'s blobs, so a pass would be read
-/// for other bytes than the working files hold.
+/// for other bytes than the working files hold. So does a changed `Cargo.lock` for a row that
+/// takes `HEAD`'s, a changed file beside the digest script of a row with an install, a file that
+/// carries an index mark, under which the status passes over its change, and a status that Git
+/// warned beside, which lists less than the laid paths hold.
 #[test]
 fn a_laid_file_changed_and_not_committed_is_refused_ahead_of_the_worktree() {
-    let fixture = Fixture::new();
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
     let rows = [fixture.row("one")];
     fixture.write("src/kind/measure.rs", "a change that is not committed\n");
     let changed = "one: no verdict: src/kind/measure.rs is changed and not committed\n";
@@ -395,6 +527,86 @@ fn a_laid_file_changed_and_not_committed_is_refused_ahead_of_the_worktree() {
         fixture.run(&rows),
         (NO_VERDICT, added.to_owned(), String::new())
     );
+    fs::remove_file(fixture.top.join("src/kind/added.rs")).unwrap();
+
+    let mut locked = fixture.row("one");
+    locked.lock = Lock::Head;
+    fixture.write("Cargo.lock", "a lock that is not committed\n");
+    let lock = "one: no verdict: Cargo.lock is changed and not committed\n";
+    assert_eq!(
+        fixture.run(&[locked]),
+        (NO_VERDICT, lock.to_owned(), String::new())
+    );
+    fixture.git(&["checkout", "--quiet", "--", "Cargo.lock"]);
+
+    // A marked file: the status reads clean over its change, and the index names the mark. The
+    // second is the digest script of a row with an install, which the row reads from the working
+    // file.
+    let mut installed = fixture.row("one");
+    installed.install = Some(Install {
+        records: "records",
+        script: "native/digest.sh",
+    });
+    fixture.write("native/digest.sh", "a change beside the digest script\n");
+    let beside = "one: no verdict: native/digest.sh is changed and not committed\n";
+    assert_eq!(
+        fixture.run(&[installed]),
+        (NO_VERDICT, beside.to_owned(), String::new())
+    );
+    fixture.git(&["checkout", "--quiet", "--", "native/digest.sh"]);
+    for (path, row) in [
+        ("src/kind/measure.rs", fixture.row("one")),
+        ("native/digest.sh", installed),
+    ] {
+        for mark in ["--assume-unchanged", "--skip-worktree"] {
+            fixture.git(&["update-index", mark, path]);
+            fixture.write(path, "a change behind an index mark\n");
+            let status = fixture.git(&["status", "--porcelain"]);
+            assert_eq!(status, "", "premise: the status passes over {path}");
+            let marked = format!(
+                "one: no verdict: {path} carries an index mark, so its working file is not \
+                 compared\n"
+            );
+            assert_eq!(
+                fixture.run(&[row]),
+                (NO_VERDICT, marked, String::new()),
+                "{mark}"
+            );
+            fixture.git(&["update-index", &mark.replacen("--", "--no-", 1), path]);
+            fixture.git(&["checkout", "--quiet", "--", path]);
+        }
+    }
+
+    // A directory under a laid path that the status read can search and cannot list: Git warns,
+    // lists nothing of it and exits with success, so the status is not the whole of the laid path.
+    let unlisted = fixture.top.join("src/kind/unlisted");
+    fs::create_dir(&unlisted).unwrap();
+    fs::write(
+        unlisted.join("untracked.rs"),
+        "a file the status cannot list\n",
+    )
+    .unwrap();
+    fs::set_permissions(&unlisted, fs::Permissions::from_mode(0o111)).unwrap();
+    let listable = fs::read_dir(&unlisted).is_ok();
+    let (exit, warned, said) = fixture.run(&rows);
+    fs::set_permissions(&unlisted, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&unlisted).unwrap();
+    assert_eq!((exit, said.as_str()), (NO_VERDICT, ""));
+    // A process that lists every directory, root among them, meets no warning and lists the file.
+    match listable {
+        true => assert!(
+            warned.ends_with(" is changed and not committed\n"),
+            "{warned}"
+        ),
+        false => assert!(
+            warned.lines().count() == 1
+                && warned.starts_with("one: no verdict: ")
+                && warned.contains("status")
+                && warned.contains("unlisted")
+                && !warned.contains("is changed and not committed"),
+            "{warned}"
+        ),
+    }
     assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
     assert_eq!(fixture.left(), (Vec::new(), 1), "no worktree was made");
 }
@@ -405,7 +617,9 @@ fn a_laid_file_changed_and_not_committed_is_refused_ahead_of_the_worktree() {
 /// exit taken from the last row alone would be 3 in one of the two orders.
 #[test]
 fn a_broken_row_and_a_row_with_no_verdict_give_both_lines_and_exit_1_in_either_order() {
-    let fixture = Fixture::new();
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
     let exchanged = message(
         "E0599",
         "no method named ring",
@@ -428,6 +642,32 @@ fn a_broken_row_and_a_row_with_no_verdict_give_both_lines_and_exit_1_in_either_o
     assert_eq!(first, (BROKEN, format!("{broken}{absent}"), String::new()));
     let second = fixture.run(&[shallow, fixture.row("one")]);
     assert_eq!(second, (BROKEN, format!("{absent}{broken}"), String::new()));
+
+    // An error with two primary spans is a break where either stands in a laid file, in both
+    // orders of the two; a laid span that is not primary places nothing.
+    let [outside, laid] =
+        [("src/cell.rs", 9), ("src/kind/deep/part.rs", 3)].map(|at| span(at, "null"));
+    let unprimary = laid.replace("\"is_primary\":true", "\"is_primary\":false");
+    let part = "one: src/kind/deep/part.rs:3: error[E0308]: mismatched types\n";
+    for spans in [format!("{outside},{laid}"), format!("{laid},{outside}")] {
+        let two = message_of("error", "E0308", "mismatched types", &spans);
+        fixture.plan("one", &failing(&[two]));
+        let found = fixture.run(&[fixture.row("one")]);
+        assert_eq!(found, (BROKEN, part.to_owned(), String::new()), "{spans}");
+    }
+    let beside = message_of(
+        "error",
+        "E0308",
+        "mismatched types",
+        &format!("{outside},{unprimary}"),
+    );
+    fixture.plan("one", &failing(&[beside]));
+    let unplaced = "one: no verdict: an error outside the laid files: src/cell.rs:9: \
+                    error[E0308]: mismatched types\n";
+    assert_eq!(
+        fixture.run(&[fixture.row("one")]),
+        (NO_VERDICT, unplaced.to_owned(), String::new())
+    );
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
@@ -436,7 +676,9 @@ fn a_broken_row_and_a_row_with_no_verdict_give_both_lines_and_exit_1_in_either_o
 /// version, refuses the row ahead of its build.
 #[test]
 fn a_lock_that_cargo_adapts_by_adding_or_moving_a_package_refuses_the_row() {
-    let fixture = Fixture::new();
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
     let mut row = fixture.row("one");
     row.lock = Lock::Head;
     let rows = [row];
@@ -466,6 +708,22 @@ fn a_lock_that_cargo_adapts_by_adding_or_moving_a_package_refuses_the_row() {
         3,
         "no build of that row"
     );
+    let more = cut.replace(
+        "LOCK\n",
+        "\n[[package]]\nname = \"added\"\nversion = \"3.0.0\"\nLOCK\n",
+    );
+    fixture.plan("metadata", &more);
+    let added = "one: no verdict: Cargo adds or moves the package added 3.0.0 in the lock it \
+                 adapts from HEAD's\n";
+    assert_eq!(
+        fixture.run(&rows),
+        (NO_VERDICT, added.to_owned(), String::new())
+    );
+    assert_eq!(
+        fixture.recorded("cargo.args").lines().count(),
+        4,
+        "no build of that row"
+    );
     assert_eq!(fixture.left(), (Vec::new(), 1));
     let rows = packages(LOCK);
     assert_eq!(rows.len(), 2);
@@ -473,11 +731,17 @@ fn a_lock_that_cargo_adapts_by_adding_or_moving_a_package_refuses_the_row() {
 }
 
 /// A lay that the overlay's own checks refuse is no verdict with the lay's words, and the start
-/// tree it made goes with the row's directory.
+/// tree it made goes with the row's directory: a patch off its digest, a patched file off its
+/// digest, and a patch of `HEAD` that is off its digest and does not apply, which the digest
+/// refuses ahead of Git's own refusal, so no patch reaches the tree. A patch at its digest that
+/// Git refuses in several lines is one line of the row.
 #[test]
 fn a_lay_that_its_checks_refuse_gets_no_verdict_and_leaves_no_tree() {
-    let fixture = Fixture::new();
-    let mut row = fixture.row("one");
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let held = fixture.row("one");
+    let mut row = held;
     let mut patch = row.overlay.patches[0];
     patch.sha256 = leaked(hexdigest(b"another patch"));
     row.overlay.patches = Box::leak(Box::new([patch]));
@@ -487,7 +751,146 @@ fn a_lay_that_its_checks_refuse_gets_no_verdict_and_leaves_no_tree() {
         fixture.run(&[row]),
         (NO_VERDICT, refused.to_owned(), String::new())
     );
+    let mut patch = held.overlay.patches[0];
+    patch.patched = leaked(hexdigest(b"another file"));
+    row.overlay.patches = Box::leak(Box::new([patch]));
+    let left = "one: no verdict: the lay failed: src/volume.rs is not the file \
+                src/kind/volume.patch leaves\n";
+    assert_eq!(
+        fixture.run(&[row]),
+        (NO_VERDICT, left.to_owned(), String::new())
+    );
+    fixture.write("src/kind/volume.patch", "a text that is no patch\n");
+    fixture.committed();
+    assert_eq!(
+        fixture.run(&[held]),
+        (NO_VERDICT, refused.to_owned(), String::new())
+    );
+
+    // A patch at its digest that does not apply: Git refuses it in several lines, and the row's
+    // line stays one line, with each line end written escaped.
+    let other = PATCH.replace(" one\n", " another\n");
+    fixture.write("src/kind/volume.patch", &other);
+    fixture.committed();
+    let mut patch = held.overlay.patches[0];
+    patch.sha256 = leaked(hexdigest(other.as_bytes()));
+    row.overlay.patches = Box::leak(Box::new([patch]));
+    let (exit, out, said) = fixture.run(&[row]);
+    assert_eq!((exit, said.as_str()), (NO_VERDICT, ""), "{out}");
+    let one = out.strip_suffix('\n').is_some_and(|line| {
+        !line.contains('\n')
+            && line.starts_with("one: no verdict: the lay failed: ")
+            && line.contains("patch failed: src/volume.rs:1\\nerror: ")
+    });
+    assert!(one, "a refusal of several lines is one line: {out:?}");
     assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A scratch directory the tool cannot take is refused ahead of every row, with one line, exit 3
+/// and nothing made: a `TMPDIR` that is no absolute path, which Git and the tool would read
+/// against two directories; one that holds a brace, which Cargo reads as a template in the places
+/// the tool names for it; and one below a directory that others can write, where another user
+/// could put a Cargo or rustup configuration above the start tree. The sticky bit, under which
+/// the scratch rule admits such a directory, does not admit it here.
+#[test]
+fn a_scratch_directory_the_tool_cannot_take_is_refused_ahead_of_every_row() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one"), fixture.row("two")];
+    let made = |name: &str, mode: u32| {
+        let directory = fixture.root.join(name);
+        fs::create_dir(&directory).expect("a directory is made");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).expect("its mode is set");
+        directory
+    };
+    let refused = |scratch: &Path, words: &str| {
+        let caller = fixture.caller_at(scratch);
+        let line = format!("start-form-overlays: no verdict: {words}\n");
+        let found = fixture.run_in(&rows, &caller, &Interrupt::new());
+        assert_eq!(found, (NO_VERDICT, line, String::new()));
+    };
+    refused(Path::new("tmp"), "TMPDIR, tmp, is no absolute path");
+    let braced = made("a{b}", 0o700);
+    refused(
+        &braced,
+        &format!(
+            "the scratch directory {} holds a brace, which Cargo reads as a template",
+            braced.display()
+        ),
+    );
+    let open = made("open", 0o1777);
+    let below = made("open/tmp", 0o700);
+    refused(
+        &below,
+        &format!(
+            "another user owns or can write {}, and so can configure Cargo or rustup for the \
+             build; set TMPDIR to a directory that only you can write, below directories that \
+             only you can write",
+            open.display()
+        ),
+    );
+    for scratch in [&braced, &below] {
+        assert_eq!(names_in(scratch), [""; 0], "nothing is made");
+    }
+    assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A writer that records a signal at each write it takes, and one that refuses each write.
+struct Signalling<'a>(&'a Interrupt, Vec<u8>);
+
+impl Write for Signalling<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.record(libc::SIGTERM);
+        self.1.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Refusing;
+
+impl Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from(io::ErrorKind::StorageFull))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A recorded signal goes ahead of every other exit: one recorded while the reads ahead of every
+/// row refuse the run gives 128 plus its number and not the refusal's line, and one recorded
+/// while the last row's line is written gives it where every row compiled. A standard output that
+/// refuses a compiling row's line gives exit 120 behind the line that names the stream, and never
+/// exit 0.
+#[test]
+fn a_recorded_signal_and_a_refused_line_each_decide_the_exit_of_a_passing_run() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    let signalled = (143, "start-form-overlays: signal 15\n".to_owned());
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let found = fixture.run_in(&rows, &fixture.caller_at(Path::new("tmp")), &interrupt);
+    assert_eq!(found, (143, String::new(), signalled.1.clone()));
+
+    let interrupt = Interrupt::new();
+    let mut out = Signalling(&interrupt, Vec::new());
+    let found = fixture.run_into(&rows, &fixture.caller, &interrupt, &mut out);
+    assert_eq!(found, signalled);
+    let line = format!("one: compiles over {}\n", fixture.start);
+    assert_eq!(String::from_utf8(out.1).unwrap(), line);
+
+    let found = fixture.run_into(&rows, &fixture.caller, &Interrupt::new(), &mut Refusing);
+    let unwritten = "start-form-overlays: standard output takes no line\n".to_owned();
+    assert_eq!(found, (UNWRITTEN, unwritten));
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
@@ -510,6 +913,15 @@ fn the_table_s_rows_are_the_cell_as_its_recipe_states_it_and_the_kind_io2_itself
         assert!(found >= 1, "the recipe holds the line {line:?}");
     };
     holds(format!("start={}", cell.start));
+    let starts: Vec<&str> = recipe
+        .lines()
+        .filter(|line| line.starts_with("start="))
+        .collect();
+    let start = format!("start={}", cell.start);
+    assert!(
+        starts.len() >= 2 && starts.iter().all(|line| **line == start),
+        "each block of the recipe names the row's start commit: {starts:?}"
+    );
     holds(format!("cell={}", cell.laid[0]));
     let measure = "crates/kestrike-tools/tests/measure";
     holds(format!("measure={measure}"));
@@ -661,11 +1073,14 @@ const SIGNAL_START: &str = "KESTRIKE_START_FORM_SIGNAL_START";
 const SIGNAL_ROOT: &str = "KESTRIKE_START_FORM_SIGNAL_ROOT";
 
 /// The stand-in for the supervisor of a build that runs until it is stopped: it records its
-/// process id, and the SIGTERM that ends it.
+/// process id, and the SIGTERM that ends it. With no SIGTERM it ends by itself behind a minute
+/// and writes no mark, so a case whose signal did not reach it fails at its assertion and leaves
+/// no process.
 const RUNNING: &str = "#!/bin/sh\n\
     trap 'echo TERM > \"$0.signal\"; exit 143' TERM\n\
     echo $$ > \"$0.pid\"\n\
-    while :; do sleep 0.05; done\n";
+    n=0\n\
+    while [ \"$n\" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done\n";
 
 /// The role of a process that runs the tool's core over the fixture another process made, with
 /// the tool's own signal handlers, and exits with the core's exit.
@@ -711,7 +1126,9 @@ fn a_signal_ends_the_build_and_a_caught_one_removes_the_tree() {
     }
     let limit = std::time::Duration::from_secs(60);
     for (signal, number) in [("INT", 2), ("HUP", 1), ("TERM", 15), ("KILL", 9)] {
-        let fixture = Fixture::new();
+        let Some(fixture) = Fixture::admitted() else {
+            return;
+        };
         installed(&fixture.root.join("bin/tools"), RUNNING);
         let mut role = Command::new("env");
         role.arg("--default-signal=INT,HUP,TERM")
@@ -737,11 +1154,6 @@ fn a_signal_ends_the_build_and_a_caught_one_removes_the_tree() {
         assert!(sent.is_ok_and(|sent| sent.success()), "{signal} is sent");
         start.expect_taken();
         let stopped = stands_within(&fixture.root.join("bin/tools.signal"), limit / 3);
-        if !stopped {
-            let pid = fs::read_to_string(fixture.root.join("bin/tools.pid"));
-            let pid = pid.expect("the supervisor's id reads");
-            let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
-        }
         assert!(stopped, "{signal}: the build's supervisor took SIGTERM");
         let (left, trees) = fixture.left();
         match signal {

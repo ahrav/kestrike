@@ -1,13 +1,14 @@
 #![cfg(target_os = "linux")]
 
 //! The built tool `start-form-overlays` by its command line: the usage fault, the rows of a
-//! checkout that holds neither start commit, and a standard output that takes no line. The cases
-//! of the tool's own directory hold the lay, the build's reads and the signals over a scratch
-//! checkout with rows of its own, which the built tool cannot take: its two rows name start
-//! commits that a scratch checkout does not hold. So no case here builds a start form, and the
-//! built tool's two real rows are run on a checkout of the repository alone.
+//! checkout that holds neither start commit, and a standard output that refuses the lines. The
+//! cases of the tool's own directory hold the lay, the build's reads and the signals over a
+//! scratch checkout with rows of its own, which the built tool cannot take: its two rows name
+//! start commits that a scratch checkout does not hold. So no case here builds a start form, and
+//! the built tool's two real rows are run on a checkout of the repository alone.
 
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -43,12 +44,17 @@ fn git(top: &Path, args: &[&str]) {
 }
 
 /// A scratch checkout of one commit, which holds neither start commit, and an empty scratch
-/// directory for the tool beside it.
+/// directory of mode 0700 for the tool beside it: a umask of 002 leaves a new directory writable
+/// by its group, and the tool refuses a scratch directory of that mode. The cases' root is one
+/// that `scratch_root` has judged: no directory above the fixture is another user's to write,
+/// which the tool asks of the directories above its scratch directory.
 fn shallow() -> Scratch {
     let scratch = Scratch::within(scratch_root(), "start-form-overlays");
     let top = scratch.0.join("top");
     for directory in [&top, &scratch.0.join("tmp")] {
         fs::create_dir(directory).expect("a directory of the fixture is made");
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+            .expect("the directory's mode is set");
     }
     git(&top, &["init", "--quiet", "--template="]);
     fs::write(top.join("tracked"), "a file of the checkout\n").unwrap();
@@ -107,11 +113,13 @@ fn a_checkout_without_the_start_commits_gets_no_verdict_for_each_row_and_exit_3(
     assert_eq!(made, 0, "nothing is made in the scratch directory");
 }
 
-/// A standard output that refuses the rows' lines never gives exit 0: a full device and a pipe
-/// whose reader has gone give exit 120 behind one line on standard error that names the stream,
-/// and a closed descriptor, where the lines go nowhere, keeps the rows' own exit.
+/// A standard output that refuses the rows' lines gives exit 120 behind one line on standard
+/// error that names the stream, over a full device and over a pipe whose reader has gone; a
+/// closed descriptor, where the lines go nowhere, keeps the rows' own exit. The rows of this
+/// checkout get no verdict, so the case holds the built tool's streams; that a run which would
+/// exit 0 exits 120 is held by a unit case of the tool's directory, over a row that compiles.
 #[test]
-fn a_standard_output_that_takes_no_line_gives_exit_120_and_never_exit_0() {
+fn a_standard_output_that_refuses_the_rows_lines_gives_exit_120() {
     let scratch = shallow();
     let unwritten = "start-form-overlays: standard output takes no line\n";
     let mut full = tool(&scratch, &[]);

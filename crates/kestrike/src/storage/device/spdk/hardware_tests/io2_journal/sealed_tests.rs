@@ -54,11 +54,11 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/mod.rs",
-        "3a7ae86622b18bd90cac72c8c98d4015b9457ff09f5b9bb48dc26d2fe94e5f7b",
+        "91db8d07dae5cf4066de27b5dcbf8b2658e372d6f1e6fd5eec14464fa74a7287",
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/overlay.rs",
-        "24937b9d20f09ae6c0ec23d8dfd661606959108edff3e1cd9f22b5c7d445613a",
+        "358511fa3d0a862d2c33e86740d330797f3dc13e1611b0e912aa6c0d93107562",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",

@@ -26,8 +26,9 @@ kind's receipt" states.
 
 The check `bash scripts/tool.sh start-form-overlays` lays the harness of `HEAD` over the start commit as this
 file states it, with the head's lock adapted once, and compiles the library's test target there. A file of this
-directory that names, outside the binding file and the macro `head_form!`, an item the start commit lacks fails
-it with that file and line. It publishes nothing and runs no case.
+directory that the start tree compiles and that names, outside the binding file and the macro `head_form!`, an
+item the start commit lacks fails it with that file and line. The files under `cell/binding/` are laid and stay
+text in the start tree, so the check reads none of them. It publishes nothing and runs no case.
 
 Three files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
 binding file's head form, `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of

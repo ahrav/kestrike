@@ -1,9 +1,12 @@
 //! The native install a row's build asks for. The build script of a start tree compares the raw
 //! digest of the install's headers with the install record it selects, where `HEAD`'s takes the
 //! digest with the install's prefix replaced by the record's, so an install that `HEAD` builds on
-//! can be one a start tree refuses. [`taken`] holds the install to `HEAD`'s rule and then states
-//! the raw digest in the scratch start tree's record, so the start tree's script passes its digest
-//! comparison for an install `HEAD` takes, and for no other, and keeps each other check of its own.
+//! can be one a start tree refuses. [`taken`] applies `HEAD`'s header-digest rule to the records
+//! of the start tree and, for a record the rule matches, states the raw digest in the scratch
+//! start tree's record, so the start tree's script passes its digest comparison for such an
+//! install, and for no other, and keeps each other check of its own. That is the one rule of
+//! `HEAD`'s that the tool applies: it runs nothing more of `HEAD`'s selection of an install, and
+//! it compares nothing with `HEAD`'s own records.
 //!
 //! The tool selects no record itself. It takes the digest by `HEAD`'s rule against each record of
 //! the start tree, with the words `native-install answer` gives for the install and the prefix that
@@ -13,12 +16,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Stdio;
 
 use super::table::Install;
 use crate::environ::{Environ, get};
 use crate::git::spawned;
+use crate::measure::sha256::is_hex;
 use crate::tools::native_install;
 use crate::tools::native_install::digest::record_prefix;
 
@@ -28,6 +33,9 @@ const METADATA: (&str, &str) = ("SPDK_PKG_CONFIG_PATH", "/usr/local/lib/pkgconfi
 
 /// The opening of the record's line that states the header digest.
 const STATED: &str = "Header digest: ";
+
+/// The opening of the record's target line, which states the flags the record was taken with.
+const TARGET: &str = "Target: ";
 
 /// The words of `pkg-config`'s answer to `query` over `directory`, by the reader of the tool
 /// `native-install`, which is the build script's.
@@ -51,8 +59,7 @@ fn digest(script: &Path, words: &[&OsStr], children: &Environ) -> Result<String,
         .map_err(|error| format!("{}: {:?}", script.display(), error.kind()))?;
     let printed = String::from_utf8_lossy(&ran.stdout);
     let printed = printed.trim_end();
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    if ran.status.success() && printed.len() == 64 && printed.bytes().all(hex) {
+    if ran.status.success() && is_hex(printed) {
         return Ok(printed.to_owned());
     }
     let said = String::from_utf8_lossy(&ran.stderr);
@@ -70,7 +77,10 @@ fn digest(script: &Path, words: &[&OsStr], children: &Environ) -> Result<String,
 /// `no native install that HEAD's rule takes at DIR: REASON`, with `DIR` the metadata directory
 /// and `REASON` the refusal of the reader of `pkg-config`'s answers, the digest script's last line,
 /// the path and the error's kind for a record or the records' directory that cannot be read or
-/// written, or `no install record of the start tree holds its header digest DIGEST`.
+/// written, `RECORD is no regular file of one name in the start tree` for a record the rule
+/// matches whose entry is a link or another entry than a regular file, or has a second name, which
+/// the tool does not rewrite, or `no install record of the start tree holds its header digest
+/// DIGEST`.
 pub(super) fn taken(
     install: &Install<'_>,
     [top, tree]: [&Path; 2],
@@ -104,7 +114,8 @@ pub(super) fn taken(
                 continue;
             };
             let stated = text.lines().find_map(|line| line.strip_prefix(STATED));
-            let (Some(line), Some(stated)) = (text.lines().next(), stated) else {
+            let target = text.lines().find(|line| line.starts_with(TARGET));
+            let (Some(line), Some(stated)) = (target, stated) else {
                 continue;
             };
             let record = record_prefix(includedir.as_bytes(), prefix.as_bytes(), line.as_bytes());
@@ -132,6 +143,17 @@ pub(super) fn taken(
                 None => rewritten.insert(digest(&tree.join(install.script), &raw, children)?),
             };
             if own != stated {
+                // The rewrite goes by the record's name, so the entry is held to the rule the lay
+                // holds a file it rewrites to: a regular file with one name, read with no link
+                // followed. It says what stood there at this read.
+                let entry = fs::symlink_metadata(&path).map_err(|error| unread(&path, &error))?;
+                if !entry.file_type().is_file() || entry.nlink() != 1 {
+                    return Err(format!(
+                        "{}/{} is no regular file of one name in the start tree",
+                        install.records,
+                        Path::new(name).display()
+                    ));
+                }
                 let (from, to) = (format!("{STATED}{stated}"), format!("{STATED}{own}"));
                 fs::write(&path, text.replacen(&from, &to, 1))
                     .map_err(|error| unread(&path, &error))?;

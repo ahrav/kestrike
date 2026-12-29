@@ -1,8 +1,10 @@
 //! The check, step for step. [`checked`] makes the refusals that stand ahead of every row: of the
 //! caller's environment and of a Git older than the children's settings need, as the tool
 //! `baseline-executor` makes them, of a top that is no checkout's root, and of a scratch directory
-//! that another user could change. It then judges each row in turn. A row whose start commit the
-//! checkout lacks, or with a change under a path the row reads that is not committed, gets no
+//! that is no absolute path, that holds a brace, that another user could exchange, or below which
+//! another user could configure the build. It then judges each row in turn. A row whose start commit the
+//! checkout lacks, or with a change under a path the row reads that is not committed or that an
+//! index mark hides, gets no
 //! verdict ahead of any write. Every other row gets a directory of its own under the scratch
 //! directory, with the start tree inside it, laid by `overlay::laid` from `HEAD`'s blobs; then the
 //! install's digest in the scratch tree's record, the lock where the start commit tracks none, and
@@ -13,17 +15,25 @@
 //! directory with the build's files and its target directory. A recorded SIGINT, SIGTERM or SIGHUP
 //! ends the build through the supervisor, which takes SIGTERM and stops its process group, and
 //! then takes the same way out. The kernel sends the supervisor SIGTERM when the tool's process
-//! ends, so a SIGKILL of the tool ends the build as well; the directory then stays.
+//! ends, so a SIGKILL of the tool while the build runs ends the build as well; the directory then
+//! stays. The steps ahead of the build, Git, the digest script and `cargo metadata`, run to their
+//! end, and a recorded signal takes effect behind the one that runs.
 //!
 //! The check takes no refusal of a Cargo configuration file outside the start tree: it publishes
-//! no executable, so it holds no flag of one, and it reads the host's configuration as it stands.
-//! It names the build's target directory inside the start tree itself, so no configuration moves
-//! the build's files out of the directory that is removed.
+//! no executable, so it holds no flag of one, and it reads the operator's own configuration as it
+//! stands. Three settings it makes itself, as the cell's recipe does for its builds: the target
+//! directory, the intermediate build directory and the lock's path of both Cargo starts of a row
+//! name places inside the row's start tree, so no configuration moves the build's files out of the
+//! directory that is removed or hands Cargo another lock than the one the tool compared. What
+//! another user could configure is refused ahead of every row: Cargo and rustup read their
+//! configuration from each directory above the start tree, so the scratch directory is held to
+//! `ownership::foreign_toolchain_paths`, the rule the crate's other worktree runners hold their
+//! roots to. The rule says what stood when it read; it holds out no later change of a mode, and
+//! it admits a directory of root's that no group and no other user can write.
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, File};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::time::Duration;
@@ -34,7 +44,10 @@ use super::lock;
 use super::messages::{Place, faults};
 use super::table::{Lock, Row};
 use crate::environ::{Environ, get, set};
+use crate::ownership::foreign_toolchain_paths;
 use crate::process::{Interrupt, Overlong, exit_code, exited_within, spawned_hooked};
+use crate::temp_dir::make_temp_dir;
+use crate::text::escaped;
 use crate::tools::baseline_executor::compiled::ended_with_parent;
 use crate::tools::baseline_executor::environment::{children, refused, supported};
 use crate::tools::baseline_executor::overlay::laid;
@@ -69,9 +82,6 @@ pub(super) const UNWRITTEN: u8 = 120;
 
 /// The opening of a row's directory name; eight drawn letters follow it.
 const PREFIX: &str = "kestrike-start-form-";
-const LETTERS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-/// How many names are drawn for a row's directory while each is taken.
-const DRAWS: usize = 64;
 /// How many of the last lines of Cargo's standard error a build that fails with no compiler error
 /// shows on the tool's.
 const SHOWN: usize = 40;
@@ -101,35 +111,32 @@ fn git<S: AsRef<OsStr>>(children: &Environ, at: &Path, args: &[S]) -> Result<Str
     crate::git::git(children, &words).map_err(|error| error.to_string())
 }
 
+/// `whole` is [`git`] for a read that counts only where Git said nothing beside its answer: a Git
+/// that succeeds and writes on its standard error has warned, as of a directory it could not
+/// open, and what it printed is then not the whole of what it was asked for.
+fn whole(children: &Environ, at: &Path, args: &[&str]) -> Result<String, String> {
+    let mut words = vec![OsStr::new("-C"), at.as_os_str()];
+    words.extend(args.iter().map(OsStr::new));
+    let ran = crate::git::output(children, &words).map_err(|error| error.to_string())?;
+    if !ran.status.success() || !ran.stderr.is_empty() {
+        return Err(crate::git::failed(&words, &ran.stderr).to_string());
+    }
+    String::from_utf8(ran.stdout)
+        .map_err(|_| format!("{} printed no UTF-8", crate::git::label(args)))
+}
+
 /// A row's directory under the scratch directory and the start tree inside it.
-struct Scratch {
+struct RowTree {
     directory: PathBuf,
     tree: PathBuf,
 }
 
-impl Scratch {
+impl RowTree {
     /// `made` makes a directory of mode 0700 under `parent` at a drawn name.
     fn made(parent: &Path) -> Result<Self, String> {
-        let source = Path::new("/dev/urandom");
-        let mut random = File::open(source).map_err(|error| unread(source, &error))?;
-        for _ in 0..DRAWS {
-            let mut drawn = [0u8; 8];
-            random
-                .read_exact(&mut drawn)
-                .map_err(|error| unread(source, &error))?;
-            let letters = drawn.map(|byte| LETTERS[usize::from(byte) % LETTERS.len()]);
-            let name = format!("{PREFIX}{}", String::from_utf8_lossy(&letters));
-            let directory = parent.join(name);
-            match DirBuilder::new().mode(0o700).create(&directory) {
-                Ok(()) => {
-                    let tree = directory.join("tree");
-                    return Ok(Self { directory, tree });
-                }
-                Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(unread(&directory, &error)),
-            }
-        }
-        Err(format!("{} holds each drawn name", parent.display()))
+        let directory = make_temp_dir(PREFIX, parent).map_err(|error| error.to_string())?;
+        let tree = directory.join("tree");
+        Ok(Self { directory, tree })
     }
 
     /// `removed` removes the worktree, where one stands, through Git, and then the directory.
@@ -159,13 +166,21 @@ impl Scratch {
 }
 
 /// `ahead` makes the refusals that stand ahead of every row and returns `HEAD`'s commit and the
-/// scratch directory.
+/// scratch directory, by its resolved path, which is the one the rows are made under. The
+/// scratch directory is the one the children's `TMPDIR` names: the caller's, and `/tmp` where
+/// the caller's is unset or empty.
 ///
 /// # Errors
 ///
 /// The refusals of `environment::refused` and `environment::supported`; `TOP is no checkout's
-/// root`; Git's refusal of a `HEAD` that names no commit; and the sentence of `scratch_refusal`
-/// for a scratch directory that it refuses.
+/// root`; Git's refusal of a `HEAD` that names no commit; `TMPDIR, PATH, is no absolute path`,
+/// since Git would make the worktree against the checkout's top and the tool its files against
+/// its working directory; the sentence of `scratch_refusal` for a scratch directory that it
+/// refuses; the path and the error's kind for one that does not resolve; `the scratch directory
+/// PATH holds a brace, which Cargo reads as a template`; and, for the first entry that
+/// `foreign_toolchain_paths` names, `another user owns or can write ENTRY, and so can configure
+/// Cargo or rustup for the build; set TMPDIR to a directory that only you can write, below
+/// directories that only you can write`, which holds for a plain `/tmp`.
 fn ahead(run: &Run<'_>, children: &Environ) -> Result<(String, PathBuf), String> {
     refused(run.caller, children)?;
     supported(children)?;
@@ -182,48 +197,85 @@ fn ahead(run: &Run<'_>, children: &Environ) -> Result<(String, PathBuf), String>
         run.top,
         &["rev-parse", "--verify", "HEAD^{commit}"],
     )?;
-    let scratch = get(children, "TMPDIR").cloned();
-    if let Some(sentence) = scratch_refusal(scratch.clone(), "run") {
+    let named = get(children, "TMPDIR").cloned().unwrap_or_default();
+    if !Path::new(&named).is_absolute() {
+        return Err(format!(
+            "TMPDIR, {}, is no absolute path",
+            Path::new(&named).display()
+        ));
+    }
+    if let Some(sentence) = scratch_refusal(Some(named.clone()), "run") {
         return Err(sentence);
     }
-    let scratch = scratch.filter(|named| !named.is_empty());
-    Ok((
-        head.trim_end().to_owned(),
-        PathBuf::from(scratch.unwrap_or_else(|| "/tmp".into())),
-    ))
+    let scratch = fs::canonicalize(&named).map_err(|error| unread(Path::new(&named), &error))?;
+    if scratch.to_string_lossy().contains(['{', '}']) {
+        return Err(format!(
+            "the scratch directory {} holds a brace, which Cargo reads as a template",
+            scratch.display()
+        ));
+    }
+    let foreign = foreign_toolchain_paths(&scratch).map_err(|error| error.to_string())?;
+    if let Some(entry) = foreign.first() {
+        return Err(format!(
+            "another user owns or can write {}, and so can configure Cargo or rustup for the \
+             build; set TMPDIR to a directory that only you can write, below directories that \
+             only you can write",
+            entry.display()
+        ));
+    }
+    Ok((head.trim_end().to_owned(), scratch))
 }
 
-/// `uncommitted` returns the first path that Git's status of the checkout names under a path the
-/// row reads from `HEAD`: a laid path, the lock for a row that takes `HEAD`'s, and the directory
-/// of the install's digest script. A file Git does not track counts, so the row is judged on
-/// `HEAD`'s blobs alone or not at all.
+/// `uncommitted` returns the cause for which the row is not judged on `HEAD`'s blobs, read over
+/// the paths the row takes from `HEAD`: a laid path, the lock for a row that takes `HEAD`'s, and
+/// the directory of the install's digest script. The first path that Git's status names there
+/// gives `PATH is changed and not committed`, a file Git does not track and no ignore rule covers
+/// among them. The first entry of the index there that carries a mark, assume-unchanged or
+/// skip-worktree, gives `PATH carries an index mark, so its working file is not compared`: the
+/// status passes over a change of such a file. Both reads refuse a Git that warned beside its
+/// answer, by [`whole`].
 fn uncommitted(run: &Run<'_>, row: &Row<'_>, children: &Environ) -> Result<Option<String>, String> {
-    let mut read = vec!["status", "--porcelain", "--untracked-files=all", "-z", "--"];
-    read.extend(row.overlay.laid);
+    let mut paths: Vec<&str> = row.overlay.laid.to_vec();
     if row.lock == Lock::Head {
-        read.push("Cargo.lock");
+        paths.push("Cargo.lock");
     }
     let script = row
         .install
         .as_ref()
         .map(|install| Path::new(install.script));
     let beside = script.and_then(Path::parent).and_then(Path::to_str);
-    read.extend(beside);
-    let status = git(children, run.top, &read)?;
-    let first = status.split_terminator('\0').next();
-    Ok(first.map(|entry| entry.get(3..).unwrap_or(entry).to_owned()))
+    paths.extend(beside);
+    let read = ["status", "--porcelain", "--untracked-files=all", "-z", "--"];
+    let status = whole(children, run.top, &[&read[..], &paths[..]].concat())?;
+    if let Some(entry) = status.split_terminator('\0').next() {
+        let path = entry.get(3..).unwrap_or(entry);
+        return Ok(Some(format!("{path} is changed and not committed")));
+    }
+    let read = ["ls-files", "-v", "-z", "--"];
+    let listed = whole(children, run.top, &[&read[..], &paths[..]].concat())?;
+    let marked = listed
+        .split_terminator('\0')
+        .find(|entry| !entry.starts_with("H "));
+    Ok(marked.map(|entry| {
+        let path = entry.get(2..).unwrap_or(entry);
+        format!("{path} carries an index mark, so its working file is not compared")
+    }))
 }
 
 /// `waited` waits for the build's supervisor. At a recorded signal it sends the supervisor SIGTERM
-/// once, which stops the build's process group, and waits for the supervisor's end.
+/// once, which stops the build's process group, and waits for the supervisor's end. The send goes
+/// by the supervisor's process id, which names the supervisor for as long as nothing has reaped
+/// it: the caller is the supervisor's one waiter from its start to this function's return, with
+/// no other thread and no handler of SIGCHLD that waits for a child.
 fn waited(supervisor: &mut Child, interrupt: &Interrupt) -> io::Result<ExitStatus> {
     let unbounded = Duration::from_secs(u64::from(u32::MAX));
     if let Some(ended) = exited_within(supervisor, unbounded, Some(interrupt))? {
         return Ok(ended);
     }
     if let Ok(process) = libc::pid_t::try_from(supervisor.id()) {
-        // SAFETY: `kill` takes a process id and a signal number and touches no memory. The child
-        // is not reaped, so the id names the supervisor.
+        // SAFETY: `kill` takes a process id and a signal number and touches no memory. The last
+        // poll found the child running and this function's caller is its one waiter, so the id
+        // names the supervisor.
         unsafe { libc::kill(process, libc::SIGTERM) };
     }
     supervisor.wait()
@@ -232,12 +284,13 @@ fn waited(supervisor: &mut Child, interrupt: &Interrupt) -> io::Result<ExitStatu
 /// `compiled` builds the library's test target of the row's package in the start tree, at the
 /// check depth, under the supervisor and the run's limit, and reads Cargo's messages. Cargo's
 /// standard output goes to `messages.json` and its standard error to `cargo.log`, both in the
-/// row's directory.
+/// row's directory. `cargo` is the environment of [`pinned`]. A build that the supervisor stopped
+/// at its limit always gets the limit's line, behind each error the compiler had reported by then.
 fn compiled(
     run: &Run<'_>,
     row: &Row<'_>,
-    place: &Scratch,
-    children: &Environ,
+    place: &RowTree,
+    cargo: &Environ,
     said: &mut dyn Write,
 ) -> Outcome {
     let [messages, log] = ["messages.json", "cargo.log"].map(|name| place.directory.join(name));
@@ -246,13 +299,7 @@ fn compiled(
         Ok(files) => files,
         Err(error) => return no_verdict(unread(&place.directory, &error)),
     };
-    let mut build = children.clone();
-    set(
-        &mut build,
-        "CARGO_TARGET_DIR",
-        place.tree.join("target").into(),
-    );
-    let started = spawned_hooked(run.image, &build, Overlong::Refused, &mut |supervisor| {
+    let started = spawned_hooked(run.image, cargo, Overlong::Refused, &mut |supervisor| {
         supervisor.arg(run.top);
         supervisor.args([lane_supervise::NAME, "--drain", run.limit]);
         supervisor.args(["cargo", "check", "--locked", "-p", row.package]);
@@ -268,12 +315,16 @@ fn compiled(
     let ended = started.and_then(|mut supervisor| waited(&mut supervisor, run.interrupt));
     let read = fs::read(&messages).unwrap_or_default();
     let found = faults(row, &String::from_utf8_lossy(&read));
+    let limit = || format!("no verdict: the build passed its limit of {}", run.limit);
+    let timed_out =
+        matches!(&ended, Ok(ended) if ended.code() == Some(i32::from(lane_supervise::TIMED_OUT)));
     if found.is_empty() {
         return match ended {
             Ok(ended) if ended.success() => Outcome::Compiles,
-            Ok(ended) if ended.code() == Some(i32::from(lane_supervise::TIMED_OUT)) => {
-                no_verdict(format!("the build passed its limit of {}", run.limit))
-            }
+            Ok(_) if timed_out => Outcome::Lines {
+                broken: false,
+                lines: vec![limit()],
+            },
             Ok(ended) => {
                 let shown = fs::read(&log).unwrap_or_default();
                 let shown = String::from_utf8_lossy(&shown);
@@ -301,8 +352,27 @@ fn compiled(
         ),
         Place::Nowhere => format!("no verdict: an error with no place: {}", fault.text),
     });
-    let lines = lines.collect();
+    let mut lines: Vec<String> = lines.collect();
+    if timed_out {
+        lines.push(limit());
+    }
     Outcome::Lines { broken, lines }
+}
+
+/// `pinned` is the environment of a row's two Cargo starts: `children` with the target directory,
+/// the intermediate build directory and the lock's path at places inside the row's start tree, as
+/// the cell's recipe exports the three for its builds. A configuration of the host's that names
+/// another place for one of them is so passed over, and the lock the tool compares is the lock
+/// Cargo reads. Cargo reads the last two values as templates, which is why [`ahead`] refuses a
+/// scratch directory that holds a brace.
+fn pinned(children: &Environ, tree: &Path) -> Environ {
+    let mut cargo = children.clone();
+    let target = tree.join("target");
+    set(&mut cargo, "CARGO_TARGET_DIR", target.clone().into());
+    set(&mut cargo, "CARGO_BUILD_BUILD_DIR", target.into());
+    let lock = tree.join("Cargo.lock");
+    set(&mut cargo, "CARGO_RESOLVER_LOCKFILE_PATH", lock.into());
+    cargo
 }
 
 /// `built` lays the row's overlay of `head` into the row's directory, readies the install's
@@ -311,7 +381,7 @@ fn built(
     run: &Run<'_>,
     row: &Row<'_>,
     head: &str,
-    place: &Scratch,
+    place: &RowTree,
     children: &Environ,
     said: &mut dyn Write,
 ) -> Outcome {
@@ -329,15 +399,16 @@ fn built(
             }
         }
     }
+    let cargo = pinned(children, &place.tree);
     if row.lock == Lock::Head
-        && let Err(cause) = lock::adapted(run.top, head, &place.tree, children)
+        && let Err(cause) = lock::adapted(run.top, head, &place.tree, &cargo)
     {
         return no_verdict(cause);
     }
     if run.interrupt.recorded().is_some() {
         return no_verdict("a signal ended the row");
     }
-    compiled(run, row, place, children, said)
+    compiled(run, row, place, &cargo, said)
 }
 
 /// `judged` judges one row and returns its outcome with the refusal of a directory that stays.
@@ -361,15 +432,10 @@ fn judged(
     }
     match uncommitted(run, row, children) {
         Ok(None) => {}
-        Ok(Some(path)) => {
-            return (
-                no_verdict(format!("{path} is changed and not committed")),
-                None,
-            );
-        }
+        Ok(Some(cause)) => return (no_verdict(cause), None),
         Err(words) => return (no_verdict(words), None),
     }
-    let place = match Scratch::made(scratch) {
+    let place = match RowTree::made(scratch) {
         Ok(place) => place,
         Err(words) => return (no_verdict(words), None),
     };
@@ -378,19 +444,33 @@ fn judged(
 }
 
 /// `checked` judges each row of `run` and returns the tool's exit. It writes one line a row on
-/// `out`, or one line for each error of a row, and each notice on `said`.
+/// `out`, or one line for each error of a row, each with its characters that are no printing ones
+/// escaped, so a refusal of several lines stays one line; and each notice on `said`.
 ///
 /// The exit is 0 where every row compiles; [`BROKEN`] where a row has an error in a laid file;
 /// else [`NO_VERDICT`] where a row got no verdict, where a refusal stands ahead of every row or
 /// where a row's directory stays; 128 plus the signal's number behind a recorded signal, with the
-/// rows' directories removed and the row it ended unprinted; and [`UNWRITTEN`] where `out` took no
-/// line, behind one line on `said` that names it.
+/// rows' directories removed and the row it ended unprinted; and [`UNWRITTEN`] where a write of a
+/// line on `out` failed, behind one line on `said` that names it. The record of the signals is
+/// read behind the reads ahead of every row, behind each row and once more ahead of the return,
+/// and a signal recorded by one of those reads goes ahead of every other exit; one that arrives
+/// behind the last read does not change the exit.
 pub(super) fn checked(run: &Run<'_>, out: &mut dyn Write, said: &mut dyn Write) -> u8 {
     let children = children(run.caller);
     let mut unwritten = false;
-    let mut line = |text: String| unwritten |= writeln!(out, "{text}").is_err();
+    let mut line = |text: String| unwritten |= writeln!(out, "{}", escaped(&text)).is_err();
+    let signalled = |said: &mut dyn Write| {
+        let signal = run.interrupt.recorded()?;
+        // The exit states the signal where standard error takes no line.
+        let _ = writeln!(said, "{NAME}: signal {signal}");
+        Some(lane_supervise::by_signal(signal))
+    };
     let mut exit = 0;
-    match ahead(run, &children) {
+    let ahead = ahead(run, &children);
+    if let Some(code) = signalled(said) {
+        return code;
+    }
+    match ahead {
         Err(words) => {
             line(format!("{NAME}: no verdict: {words}"));
             exit = NO_VERDICT;
@@ -408,9 +488,8 @@ pub(super) fn checked(run: &Run<'_>, out: &mut dyn Write, said: &mut dyn Write) 
                         exit = NO_VERDICT;
                     }
                 }
-                if let Some(signal) = run.interrupt.recorded() {
-                    let _ = writeln!(said, "{NAME}: signal {signal}");
-                    return lane_supervise::by_signal(signal);
+                if let Some(code) = signalled(said) {
+                    return code;
                 }
                 match outcome {
                     Outcome::Compiles => {
@@ -428,6 +507,9 @@ pub(super) fn checked(run: &Run<'_>, out: &mut dyn Write, said: &mut dyn Write) 
                 }
             }
         }
+    }
+    if let Some(code) = signalled(said) {
+        return code;
     }
     if unwritten {
         let _ = writeln!(said, "{NAME}: standard output takes no line");

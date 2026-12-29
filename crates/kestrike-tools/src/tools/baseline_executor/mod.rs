@@ -6,8 +6,8 @@
 //! The recipe of the kind, in the measurement cell's directory, states what the tool holds and what
 //! it leaves to its caller.
 //!
-//! Three of its modules serve the tool `start-form-overlays` as well, which compiles each start
-//! form of the tree and publishes nothing: the lay (`overlay`), the children's environment with
+//! Three of its modules serve the tool `start-form-overlays` as well, which compiles each overlay
+//! of its table and publishes nothing: the lay (`overlay`), the children's environment with
 //! its refusals (`environment`) and the hook that ends a build with the tool (`compiled`).
 //!
 //! The tool exits 0 behind that line, 1 behind one line `baseline-executor: ` and a refusal on

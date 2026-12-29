@@ -1,6 +1,7 @@
 //! What the tool reads of a build: Cargo's JSON messages, one a line, and of them each compiler
-//! message at the level `error`. An error's place is its primary span, or, where that span stands
-//! outside the laid files, the call site of the macro expansion it reports, followed outward until a
+//! message at the level `error`. An error's place is one of its primary spans, or, where each of
+//! them stands outside the laid files, the call site of a macro expansion one of them reports,
+//! followed outward until a
 //! laid file holds it. The tool reads the messages and no word of Cargo's own text, so a build that
 //! fails with no such message gives no error here and its caller words the failure by the exit.
 
@@ -53,32 +54,38 @@ fn stated(span: &Value) -> Option<(&str, u64)> {
     Some((file, line))
 }
 
-/// `placed` returns the place of a compiler message of `row`'s build: the first primary span where
-/// a laid file holds it, else the first call site of its macro expansions that a laid file holds,
-/// else the primary span as the start tree names it, and [`Place::Nowhere`] for a message with no
-/// primary span or one whose span states no file and line.
+/// `placed` returns the place of a compiler message of `row`'s build: the first of its primary
+/// spans that a laid file holds; else, in the order of the primary spans, the first call site of a
+/// span's macro expansions that a laid file holds; else the first primary span as the start tree
+/// names it; and [`Place::Nowhere`] for a message with no primary span or one whose first primary
+/// span states no file and line. A span that is not primary places nothing.
 fn placed(row: &Row<'_>, message: &Value) -> Place {
-    let primary = match member(message, "spans") {
+    let primaries: Vec<&Value> = match member(message, "spans") {
         Some(Value::Array(spans)) => spans
             .iter()
-            .find(|span| matches!(member(span, "is_primary"), Some(Value::Bool(true)))),
-        _ => None,
+            .filter(|span| matches!(member(span, "is_primary"), Some(Value::Bool(true))))
+            .collect(),
+        _ => Vec::new(),
     };
-    let Some(primary) = primary else {
-        return Place::Nowhere;
+    let laid = |span: &Value| {
+        let (file, line) = stated(span)?;
+        Some(Place::Laid(row.at_head(file)?, line))
     };
-    let mut span = primary;
-    loop {
-        let laid = stated(span).and_then(|(file, line)| Some((row.at_head(file)?, line)));
-        if let Some((file, line)) = laid {
-            return Place::Laid(file, line);
-        }
-        match member(span, "expansion").and_then(|expansion| member(expansion, "span")) {
-            Some(site @ Value::Object(_)) => span = site,
-            _ => break,
+    if let Some(place) = primaries.iter().find_map(|span| laid(span)) {
+        return place;
+    }
+    for primary in &primaries {
+        let mut span = *primary;
+        while let Some(site @ Value::Object(_)) =
+            member(span, "expansion").and_then(|expansion| member(expansion, "span"))
+        {
+            if let Some(place) = laid(site) {
+                return place;
+            }
+            span = site;
         }
     }
-    match stated(primary) {
+    match primaries.first().and_then(|primary| stated(primary)) {
         Some((file, line)) => Place::Outside(file.to_owned(), line),
         None => Place::Nowhere,
     }

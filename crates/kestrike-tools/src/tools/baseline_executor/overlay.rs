@@ -1,7 +1,8 @@
 //! The start tree and what is laid over it. [`laid`] makes the start tree as a worktree of the checkout
 //! at the overlay's start commit, with no hook run, refuses a tree in which a link stands on a path it
 //! is about to write (`unlinked`), writes each file that `head` holds under the overlay's laid paths
-//! into it, copies the start form over the cell's form, puts the overlay's patches on the files they
+//! into it, copies the start form over the cell's form, holds the overlay's patches to their
+//! digests and puts them on the files they
 //! change and adds the one line that declares the
 //! module. It then holds the tree to four checks: the tree's commit, the changed files, which are the
 //! file of test modules with its one added line and each patched file at its digest, the tree's
@@ -200,7 +201,8 @@ fn declared(overlay: &Overlay<'_>, tree: &Path) -> Result<(), String> {
 /// tree's changed files are not the overlay's` where the files that changed beside the tests' file
 /// are not the files the patches name, `the added
 /// line is not the module's`, `PATCH is not the patch at its digest` for a patch whose bytes in the
-/// tree are not at the overlay's digest of it, `FILE is not the file PATCH leaves` for a patched file whose bytes
+/// tree are not at the overlay's digest of it, the path and the error's kind for a patch or a
+/// patched file that cannot be read, `FILE is not the file PATCH leaves` for a patched file whose bytes
 /// are not at the patch's digest of it, the status read's command with Git's words where Git warns beside its
 /// answer, as of a directory it could not open, since such a status lists less than the tree holds,
 /// `the start tree's status is not the overlay's`, `PATH is no regular
@@ -246,12 +248,9 @@ pub(super) fn checked<'a>(
     if !changed.lines().any(|line| line == added) {
         return Err("the added line is not the module's".to_owned());
     }
+    pinned(overlay, tree)?;
     for patch in overlay.patches {
-        let [laid, file] = [patch.path, patch.file].map(|path| tree.join(path));
-        let held = fs::read(&laid).map_err(|error| failed(&laid, &error))?;
-        if hexdigest(&held) != patch.sha256 {
-            return Err(format!("{} is not the patch at its digest", patch.path));
-        }
+        let file = tree.join(patch.file);
         let held = fs::read(&file).map_err(|error| failed(&file, &error))?;
         if hexdigest(&held) != patch.patched {
             return Err(format!(
@@ -346,8 +345,12 @@ pub(crate) fn laid<'a>(
 /// `fs::symlink_metadata`, so no link is followed at its name. Each laid path is new behind the
 /// start commit, so nothing stands at it and the overlay makes it itself:
 /// every laid file is then written into a directory the overlay made or at a name that was free. The overlay rewrites
-/// the file of test modules where it stands, and Git rewrites each file a patch changes, so a second name of such a file, inside the tree or
-/// outside it, would read the rewritten bytes: the file is held to one name. These are reads by
+/// the file of test modules where it stands, so a second name of that file, inside the tree or
+/// outside it, would read the rewritten bytes: the file is held to one name. Git puts a new file in
+/// the place of each file a patch changes, so a second name of such a file would keep the old
+/// bytes; the one-name rule holds for it as a condition on the start tree. The walk for links
+/// covers the directories above each laid path. The directories above a file a patch changes are
+/// Git's to refuse: `git apply` changes no file that stands beyond a link. These are reads by
 /// name of the tree as it stands when they are made, and hold out no writer that changes the tree
 /// behind them.
 ///
@@ -402,16 +405,39 @@ fn unlinked(overlay: &Overlay<'_>, tree: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `patched` puts the overlay's patches on the start tree at `tree`, with one `git apply` in the
-/// tree. [`checked`] holds each patch and each file a patch changes to its digest behind it.
+/// `pinned` holds each patch of the overlay, as it stands in the tree at `tree`, to the overlay's
+/// digest of it. It reads the patch by its name: it says what stood there when it read, and holds
+/// out no writer that changes the tree behind it.
 ///
 /// # Errors
 ///
-/// Git's refusal of a patch that does not apply.
+/// The path and the error's kind for a patch that cannot be read, and `PATCH is not the patch at
+/// its digest`.
+fn pinned(overlay: &Overlay<'_>, tree: &Path) -> Result<(), String> {
+    for patch in overlay.patches {
+        let laid = tree.join(patch.path);
+        let held = fs::read(&laid).map_err(|error| failed(&laid, &error))?;
+        if hexdigest(&held) != patch.sha256 {
+            return Err(format!("{} is not the patch at its digest", patch.path));
+        }
+    }
+    Ok(())
+}
+
+/// `patched` puts the overlay's patches on the start tree at `tree`, with one `git apply` in the
+/// tree, behind [`pinned`]: a patch off its digest refuses the lay ahead of the apply, so no
+/// patch reaches a tracked file of the tree while one of them is another patch than the overlay
+/// names. [`checked`] holds each patch once more, and each file a patch changes, to its digest
+/// behind the apply.
+///
+/// # Errors
+///
+/// The refusals of [`pinned`], and Git's refusal of a patch that does not apply.
 fn patched(overlay: &Overlay<'_>, tree: &Path, children: &Environ) -> Result<(), String> {
     if overlay.patches.is_empty() {
         return Ok(());
     }
+    pinned(overlay, tree)?;
     let mut apply = words(["apply", "--"]).to_vec();
     apply.extend(overlay.patches.iter().map(|patch| OsStr::new(patch.path)));
     bytes(children, tree, &apply).map(drop)
