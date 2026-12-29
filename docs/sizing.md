@@ -96,7 +96,9 @@ rotating disk or, of the provider's volume types, an `st1` volume alone. A
 tenure writes its journal's units and its checkpoint slots a second time
 behind its own completions ([How a tenure ends](#how-a-tenure-ends)), and no
 run on a `gp3` volume stands behind that (the row COMPLETED-LANDS-NO-LATER
-of [the storage assumptions](storage-assumptions.md)). The volume's type is
+of [the storage assumptions](storage-assumptions.md)). An `sc1` volume is
+stated under no kind either: none was attached in any run, and the run
+behind a second use on a provider's HDD volume read an `st1` volume. The volume's type is
 read from the provider, as step 1 of
 [RB-bind-volume](runbooks/failover/RB-bind-volume.md) reads it; no field of
 a controller's Identify data is recorded that tells the types apart.
@@ -708,6 +710,12 @@ writes as many bytes as the volume holds for each 19 times that it reads
 them. That keeps a place below the count only where puts or evictions reach
 it in turn. A popular object that no put replaces stays where it is, and its
 reads go on counting.
+
+A rate that a document of this tree gives for small hits on `nvme` holds for
+objects on a unit of 16 GiB of the drive, in writing order, that has not
+been read past some 60 million blocks of 64 KiB since it was written. Past
+some 118 million such blocks the drive itself reads that unit slower, in a
+raw read as well.
 
 ## On a device of the kind hdd
 
@@ -1759,10 +1767,10 @@ document gives the time in which an owner is dark across a restart.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
   of owners.
 - Rest more objects on a larger volume once the keys bind.
-- Record more than 16,387 delta blocks of changes in one tenure, which ends
-  by a roll where the shard record names a standby, or, where it names none,
-  50 seconds or more behind the tenure's open on an owner that holds a
-  composition of its next start.
+- Record more than 16,387 delta blocks of changes in a tenure that takes
+  each block once, as a tenure does behind a write of its metadata area that
+  ended without a success the device posted
+  ([How a tenure ends](#how-a-tenure-ends)).
 - Release an invalidated key's entry: coverage never shrinks, and a
   saturated page refuses its keys for the shard's life.
 - Move a shard to a standby or replace a volume in a program of this tree:
@@ -1773,17 +1781,29 @@ document gives the time in which an owner is dark across a restart.
 ## How many owners a rate of changes takes
 
 The first table counts the owners of a workload by its keys. A rate of
-changes gives two further counts: by the share of the time in which an
-owner answers nothing across its restarts, and by what the zone's store
-table pays for its starts ([A worked example](#a-worked-example)). Both
-follow from one rule over four terms of the plan. The figures under the
-rule are its arithmetic at the terms' values, for a shard on an EBS volume
-whose record names a standby.
+changes adds no owner to that count by an owner's restarts: a tenure takes
+each delta block and each checkpoint slot again, so an owner ends no tenure
+under its own load ([How a tenure ends](#how-a-tenure-ends)). In runs on
+the plan's simulated device the session store's owners of 28 and of 56
+below, each with a standby named, ran one tenure to the run's stop, 678 s
+and 738 s, with no roll, and published each 60.0 s. Such an owner restarts
+where a restart is asked of it, where a write of its metadata area ends
+without a success that the device posted, and where its process ends.
+
+The rule below counts what such writes can cost. It is of an owner whose
+every tenure meets one at its open and so takes each block once, on a shard
+on an EBS volume whose record names a standby. It gives two counts: the
+share of the time in which that owner answers nothing across its restarts,
+and what the zone's store table pays for its starts
+([A worked example](#a-worked-example)). Both follow from one rule over
+four terms of the plan, and the figures under the rule are its arithmetic at
+the terms' values. An owner that meets no such write pays none of it.
 
 **The terms.**
 
-- **The changes that end a tenure:** 16,259, one for each delta block
-  ahead of the roll's 128, where each change takes a block of its own.
+- **The changes that end a tenure that takes each block once:** 16,259, one
+  for each delta block ahead of the roll's 128, where each change takes a
+  block of its own.
 - **The slots:** they end no such tenure. The capture ceiling starts a pass
   once a quarter of the delta blocks stands above the tenure's checkpoint,
   and four such passes span the region
@@ -1796,7 +1816,7 @@ whose record names a standby.
   and 1 second behind a shorter one, which an owner of more than 325
   changes a second has.
 
-**The rule,** for an owner of `r` residents that takes `c` changes a
+**The rule,** for such an owner of `r` residents that takes `c` changes a
 second:
 
 1. Its tenure lasts the changes that end it over `c`.
@@ -1834,7 +1854,8 @@ share under 1 in 100 takes 54 owners for the session store and 219 for the
 feature store. The read commands are the checkpoint slot's, and the
 restarts an hour are those at 1 ms.
 
-**The runs behind the rule.** An owner under the values of a plan whose roll
+**The runs behind the rule.** An owner on a build whose tenure took each
+block once, under the values of a plan whose roll
 came due 32 blocks ahead of the last and whose ceiling started a pass behind
 every change, over a
 simulated device and store, with a standby named: one client's PUTs over
@@ -1907,7 +1928,10 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   service of more hosts routes each key to a process of its owner.
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
   the first standbys of 111 shards take at least 7 such windows.
-- **Filling.** Filled by one client behind the log's opening, an owner of
+- **Filling.** A tenure takes its delta blocks again, so an owner fills in
+  one tenure. Where each tenure takes each block once, as behind a write of
+  its metadata area that ended without a success the device posted, and one
+  client fills it behind the log's opening, an owner of
   1,816,652 objects takes at least 111 tenures, and 112 where each rolls
   128 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
@@ -1929,6 +1953,8 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   provider's default quota for one table is 40,000 write units a second,
   by its quotas page as read on 28 December 2026, and it is adjustable: it
   carries the starts of 630 such owners on full pages and of 837 at three
-  quarters. The starts follow the blocks, so at 54 blocks a second they ask
-  nine times as much ([Invalidated keys](#invalidated-keys)).
+  quarters. Those tenures take each block once, so their starts follow the
+  blocks, and at 54 blocks a second they ask
+  nine times as much ([Invalidated keys](#invalidated-keys)). An owner whose
+  tenure takes its blocks again starts at no pace of its changes.
   No store of a provider was called for these figures.
