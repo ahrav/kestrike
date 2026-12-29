@@ -113,9 +113,13 @@
 //! receipt turn a file the lane did not find into credit, and the pass reads those events from the
 //! receipt's own copy. The reads hold such a case whatever `mappings_after` its entry records: the
 //! pass takes an end digest equal to the recorded one, where no `mappings_unread` stands beside it,
-//! as well as the null of a release, and each is the receipt's own word, so a receipt whose null
-//! was changed to the recorded digest, with the word beside the null taken out, reaches the same
-//! reads. So the log must hold, among its events of kind `observed` for the receipt's
+//! as well as the null of a release, and each is the receipt's own word. A receipt whose null
+//! was changed to the recorded digest, with the word beside the null taken out, passes the pass
+//! and is refused ahead of these reads, by the comparison with the word of its exit event, where
+//! the log holds that word. A release reaches these reads with an end digest where neither its
+//! entry nor its exit event holds a word: one whose read behind the case found the recorded
+//! digest, as a record put back behind the release leaves it, and one of a lane that wrote no
+//! such member. So the log must hold, among its events of kind `observed` for the receipt's
 //! episode, profile and role and for the case, exactly one of each name of [`RELEASED_RECORDS`],
 //! with the recorded `mappings.sha256` as its `detail`, and the two must stand within the case's
 //! own execution: behind the start event the case records under `start`, which the log must hold

@@ -1,10 +1,13 @@
 //! The lane's judge credits a receipt only beside the files of the same run: the two transcripts of
 //! each case in the receipt's own directory, and the exit event the case records, in the observer's
-//! log `observer/<episode>.jsonl` of the directory that holds that directory. Each case but the
-//! last three runs the
-//! fixture's role to a receipt the judge credits, then changes one of those files behind the run
-//! and judges the same receipt again, or runs the role again with no observer directory and judges
-//! the second receipt.
+//! log `observer/<episode>.jsonl` of the directory that holds that directory. Most cases run the
+//! fixture's role to a receipt the judge credits, then change one of those files behind the run
+//! and judge the same receipt again, or run the role again with no observer directory and judge
+//! the second receipt. Others start from a receipt that the judge refuses as the lane left it,
+//! and change that receipt alone: a release that printed no line, a read behind a case that
+//! failed, was refused or gave another digest, runs of a role that are mixed in one receipt, and
+//! a role the lane ended on a signal. The cases of the helper that sends that signal judge no
+//! receipt.
 //!
 //! A release case ends with no mappings file, and the judge takes the null end digest of its receipt
 //! only where the observer's log holds the case's two observations of the record the lane read,
@@ -18,10 +21,11 @@
 //! lane appends that event, with the role's code at that append, behind the last case, and the
 //! judge holds the receipt to that event in the log. This holds for a role whose run alone
 //! appends to the log: another run of the role that appends at the same time can take a whole
-//! run's credit, or give credit to a run that ended otherwise. The last three cases end a role on
-//! a signal behind its last case and rewrite the receipt's two summary lines, hold the helper
-//! that sends that signal to the lane's own process alone, and cut or change the `end` event of a
-//! credited run.
+//! run's credit, or give credit to a run that ended otherwise. Of the cases of the role's end,
+//! one ends a role on a signal behind its last case and rewrites the receipt's two summary
+//! lines, one cuts or changes the `end` event of a credited run, and the others hold the helper
+//! that sends that signal: to the lane's own process alone, to threads whose masks it has read,
+//! and to reads that wait on no FIFO.
 
 use std::fs;
 use std::io::{self, Read};
@@ -210,9 +214,13 @@ fn kept(steps: &str) -> (State, PathBuf) {
 /// the release, so the lane reads the recorded digest behind the case: the pass finds the two
 /// digests equal, and the judge refuses, by the log, in words
 /// that name the case a release by its declared inputs, since the manifest declares it one
-/// whatever end digest its receipt records. A judge that takes the two events from the receipt, or
-/// holds no release to the log, credits the edited receipt, and one that holds a release to
-/// the log only where its end digest is null credits the second run's.
+/// whatever end digest its receipt records. Neither stand-in prints an observation line, though
+/// each prints its passing summary, so a judge that takes the two events from the receipt, or
+/// that holds no release to the log, finds no defect of the log and refuses both receipts by
+/// the transcripts' line: the case rejects it by the words of the log's line, to which it holds
+/// each judgment whole. A judge that holds a release to neither the log nor its transcripts
+/// credits the edited receipt, and one that holds a release to the two only where its end digest
+/// is null credits the second run's.
 #[test]
 fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
     let mut state = release_state("");
