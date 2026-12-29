@@ -1,0 +1,18 @@
+diff --git a/crates/kestrike/src/storage/device/spdk/disk.rs b/crates/kestrike/src/storage/device/spdk/disk.rs
+index bf189c24a9..dbd01ae889 100644
+--- a/crates/kestrike/src/storage/device/spdk/disk.rs
++++ b/crates/kestrike/src/storage/device/spdk/disk.rs
+@@ -3380,11 +3380,11 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
+         // of the attached controller; the masks come from the native layout.
+         let report = unsafe { Self::disable_step(self.ctrlr) };
+         self.stop = Some(report);
++        // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.
++        (self.pairs.iter()).for_each(|pair| _ = unsafe { N::free_io_qpair(pair.as_ptr()) });
+         if !report.proven {
+             return QuiesceStatus::Pending;
+         }
+-        // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.
+-        (self.pairs.iter()).for_each(|pair| _ = unsafe { N::free_io_qpair(pair.as_ptr()) });
+         self.staging().discard();
+         self.state = State::Stopped;
+         self.abandon_statistics();

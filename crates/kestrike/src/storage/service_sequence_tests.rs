@@ -341,3 +341,35 @@ fn sibling_a_sequence_served_once_for_each_extent_ends_whole() {
         assert!(whole, "the volume is whole: {count} {parked}");
     }
 }
+
+#[test]
+fn a_waiting_sequence_taken_from_the_order_returns_every_extent_and_its_slot() {
+    let storage = storage();
+    let reservation = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
+    let object = sequence(&storage, &reservation, 3);
+    let slot = object.owner.slot_index();
+    drop(reservation);
+    let live = storage.live_pool().unwrap();
+    {
+        let mut access = live.lock().unwrap();
+        let mut tables = access.tables();
+        tables.journal().retire(slot, Some(0), None);
+        tables.order(slot);
+        access.release();
+    }
+    let waits = storage.service(&mut budget()).unwrap();
+    assert_eq!(
+        (waits.visited, waits.partial, waits.awaiting_journal),
+        (1, 0, 1),
+        "premise: the sequence waits for block 0: {waits:?}"
+    );
+    live.journal_words().prefix.store(1, Ordering::Release);
+    storage.returns.certain.store(1, Ordering::Release);
+    let (mut partial, mut serviced) = (0, 0);
+    for _ in 0..3 {
+        let report = storage.service(&mut budget()).unwrap();
+        partial += report.partial;
+        serviced += report.serviced;
+    }
+    assert_eq!((partial, serviced, whole(&storage)), (2, 1, true));
+}
