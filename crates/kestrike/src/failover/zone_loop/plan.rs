@@ -4412,10 +4412,15 @@ enum Absence {
     Dated(u64),
 }
 
-/// One replacement volume's attachment debt (ATTACH-DEBT): the shard its receipt serves, the host it charges
-/// and the time it started, with the evidence the loop holds of the attachment. The host is that of the loop's
-/// own attach record write (`Debts::wrote`), or of the attach event of a record that `debtor` admits, as a
-/// survey (`recorded`) or the restart read took it. The volume's record can name another host.
+/// One replacement volume's attachment debt (ATTACH-DEBT): the shard the loop attributes the debt to, the host
+/// it charges and the time it started, with the evidence the loop holds of the attachment. The shard has two
+/// sources. Where the loop's own attach record write or a read of a shard's records starts the debt
+/// (`Debts::wrote`, `recorded`), it is the shard whose pending receipt names the volume as created. Where the
+/// restart pass names the volume (`Debts::name`), it is the shard the volume's record names: the pass names a
+/// volume that the shard's pending receipt names as created, and one whose shard's records or receipt it
+/// failed to read, so such a debt can stand with no receipt read for it. The host is that of the loop's own
+/// attach record write (`Debts::wrote`), or of the attach event of a record that `debtor` admits, as a survey
+/// (`recorded`) or the restart read took it. The volume's record can name another host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Debt {
     shard: Shard,

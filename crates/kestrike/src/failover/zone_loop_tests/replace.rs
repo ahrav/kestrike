@@ -5779,11 +5779,12 @@ enum Pair {
 /// dates both absences and both debts end a settle time behind it. Where the step of shard 1 reads the owner's
 /// instance on the first volume, or its attach request is accepted, the first volume's pair alone starts again:
 /// the second debt ends a settle time behind the survey that followed the first listing, and the first debt
-/// one survey later. `Both` fails under a loop that dates one absence a survey, `Read` under a step whose read
-/// clears every debt of the host, and `Reply` under a request that does. In `Read` and `Reply` the second
-/// volume shows the owner's instance behind the survey where its debt ends, through the last survey: a debt
-/// that has ended takes no sighting, so the last survey charges the owner nothing, where a step or a request
-/// that clears the other volume's debt in place of its own volume's still charges the owner one slot.
+/// one tick of loop time behind the second, which is two surveys in the rows. `Both` fails under a loop that
+/// dates one absence a survey, `Read` under a step whose read clears every debt of the host, and `Reply` under
+/// a request that does. In `Read` and `Reply` the second volume shows the owner's instance behind the survey
+/// where its debt ends, through the last survey: a debt that has ended takes no sighting, so the last survey
+/// charges the owner nothing, where a step or a request that clears the other volume's debt in place of its
+/// own volume's still charges the owner one slot.
 #[test]
 fn each_of_a_host_s_two_debts_keeps_its_own_pair_of_omitting_listings() {
     for row in [Pair::Both, Pair::Read, Pair::Reply] {
