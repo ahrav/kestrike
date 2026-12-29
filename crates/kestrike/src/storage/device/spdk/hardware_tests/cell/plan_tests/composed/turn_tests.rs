@@ -408,7 +408,8 @@ fn the_planned_watermarks_are_the_plan_s_for_the_shape_s_keys_the_turn_s_puts_an
     let (_, bare, _) = shape.plan(false).unwrap();
     let (largest, reserve) = (largest_units(), bare.volume().reserve_units);
     let (puts, requests) = (u64::from(TURN.puts), u64::from(TURN.requests));
-    let retired = 2 * puts * largest + 1;
+    let rest = bare.geometry().payload_units() / 32;
+    let retired = 2 * puts * largest + 1 + rest;
     let (made, stated) = planned(&shape, false, &TURN, 0).unwrap();
     let marks = json!({
         "low_units": reserve + puts * largest + retired,

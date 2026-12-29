@@ -574,7 +574,7 @@ const LOOKS: u32 = 3;
 
 #[cfg(test)]
 thread_local! {
-    /// The count of [`Filling::stage`] calls on this thread.
+    /// The count of [`Filling::stage`] calls on this thread with `sends` set.
     pub(super) static STAGINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -586,7 +586,7 @@ impl<'s, 'a> Filling<'s, 'a> {
         sends: bool,
     ) -> Stage {
         #[cfg(test)]
-        STAGINGS.set(STAGINGS.get() + 1);
+        STAGINGS.set(STAGINGS.get() + u64::from(sends));
         let progress = self.fill.progress(volume);
         if progress.failed {
             return Stage::Failed;

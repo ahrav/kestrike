@@ -18,6 +18,8 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 
 pub(super) const TURN: OwnerTurn = OwnerTurn {
+    kind: crate::storage::AttachShape::UNMAPPED,
+    small_puts: 0,
     maintain: 1,
     rest_us: 1_000,
     puts: 2,
