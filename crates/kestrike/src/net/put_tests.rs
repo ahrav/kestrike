@@ -210,7 +210,7 @@ thread_local! {
     static ROOMY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The owner's receive pool holds `8 + 32 * config.put.puts` packets.
+/// The owner's receive pool holds `config.batch.max(8) + 32 * config.put.puts` packets.
 pub(super) fn scene_roomy(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     scene_roomy_over(storage(8), config, put, body);
 }
@@ -226,6 +226,30 @@ pub(super) fn scene_roomy_over(
         ROOMY.set(false);
         body(scene);
     });
+}
+
+/// [`scene_roomy_over`] whose client 0 opens its session with the owner's window.
+pub(super) fn scene_roomy_windowed(
+    storage: Storage<TestPlatform>,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let mut client = client_config(0);
+    client.caps.window = config.caps.window;
+    ROOMY.set(true);
+    scene_built(
+        storage,
+        (config, true),
+        client,
+        SOURCES,
+        put,
+        None,
+        |scene| {
+            ROOMY.set(false);
+            body(scene);
+        },
+    );
 }
 
 /// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records.
@@ -447,7 +471,7 @@ fn scene_incarnations(
         .collect();
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
     let arenas = Arenas::new(&storage, &config, [sources, second_sources], None);
-    let pools = Pools::over(&arenas, first);
+    let pools = Pools::over(&arenas, first, config.batch);
     let controls = Controls::default();
     let scene = built(
         &storage,
@@ -540,7 +564,7 @@ pub(super) fn scenes_drawn(
         .collect();
     let pools: Vec<_> = arenas
         .iter()
-        .map(|arenas| Pools::over(arenas, client_config(0)))
+        .map(|arenas| Pools::over(arenas, client_config(0), config.batch))
         .collect();
     let controls = Controls::default();
     let mut links = Vec::new();
@@ -796,7 +820,11 @@ mod scope {
 
 /// A packet pool over `arena`'s receive buffers.
 fn view(arena: &BufferArena<TestPlatform>) -> PacketPool<'_> {
-    PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, 8).unwrap()
+    reserving(arena, 8)
+}
+
+fn reserving(arena: &BufferArena<TestPlatform>, reserve: u32) -> PacketPool<'_> {
+    PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, reserve).unwrap()
 }
 
 /// The receive-write buffers a volume's attach requires over `storage`: one more than its fill records.
@@ -847,7 +875,7 @@ impl Arenas {
             staged.max(attach_floor(storage)).max(4),
         );
         let owner = if ROOMY.get() {
-            8 + 32 * config.put.puts
+            config.batch.max(8) + 32 * config.put.puts
         } else {
             32
         };
@@ -888,12 +916,12 @@ struct Pools<'m> {
 
 impl<'m> Pools<'m> {
     /// The pools over `arenas` for a scene whose client 0 and its spare run under `first`.
-    fn over(arenas: &'m Arenas, first: ClientConfig) -> Self {
-        let [receive, clients @ ..] = arenas.packets.each_ref().map(view);
+    fn over(arenas: &'m Arenas, first: ClientConfig, batch: u32) -> Self {
+        let [receive, clients @ ..] = arenas.packets.each_ref();
         Self {
             arenas,
-            receive,
-            clients,
+            receive: reserving(receive, batch.max(8)),
+            clients: clients.map(view),
             releases: [first.caps.slots, 4, first.caps.slots]
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap()),
             first,
