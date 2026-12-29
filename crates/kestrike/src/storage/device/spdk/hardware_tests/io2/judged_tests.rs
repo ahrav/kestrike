@@ -13,7 +13,7 @@ use super::super::cell::ops::{Class, Op, Outcome};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::record::{Ended, RECORD};
-use super::super::cell::rules::Event;
+use super::super::cell::rules::{Composition, Event};
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
@@ -1473,7 +1473,7 @@ const MEMBERS: [&str; 6] = [
     "refill_s",
 ];
 
-/// `Opened::Refused` lets the cell's `check` produce the reference `RESULT` object from fixture data alone.
+/// `Opened::Refused` lets the cell's `check` produce the reference `RESULT` object from fixture data alone. The open record is the form's, which each tree builds for its own cell, so it is held to what both forms state: a refused open of the fixture composition for the run, the cycle and the reason it was asked with, and no generation, session or owner file.
 #[test]
 fn the_result_s_members_are_the_members_of_the_cell_s_check() {
     let dir = Dir::new();
@@ -1491,6 +1491,11 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         lines: Vec::new(),
     };
     let open = super::cell_form::refused_open(("made-run-1", 1), "made");
+    let refused = (open.open, open.generation, open.session, open.owner_file);
+    assert_eq!(refused, (Opened::Refused, None, None, false));
+    let named = (open.run.as_str(), open.cycle, open.reason_code.as_str());
+    assert_eq!(named, ("made-run-1", 1, "made"));
+    assert_eq!(open.composition, Composition::Fixture);
     let scene = Scene {
         pattern: &pattern,
         open: &open,
