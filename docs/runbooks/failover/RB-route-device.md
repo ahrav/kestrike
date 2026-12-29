@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -26,6 +26,13 @@ unhealthy host take over the held shard and keep each other shard of that host w
 heartbeat lists on an active volume: it lists each tenure whose last Report is younger than the restart grace.
 One heartbeat holds 128 entries, so on a host that serves more tenures the ones it leaves out move with the held
 shard, and every shard of the host moves once its heartbeats stop.
+
+An owner whose recovery line reads `fills-held` or `fills-waiting` above zero holds or delays its fills and serves
+its hits. The state ends by itself: `until-first-publish-failed-unit` and `until-first-publish-left-out` with the
+tenure's first Publish, and `until-log-opens` and an upload that waits behind a removal with the store's next
+acknowledged write of the shard record. Where it stands for longer than a view period, the store is not answering
+the owner's writes, which the line's `silent-asks`, `slow-store-calls` and `longest-store-call-us` and the entry's
+`store` counts show: go by [RB-store-degraded](RB-store-degraded.md).
 
 ## Decision table
 

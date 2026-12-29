@@ -912,6 +912,7 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
         let mut hit = None;
         let mut tenure = None;
         let mut report: Option<RecoveryReport> = None;
+        let mut held = None;
         let served = stage.serve(
             |rounds, _, stop| {
                 let active = rounds.client.borrow().state() == SessionState::Active;
@@ -938,6 +939,7 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
                 if hit.is_none() && first_hit(owner).is_some() {
                     hit = Some(now);
                     report = Some(owner.recovery_report());
+                    held = owner.fills_held();
                 }
                 tenure = Some(owner.authority_report().tenure);
             },
@@ -1019,14 +1021,75 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             ("slot-withheld", warm.slot_withheld),
         ];
         let failed = ["failed-reads", "0", "failed-read-units", "-"].map(str::to_owned);
+        let held = held.expect("a warm tenure whose log is closed holds its fills");
+        assert!(
+            held.cause == crate::storage::HeldCause::Tail && held.units > 0,
+            "{held:?}"
+        );
+        let waits = [
+            "fills-held",
+            &held.units.to_string(),
+            "until-log-opens",
+            "fills-waiting",
+            "0",
+            "silent-asks",
+            "-",
+            "slow-store-calls",
+            "-",
+            "longest-store-call-us",
+            "-",
+        ]
+        .map(str::to_owned);
         let expected: Vec<String> = counts
             .iter()
             .flat_map(|(label, count)| [(*label).to_owned(), count.to_string()])
             .chain(failed)
+            .chain(waits)
             .collect();
         assert_eq!(fields[HEAD + PHASE * phases.len()..], expected[..]);
         assert_eq!((warm.installed, warm.omitted), (4, 0));
     });
+}
+
+#[test]
+fn what_the_fills_wait_for_reads_as_one_line_for_each_cause() {
+    use crate::storage::{FillHold, HeldCause};
+    let line = |cause: Option<HeldCause>, held_since, waiting, awaits_certified| {
+        let wait = super::FillsWait {
+            held: cause.map(|cause| FillHold {
+                cause,
+                units: 4_096,
+            }),
+            held_since,
+            waiting,
+            awaits_certified,
+        };
+        wait.to_string()
+    };
+    assert_eq!(
+        line(Some(HeldCause::Tail), Some(77), None, false),
+        "fills: 4096 units held until the log opens, since the load ended at tick 77"
+    );
+    assert_eq!(
+        line(Some(HeldCause::Unit), None, None, false),
+        "fills: 4096 units held until the first Publish, behind a checkpoint unit that failed its check, since \
+         the load"
+    );
+    assert_eq!(
+        line(
+            Some(HeldCause::LeftOut),
+            Some(9),
+            Some((3, 1_250_000)),
+            true
+        ),
+        "fills: 4096 units held until the first Publish, as units the load left out, since the load ended at \
+         tick 9; 3 uploads wait for room behind a removal that waits for the certified end, the first since \
+         1250000 us"
+    );
+    assert_eq!(
+        line(None, None, Some((1, 40)), false),
+        "fills: 1 uploads wait for room, the first since 40 us"
+    );
 }
 
 /// A duty that unwinds on the turn whose poll closed the first-safe-hit span ends the tenure `Rerun(Unwound)`, and
