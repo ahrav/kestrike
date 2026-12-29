@@ -187,6 +187,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         hold_full: false,
         read_buffers: None,
         write_buffers: None,
+        read_buffer_bytes: None,
         fills: None,
         kept_tails: false,
     };
