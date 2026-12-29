@@ -7068,7 +7068,7 @@ fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
 
 /// The agent of `own` beside `peer` and two more hosts, sealing a report a status period at most, with the
 /// placement its turns sync over.
-fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
+pub(crate) fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
     let agent = Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (own, boot_of(own), 1_000),

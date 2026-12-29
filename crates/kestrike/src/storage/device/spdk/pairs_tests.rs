@@ -1010,6 +1010,54 @@ fn a_write_list_of_a_driver_whose_range_begins_above_zero_leaves_at_the_range_s_
 }
 
 #[test]
+fn a_write_list_that_crosses_the_namespace_s_optimal_boundary_is_refused_ahead_of_the_native_call()
+{
+    let mut memory = vec![0u8; 6 * PAGE];
+    let skew = memory.as_ptr().align_offset(PAGE);
+    let pages = &mut memory[skew..skew + 4 * PAGE];
+    let bounded = NamespaceFacts {
+        max_queue_size: 8,
+        boundary: 256,
+        ..facts()
+    };
+    let limits = bounded.limits(10).unwrap().over(10, 1);
+    assert_eq!(limits.boundary, 256, "premise: a boundary of 32 units");
+    let mut disk = driver("scripted:pairs-list-boundary", limits, 1, pages);
+    let first = NonNull::new(pages.as_mut_ptr()).unwrap();
+    // SAFETY: `at + len` lies inside the four pages for each piece the test builds.
+    let piece = |at: usize, len: usize| DmaRange::new(unsafe { first.add(at) }, at, len as u32);
+    let device = |unit: usize, units: usize| {
+        DeviceRange::new((unit * PAGE) as u64, (units * PAGE) as u32).unwrap()
+    };
+    let listed = [piece(0, PAGE), piece(2 * PAGE, PAGE)];
+    // SAFETY: `memory` keeps the pages mapped, and `submit_write_list` refuses this range before a native call.
+    let across =
+        unsafe { disk.submit_write_list(CommandToken::from_raw(1), device(31, 2), &listed) };
+    assert_eq!(
+        across.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::Unsupported),
+        "a list of units 31 and 32 lies on both sides of the boundary at unit 32"
+    );
+    // SAFETY: `memory` keeps the pages mapped, and the test leaves them unchanged through completion.
+    let inside =
+        unsafe { disk.submit_write_list(CommandToken::from_raw(2), device(30, 2), &listed) };
+    assert_eq!(inside.map_err(|refusal| refusal.reason), Ok(()));
+    let sectors = (PAGE / 512) as u64;
+    SCRIPT.with_borrow(|script| {
+        let commands: Vec<_> = (script.submits.iter())
+            .map(|submitted| (submitted.write, submitted.lba, submitted.count))
+            .collect();
+        assert_eq!(
+            commands,
+            [(true, 30 * sectors, 2 * sectors as u32)],
+            "the native layer saw the list that ends at the boundary and not the one that crosses it, \
+             which the library would send as two child commands"
+        );
+    });
+    assert_eq!(pick(&mut disk, 4), [2]);
+}
+
+#[test]
 fn a_named_fill_s_commands_take_one_pair_and_a_full_pair_refuses_them() {
     let mut pages = vec![0u8; 16 * PAGE];
     let mut disk = driver("scripted:pairs-named", limits_of(8, 100, 2), 2, &mut pages);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -74,6 +75,20 @@ _Static_assert(__builtin_types_compatible_p(
 			   spdk_nvme_cmd_cb, void *, uint32_t, void (*)(void *, uint32_t),
 			   int (*)(void *, void **, uint32_t *))),
 	       "src/lib.rs declares spdk_nvme_ns_cmd_writev and its two list callbacks with these types");
+
+/* An unresolved weak reference to eal_memalloc_set_page_hold evaluates to null. */
+void eal_memalloc_set_page_hold(int (*hold)(void *addr, size_t len),
+				void (*release)(void *addr, size_t len)) __attribute__((weak));
+
+int spdk_sys_page_hold_set(int (*hold)(void *addr, size_t len),
+			   void (*release)(void *addr, size_t len))
+{
+	if (!eal_memalloc_set_page_hold) {
+		return -ENOSYS;
+	}
+	eal_memalloc_set_page_hold(hold, release);
+	return 0;
+}
 
 #include "layout.inc"
 

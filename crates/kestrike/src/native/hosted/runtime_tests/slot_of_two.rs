@@ -303,8 +303,9 @@ fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages
     assert_eq!((completion.status(), completion.endpoint()), (None, None));
     drop(completion);
     let report = runtime.stop();
-    assert_eq!(report.outcome, Some(Outcome::Stopped));
-    let release = report.release.expect("the release ran to its end");
+    assert_eq!(report.outcome, Outcome::Stopped);
+    let release = report.release.expect("the stop joined its polling thread");
+    let release = release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
 }
 
@@ -317,7 +318,7 @@ fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages
 fn the_fetch_boxes_of_both_clients_are_held_to_the_receive_pool_at_the_driver_s_stage() {
     let fitting = Scripted::new().start(scripted_pair(16, 2), None, None);
     let runtime = fitting.expect("20 boxes over 20 data buffers start");
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     let scene = Scripted::new();
     let refused = scene.start(scripted_pair(17, 2), None, None).err();
     let Some(StartError::Stage(refusal)) = refused else {
@@ -374,7 +375,7 @@ fn a_slot_of_two_one_byte_short_of_its_whole_is_refused_at_load_and_the_whole_th
     let runtime = scene.start(exact, None, None);
     let runtime = runtime.expect("the same process starts with the whole as its limit");
     assert_eq!(runtime.charged(), whole, "the budget's use at the start");
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// The scripted pair whose clients differ in the two windows that size a client's own tables, under the owner's two request slots and its batch of two for both: the owner's session window is 4 fragments and its fetch window 2, the standby's session window is 65 fragments and its fetch window 4. The standby's values are the larger of each pair, so its sessions and its fetch core charge more than the owner's.

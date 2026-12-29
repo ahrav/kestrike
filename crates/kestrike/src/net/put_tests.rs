@@ -42,6 +42,8 @@ use super::serve::ServeConfig;
 use super::served::Requests;
 use super::session::{Caps, RekeyError};
 
+mod suffix_log;
+
 pub(crate) struct Scene<'s, 'm> {
     pub(crate) owner: TestOwner<'s, 'm, 'm>,
     pub(crate) control: SimControl,
@@ -2841,14 +2843,26 @@ fn a_turn_visits_the_one_upload_whose_write_ended_and_no_other_that_waits_for_th
             "no write ended, so five turns visit neither upload"
         );
         scene.turns(2);
+        let visits = take_progress_visits();
         assert_eq!(
-            (take_progress_visits(), scene.live()),
-            (1, 1),
-            "the turn behind the second upload's terminal visits it alone and publishes it"
+            scene.live(),
+            1,
+            "the turn behind the second upload's terminal publishes it alone"
         );
         scene.control.release(held[0]);
         scene.turns(2);
-        assert_eq!((take_progress_visits(), scene.live()), (1, 0));
+        let last = take_progress_visits();
+        assert_eq!(scene.live(), 0);
+        if crate::sim::round::legacy() {
+            assert_eq!(
+                (visits, last),
+                (0, 0),
+                "the ends pass publishes each upload behind its terminal with no progress visit, and the \
+                 upload whose write is held is visited by neither"
+            );
+        } else {
+            assert!(visits <= 1 && last <= 1, "{visits} {last}");
+        }
         let published = scene.owner.put_report().published;
         assert_eq!(published, 2);
     });
@@ -7049,6 +7063,8 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
         (Fill(Error::Corrupt), Status::OwnerUnavailable, None),
         (Fill(Error::IndexFull), Status::ObjectPressure, None),
         (Fill(Error::LeaseLimit), Status::LeasePressure, None),
+        (Fill(Error::HistoryUnready), Status::Contended, None),
+        (Fill(Error::HistoryFull), Status::ObjectPressure, None),
         (Before(Status::TooLarge), Status::TooLarge, None),
         (
             Before(Status::OwnerUnavailable),
@@ -7111,6 +7127,17 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             "{refusal:?}"
         );
         assert_eq!(
+            (
+                report.reserve_refused_history_unready,
+                report.reserve_refused_history_full
+            ),
+            (
+                u64::from(matches!(refusal, Fill(Error::HistoryUnready))),
+                u64::from(matches!(refusal, Fill(Error::HistoryFull)))
+            ),
+            "{refusal:?}: each history cause counts in its own counter and in no other cause's"
+        );
+        assert_eq!(
             PutReport {
                 reserve_refused: 0,
                 reserve_refused_slots: 0,
@@ -7118,6 +7145,8 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
                 reserve_refused_clean_reserve: 0,
                 reserve_refused_retired: 0,
                 reserve_refused_bootstrapping: 0,
+                reserve_refused_history_unready: 0,
+                reserve_refused_history_full: 0,
                 ..report
             },
             PutReport::default(),

@@ -1709,6 +1709,9 @@ pub enum ReaderRefusal {
 pub(crate) enum Plant {
     /// The reader loads nothing from a damaged slot and evicts every whole entry of its intact units.
     AllOrNothing,
+    /// The load opens with one retained entry missing.
+    OneShort,
+    Unconfirmed,
     /// A write whose outcome is unknown leaves the set as a refusal before sending does.
     AbandonUnknown,
     /// A chain rewrite past the cap drops its oldest suffix.
@@ -1739,6 +1742,11 @@ thread_local! {
 #[cfg(test)]
 fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+#[cfg(test)]
+pub(super) fn unconfirmed() -> bool {
+    planted(Plant::Unconfirmed)
 }
 
 /// Whether the `AbandonUnknown` plant is set; false outside tests.
@@ -2465,6 +2473,12 @@ impl SlotReader {
         {
             let alarm = damage.alarm();
             slot.replace_verdict(alarm, None);
+        }
+        #[cfg(test)]
+        if planted(Plant::OneShort)
+            && let Some(chunk) = slot.shards.iter_mut().flatten().next()
+        {
+            *chunk = chunk.clone().without(&[0]);
         }
         Some(slot)
     }

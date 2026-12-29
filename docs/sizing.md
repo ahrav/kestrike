@@ -675,8 +675,10 @@ volume is read more than some 50 times for each time its bytes are written,
 plan its reads at 0.6 of the drive's rate. At the drive's full rate a volume
 of 97.5 GB comes there in about seven minutes, and one over the whole drive
 in about seven hours. A load of 95 gets for each 5 puts of the same sizes
-writes its volume anew each 19 times that it reads it, and stays below the
-count.
+writes as many bytes as the volume holds for each 19 times that it reads
+them. That keeps a place below the count only where puts or evictions reach
+it in turn. A popular object that no put replaces stays where it is, and its
+reads go on counting.
 
 ## On a device of the kind hdd
 
@@ -780,23 +782,9 @@ every reach:
   (`flush_due` in `crates/kestrike/src/storage/recovery/suffix.rs`,
   `suffix_flush_ns` in `crates/kestrike/src/storage/device/shape.rs`), so
   the changes that arrive behind a journal write share the next block. On
-  an EBS volume that age is two milliseconds: the records that arrive
-  within two milliseconds of a block's first record share it, a later
-  record leaves the block's time as it stands, and a removed object's
-  units return that much later. A block that is full is sealed at once,
-  and a pass's cut, a planned exit, a roll, a handoff and the drain of a
-  teardown seal the open block with no wait. While no block fills, an
-  owner on an EBS volume writes 500 blocks a second at the most, so the
-  16,387 blocks of 4,096 keys or more last about 33 s. Behind a
-  crash the changes acknowledged inside the last two milliseconds and up
-  to two journal writes can be gone, inside the last 10 milliseconds where
-  the pace of a long pass holds the block, as the entry on a block that
-  gathers states below, and more where the blocks fill faster
-  than the volume writes them; the durability record states what a
-  lost replacement serves. On a rotating disk the age is one nanosecond:
-  the block is sealed at the poll behind its first record, so behind the
-  log's opening one client's changes, a round trip apart, take a block
-  each. On
+  an EBS volume and a rotating disk that age is one nanosecond: the block
+  is sealed at the poll behind its first record, so behind the log's
+  opening one client's changes, a round trip apart, take a block each. On
   an NVMe device the age is 250 microseconds: the records that arrive
   within 250 microseconds of a block's first record share it, and a
   removed object's units return that much later.
@@ -897,9 +885,8 @@ every reach:
   percent. Where the device answers a block's write in 500 microseconds the
   ages of one nanosecond and of 250 microseconds each wrote 1,998 to 2,001
   blocks a second at each pace: the records gather behind
-  the write in flight, so the rotating disk keeps its age. On an EBS
-  volume the age of two milliseconds holds the log to 500 blocks a second
-  where such a write holds it to 2,000.
+  the write in flight, so the EBS volume and the rotating disk keep their
+  age.
   On a rotating disk one write command carries up to 64 sealed blocks
   (`suffix_run` in `crates/kestrike/src/storage/device/shape.rs`). A sealed
   block waits up to 215 milliseconds for more and goes at once when 64
@@ -1191,8 +1178,7 @@ behind such a write:
   a pass ahead of the clock a block seals at the kind's age, as before; past
   that one block seals for each charge, and the records that arrive
   meanwhile share it. A block rests one charge behind its first record at
-  the most, and at the most the cap of its device's kind: 50 milliseconds on
-  an NVMe device and a rotating disk, 10 on an EBS volume. A block that is full, a pass's
+  the most, and 50 milliseconds at the most. A block that is full, a pass's
   cut and a planned exit seal at once, and an INVALIDATE is acknowledged
   behind its stored page as before. By the paced writes of its units alone,
   an owner of 8,000,000 keys, whose pass of 195,122 units is counted at
@@ -1201,18 +1187,13 @@ behind such a write:
   where the age of 250 microseconds seals 4,000. An owner of 4,096 keys or
   more whose pass is counted under 1.52 s is charged less than the kind's
   age and seals as before.
-  On an EBS volume, whose age is two milliseconds, an owner of 4,096 keys
-  or more whose pass is counted under 12.19 s is charged less than that age
-  and seals as before, and one whose pass is counted at 60.97 s is charged
-  the cap of 10 milliseconds. From that pass on the charge is longer than
-  the cap, and a block that is not full seals at the cap: the tenure seals
-  up to 100 blocks a second, more than its pace counts for a pass, and where
-  its changes outrun the blocks that its settled passes give back, the owner
-  sheds load. A PUT that finds the journal's room short waits for it and
-  then ends failed with none of its bytes sent, and a removal that needs a
-  record is refused, each ahead of its acknowledgment. The cure is a shorter
-  pass or fewer keys. Both passes are calculated from the region's blocks;
-  no owner ran for them.
+  On an EBS volume the log paces no seal, and a block that is not full
+  seals at the kind's age near the bound as well. Where an owner's changes
+  there outrun the blocks that its settled passes give back, it sheds load:
+  a PUT that finds the journal's room short waits for it and then ends
+  failed with none of its bytes sent, and a removal that needs a record is
+  refused, each ahead of its acknowledgment. The cure is a shorter pass or
+  fewer keys.
   On the plan's simulated device, with the pass's unit lengthened so that a
   pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
   and under 4,500 changes of cached keys a second was acknowledged 0.9986

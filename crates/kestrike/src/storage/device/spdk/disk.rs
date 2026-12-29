@@ -3347,6 +3347,16 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         }) else {
             return Err(refusal(RefusalReason::InvalidRange, None));
         };
+        let (lba, count) = (
+            at >> limits.sector_shift,
+            device.byte_len() >> limits.sector_shift,
+        );
+        let crosses = limits.boundary != 0
+            && (lba & u64::from(limits.boundary - 1)) + u64::from(count)
+                > u64::from(limits.boundary);
+        if crosses {
+            return Err(refusal(RefusalReason::Unsupported, None));
+        }
         let lane = self.lane;
         let taken = self.staging().accept_write(token.raw(), lane);
         let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
@@ -3355,10 +3365,6 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
             .iter()
             .map(|piece| (piece.addr().as_ptr().cast::<c_void>(), piece.byte_len()));
         self.staging().list(index, listed);
-        let (lba, count) = (
-            at >> limits.sector_shift,
-            device.byte_len() >> limits.sector_shift,
-        );
         let Some(slots) = &self.slots else {
             unreachable!("slots live until the driver detaches")
         };
