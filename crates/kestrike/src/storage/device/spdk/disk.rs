@@ -2723,7 +2723,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         }
         let limits = self.limits;
         if memory.byte_len() != device.byte_len()
-            || device.byte_len() > limits.transfer
+            || device.byte_len() > 4 * limits.transfer
             || device.end() > limits.capacity
             || device.byte_len() & (limits.sector_size - 1) != 0
         {
