@@ -1948,8 +1948,8 @@ mod check {
         let config = scratch.config(|_| {});
         let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
                      `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, and `--uncompared`, which excludes `--prior` after check\n\
-                     usage: kestrike-reconciler init --config <file>\n       \
+                     retires, and `--uncompared`, which excludes `--prior` after check";
+        let lines = "usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
                      kestrike-reconciler marks <file>\n       \
@@ -1962,16 +1962,25 @@ mod check {
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
-        let tails: [&[&std::ffi::OsStr]; 3] = [
-            &[],
-            &["--directory".as_ref(), candidate],
-            &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+        let ends = "; the words behind `check` end where that form requires another";
+        let third = "; word 3 behind `check` is the first that leaves that form";
+        let tails: [(&[&std::ffi::OsStr], &str); 3] = [
+            (&[], ends),
+            (&["--directory".as_ref(), candidate], third),
+            (
+                &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+                ends,
+            ),
         ];
-        for tail in tails {
+        for (tail, place) in tails {
             let output = binary(&[&head[..], tail].concat());
             assert_eq!(output.status.code(), Some(2), "{tail:?}");
             assert!(output.stdout.is_empty(), "{tail:?}");
-            assert_eq!(stderr(&output), usage, "{tail:?}");
+            assert_eq!(
+                stderr(&output),
+                format!("{usage}{place}\n{lines}"),
+                "{tail:?}"
+            );
         }
     }
 }

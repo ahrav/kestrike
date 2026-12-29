@@ -436,6 +436,18 @@ configuration, and no command ends by that signal.
   After a restart, the content to keep is the one the run's first
   `admitted` line names. `check` of the configured path behind the rename
   compares the file with itself, so run it ahead of `install`.
+
+  The line of a refused command line of `check` or of `install` opens
+  `expected`, states the form of that command's words and ends by the
+  place where the words left it. The words behind the command are counted
+  from 1, each value as a word:
+  ``; word 5 behind `install` is the first that leaves that form`` for
+  `install --config <file> --candidate <file> --retire 12 ...`, where
+  `--sha256` stands in the form, and
+  ``; the words behind `check` end where that form requires another`` for a
+  line that ends ahead of a word or of a value. A digest or a host number
+  that its word does not take is named at its own place, and so is a word
+  that stands a second time. The line quotes no word of the command line.
 - `install` makes the edit of the directory file in one process, and no
   shell and no other program renames that file. It stops ahead of every
   write where the configuration's `directory` is another path than

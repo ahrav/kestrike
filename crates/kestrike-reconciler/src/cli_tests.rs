@@ -250,6 +250,130 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
     assert!(install(&short).is_ok());
 }
 
+/// Each place is counted by hand over the words behind the command, from 1, and `None` stands for words
+/// that end ahead of the form's end.
+#[test]
+fn a_refused_check_or_install_line_names_the_place_of_the_first_word_that_leaves_its_form() {
+    let digest = "ab".repeat(32);
+    let (short, upper) = (&digest[..63], digest.to_uppercase());
+    let installed = [
+        "--config",
+        "/c",
+        "--candidate",
+        "/n",
+        "--sha256",
+        &digest,
+        "--lock",
+        "/l",
+        "--directory",
+        "/d",
+    ];
+    let checked = &installed[..4];
+    let mut capitals = installed;
+    capitals[5] = &upper;
+    let mut misspelled = installed;
+    (misspelled[5], misspelled[6]) = ("abc", "--lokc");
+    let mut exchanged = installed;
+    exchanged.swap(6, 8);
+    let rows: [(&str, Vec<&str>, Option<usize>); 20] = [
+        (
+            "check",
+            vec!["--candidate", "/n", "--config", "/c"],
+            Some(1),
+        ),
+        (
+            "check",
+            vec!["--config", "/c", "--candidiate", "/n"],
+            Some(3),
+        ),
+        (
+            "check",
+            vec!["--config", "/c", "--retire", "12", "--candidate", "/n"],
+            Some(3),
+        ),
+        ("check", [checked, &["--retire=12"]].concat(), Some(5)),
+        (
+            "check",
+            [checked, &["--prior", "/k", "--prior-sha256", short]].concat(),
+            Some(8),
+        ),
+        ("check", [checked, &["--prior", "/k"]].concat(), None),
+        ("check", vec!["--config", "/c", "--candidate"], None),
+        ("check", vec!["--config", "/c"], None),
+        ("check", vec![], None),
+        (
+            "check",
+            [checked, &["--retire", "13", "--retire", "13"]].concat(),
+            Some(8),
+        ),
+        (
+            "check",
+            [
+                checked,
+                &["--uncompared", "--prior", "/k", "--prior-sha256", &digest],
+            ]
+            .concat(),
+            Some(6),
+        ),
+        (
+            "check",
+            [
+                checked,
+                &["--prior", "/k", "--prior-sha256", &digest, "--uncompared"],
+            ]
+            .concat(),
+            Some(9),
+        ),
+        ("check", [checked, &["--retire"]].concat(), None),
+        ("check", [checked, &["--retire", "0"]].concat(), Some(6)),
+        (
+            "install",
+            [checked, &["--retire", "12"], &installed[4..]].concat(),
+            Some(5),
+        ),
+        ("install", capitals.to_vec(), Some(6)),
+        ("install", misspelled.to_vec(), Some(6)),
+        ("install", installed[..8].to_vec(), None),
+        (
+            "install",
+            [&installed[..], &["--retire", "12", "--lock", "/l"]].concat(),
+            Some(13),
+        ),
+        ("install", exchanged.to_vec(), Some(7)),
+    ];
+    for (command, words, place) in rows {
+        let line: Vec<String> = [command]
+            .iter()
+            .chain(&words)
+            .map(|word| (*word).to_owned())
+            .collect();
+        let refused = parse(&line).expect_err("the command line is refused");
+        let clause = match place {
+            Some(place) => {
+                format!("; word {place} behind `{command}` is the first that leaves that form")
+            }
+            None => format!("; the words behind `{command}` end where that form requires another"),
+        };
+        let form = refused.strip_suffix(&clause);
+        let form = form.unwrap_or_else(|| panic!("{line:?}: {refused}"));
+        assert!(form.starts_with("expected `--config <file> --candidate <file>"));
+        assert!(form.ends_with(&format!(" after {command}")), "{line:?}");
+        for word in [
+            "/c",
+            "/n",
+            "/k",
+            "/l",
+            "/d",
+            "--retire=12",
+            "--candidiate",
+            "--lokc",
+            short,
+        ] {
+            assert!(!refused.contains(word), "{line:?}: the line quotes {word}");
+        }
+    }
+}
+
 #[test]
 fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
     let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";

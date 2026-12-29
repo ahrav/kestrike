@@ -123,59 +123,94 @@ fn digest(text: &str) -> Option<String> {
     crate::file::key(text).map(|_| text.to_owned())
 }
 
-fn words(mut args: &[String]) -> Option<Words> {
+/// The optional words of `check` and `install`, which stand behind the fixed ones in any order.
+///
+/// # Errors
+///
+/// The count of the leading words of `args` that fit. The word behind them is the first that does not: a
+/// word that opens no optional word, a word that stands a second time, `--uncompared` beside `--prior` or
+/// `--prior-sha256`, or a value that its word does not take. The count is the length of `args` where the
+/// words end ahead of a value, or hold one of `--prior` and `--prior-sha256` without the other.
+fn words(args: &[String]) -> Result<Words, usize> {
     let mut words = Words::default();
     let (mut prior, mut sha256) = (None, None);
-    loop {
-        args = match args {
-            [] => break,
-            [flag, path, rest @ ..] if flag == "--prior" && prior.is_none() => {
-                prior = Some(PathBuf::from(path));
-                rest
+    let mut fit = 0;
+    while let Some(flag) = args.get(fit) {
+        let value = args.get(fit + 1).ok_or(args.len());
+        let unpaired = prior.is_none() && sha256.is_none();
+        match flag.as_str() {
+            "--prior" if prior.is_none() && !words.uncompared => {
+                prior = Some(PathBuf::from(value?));
             }
-            [flag, text, rest @ ..] if flag == "--prior-sha256" && sha256.is_none() => {
-                sha256 = Some(digest(text)?);
-                rest
+            "--prior-sha256" if sha256.is_none() && !words.uncompared => {
+                sha256 = Some(digest(value?).ok_or(fit + 1)?);
             }
-            [flag, host, rest @ ..] if flag == "--retire" => {
+            "--retire" => {
+                let host = value?;
                 let digits = !host.is_empty() && host.bytes().all(|digit| digit.is_ascii_digit());
-                let host = digits.then(|| host.parse().ok().and_then(Host::new))??;
+                let host = digits.then(|| host.parse().ok().and_then(Host::new));
+                let host = host.flatten().ok_or(fit + 1)?;
                 if words.retire.contains(&host) {
-                    return None;
+                    return Err(fit + 1);
                 }
                 words.retire.push(host);
-                rest
             }
-            [flag, rest @ ..] if flag == "--uncompared" && !words.uncompared => {
+            "--uncompared" if !words.uncompared && unpaired => {
                 words.uncompared = true;
-                rest
+                fit += 1;
+                continue;
             }
-            _ => return None,
-        };
+            _ => return Err(fit),
+        }
+        fit += 2;
     }
     words.prior = match (prior, sha256) {
-        (Some(path), Some(sha256)) if !words.uncompared => Some(Prior { path, sha256 }),
+        (Some(path), Some(sha256)) => Some(Prior { path, sha256 }),
         (None, None) => None,
-        _ => return None,
+        _ => return Err(fit),
     };
-    Some(words)
+    Ok(words)
 }
 
 const WORDS: &str = "optional `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
                      retires, and `--uncompared`, which excludes `--prior`";
 
-fn check(args: &[String]) -> Result<Command, String> {
-    let parsed = match args {
-        [flag, config, second, candidate, rest @ ..]
-            if flag == "--config" && second == "--candidate" =>
-        {
-            words(rest).map(|words| (config, candidate, words))
+/// The count of the leading words of `args` that fit `flags`, each of which stands ahead of its value, in that
+/// order: twice the count of `flags` where each stands with a value.
+fn fixed(args: &[String], flags: &[&str]) -> usize {
+    let mut fit = 0;
+    for (flag, pair) in flags.iter().zip(args.chunks(2)) {
+        match pair {
+            [word, _] if word == flag => fit += 2,
+            [word] if word == flag => return fit + 1,
+            _ => return fit,
         }
-        _ => None,
+    }
+    fit
+}
+
+/// The clause that ends the `expected` line of `command`: the place of the first of the `len` words behind
+/// `command` that leaves the form, of which `fit` leading words fit it, or that the words end ahead of the
+/// form's end. The clause counts words and quotes none.
+fn left(command: &str, fit: usize, len: usize) -> String {
+    if fit < len {
+        let place = fit + 1;
+        format!("; word {place} behind `{command}` is the first that leaves that form")
+    } else {
+        format!("; the words behind `{command}` end where that form requires another")
+    }
+}
+
+fn check(args: &[String]) -> Result<Command, String> {
+    let refused = |fit| {
+        let left = left("check", fit, args.len());
+        format!("expected `--config <file> --candidate <file>` and then {WORDS} after check{left}")
     };
-    let (config, candidate, words) = parsed.ok_or(format!(
-        "expected `--config <file> --candidate <file>` and then {WORDS} after check"
-    ))?;
+    let fit = fixed(args, &["--config", "--candidate"]);
+    let ([_, config, _, candidate, rest @ ..], 4) = (args, fit) else {
+        return Err(refused(fit));
+    };
+    let words = words(rest).map_err(|optional| refused(fit + optional))?;
     Ok(Command::Check {
         config: PathBuf::from(config),
         candidate: PathBuf::from(candidate),
@@ -184,34 +219,47 @@ fn check(args: &[String]) -> Result<Command, String> {
 }
 
 fn install(args: &[String]) -> Result<Command, String> {
-    let parsed = match args {
+    let refused = |fit| {
+        let left = left("install", fit, args.len());
+        format!(
+            "expected `--config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file>`, each \
+             digest as 64 lowercase hexadecimal digits, and then {WORDS} after install{left}"
+        )
+    };
+    let flags = [
+        "--config",
+        "--candidate",
+        "--sha256",
+        "--lock",
+        "--directory",
+    ];
+    let sha256 = args.get(5).and_then(|text| digest(text));
+    // The digest is word 6: where it is no digest, no later word is the first that leaves the form.
+    let fit = match fixed(args, &flags) {
+        fit if fit > 5 && sha256.is_none() => 5,
+        fit => fit,
+    };
+    let (
         [
-            flag,
+            _,
             config,
-            second,
+            _,
             candidate,
-            third,
-            sha256,
-            fourth,
+            _,
+            _,
+            _,
             lock,
-            fifth,
+            _,
             directory,
             rest @ ..,
-        ] if flag == "--config"
-            && second == "--candidate"
-            && third == "--sha256"
-            && fourth == "--lock"
-            && fifth == "--directory" =>
-        {
-            let named = digest(sha256).zip(words(rest));
-            named.map(|(sha256, words)| (config, candidate, sha256, lock, directory, words))
-        }
-        _ => None,
+        ],
+        Some(sha256),
+        10,
+    ) = (args, sha256, fit)
+    else {
+        return Err(refused(fit));
     };
-    let (config, candidate, sha256, lock, directory, words) = parsed.ok_or(format!(
-        "expected `--config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file>`, each \
-         digest as 64 lowercase hexadecimal digits, and then {WORDS} after install"
-    ))?;
+    let words = words(rest).map_err(|optional| refused(fit + optional))?;
     Ok(Command::Install {
         config: PathBuf::from(config),
         candidate: PathBuf::from(candidate),
