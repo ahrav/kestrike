@@ -6106,3 +6106,6 @@ mod unread_shards {
 
 #[path = "service/listed_disks.rs"]
 mod listed_disks;
+
+#[path = "service/viewers.rs"]
+mod viewers;
