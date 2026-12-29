@@ -2900,6 +2900,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(left)
     ));
     assert_eq!((left * 10 + rate / 2) / rate, 19);
+    page.states(&format!(
+        "at the most blocks a second that those rates carry, each block one command of {} bytes, and at that same \
+         half at the earliest: a load that steps up beside the pass then finds its room. On a volume of 256,000 \
+         operations a second an owner of {} objects at 900 blocks a second so starts six passes a minute in place \
+         of five.",
+        grouped(IO_UNIT as u64),
+        grouped(1_532_000)
+    ));
     let tenths = |share: u64| units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share);
     assert_eq!(
         tenths(crate::storage::AttachShape::SHARED_PASS.0),

@@ -842,6 +842,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
             unit_ns: capture.policy.paced_unit_ns(),
             graded: capture.policy.graded(),
+            stepped: capture.policy.stepped(),
             timed: capture.timed,
             pass: match capture.measured {
                 Some((run_us, beside_us)) => PassTime::Measured {
@@ -1938,6 +1939,8 @@ struct Asked {
     run: u64,
     unit_ns: u64,
     graded: bool,
+    /// The fast unit interval in nanoseconds and the journal blocks a second that the volume's stated rates carry.
+    stepped: Option<(u64, u64)>,
     pass: PassTime,
     timed: bool,
 }
@@ -1961,6 +1964,7 @@ impl Asked {
             run,
             unit_ns,
             graded,
+            stepped,
             pass,
             timed,
         } = *self;
@@ -2018,6 +2022,9 @@ impl Asked {
         if named() {
             last.timed = timed;
         }
+        if named() {
+            last.stepped = stepped;
+        }
         last
     }
 
@@ -2030,10 +2037,11 @@ impl Asked {
             if faster { *window } else { fastest }
         });
         let unit_us = self.unit_ns.div_ceil(1_000);
-        let paced_us = (runs - 1).saturating_mul(self.run).saturating_mul(unit_us);
+        let written = (runs - 1).saturating_mul(self.run);
+        let paced_us = written.saturating_mul(unit_us);
         let shared_us = share(units.saturating_mul(2), fastest);
         let asked_us = u128::from(paced_us.max(shared_us));
-        let (pass_us, outgrown) = match self.pass {
+        let (pass_us, aside_us, outgrown) = match self.pass {
             PassTime::Measured { passes, evicting } => {
                 let taken = |(run_us, beside_us, timed): (u64, u64, u64)| {
                     let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
@@ -2042,13 +2050,14 @@ impl Asked {
                         true => (evicted_over(measured_us), evicted_over(beside_us)),
                         false => (measured_us, beside_us),
                     };
-                    (
-                        beside_us.saturating_add(measured_us.max(asked_us)),
-                        outgrown,
-                    )
+                    let pass_us = beside_us.saturating_add(measured_us.max(asked_us));
+                    (pass_us, beside_us, outgrown)
                 };
                 let [newest, earlier, earliest] = passes.map(taken);
-                (newest.0.max(earlier.0).max(earliest.0), newest.1)
+                let longest = |of: fn(&(u128, u128, bool)) -> u128| {
+                    of(&newest).max(of(&earlier)).max(of(&earliest))
+                };
+                (longest(|pass| pass.0), longest(|pass| pass.1), newest.2)
             }
             PassTime::Walked {
                 trips_us,
@@ -2058,23 +2067,26 @@ impl Asked {
                 walked_ns,
             } => {
                 let walked_us = walked_over(n_max.div_ceil(walk_slots), turn_us, walked_ns);
-                let pass_us = u128::from(trips_us)
-                    .saturating_add(u128::from(walked_us))
-                    .saturating_add(asked_us);
-                (pass_us, false)
+                let aside_us = u128::from(trips_us).saturating_add(u128::from(walked_us));
+                (aside_us.saturating_add(asked_us), aside_us, false)
             }
         };
         let (seen, moving) = (self.seen, self.moving);
         let blocks_in = blocks_let_in(pass_us, seen);
         let lets = blocks_in.saturating_add(self.margin);
         let half = moving && (!self.timed || outgrown);
+        let stepped = self.stepped.map_or(0, |(fast_ns, blocks)| {
+            let fast_us = written.saturating_mul(fast_ns.div_ceil(1_000));
+            let pressed_us = aside_us.saturating_add(u128::from(fast_us));
+            blocks_let_in(pressed_us, [(blocks, 1_000_000); 3]).saturating_add(self.margin)
+        });
         let due = publish_ahead_due(
             &self.log,
             self.record,
             self.margin,
             pass_us,
             seen,
-            (moving, half, self.graded),
+            (moving, half, self.graded.then_some(stepped)),
         );
         let pass_ns = u64::try_from(pass_us.saturating_mul(1_000)).unwrap_or(u64::MAX);
         (lets, due, pass_ns)
@@ -2114,16 +2126,18 @@ pub(crate) fn walked_over(turns: u64, turn_us: u64, walked_ns: u64) -> u64 {
 /// `record` holds whether the caller holds a read of the shard record and the cut of the checkpoint that the tenure
 /// published. `pass_us` is the time of one pass in microseconds. Each entry of `seen` holds the blocks that entered
 /// the log over a span in microseconds. `moving` is whether the log's head rose within the last view period. With
-/// `half`, a log that turns leads its capacity by at least `reach`, half its region. With `graded`, a pass over a
-/// counted cut leads it by at most `reach`: such a pass runs at several times the pace that `pass_us` counts once it
-/// starts there.
+/// `half`, a log that turns leads its capacity by at least `reach`, half its region. With
+/// `graded`, a pass over a counted cut leads it by at most `reach`: such a pass runs at several times the pace that
+/// `pass_us` counts once it starts there. `graded` holds the blocks that a pressed pass lets in at the highest rate
+/// that the volume's stated rates carry, the lead's least up to `reach`, so a load that steps up beside the pass finds
+/// their room; it holds 0 for a volume that states none.
 pub(crate) fn publish_ahead_due(
     log: &Ahead,
     (read, cut): (bool, Option<u64>),
     margin: u64,
     pass_us: u128,
     seen: [(u64, u64); 3],
-    (moving, half, graded): (bool, bool, bool),
+    (moving, half, graded): (bool, bool, Option<u64>),
 ) -> bool {
     let Some((left, short)) = log.room else {
         return false;
@@ -2143,8 +2157,8 @@ pub(crate) fn publish_ahead_due(
         // when the turning floor lies more than the margin under the log's start.
         Some((floor, under)) => {
             let counted = cut.is_some_and(|cut| cut <= floor);
-            let lead = if graded {
-                lets.min(reach)
+            let lead = if let Some(stepped) = graded {
+                lets.max(stepped).min(reach)
             } else if moving && blocks_in >= reach.saturating_mul(2) {
                 margin
             } else {
