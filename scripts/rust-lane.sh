@@ -2316,7 +2316,7 @@ interpreter() {
   # such as MIRIFLAGS.
   judged inputs bash scripts/tool.sh cargo-config check --directory . --toolchain "$NIGHTLY" \
     --assigned CARGO_ENCODED_RUSTFLAGS --assigned CARGO_TARGET_DIR
-  step setup deadline 10m cargo "+$NIGHTLY" miri setup
+  step setup deadline 4m cargo "+$NIGHTLY" miri setup
   version=$(cargo "+$NIGHTLY" miri --version)
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- $version; MIRIFLAGS=$MIRIFLAGS" \
     "- build-time native pins, checked by preflight: SPDK $SPDK_VERSION at $SPDK_COMMIT; DPDK $DPDK_VERSION at $DPDK_COMMIT" \
@@ -2353,7 +2353,8 @@ miri() {
 }
 
 # Each negative control of the inventory's `miri` entry runs on its own and
-# must produce a nonzero exit and its declared diagnostic. Exit 124 is the
+# must produce a nonzero exit and its declared diagnostic. Miri interprets the library test
+# harness's startup before it runs the selected control. Exit 124 is the
 # deadline's stop, so a control that timed out fails whatever it printed and
 # leaves 124 in exit.txt, as a stopped step does. Exit codes 129, 130, 137 and 143 indicate SIGHUP, SIGINT, SIGKILL and
 # SIGTERM. A control with any of these codes fails even when its log contains the declared diagnostic. The lane records the
@@ -2369,7 +2370,7 @@ miri_controls() {
     [ -n "$id" ] || continue
     n=$((n + 1))
     code=0
-    deadline 3m cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "$id" --test-threads=1 \
+    deadline 5m cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "$id" --test-threads=1 \
       > "$EVIDENCE/control-$n.txt" 2>&1 || code=$?
     printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="%s" cargo +%s miri test --locked -p kestrike --lib -- --exact %s --test-threads=1\n' \
       "$MIRIFLAGS" "$NIGHTLY" "$id" >> "$EVIDENCE/replay.txt"
