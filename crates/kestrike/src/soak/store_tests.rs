@@ -6289,7 +6289,7 @@ fn a_lost_log_beside_any_one_owner_s_shard_record_is_refused_and_seeded_by_no_ow
         let marked = fs::read(&watermark).unwrap();
         fs::remove_file(&watermark).unwrap();
         let lost = RangesStore::open(&lock, 2).map(drop);
-        let lost = lost.or_else(|refused| Err(refused.contains(RESTORE)));
+        let lost = lost.map_err(|refused| refused.contains(RESTORE));
         let client = (0..2).map(|owner| {
             let store = RangesStore::open(&lock, 2).ok()?;
             store.client(owner).map(drop).ok()
