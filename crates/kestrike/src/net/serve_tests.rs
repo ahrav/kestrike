@@ -1518,7 +1518,7 @@ fn a_step_without_a_count_keeps_the_baseline() {
     assert_eq!(shaper.control_due_us(), 6 * Shaper::CONTROL_US);
 }
 
-/// Each report of the count holds the owner's thread until the device answers, so an unshaped shaper steps 20 ms apart in its first second and once a second behind it: 50 and 9 steps in ten seconds. A rise at the end of a long interval shapes nothing, since 20 MB in its last 20 ms are 20 MB/s of that second, which would cut a sender of 1 GB/s to the floor. It brings the steps back to 20 ms, and the next rise shapes at seven eighths of its own interval's 1 GB/s. A second with no further rise spaces the steps out again.
+/// A rise in `exceeded` over a one-second interval leaves the shaper unshaped because the interval's mean egress can understate the egress at the rise. The shaper resumes 20 ms steps for one second. A further rise in that second sets the rate from its own interval's mean egress. The shaper uses one-second steps only while unshaped and after `exceeded` has held steady for one second.
 #[test]
 fn an_unshaped_shaper_whose_count_holds_steps_once_a_second() {
     let stepped = |shaper: &mut Shaper, until: u64, count: u64| {
