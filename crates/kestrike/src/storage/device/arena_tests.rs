@@ -1,7 +1,11 @@
 //! Tests verify arena bring-up, rollback, and release through the recording
 //! platform's call log. Heap-backed tests run the production sequence over
 //! zeroed, hugepage-aligned heap memory; the ignored native tests need a host
-//! with reserved hugepages and run only with `--ignored hugepage`.
+//! with reserved hugepages and run only with `--ignored hugepage`. The two
+//! cases of the fork advice compare readings of the host's 2 MiB pool, which
+//! the lock below does not keep from another process or from a hugepage case
+//! of another module: they need a pool with no other user while they run, so
+//! run each by its exact name with `--test-threads=1`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -1039,6 +1043,8 @@ fn native_hugepage_node_shortage_fails_at_populate() {
 }
 
 /// The 2 MiB pool's free and reserved page counts, as sysfs shows them now.
+/// They are the host's counts and no arena's: two readings compare only
+/// where no other user takes, returns or reserves a 2 MiB page between them.
 fn pool_counts() -> (usize, usize) {
     let count = |name: &str| read_count(&format!("{TWO_MIB_POOL}/{name}")).unwrap();
     (count("free_hugepages"), count("resv_hugepages"))
@@ -1058,7 +1064,12 @@ fn node_with_free(host: &HugepageHost, pages: usize) -> usize {
 /// returns the code with nothing retained and the budget untouched, the
 /// release at the mapping's base and full extent is the one call behind the
 /// refusal, and the 2 MiB pool's free and reserved counts read as they stood
-/// ahead of the map, so every page the start reserved is free again.
+/// ahead of the map, so every page the start reserved is free again. The
+/// double makes the refusal ahead of the binding, so the kernel is given no
+/// fork advice here and refuses none: what the case observes of the kernel
+/// is the reservation that the rollback's one release returns. The counts
+/// are the host's, so the comparison holds on a pool with no other user
+/// during the run.
 #[test]
 #[ignore = "needs 2 free 2 MiB hugepages on one allowed node"]
 fn native_hugepage_refused_fork_advice_returns_every_page_to_the_pool() {
@@ -1177,7 +1188,9 @@ fn forked_copy(wake: [libc::c_int; 2], base: NonNull<u8>, pages: usize) -> ! {
 /// page, and reads the frames and the free count again before it lets the
 /// copy end. A kernel that shares the arena with the copy serves the
 /// parent's write from another frame, which the frames show and which takes
-/// one free page a backing page from the pool.
+/// one free page a backing page from the pool. The free count is the
+/// host's: on a pool with no other user it shows whether the writes drew a
+/// page from the pool, and it reads no frame.
 fn a_copy_forked_beside_an_arena() {
     crate::exact_child::child_only();
     let (_native, host) = hugepage_host();
@@ -1243,8 +1256,10 @@ fn a_copy_forked_beside_an_arena() {
 /// A copy forked while an arena is mapped holds no mapping of the arena's
 /// range, and the parent's writes beside the living copy stay on the frames
 /// the parent read first. Where the process may not read frame numbers, the
-/// pool's free count across those writes is the one witness, and the line
-/// the case prints says which ran. The body runs in a process of its own,
+/// pool's free count across those writes stands in their place: it shows
+/// that the writes drew no page from the pool, on a host whose pool has no
+/// other user during the run, and it observes no frame. The line the case
+/// prints says which witness ran. The body runs in a process of its own,
 /// so the copy inherits no descriptor and no lock of another case.
 #[test]
 #[ignore = "needs 3 free 2 MiB hugepages on one allowed node"]
@@ -1257,6 +1272,8 @@ fn native_hugepage_arena_is_absent_from_a_forked_copy_and_keeps_its_frames() {
     }
     // The pool's free count is a witness of the body, so no other native
     // case of this process maps a hugepage while the body's process runs.
+    // The lock reaches no other process and no hugepage case of another
+    // module.
     let (_native, _host) = hugepage_host();
     let outcome = ExactChild::spawn_under("env", &[], ID, &[])
         .unwrap()
