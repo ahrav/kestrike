@@ -287,9 +287,10 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   `mismatched`, where a get row of the saturation phase reads `error`, or where that
   phase holds no hit; it exits 128, an unknown outcome that the
   campaign's judge reads as no assertion, where it starts no measure, where the run's
-  `cell-record` is of another form, exit, run, kind, seed, workload, shape or compare, where its samples file
-  cannot be read whole in the writer's five phases or holds other bytes than the record
-  states, or where it cannot write
+  `cell-record` is of another form, exit, run, kind, seed, workload, shape, compare or
+  measure executable, where its samples file states another run, kind, seed or workload
+  on its first line, cannot be read whole in the writer's five phases or holds other
+  bytes than the record states, or where it cannot write
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
   before any measure starts, or on the last behind a verified run. Status 101 means a
