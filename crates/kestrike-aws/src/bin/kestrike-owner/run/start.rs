@@ -589,8 +589,11 @@ impl Start<'_> {
         if let Err(unfit) = several.admitted(self.host, self.locks, &seating) {
             return self.ended(End::Failed, unfit);
         }
-        let line = "the host's table admits the owners; this build composes no holder of the drive and no \
-                    owner of a range";
+        if let Err(refused) = several::gated(&mapped) {
+            let line = format!("the host's table admits the owners, and {refused}");
+            return self.ended(End::Refused, line);
+        }
+        let line = "the host's table and the gate admit the owners; this build composes no owner of a range";
         self.ended(End::Refused, line)
     }
 

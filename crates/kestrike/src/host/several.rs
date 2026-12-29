@@ -26,7 +26,7 @@ use crate::failover::report::Ended;
 use crate::native::{
     ArenaRegistration, DeviceStopped, RegistrationError, Retained, Unregistered, Watchdog,
 };
-use crate::storage::device::Native;
+use crate::storage::device::{Native, serves_kind};
 use crate::storage::{
     BufferArena, CpuSet, DRAIN_BOUND_US, Drive, HostShare, Platform, Turn, contain,
 };
@@ -37,6 +37,8 @@ const HUGEPAGE: u64 = 2 << 20;
 pub struct Planned {
     pub config: Config,
     pub plan: Plan,
+    /// `range` names the owner's planned range on `mapped.volume`.
+    pub range: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,16 +70,34 @@ pub fn road(config: &Config, recovery: CpuSet, mapped: &NvmeBinding) -> Result<R
     for owner in 0..config.owners {
         let unplanned = |refused| Unplanned { owner, refused };
         let plan = Plan::of_owner(config, recovery, Some(mapped), owner).map_err(unplanned)?;
-        let Some(config) = config.owner(owner) else {
-            let refusal = format!("owner {owner} has no configuration of its own");
+        let name = plan.range().and_then(|range| range.name(&mapped.volume));
+        let (Some(config), Some(range)) = (config.owner(owner), name) else {
+            let refusal = format!("owner {owner} has no configuration or no range of its own");
             return Err(unplanned(Refused {
                 keys: &["owners"],
                 refusal,
             }));
         };
-        owners.push(Planned { config, plan });
+        owners.push(Planned {
+            config,
+            plan,
+            range,
+        });
     }
     Ok(Road::Ranges(Several { owners }))
+}
+
+/// If `serves_kind(mapped.kind, mapped.pci)` returns `false`, the run stops before taking a lock or opening the
+/// device.
+pub fn gated(mapped: &NvmeBinding) -> Result<(), String> {
+    match serves_kind(mapped.kind, mapped.pci) {
+        true => Ok(()),
+        false => Err(format!(
+            "this build's serving gate refuses a drive of kind {}, so the run takes no lock and opens no \
+             device",
+            mapped.kind
+        )),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
