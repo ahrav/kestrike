@@ -3733,6 +3733,19 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
     }
 }
 
+/// Each entry's own note names the admitted serial's variable and says what an unset one does: the executor of the start commit prints that commit's usage text, which names no such variable, and behind it this note alone. The notes are the module's own constants, so they are read in its source.
+#[test]
+fn the_note_of_each_entry_names_the_admitted_serial_s_variable() {
+    for source in [include_str!("measure.rs"), include_str!("characterize.rs")] {
+        let (_, note) = source.split_once("\nconst NOTE: &str = \"\\\n").unwrap();
+        let (note, _) = note.split_once("\";\n").unwrap();
+        let named = note
+            .split_once("\nKESTRIKE_CELL_ADMITTED_SERIAL holds")
+            .unwrap();
+        assert!(named.1.contains(" Unset, it compares nothing"), "{note}");
+    }
+}
+
 /// A device as the admission's probe reads one that fits `inputs` and is to be bound.
 fn probed(inputs: &Inputs) -> Device {
     Device {

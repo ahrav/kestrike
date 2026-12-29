@@ -132,6 +132,12 @@ and no other, so with no KESTRIKE_CELL_TARGETS, and with
                              measure-judge fio takes the output of fio 3.32 alone, which it reads behind
                              the run: a fio of another release fills the span and yields no line
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
+KESTRIKE_CELL_ADMITTED_SERIAL holds in the baseline's executor as well, whose shared text does not name it: the
+serial the caller admitted for the volume, 1 to 20 printable ASCII characters with no space and no =. A value
+of another form is refused by that name ahead of the state directory. The device probe refuses by
+KESTRIKE_CELL_DEVICE, ahead of every tool, a node whose serial reads otherwise. It compares the serial at that
+one reading, so the operator's duty below on the node's name stands. Unset, it compares nothing, and the run
+takes the volume at the device's name.
 KESTRIKE_CELL_LIMIT_S is refused at or below the seconds of the raw run's five timed sections, three of
 durations.steady_s and two of durations.saturation_s; the job that fills the span ahead of them takes its own
 time on top, so set the limit well above that sum. Ahead of fio-run the limit is read once: a run that has

@@ -45,6 +45,12 @@ io2 volume, which it binds as that text's volume: run its own ignored case in pl
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2::measure::measure --nocapture
 with that text's variables, less KESTRIKE_CELL_STEP, which this entry refuses, and under every class of that
 text but characterization: that class is the raw volume's, and this entry measures the cache.
+KESTRIKE_CELL_ADMITTED_SERIAL holds in the baseline's executor as well, whose shared text does not name it: the
+serial the caller admitted for the volume, 1 to 20 printable ASCII characters with no space and no =. A value
+of another form is refused by that name ahead of the state directory. The device probe refuses by
+KESTRIKE_CELL_DEVICE, ahead of the identity record and of the bind, a node whose serial reads otherwise and a
+bound volume of this boot whose mappings record holds another serial. Unset, it compares nothing, and the run
+takes the volume at the device's name.
 A run has two arms on one tape and one seed. The arm capture runs first, in a tenure of its own: a zeroing, a
 cold open, a load of the same population, then the steady rows whose key lies below the population and the
 saturation rows, with one capture pass in flight that publishes nothing: inside the two spans it writes its
