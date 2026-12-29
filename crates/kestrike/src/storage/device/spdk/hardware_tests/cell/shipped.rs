@@ -593,7 +593,12 @@ impl std::io::Write for Lines {
     }
 }
 
-fn stated(shaped: &Shaped, queue_pairs: u32, body_checkers: usize) -> serde_json::Value {
+/// The shape of the attach, with the bound of the blocks that a pass may leave to the one behind it.
+fn stated(
+    shaped: &Shaped,
+    (queue_pairs, body_checkers): (u32, usize),
+    defer_blocks: Option<u64>,
+) -> serde_json::Value {
     let get_bytes = match shaped.get_bytes {
         Some(bytes) => serde_json::json!(bytes),
         None => serde_json::json!("unbounded"),
@@ -617,6 +622,7 @@ fn stated(shaped: &Shaped, queue_pairs: u32, body_checkers: usize) -> serde_json
         "write_join": shaped.shape.write_join,
         "queue_pairs": queue_pairs,
         "body_checkers": body_checkers,
+        "defer_blocks": defer_blocks,
     })
 }
 
@@ -728,29 +734,42 @@ fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
 }
 
-/// A phase's passes by the owner's counts at its begin and its end, and the longest that ended inside it.
+/// A phase's passes by the owner's counts at its begin and its end, the longest that ended inside it, and the begin and
+/// the end of each that touched it, in microseconds on the clock of the phase's `begin_ns`.
+///
+/// An instant is that of the turn behind which the owner's counts told of it.
 #[derive(Default)]
 pub(super) struct Passed {
     began: Passes,
     last: Passes,
     longest_us: u64,
+    open: Option<u64>,
+    each: Vec<(u64, Option<u64>)>,
 }
 
 impl Passed {
-    pub(super) fn turned(&mut self, now: Passes) {
+    /// Takes the owner's counts behind the turn that ended at `at_us`. A turn ends one pass at the most and begins one
+    /// at the most.
+    pub(super) fn turned(&mut self, now: Passes, at_us: u64) {
         if now.ended != self.last.ended {
             self.longest_us = self.longest_us.max(now.last_us);
+            let begun = self
+                .open
+                .take()
+                .unwrap_or(at_us.saturating_sub(now.last_us));
+            self.each.push((begun, Some(at_us)));
+        }
+        if now.begun != self.last.begun && now.begun > now.ended {
+            self.open = Some(at_us);
         }
         self.last = now;
     }
 
     pub(super) fn closed(&mut self) -> serde_json::Value {
-        let Self {
-            began,
-            last,
-            longest_us,
-        } = *self;
+        let (began, last, longest_us) = (self.began, self.last, self.longest_us);
         (self.began, self.longest_us) = (last, 0);
+        let mut each = std::mem::take(&mut self.each);
+        each.extend(self.open.map(|begun| (begun, None)));
         serde_json::json!({
             "begun": last.begun - began.begun,
             "ended": last.ended - began.ended,
@@ -759,6 +778,7 @@ impl Passed {
                 true => "a pass at work",
                 false => "no pass",
             },
+            "each": each,
         })
     }
 }
@@ -1315,7 +1335,6 @@ where
         crate::host::ranges::vet(product, client, named, volume, shard)
     };
     let asked = (product.spdk().queue_pairs, product.body_check_cpus().len());
-    let planned = stated(&product.shaped(), asked.0, asked.1);
     let mut witness_us = || last.get();
     let mut persist = |_: AttachKey| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let mut attached = || false;
@@ -1334,6 +1353,10 @@ where
         "maintain_work": caps.maintain_work,
     });
     let state = local.lock.state_dir();
+    let plane = Plane(Box::new(listed(plan.listing.0, &calls)));
+    let serving = product.serving(plane, plan.config.periods, hosted);
+    let defer_blocks = (serving.capture.as_ref()).map(|(.., pass)| pass.defer_blocks);
+    let planned = stated(&product.shaped(), asked, defer_blocks);
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -1384,11 +1407,7 @@ where
         budget,
         serving: Serving {
             status_us: Some(STATUS_US),
-            ..product.serving(
-                Plane(Box::new(listed(plan.listing.0, &calls))),
-                plan.config.periods,
-                hosted,
-            )
+            ..serving
         },
         stop: &control.stop,
         witness_us: &mut witness_us,
@@ -1488,7 +1507,7 @@ where
                 }
                 let mut records = false;
                 let pass = duties.passes();
-                passed.turned(pass);
+                passed.turned(pass, done / 1_000);
                 let asked = control.phase.load(Ordering::Acquire);
                 if asked != phase {
                     records = true;
@@ -1676,7 +1695,7 @@ where
     let ran = joined
         .ran
         .get()
-        .map(|(ran, pairs)| stated(&ran, pairs, checkers.get()));
+        .map(|(ran, pairs)| stated(&ran, (pairs, checkers.get()), defer_blocks));
     let mut lines = opens.0;
     lines.extend(record.0);
     lines.extend(sink.0);
