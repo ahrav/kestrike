@@ -25,15 +25,15 @@
 //!   entry with no mark, and a function that shows another mark or none, are refused ahead of every probe,
 //!   reset and connect. The caller's stage takes that claim, with the look at the PCI pair, ahead of the
 //!   environment's initialization, which is given the recorded address, and the attach connects under the same
-//!   device lock: a refused claim keeps the environment's stage from the device as well. The mappings file's format holds no mark, so an entry read from the
-//!   file is refused on every host: the withheld attach connects once a bind records the mark, and what a mark
-//!   is and what proves it across a hot replacement is that bind's to settle. In order: the function is reset where the library opens
+//!   device lock: a refused claim keeps the environment's stage from the device as well. Mappings format 5 records a mark for each bound
+//!   function. The bound claim requires that mark and rejects every format 4 entry. In order: the function is reset where the library opens
 //!   it through VFIO, ahead of the library's initialization; a controller the library finds enabled is disabled
 //!   and enabled again, which ends that controller's outstanding commands and deletes its I/O queues; the
 //!   library sends the admin commands of its own initialization, which in the pinned release are the
 //!   Identifies, the Asynchronous Event Configuration with its outstanding event requests, the Number of
 //!   Queues, and Keep Alive where the controller asks for it; no case of this tree pins that list; and the
-//!   driver creates its one I/O queue pair. Both host identifiers are zero in
+//!   driver requests `AttachShape::queue_pairs(kind)` I/O queue pairs and keeps those it is granted, one at the
+//!   least. Both host identifiers are zero in
 //!   the connect's options, so SPDK sends no Set Features Host Identifier, and the controller holds the
 //!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
 //!   a Report included, no read or write, and no command that formats, sanitizes or manages a namespace. It
@@ -430,8 +430,7 @@ impl<N: Native> Stopped<'_, N> {
 /// registration and ahead of its records, and holds the handle until the sequence's connect installs an authority
 /// on it or the stage's stop ends it. `claim` is the bound claim of the inventory's device entry, which the stage
 /// takes ahead of the environment's initialization, at its claim of the bring-up ([`BoundClaim::acquire`]). The
-/// mappings file's format holds no mark of the bound instance, so that claim is refused for every entry read from
-/// the file, and no stage reaches this attach on such an entry: where continuity with the bound instance is not
+/// bound claim requires the instance mark recorded at bind time and rejects every format 4 entry: where continuity with the bound instance is not
 /// shown, the attach ahead of the tenure's admission is not made.
 ///
 /// # Errors

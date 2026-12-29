@@ -22,7 +22,7 @@ use super::publish_tests::{PAGE, RETRIES, index_config, storage_config};
 use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
-use super::{ConfigError, Finalization, Maintained};
+use super::{ConfigError, Finalization, MaintainDue, Maintained};
 use crate::index::{IndexConfig, ShardIndex};
 
 const SLOTS: usize = 40;
@@ -1644,7 +1644,7 @@ fn headroom_eviction_and_its_reclaim_debit_no_io() {
 /// eight-unit target above the seven free units nine one-unit objects
 /// leave, and the 35-slot target above their 31 free slots, the first
 /// in-flight unit meets the unit target while the slot target stays short;
-/// one headroom stage commits the four victims the slot target takes.
+/// two headroom stages commit the four victims the slot target takes, two each.
 /// Headroom eviction stops when free plus in-flight slots reach the slot
 /// target.
 #[test]
@@ -1665,7 +1665,7 @@ fn headroom_commits_victims_up_to_the_slot_target_and_an_expired_member_stands_o
     }
     // The first victim meets the unit target; the slot target takes four.
     let domain = storage.domain_report().unwrap();
-    assert_eq!((first.evicted, evictions), (4, 4), "{domain:?}");
+    assert_eq!((first.evicted, evictions), (2, 4), "{domain:?}");
     assert_eq!((domain.in_flight, domain.in_flight_units), (4, 4));
     assert_eq!(domain.free_units + domain.in_flight_units, 11);
     assert_eq!(domain.free_slots + domain.in_flight, min_free_slots);
@@ -3288,8 +3288,8 @@ fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
     assert_eq!(crate::instrument::allocations(), before);
     assert_eq!(
         removed,
-        [(1, 0), (0, 2)],
-        "three units short of low_units = 4, the expired member in the first call and two victims in the second cover the shortfall"
+        [(1, 2), (0, 0)],
+        "three units short of low_units = 4, under half of the mark, the expired member and two victims cover the shortfall in the first call"
     );
     assert_eq!(
         seen,
@@ -3796,9 +3796,9 @@ fn a_volume_two_units_short_loses_its_two_expired_residents_and_no_living_one() 
     );
     storage.platform.ticks(&[Some(10 * SECOND)]);
     let first = maintain(&storage);
-    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
+    assert_eq!((first.expired, first.evicted), (2, 0), "{first:?}");
     assert!(first.more_work, "{first:?}");
-    assert_eq!(settle(&storage), (1, 0));
+    assert_eq!(settle(&storage), (0, 0));
     assert_eq!(storage.expired_in_place(), Some(0));
     let mut reader = storage.register().unwrap();
     for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
@@ -3827,8 +3827,8 @@ fn a_two_unit_publication_beside_one_unit_expired_residents_evicts_no_living_one
     assert_eq!(free(), RESERVE);
     storage.platform.ticks(&[Some(10 * SECOND)]);
     let first = maintain(&storage);
-    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
-    assert_eq!(settle(&storage), (3, 0));
+    assert_eq!((first.expired, first.evicted), (4, 0), "{first:?}");
+    assert_eq!(settle(&storage), (0, 0));
     assert!(!storage.domain_report().unwrap().short());
     let mut reader = storage.register().unwrap();
     for n in living {
@@ -3880,12 +3880,12 @@ fn an_index_ask_ends_at_its_first_removal_and_the_next_refusal_asks_again() {
 fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
     const SECOND: u64 = 1_000_000_000;
     let short_by_two = || {
-        let storage = ready(3);
+        let storage = ready(4);
         publish_big(&storage, 1);
         for n in [2, 3] {
             super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
         }
-        for n in 4..=15 {
+        for n in 4..=14 {
             publish_big(&storage, n);
         }
         storage.platform.ticks(&[Some(10 * SECOND)]);
@@ -3909,10 +3909,18 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
         left < headroom,
         "{left} steps left of {headroom}: {first:?}"
     );
+    let domain = first
+        .domain
+        .unwrap_or_else(|| storage.domain_report().unwrap());
+    assert_eq!(
+        (domain.low_units, 2 * domain.free_units >= domain.low_units),
+        (4, true),
+        "premise: half of the mark stands free: {domain:?}"
+    );
     assert_eq!(first.evicted, 0, "{first:?}");
     assert_eq!(settle(&storage), (1, 0));
     let mut reader = storage.register().unwrap();
-    for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
+    for n in (1..=14).filter(|n| ![2, 3].contains(n)) {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
 }
@@ -3938,6 +3946,36 @@ fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() 
     let rows = [
         ("one free run as long as the mark", base, 758, 756, false),
         ("one free run a unit under the mark", base, 757, 756, true),
+        (
+            "free units as many as the mark, one of them in a run shorter than the smallest extent of late",
+            DomainReport {
+                unfit_units: 1,
+                ..base
+            },
+            758,
+            756,
+            true,
+        ),
+        (
+            "one free unit more beside that run",
+            DomainReport {
+                unfit_units: 1,
+                ..base
+            },
+            759,
+            756,
+            false,
+        ),
+        (
+            "twelve charges beside such runs on a volume whose victims leave by place",
+            DomainReport {
+                unfit_units: 244,
+                ..placed
+            },
+            1_000,
+            756,
+            false,
+        ),
         (
             "no whole charge on a volume whose victims leave by the policy's order",
             base,
@@ -4086,9 +4124,11 @@ fn stands(storage: &Storage<TestPlatform>, id: super::allocation::AllocationId) 
 }
 
 fn met_reading(storage: &Storage<TestPlatform>) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    let clock = storage.live_pool().unwrap().insert_step.load(Relaxed);
-    storage.maintain.met_step.load(Relaxed) == clock
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let met = access.tables().domain.bound_since == 0;
+    access.release();
+    met
 }
 
 fn read_keys(storage: &Storage<TestPlatform>, keys: impl IntoIterator<Item = u8>) {
@@ -4144,12 +4184,8 @@ fn tables_short_at_their_first_reading_evict_from_the_tail_and_keep_the_next_pub
     let storage = storage_with(Some(watermarks(4, 2)));
     let keys = fill_big(&storage);
     assert_eq!(keys.len(), 15);
-    assert_eq!(
-        storage
-            .maintain
-            .met_step
-            .load(std::sync::atomic::Ordering::Relaxed),
-        u64::MAX,
+    assert!(
+        !met_reading(&storage),
         "premise: no reading stands, as behind a start that served no client"
     );
     let first = maintain(&storage);
@@ -4424,4 +4460,379 @@ fn every_fill_read_inside_a_tenth_of_the_pool_behind_its_publication_is_found() 
             reads.len()
         );
     }
+}
+
+/// A volume of 64 units under a low-unit mark of 16 that held 63 residents of one unit, less the residents of
+/// `freed`, whose units have returned.
+fn pool_under_a_mark_of_sixteen(freed: &[u8]) -> Storage<TestPlatform> {
+    let body_cap = 4 * crate::storage::IO_UNIT - 2048;
+    let storage = storage_arena(64, Some(watermarks(16, 1)), body_cap, 1, 0, 96);
+    for n in 1..=63u8 {
+        publish_big(&storage, n);
+    }
+    for &n in freed {
+        super::attempt_tests::invalidate(&storage, &key(n)).unwrap();
+    }
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    storage
+}
+
+#[test]
+fn a_call_takes_two_victims_from_a_volume_under_its_mark_unless_a_fill_waits_or_half_the_mark_is_gone()
+ {
+    const APART: [u8; 9] = [2, 9, 16, 23, 30, 37, 44, 51, 58];
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let at_rest = storage.domain_report().unwrap();
+    assert_eq!(
+        (
+            at_rest.free_units,
+            at_rest.longest_run,
+            at_rest.kept_run,
+            at_rest.members
+        ),
+        (10, 1, 0, 54),
+        "premise: ten free units lie apart, six under the mark and two over half of it, and no fill asked for a run"
+    );
+    let calls: Vec<usize> = (0..4).map(|_| maintain(&storage).evicted).collect();
+    assert_eq!(
+        calls,
+        [2, 2, 2, 0],
+        "the six units the volume lacks leave in three calls. The wrong form takes the six in the first call"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    assert_eq!(maintain(&storage).evicted, 2);
+    for n in 64..=66u8 {
+        publish_big(&storage, n);
+    }
+    let calls: Vec<usize> = (0..4).map(|_| maintain(&storage).evicted).collect();
+    assert_eq!(
+        calls,
+        [3, 2, 2, 0],
+        "three fills behind the first call take three units, so the second call takes three victims and leaves \
+         the volume as short as the first left it. The wrong form takes two victims in each call whatever \
+         arrived, and its free units fall with each fill"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let refused = storage
+        .reserve(
+            Some(0),
+            Some(4 * crate::storage::IO_UNIT - 2048),
+            &mut generous(),
+        )
+        .map(drop);
+    assert_eq!(refused, Err(ReserveError::PayloadFull));
+    assert_eq!(storage.domain_report().unwrap().kept_run, 4);
+    let first = maintain(&storage).evicted;
+    assert!(
+        first >= 6,
+        "a fill of four units found no run, so the first call takes the six units the volume lacks: {first}"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART[..3]);
+    assert_eq!(storage.domain_report().unwrap().free_units, 4);
+    assert_eq!(
+        maintain(&storage).evicted,
+        12,
+        "four free units are under half of the mark, so the first call takes the twelve units the volume lacks"
+    );
+}
+
+/// One caller of the maintenance stage over its own storage. The caller `by_word` leaves a call out while the
+/// call before it was settled and [`Storage::maintain_due`] reads `false`; the other caller calls in every turn.
+struct Caller<'s> {
+    storage: &'s Storage<TestPlatform>,
+    by_word: bool,
+    calls: u64,
+    reader: super::Registration<'s, TestPlatform>,
+    lease: Option<(u64, super::ExtentLease<'s, TestPlatform>)>,
+    claims: Vec<(u64, bool, u8, super::ExtentReservation<'s, TestPlatform>)>,
+    attempts: Vec<(u64, super::FillAttempt<'s, TestPlatform>)>,
+}
+
+/// What one turn's call did in each stage: fill service returned a record, certification moved the certificate,
+/// slot service returned an extent, expiry removed a resident, eviction took a victim.
+type Acts = [bool; 5];
+
+impl<'s> Caller<'s> {
+    fn over(storage: &'s Storage<TestPlatform>, by_word: bool) -> Self {
+        Self {
+            storage,
+            by_word,
+            calls: 0,
+            reader: storage.register().unwrap(),
+            lease: None,
+            claims: Vec::new(),
+            attempts: Vec::new(),
+        }
+    }
+
+    fn free_fill_records(&self) -> usize {
+        let free = |record: &super::fill::Record| *record == super::fill::Record::Free;
+        super::attempt_tests::records(self.storage)
+            .iter()
+            .filter(|record| free(record))
+            .count()
+    }
+
+    /// The turn's maintenance stage. `ended` holds when a fill attempt ended in the turn, which its owner reports
+    /// to the stage.
+    fn maintain(&mut self, ended: bool) -> Acts {
+        let settled = matches!(self.storage.maintain_due(), MaintainDue::Settled { .. });
+        if self.by_word && settled && !ended {
+            return [false; 5];
+        }
+        let free = self.free_fill_records();
+        let report = maintain(self.storage);
+        self.calls += 1;
+        [
+            self.free_fill_records() > free,
+            report.certify.ran && report.certify_stall.is_none(),
+            report.reclaimed_bytes > 0,
+            report.expired > 0,
+            report.evicted > 0,
+        ]
+    }
+
+    /// One turn of the drawn history: the acts that fall due, the drawn act, then the maintenance stage.
+    fn turn(&mut self, turn: u64, act: Drawn) -> Acts {
+        let storage = self.storage;
+        if self.lease.as_ref().is_some_and(|(due, _)| *due <= turn) {
+            self.lease = None;
+        }
+        let (due, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.claims)
+            .into_iter()
+            .partition(|(due, ..)| *due <= turn);
+        self.claims = held;
+        for (_, publishes, n, mut claim) in due {
+            if !publishes {
+                continue;
+            }
+            claim.mark_written();
+            if let Ok(completed) = claim.complete(key(n), u64::MAX, &mut generous()) {
+                let _ = completed.publish(RETRIES, &mut generous());
+            }
+        }
+        let attempts = self.attempts.len();
+        self.attempts.retain(|(due, _)| *due > turn);
+        let ended = self.attempts.len() != attempts;
+        match act {
+            Drawn::Idle => {}
+            Drawn::Publish { n, units, deadline } => {
+                if let Ok(mut claim) = reserve_units(storage, units) {
+                    claim.mark_written();
+                    if let Ok(completed) = claim.complete(key(n), deadline, &mut generous()) {
+                        let _ = completed.publish(RETRIES, &mut generous());
+                    }
+                }
+            }
+            Drawn::Claim {
+                n,
+                units,
+                turns,
+                publishes,
+            } => {
+                if let Ok(claim) = reserve_units(storage, units) {
+                    self.claims.push((turn + turns, publishes, n, claim));
+                }
+            }
+            Drawn::Invalidate { n } => {
+                let _ = super::attempt_tests::invalidate(storage, &key(n));
+            }
+            Drawn::Attempt { n, turns } => {
+                if let Ok(attempt) = super::attempt_tests::begin(storage, &key(n)) {
+                    self.attempts.push((turn + turns, attempt));
+                }
+            }
+            Drawn::Lease { n, turns } => {
+                if let Ok(lease) = lookup(&mut self.reader, &key(n), RETRIES) {
+                    self.lease = Some((turn + turns, lease));
+                }
+            }
+            Drawn::Clock { ticks } => storage.platform.ticks(&[Some(ticks)]),
+        }
+        self.maintain(ended)
+    }
+}
+
+fn reserve_units(
+    storage: &Storage<TestPlatform>,
+    units: usize,
+) -> Result<super::ExtentReservation<'_, TestPlatform>, ReserveError> {
+    let body = units * crate::storage::IO_UNIT - 300;
+    storage.reserve(Some(4), Some(body), &mut generous())
+}
+
+/// One act of a drawn history. `n` names the key, `turns` the turns an act holds what it took.
+#[derive(Debug, Clone, Copy)]
+enum Drawn {
+    Idle,
+    Publish {
+        n: u8,
+        units: usize,
+        deadline: u64,
+    },
+    Claim {
+        n: u8,
+        units: usize,
+        turns: u64,
+        publishes: bool,
+    },
+    Invalidate {
+        n: u8,
+    },
+    Attempt {
+        n: u8,
+        turns: u64,
+    },
+    Lease {
+        n: u8,
+        turns: u64,
+    },
+    Clock {
+        ticks: u64,
+    },
+}
+
+/// A history of `turns` acts drawn from `seed`: half of the turns idle, and each key published or claimed once.
+fn drawn_history(seed: u64, turns: u64) -> Vec<Drawn> {
+    const SECOND: u64 = 1_000_000_000;
+    let mut stream = super::seeded::SplitMix64::new(seed);
+    let mut next = 0u8;
+    let mut clock = 1;
+    (0..turns)
+        .map(|_| {
+            let units = 1 + stream.below(3) as usize;
+            let turns = 1 + stream.below(24);
+            let earlier = 1 + stream.below(u64::from(next.max(1))) as u8;
+            match stream.below(20) {
+                0..=3 if next < 250 => {
+                    next += 1;
+                    // One publication in three carries a deadline inside the history's clock.
+                    let deadline = match stream.below(3) {
+                        0 => (2 + stream.below(4)) * SECOND,
+                        _ => u64::MAX,
+                    };
+                    Drawn::Publish {
+                        n: next,
+                        units,
+                        deadline,
+                    }
+                }
+                4..=5 if next < 250 => {
+                    next += 1;
+                    Drawn::Claim {
+                        n: next,
+                        units,
+                        turns,
+                        publishes: stream.below(2) == 0,
+                    }
+                }
+                6 => Drawn::Invalidate { n: earlier },
+                7 if next < 250 => {
+                    next += 1;
+                    Drawn::Attempt { n: next, turns }
+                }
+                8 => Drawn::Lease { n: earlier, turns },
+                9 => {
+                    clock += stream.below(2) * SECOND;
+                    Drawn::Clock { ticks: clock }
+                }
+                _ => Drawn::Idle,
+            }
+        })
+        .collect()
+}
+
+/// The storage of the both-arms case: 24 units and 40 slots under marks of six units and four slots, admitting
+/// objects of three units.
+fn drawn_storage() -> Storage<TestPlatform> {
+    let body_cap = 3 * crate::storage::IO_UNIT - 300;
+    storage_arena(24, Some(watermarks(6, 4)), body_cap, 1, 0, SLOTS)
+}
+
+#[test]
+fn a_caller_that_asks_the_word_acts_in_each_stage_in_the_turns_of_a_caller_that_calls_in_every_turn()
+ {
+    const SEEDS: u64 = 400;
+    const TURNS: u64 = 160;
+    let (mut reached, mut calls) = ([0u32; 5], [0u64; 2]);
+    for seed in 0..SEEDS {
+        let history = drawn_history(seed, TURNS);
+        let storages = [drawn_storage(), drawn_storage()];
+        let mut every = Caller::over(&storages[0], false);
+        let mut word = Caller::over(&storages[1], true);
+        let mut acted = [false; 5];
+        for (turn, act) in history.iter().enumerate() {
+            let in_every = every.turn(turn as u64, *act);
+            let by_word = word.turn(turn as u64, *act);
+            assert_eq!(
+                by_word, in_every,
+                "seed {seed}, turn {turn}, behind {act:?}: the stages that acted, of fill service, \
+                 certification, slot service, expiry and eviction. A word that misses an input leaves out the \
+                 call that acts in this turn"
+            );
+            for (acted, now) in acted.iter_mut().zip(in_every) {
+                *acted |= now;
+            }
+        }
+        for (reached, acted) in reached.iter_mut().zip(acted) {
+            *reached += u32::from(acted);
+        }
+        calls[0] += every.calls;
+        calls[1] += word.calls;
+    }
+    assert!(
+        reached.iter().all(|histories| *histories >= 40),
+        "premise: each stage acts in forty histories or more: {reached:?}"
+    );
+    assert!(
+        2 * calls[1] < calls[0],
+        "premise: the word leaves out more than half of the calls: {calls:?}"
+    );
+}
+
+#[test]
+fn a_call_that_cleared_the_marks_of_read_members_and_took_no_victim_leaves_the_next_call_due() {
+    const APART: [u8; 9] = [2, 9, 16, 23, 30, 37, 44, 51, 58];
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let mut reader = storage.register().unwrap();
+    for n in (1..=63u8).filter(|n| !APART.contains(n)) {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+    // Twice the least allowance funds a part of the hand's pass over the 54 read members in one call.
+    let work = 2 * storage.maintain_minimum();
+    let mut cleared = 0;
+    let mut calls = 0;
+    let taken = loop {
+        let report = open(storage.maintain(&mut WorkBudget::new(work)));
+        calls += 1;
+        assert!(
+            calls <= 54,
+            "the hand reaches a member whose mark it cleared"
+        );
+        if report.evicted > 0 {
+            break report.evicted;
+        }
+        assert!(
+            report.headroom.visited > 0 && report.more_work,
+            "premise: a call ahead of the first victim passes read members and reports more work: {report:?}"
+        );
+        cleared += report.headroom.visited;
+        assert_eq!(
+            storage.maintain_due(),
+            MaintainDue::Now,
+            "behind a call that passed {} read members, cleared their marks and took no victim, the next call is \
+             due with no input moved. A word that reads a call settled once it took no victim leaves the volume \
+             six units under its mark",
+            report.headroom.visited
+        );
+    };
+    assert!(
+        cleared >= 14 && taken >= 1,
+        "premise: the calls ahead of the first victim cleared the marks of {cleared} members, and the call \
+         behind them took {taken}"
+    );
 }

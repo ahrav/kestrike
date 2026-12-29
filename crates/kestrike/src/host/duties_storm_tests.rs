@@ -146,7 +146,7 @@ fn duties_over<'w>(
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let bounds = SuffixBounds {
         limits: SuffixLimits {
-            flush_ns: tenure.flush_ns,
+            flush_ns: u32::try_from(tenure.flush_ns).expect("the interval fits 32 bits"),
             ..wide().limits
         },
         ..wide()
@@ -876,6 +876,8 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
             reads: false,
             writes: true,
             times: u64::MAX,
+            bad: Bad::Failed,
+            least: 1,
         }));
         let mut told = Told::default();
         for seed in SEEDS {

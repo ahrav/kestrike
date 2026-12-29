@@ -24,6 +24,9 @@ enum Kind {
     Widest,
     /// [`Kind::Widest`] under a reader's limit of one extent.
     Past,
+    /// [`Kind::Past`] whose INSERTs each claim the units of the first. The replay withholds every one of them, so the
+    /// load issues each read of the suffix once more.
+    Lapped,
     /// [`Kind::Widest`] whose second INSERT claims the first unit of the first. The replay withholds both entries,
     /// so the load issues each read of the suffix once more.
     Shared,
@@ -50,7 +53,7 @@ impl Kind {
     /// The most extents an INSERT of the kind carries, which the kind's replay takes as its reader's limit.
     fn extents(self) -> usize {
         match self {
-            Self::Inserts | Self::Removes | Self::Past => 1,
+            Self::Inserts | Self::Removes | Self::Past | Self::Lapped => 1,
             Self::Sevens | Self::Mixed => 7,
             Self::Widest | Self::Shared | Self::Replaces => EXTENT_LIMIT as usize,
         }
@@ -97,6 +100,15 @@ fn levels(
             let wide = |serial| Record::Insert(wide(serial, EXTENT_LIMIT, limits));
             let kept = if kind == Kind::Past { 0 } else { 96 };
             ((1..=96).map(wide).collect(), SLOT + kept)
+        }
+        Kind::Lapped => {
+            let units = wide(1, EXTENT_LIMIT, limits).extents;
+            let wide = |serial| {
+                let mut made = wide(serial, EXTENT_LIMIT, limits);
+                made.extents.clone_from(&units);
+                Record::Insert(made)
+            };
+            ((1..=96).map(wide).collect(), SLOT)
         }
         Kind::Shared => {
             let shared = wide(1, 1, limits).extents[0];
@@ -220,7 +232,7 @@ fn measured(
             let fails = failing && !failed && pending.len() == 1;
             let job = if fails {
                 failed = true;
-                reader.failed(range)
+                reader.failed(range, FAILED_READ)
             } else {
                 raw += range.byte_len() as usize;
                 reader.completed(range, image(range))
@@ -306,6 +318,21 @@ fn inserts_past_the_reader_s_limit_replay_within_the_charge_of_that_limit_and_in
     assert_eq!((read.load, read.rereads), ((held, 0, true), 0), "{read:?}");
     assert!(
         read.raw < read.peak && charged(&read, Kind::Past),
+        "{read:?}"
+    );
+}
+
+#[test]
+fn inserts_past_the_reader_s_limit_on_the_same_units_replay_within_the_charge_of_that_limit() {
+    let (read, held) = replayed(Kind::Lapped, 4, Shape::InOrder);
+    assert_eq!(held, SLOT);
+    assert_eq!(
+        (read.load, read.rereads),
+        ((held, 0, true), read.reads),
+        "{read:?}"
+    );
+    assert!(
+        read.raw < read.peak && charged(&read, Kind::Lapped),
         "{read:?}"
     );
 }

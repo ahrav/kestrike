@@ -77,8 +77,8 @@ impl Setup {
     /// Assigning the lock of `root` to `self.lock` drops the setup's lock before `OwnerLock::acquire(&self.state)`
     /// runs.
     pub(crate) fn relock(&mut self) {
-        self.lock = OwnerLock::acquire(&self.root).unwrap();
-        self.lock = OwnerLock::acquire(&self.state).unwrap();
+        self.lock = super::fixture::acquired_once_free(&self.root).unwrap();
+        self.lock = super::fixture::acquired_once_free(&self.state).unwrap();
     }
 }
 impl Drop for Setup {
@@ -479,38 +479,65 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
     assert_eq!(agreeing.pair(), record().pair());
     let mut elsewhere = record().binding().clone();
     elsewhere.instance = "i-0fedcba9876543210".into();
-    let foreign = LocalRecord::fresh(elsewhere, record().pair().key, || Some([4; 16])).unwrap();
-    let refused = setup.lock.restart_authority(setup.host(), foreign);
+    let foreign =
+        || LocalRecord::fresh(elsewhere.clone(), record().pair().key, || Some([4; 16])).unwrap();
+    let refused = setup.lock.restart_authority(setup.host(), foreign());
     assert_eq!(
         refused.unwrap().map(drop),
         Err(AdmissionError::Binding),
         "a record of another instance"
     );
-    type Rewrite = (&'static str, fn(&mut Mappings));
-    let rewrites: [Rewrite; 3] = [
-        ("another volume", |mappings| {
-            mappings.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".into();
-        }),
-        ("another instance", |mappings| {
-            mappings.instance = "i-0fedcba9876543210".into();
-        }),
-        ("another boot", |mappings| {
-            mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
-        }),
+    type Rewrite = (&'static str, fn(&mut Mappings), &'static str);
+    let rewrites: [Rewrite; 4] = [
+        (
+            "another volume",
+            |mappings| {
+                mappings.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".into();
+            },
+            "Ok(Err(Binding))",
+        ),
+        (
+            "another instance",
+            |mappings| {
+                mappings.instance = "i-0fedcba9876543210".into();
+            },
+            "Err(Instance)",
+        ),
+        (
+            "another boot",
+            |mappings| {
+                mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
+            },
+            "Err(Boot)",
+        ),
+        (
+            "another boot and another volume",
+            |mappings| {
+                mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
+                mappings.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".into();
+            },
+            "Err(Boot)",
+        ),
     ];
-    for (name, rewrite) in rewrites {
+    for (name, rewrite, expected) in rewrites {
         let setup = Setup::new();
         let mut written = setup.lock.mappings().unwrap();
         let before = written.clone();
         rewrite(&mut written);
         assert_ne!(written, before, "{name}");
         written.write(&setup.state.join("mappings")).unwrap();
-        let refused = setup.lock.restart_authority(setup.host(), record());
-        assert_eq!(
-            refused.unwrap().map(drop),
-            Err(AdmissionError::Binding),
-            "{name}"
-        );
+        for (held, local) in [
+            ("its own record", record()),
+            ("a foreign record", foreign()),
+        ] {
+            let refused = setup.lock.restart_authority(setup.host(), local);
+            assert_eq!(
+                format!("{:?}", refused.map(|admitted| admitted.map(drop))),
+                expected,
+                "{name}, under {held}: a file of another instance or boot is the outer error, ahead of \
+                 the refusals of a record of another instance and of a file with no entry of the volume"
+            );
+        }
     }
     let setup = Setup::new();
     let mut bare = setup.lock.mappings().unwrap();
@@ -902,6 +929,77 @@ fn each_owner_lock_check_refuses_instance_before_any_write_where_the_binder_reje
     each_owner_lock_check_refuses_instance(reject_mount_table);
 }
 
+#[test]
+fn each_owner_lock_check_refuses_a_mappings_record_that_other_users_can_write_before_any_write() {
+    use super::binder::Unruled;
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    /// The flag is `true` when the local record matches its pre-check snapshot.
+    type Row = (&'static str, Fresh, bool);
+    let mode = |path: &Path, bits| fs::set_permissions(path, fs::Permissions::from_mode(bits));
+    let [read, prepare, fresh, standby] = admission_paths();
+    let checks: [Run; 5] = [
+        read,
+        prepare,
+        fresh,
+        standby,
+        ("persist", |setup| {
+            let key = record().pair().key;
+            stepped(|| fresh_records(setup).persist(&holder(), 0, key))
+        }),
+    ];
+    let ran = |bits| {
+        checks.map(|(check, run)| -> Row {
+            let mut setup = Setup::new();
+            mode(&setup.state.join("mappings"), bits).unwrap();
+            let before = snapshot(&setup);
+            let ran = run(&mut setup);
+            (check, ran, snapshot(&setup) == before)
+        })
+    };
+    let refused = |(check, _): Run| -> Row {
+        let refusal = Err(FreshError::Admission(AdmissionError::Volume));
+        (check, (refusal, vec![], vec![]), true)
+    };
+    assert_eq!(ran(0o666), checks.map(refused));
+    let admitted = ran(0o600).map(|(check, (ran, ..), _)| (check, ran));
+    assert_eq!(admitted, checks.map(|(check, _)| (check, Ok(()))));
+
+    let setup = Setup::new();
+    let named = setup.state.join("mappings");
+    let owner = super::fixture::euid();
+    let restart = || match setup.lock.restart_authority(setup.host(), record()) {
+        Ok(authority) => Ok(authority.map(drop)),
+        Err(super::MappingsError::Io(error)) => Err(Unruled::of(&error).cloned()),
+        Err(other) => panic!("{other:?}"),
+    };
+    let unruled = |mode| {
+        let path = named.clone();
+        Err(Some(Unruled { path, owner, mode }))
+    };
+    mode(&setup.state, 0o755).unwrap();
+    mode(&named, 0o666).unwrap();
+    let before = snapshot(&setup);
+    assert_eq!(
+        restart(),
+        unruled(0o666),
+        "mode 0666 in a directory of 0755"
+    );
+    mode(&named, 0o600).unwrap();
+    assert_eq!(restart(), Ok(Ok(())), "mode 0600 in a directory of 0755");
+    let stand_in = setup.root.join("overflowuid");
+    fs::write(&stand_in, format!("{owner}\n")).unwrap();
+    super::lock::STAND_IN_OVERFLOW.set(Some(stand_in));
+    let unmapped = restart();
+    super::lock::STAND_IN_OVERFLOW.set(None);
+    assert_eq!(
+        unmapped,
+        unruled(0o600),
+        "an owner that reads as the overflow user"
+    );
+    assert_eq!(snapshot(&setup), before);
+}
+
 /// Under a mount over the board asset tag's file or the boot ID's each check's refusal keeps its place among the
 /// refusals beside it. The restart's authority refuses `Instance` where its mappings file is gone, and not with
 /// the file's read error. The admission's binding, through the public read, and the fresh records' persist refuse
@@ -1275,9 +1373,8 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
         let original = fs::read(setup.state.join("authority")).unwrap();
         let store = tests::store(tests::shard_record(0), tests::volume_record());
         if !post_fb {
-            for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
-                store.schedule(arm);
-            }
+            (0..3).for_each(|_| store.schedule(Arm::Pass));
+            tests::lose_first_bump(&store, Arm::Hold);
         }
         let log = Log::default();
         let mut card = Card::new(&log);
@@ -2079,9 +2176,10 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
     let log = Log::default();
     let mut card = Card::new(&log);
     card.own = Some(epoch_6.pair());
+    let requests = Requests::default();
     let (activated, _) = run(
         &mut setup,
-        &mut counting(&store, &Requests::default()),
+        &mut counting(&store, &requests),
         tests::local_record().pair().key,
         &mut card,
     );
@@ -2092,6 +2190,12 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
         "the kept record replays"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume)), 1);
+    let pages = usize::from(tests::shard_record(0).pages.get());
+    assert_eq!(
+        requests.seen().1,
+        3 + pages,
+        "no enrollment write: the store's write requests are the bump, the Confirm, one a coverage page and the close"
+    );
 }
 
 #[test]
@@ -3706,6 +3810,7 @@ fn production_attach_refuses_keyless_and_invalid_config_without_publication() {
         queue_pairs: 1,
         timeout_io_us: 1,
         timeout_admin_us: 1,
+        slice: None,
     };
     assert!(matches!(
         SpdkDisk::<crate::storage::device::Spdk>::attach(
@@ -5904,7 +6009,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                     (true, shard),
                     (true, shard)
                 ],
-                fence.to_vec()
+                fence.to_vec(),
+                vec![(true, shard)]
             ]
             .concat(),
             vec![
@@ -5929,7 +6035,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                     (true, shard),
                     (false, volume)
                 ],
-                fence.to_vec()
+                fence.to_vec(),
+                vec![(true, shard)]
             ]
             .concat(),
             vec!["start", "ready", "host", "report", "preempt", "report"]
@@ -6438,7 +6545,7 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
     let acquired = |answer: Option<TypeAnswer>| {
         DIRECTORY_TYPE.set(answer.map(|answer| ((meta.dev(), meta.ino()), answer)));
         let reader = StandInType::set(directory_reads);
-        let acquired = OwnerLock::acquire(&state)
+        let acquired = super::fixture::acquired_once_free(&state)
             .map(drop)
             .map_err(|error| error.kind());
         drop(reader);
@@ -6541,6 +6648,7 @@ fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow
         queue_pairs: 1,
         timeout_io_us: 1,
         timeout_admin_us: 1,
+        slice: None,
     };
     let mut judged = |overflow: StandInOverflow| {
         let judged = (

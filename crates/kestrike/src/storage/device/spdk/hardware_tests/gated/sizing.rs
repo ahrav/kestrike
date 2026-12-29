@@ -10,11 +10,12 @@ use super::super::cell::shape::Record;
 use crate::bind::{DeviceKind, identities, identity_reach};
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, Reach, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
-use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
 use crate::storage::{
-    EXTENT_PAYLOAD, HostGrant, IO_UNIT, Storage, StorageConfig, ValidatedConfig, VolumeWatermarks,
+    AttachShape, EXTENT_PAYLOAD, HostGrant, IO_UNIT, Storage, StorageConfig, ValidatedConfig,
+    VolumeWatermarks,
 };
 
 const GUARD_LIMIT: usize = 1 << 26;
@@ -52,7 +53,36 @@ impl Pattern {
 pub(crate) struct Wide<'s> {
     pub(crate) shape: &'s Shape,
     pub(crate) width: u32,
+    /// Under a cut's record, the fills beyond the pattern's that the journal is sized for.
+    pub(crate) cut: Option<u64>,
 }
+
+impl Wide<'_> {
+    /// The tenure's suffix bounds: the gated owner's, and under a cut the plan's for a delta region of its
+    /// size, which admit a PUT's journal room for each of the shape's open writes.
+    pub(crate) fn bounds(&self) -> SuffixBounds {
+        match self.cut {
+            Some(_) => CUT_BOUNDS,
+            None => super::owner::BOUNDS,
+        }
+    }
+}
+
+pub(crate) const CUT_BOUNDS: SuffixBounds = {
+    let kind = DeviceKind::Ebs;
+    let uncertified = AttachShape::suffix_uncertified(kind);
+    SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: AttachShape::suffix_flush_ns(kind),
+            queue_blocks: AttachShape::suffix_queue(kind),
+            uncertified,
+            rest_ns: AttachShape::suffix_rest_ns(kind),
+            ..crate::host::plan::SUFFIX.limits
+        },
+        step: uncertified,
+        margin: uncertified / 2,
+    }
+};
 
 impl std::ops::Deref for Wide<'_> {
     type Target = Shape;
@@ -78,7 +108,7 @@ pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
     let Some(kind) = selected() else {
         return Ok(shape);
     };
-    let record = Record::selected(&kind.to_string())?;
+    let record = Record::selected(&kind.to_string(), None)?;
     Ok(Shape { record, ..shape })
 }
 
@@ -111,7 +141,7 @@ pub(crate) fn sized(
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-    let delta = log_bound(records, bounds)?;
+    let delta = log_bound(records.saturating_add(shape.cut.unwrap_or(0)), bounds)?;
     let units = (floor.checked_add(delta))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("pattern: the prefix")?;
@@ -230,6 +260,7 @@ pub(crate) fn storage(
     volume.read_ahead = values.read_ahead;
     volume.metadata_commands = values.metadata_commands;
     super::super::cell::binding::joined(&mut volume, values.write_join)?;
+    (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
     (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);

@@ -12,6 +12,7 @@ mod reclaim_tables;
 pub(crate) mod replay;
 mod resume;
 mod runs;
+mod settle;
 
 #[cfg(test)]
 mod handoff_tests;
@@ -30,6 +31,8 @@ mod resume_tests;
 #[cfg(test)]
 mod runs_tests;
 #[cfg(test)]
+mod settle_tests;
+#[cfg(test)]
 mod tenure_tests;
 
 use handoff::*;
@@ -42,5 +45,6 @@ pub use reclaim_tables::*;
 pub use replay::replay_declaration;
 pub use resume::*;
 pub use runs::*;
+pub use settle::*;
 
 pub(super) use family::FAMILY;

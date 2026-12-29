@@ -487,7 +487,10 @@ const PRESSURE: Shape = Shape {
 const EXTENT: Shape = Shape {
     name: "cluster-extent",
     sizes: &[EXTENT_PAYLOAD as u32],
-    attach: Some(AttachShape::EBS),
+    attach: Some(AttachShape {
+        write_join: 262_144,
+        ..AttachShape::EBS
+    }),
     minima: Minima {
         published: 6,
         hits: 8,

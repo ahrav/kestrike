@@ -9,13 +9,19 @@ use std::time::Duration;
 
 use crate::custody::Lock;
 use crate::custody_tests::{Scratch, repository, script, stranger};
+use crate::inputs::{Kind, SHAPE, WORKLOAD};
 use crate::measuring::{
-    BASE, GATE, Gate, Host, Inputs, MAX_LIMIT_S, Named, Options, RECORD, ROOM, SHAPE, UNSTOPPED,
-    WORKLOAD, admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
+    BASE, CACHE, GATE, Gate, Host, Inputs, MAX_LIMIT_S, Named, Options, RECORD, ROOM, UNSTOPPED,
+    admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
     private_dir, recorded, room, status, verified,
 };
+use crate::record::{Launched, RECORD as CELL_RECORD};
 use crate::samples::Saturation;
 use crate::tree::tree_id;
+
+const BENCH: &str = "campaign-perf/bench";
+
+const DISK_BENCH: &str = "campaign-perf/nvme/bench";
 
 const BOOT: &str = "0123abcd-0123-4567-89ab-0123456789ab";
 
@@ -108,21 +114,79 @@ fn the_device_s_serial_must_equal_the_named_volume() {
     }
 }
 
-const CLEAN: &str = "{\"form\":1,\"run\":\"r\"}\n\
+const CLEAN: &str = "{\"form\":1,\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"run\":\"r\"}\n\
 {\"phase\":\"load\",\"begin_us\":1}\n{\"phase\":\"load\",\"end_us\":2}\n\
 {\"phase\":\"steady\",\"begin_us\":3}\n{\"phase\":\"steady\",\"end_us\":4}\n\
 {\"phase\":\"saturation\",\"begin_us\":5}\n[5,5,6,\"get\",1,8192,\"hit\"]\n{\"phase\":\"saturation\",\"end_us\":7}\n\
 {\"phase\":\"restart\",\"begin_us\":8}\n{\"phase\":\"restart\",\"end_us\":9}\n\
 {\"phase\":\"refill\",\"begin_us\":10}\n{\"phase\":\"refill\",\"end_us\":11}\n";
 
+fn launched() -> Launched {
+    Launched {
+        run: "r".to_owned(),
+        kind: Kind::Ebs,
+        seed: 3,
+        workload_sha256: "ab".to_owned(),
+        shape_sha256: "cd".to_owned(),
+        compare: "whole",
+        executable_sha256: "ef".to_owned(),
+    }
+}
+
+fn record_of(samples: &str) -> String {
+    let digest = crate::sha256::hex(samples.as_bytes());
+    format!(
+        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"executable_sha256\":\"ef\",\"samples_sha256\":\"{digest}\"}}\n"
+    )
+}
+
+fn kept(state: &Path, samples: &str) {
+    fs::write(state.join("cell-samples"), samples).expect("written");
+    fs::write(state.join(CELL_RECORD), record_of(samples)).expect("written");
+}
+
 #[test]
 fn an_exit_0_with_a_clean_samples_file_passes_and_one_with_none_is_unknown() {
     let scratch = Scratch::new("judged");
     let passed = ExitStatus::from_raw(0);
-    assert!(judged("r", &scratch.0, passed).is_err_and(|reason| reason.contains("unknown")));
-    fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
-    let counted = judged("r", &scratch.0, passed).expect("the run passes");
+    assert!(
+        judged(&launched(), &scratch.0, passed).is_err_and(|reason| reason.contains("unknown"))
+    );
+    kept(&scratch.0, CLEAN);
+    let counted = judged(&launched(), &scratch.0, passed).expect("the run passes");
     assert_eq!((counted.gets, counted.hits), (1, 1));
+    let changed = CLEAN.replace("[5,5,6,", "[5,5,7,");
+    fs::write(scratch.0.join("cell-samples"), changed).expect("written");
+    let refusal = judged(&launched(), &scratch.0, passed).expect_err("another file");
+    let wanted = "cell-samples: other bytes than the record states";
+    assert!(
+        refusal.contains("unknown") && refusal.ends_with(wanted),
+        "{refusal}"
+    );
+    let other = CLEAN.replace("\"kind\":\"ebs\"", "\"kind\":\"nvme\"");
+    kept(&scratch.0, &other);
+    let refusal = judged(&launched(), &scratch.0, passed).expect_err("another kind's samples");
+    let wanted = "cell-samples: line 1 of the samples file: a header of another launch";
+    assert!(
+        refusal.contains("unknown") && refusal.ends_with(wanted),
+        "{refusal}"
+    );
+    let (record, aside) = (scratch.0.join(CELL_RECORD), scratch.0.join("aside"));
+    fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+    fs::rename(&record, &aside).expect("moved");
+    std::os::unix::fs::symlink(&aside, &record).expect("linked");
+    let refusal = judged(&launched(), &scratch.0, passed).expect_err("a linked record");
+    let wanted = "cell-record: it is no regular file";
+    assert!(
+        refusal.contains("unknown") && refusal.ends_with(wanted),
+        "{refusal}"
+    );
+    fs::remove_file(&record).expect("removed");
+    let refusal = judged(&launched(), &scratch.0, passed).expect_err("no record");
+    assert!(
+        refusal.contains("unknown") && refusal.contains(CELL_RECORD),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -132,9 +196,10 @@ fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for
         .arg(scratch.0.join("cell-samples"))
         .status();
     assert!(made.expect("mkfifo starts").success());
+    fs::write(scratch.0.join(CELL_RECORD), record_of("")).expect("written");
     let (sender, receiver) = std::sync::mpsc::channel();
     let state = scratch.0.clone();
-    std::thread::spawn(move || sender.send(judged("r", &state, ExitStatus::from_raw(0))));
+    std::thread::spawn(move || sender.send(judged(&launched(), &state, ExitStatus::from_raw(0))));
     let ended = receiver.recv_timeout(Duration::from_secs(10));
     let refusal = ended
         .expect("the read ends with no writer")
@@ -147,8 +212,8 @@ fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for
 #[should_panic(expected = "the measure run r exited")]
 fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
     let scratch = Scratch::new("exited");
-    fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
-    let _ = judged("r", &scratch.0, ExitStatus::from_raw(1 << 8));
+    kept(&scratch.0, CLEAN);
+    let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
 }
 
 #[test]
@@ -156,12 +221,12 @@ fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
 fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
     let scratch = Scratch::new("error-row");
     let text = CLEAN.replace("8192,\"hit\"", "8192,\"error\"");
-    fs::write(scratch.0.join("cell-samples"), text).expect("written");
-    let _ = judged("r", &scratch.0, ExitStatus::from_raw(0));
+    kept(&scratch.0, &text);
+    let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(0));
 }
 
 #[test]
-fn the_cell_table_holds_the_fifteen_names_of_one_characterization_run() {
+fn the_cell_table_holds_seventeen_names_of_a_run_and_three_more_of_a_local_disk() {
     let path = |text: &str| PathBuf::from(text);
     let (state, workload, tools, top, shape) = (
         path("/s/r"),
@@ -181,11 +246,14 @@ fn the_cell_table_holds_the_fifteen_names_of_one_characterization_run() {
         tools: &tools,
         top: &top,
         shape: &shape,
+        kind: Kind::Ebs,
     };
     let options = Options {
+        inputs: BENCH.to_owned(),
         bytes: 4096,
         seed: 2,
         limit_s: 60,
+        whole: false,
     };
     let found = cell(&inputs, &options).expect("the table is made");
     let wanted = [
@@ -204,9 +272,31 @@ fn the_cell_table_holds_the_fifteen_names_of_one_characterization_run() {
         ("CLASS", "characterization"),
         ("SHAPE", "/t/s.json"),
         ("ADMITTED_SERIAL", "vol0123456789abcdef0"),
+        ("CLOCK", "scripted"),
+        ("COMPARE", "whole"),
     ]
     .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
     assert_eq!(found, wanted);
+    let disk = Inputs {
+        kind: Kind::Nvme,
+        ..inputs
+    };
+    let found = cell(&disk, &options).expect("the table is made");
+    let local = [
+        ("VOLUME", CACHE),
+        ("SERIAL", "vol0123456789abcdef0"),
+        ("KIND", "nvme"),
+    ]
+    .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
+    let compare = |word: &str| [("KESTRIKE_CELL_COMPARE".to_owned(), word.to_owned())];
+    let common = &wanted[..16];
+    assert_eq!(found, [common, &compare("edges"), &local].concat());
+    let whole = Options {
+        whole: true,
+        ..options
+    };
+    let found = cell(&disk, &whole).expect("the table is made");
+    assert_eq!(found, [common, &compare("whole"), &local].concat());
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -214,12 +304,15 @@ fn words(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_three_options_read_in_any_order() {
-    let options = Options::parse(&words("--seed 2 --limit-s 1800 --bytes 68719476736"));
+fn the_four_options_read_in_any_order() {
+    let text = "--seed 2 --limit-s 1800 --inputs campaign-perf/nvme/bench --bytes 68719476736";
+    let options = Options::parse(&words(text));
     let read = Options {
+        inputs: "campaign-perf/nvme/bench".to_owned(),
         bytes: 68_719_476_736,
         seed: 2,
         limit_s: 1800,
+        whole: false,
     };
     assert_eq!(options, Ok(read));
 }
@@ -238,10 +331,26 @@ fn a_missing_repeated_unknown_or_malformed_option_is_refused() {
         "--bytes 1 --seed 1 --limit-s 604801",
         "--bytes 1 --seed 1 --limit-s 18446744073709551615",
     ] {
-        assert!(Options::parse(&words(text)).is_err(), "{text}");
+        let text = format!("--inputs a {text}");
+        assert!(Options::parse(&words(&text)).is_err(), "{text}");
     }
     let longest = format!("--bytes 1 --seed 1 --limit-s {MAX_LIMIT_S}");
-    assert!(Options::parse(&words(&longest)).is_ok());
+    assert!(Options::parse(&words(&longest)).is_err(), "no directory");
+    for refused in [
+        "--inputs a --compare",
+        "--inputs a --compare edges",
+        "--inputs a --compare whole --compare whole",
+        "--inputs",
+        "--inputs /a",
+        "--inputs ../a",
+        "--inputs a --inputs a",
+    ] {
+        let text = format!("{longest} {refused}");
+        assert!(Options::parse(&words(&text)).is_err(), "{text}");
+    }
+    let read = |text: &str| Options::parse(&words(&format!("--inputs a {longest} {text}")));
+    let whole = |text: &str| read(text).map(|options| options.whole);
+    assert_eq!((whole(""), whole("--compare whole")), (Ok(false), Ok(true)));
 }
 
 #[test]
@@ -294,6 +403,7 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
     let inherited = ["KESTRIKE_CELL_TARGETS", "KESTRIKE_CELL_RUN", "PATH"].map(OsString::from);
     let command = measure_command(
         Path::new("/measure"),
+        Kind::Ebs,
         &cell,
         &[],
         inherited.into_iter(),
@@ -315,8 +425,16 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
         ("KESTRIKE_CELL_TARGETS".to_owned(), None),
     ];
     assert_eq!(envs, wanted);
-    let arguments: Vec<_> = command.get_args().collect();
-    assert_eq!(arguments, ["measure"]);
+}
+
+#[test]
+fn each_kind_starts_its_own_word_of_the_measure() {
+    for (kind, word) in [(Kind::Ebs, "measure"), (Kind::Nvme, "kinds-measure")] {
+        let measure = Path::new("/measure");
+        let command = measure_command(measure, kind, &[], &[], std::iter::empty(), Stdio::null());
+        assert_eq!(command.get_program(), measure);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [word]);
+    }
 }
 
 #[test]
@@ -327,6 +445,7 @@ fn the_measure_command_passes_the_caller_s_no_iommu_allowance_and_sets_none_unas
             let inherited = inherited.iter().map(OsString::from);
             let command = measure_command(
                 Path::new("/measure"),
+                Kind::Ebs,
                 &[],
                 allowed,
                 inherited,
@@ -453,9 +572,11 @@ fn the_gate_verify_enters_holds_the_host_s_facts_and_a_wait_of_two_minutes_at_mo
         room: 7,
     };
     let limit = |limit_s| Options {
+        inputs: BENCH.to_owned(),
         bytes: 4096,
         seed: 1,
         limit_s,
+        whole: false,
     };
     let root = Path::new("/state-root");
     let gate = host.gate(
@@ -500,15 +621,61 @@ fn the_host_verify_reads_is_this_machine_s_with_room_for_nine_gib() {
 fn a_link_at_an_input_s_name_is_refused() {
     let scratch = Scratch::new("linked-input");
     laid_contract(&scratch.0);
-    assert!(contract(&scratch.0, None).is_ok());
-    let kept = scratch.0.join("kept.json");
-    fs::rename(scratch.0.join(SHAPE), &kept).expect("moved");
-    std::os::unix::fs::symlink(&kept, scratch.0.join(SHAPE)).expect("linked");
-    let refusal = contract(&scratch.0, None).err().expect("refused");
-    assert!(
-        refusal.contains("shape.json is no regular file"),
-        "{refusal}"
+    let bench = scratch.0.join(BENCH);
+    assert!(contract(&scratch.0, BENCH, None).is_ok());
+    for name in [SHAPE, WORKLOAD] {
+        let kept = scratch.0.join("kept.json");
+        fs::rename(bench.join(name), &kept).expect("moved");
+        std::os::unix::fs::symlink(&kept, bench.join(name)).expect("linked");
+        let refusal = contract(&scratch.0, BENCH, None).err().expect("refused");
+        let wanted = format!("{name} is no regular file");
+        assert!(refusal.contains(&wanted), "{refusal}");
+        fs::rename(&kept, bench.join(name)).expect("moved back");
+    }
+    let outside = Scratch::new("linked-outside");
+    laid_contract(&outside.0);
+    let linked = scratch.0.join("campaign-perf/nvme");
+    std::os::unix::fs::symlink(outside.0.join("campaign-perf"), &linked).expect("linked");
+    assert!(scratch.0.join(DISK_BENCH).join(WORKLOAD).is_file());
+    let refusal = contract(&scratch.0, DISK_BENCH, None).err();
+    let refusal = refusal.expect("a linked directory is refused");
+    let wanted = format!("{} is no directory", linked.display());
+    assert_eq!(refusal, wanted);
+}
+
+#[test]
+fn the_kind_of_a_run_is_the_one_its_directory_s_workload_states() {
+    let scratch = Scratch::new("kinds");
+    laid_contract(&scratch.0);
+    let disk = scratch.0.join(DISK_BENCH);
+    fs::create_dir_all(&disk).expect("made");
+    fs::write(disk.join(SHAPE), b"{}\n").expect("written");
+    let workload = disk.join(WORKLOAD);
+    fs::write(&workload, b"{\"kind\": \"nvme\"}\n").expect("written");
+    let of = |inputs: &str| contract(&scratch.0, inputs, None).map(|found| found.kind);
+    assert_eq!(of(BENCH), Ok(Kind::Ebs));
+    assert_eq!(of(DISK_BENCH), Ok(Kind::Nvme));
+    for (text, part) in [
+        ("{\"kind\": \"hdd\"}", "\"hdd\""),
+        ("{}", "no kind"),
+        ("{\"kind\": \"nvme\"", "not closed"),
+        ("{\"kind\": \"nvme\", \"kind\": \"ebs\"}", "stands twice"),
+    ] {
+        fs::write(&workload, text).expect("written");
+        let refusal = of(DISK_BENCH).expect_err("refused");
+        assert!(refusal.contains(part), "{text}: {refusal}");
+    }
+    let stated = "{\"kind\": \"nvme\"}";
+    let padded = |bytes: usize| format!("{stated}{}", " ".repeat(bytes - stated.len()));
+    fs::write(&workload, padded(1 << 20)).expect("written");
+    assert_eq!(
+        of(DISK_BENCH),
+        Ok(Kind::Nvme),
+        "a file of the limit's bytes"
     );
+    fs::write(&workload, padded((1 << 20) + 1)).expect("written");
+    let refusal = of(DISK_BENCH).expect_err("refused");
+    assert!(refusal.contains("passes 1048576 bytes"), "{refusal}");
 }
 
 #[test]
@@ -743,10 +910,10 @@ fn the_run_directory_takes_mode_0700_through_its_descriptor_and_a_swapped_name_i
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn laid_contract(top: &Path) {
-    let bench = top.join("campaign-perf/bench");
+    let bench = top.join(BENCH);
     fs::create_dir_all(&bench).expect("made");
-    fs::write(top.join(WORKLOAD), b"{}\n").expect("written");
-    fs::write(top.join(SHAPE), b"{}\n").expect("written");
+    fs::write(bench.join(WORKLOAD), b"{\"kind\": \"ebs\"}\n").expect("written");
+    fs::write(bench.join(SHAPE), b"{}\n").expect("written");
 }
 
 #[test]
@@ -844,7 +1011,7 @@ fn the_run_directory_records_the_commit_and_its_source() {
 #[test]
 fn the_measure_s_environment_names_the_contract_s_shape_record() {
     let top = repository();
-    let found = contract(&top, Some(OsString::from(COMMIT))).expect("the contract's inputs");
+    let found = contract(&top, BENCH, Some(OsString::from(COMMIT))).expect("the contract's inputs");
     assert_eq!(found.shape, top.join("campaign-perf/bench/shape.json"));
     assert_eq!(
         found.workload,
@@ -864,15 +1031,19 @@ fn the_measure_s_environment_names_the_contract_s_shape_record() {
         tools: &tools,
         top: &top,
         shape: &found.shape,
+        kind: found.kind,
     };
     let options = Options {
+        inputs: BENCH.to_owned(),
         bytes: 4096,
         seed: 1,
         limit_s: 60,
+        whole: false,
     };
     let table = cell(&inputs, &options).expect("the table is made");
     let command = measure_command(
         Path::new("/measure"),
+        found.kind,
         &table,
         &[],
         std::iter::empty(),
@@ -896,7 +1067,20 @@ plan="$KESTRIKE_CELL_TOP/plan"
 printf '%s\n' "$@" > "$state/arguments"
 env | grep -E '^KESTRIKE_(CELL_|ALLOW_NO_IOMMU=)' | LC_ALL=C sort > "$state/environment"
 readlink "/proc/$$/fd/0" > "$state/input"
-if [ -e "$plan/samples" ]; then cp "$plan/samples" "$state/cell-samples"; fi
+digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
+if [ -e "$plan/samples" ]; then
+  {
+    printf '{"form":1,"kind":"%s","seed":%s,"workload_sha256":"%s","run":"%s"}\n' \
+      "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$KESTRIKE_CELL_RUN"
+    tail -n +2 "$plan/samples"
+  } > "$state/cell-samples"
+  printf '{"form":1,"exit":%s,"compare":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"executable_sha256":"%s","samples_sha256":"%s"}\n' \
+    "$(cat "$plan/exit")" "$(cat "$plan/compare" 2> /dev/null || echo "$KESTRIKE_CELL_COMPARE")" \
+    "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" \
+    "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$(digest "$(cat "$plan/shape" 2> /dev/null || echo "$KESTRIKE_CELL_SHAPE")")" \
+    "$(cat "$plan/executable" 2> /dev/null || digest "$0")" "$(digest "$state/cell-samples")" > "$state/cell-record"
+  if [ -e "$plan/unsampled" ]; then rm "$state/cell-samples"; fi
+fi
 if [ -e "$plan/hold" ]; then
   n=0; while [ ! -e "$plan/go" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
 fi
@@ -909,11 +1093,15 @@ exit "$(cat "$plan/exit")"
 
 const ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
 
-const OPTIONS: Options = Options {
-    bytes: 8192,
-    seed: 3,
-    limit_s: 60,
-};
+fn options() -> Options {
+    Options {
+        inputs: BENCH.to_owned(),
+        bytes: 8192,
+        seed: 3,
+        limit_s: 60,
+        whole: false,
+    }
+}
 
 struct Cell {
     scratch: Scratch,
@@ -987,11 +1175,11 @@ impl Cell {
     }
 
     fn run(&self) -> Result<Saturation, String> {
-        verified(&self.top, &OPTIONS, &self.host, &mut std::io::sink())
+        verified(&self.top, &options(), &self.host, &mut std::io::sink())
     }
 
     fn status(&self, out: &mut impl std::io::Write, err: &mut impl std::io::Write) -> u8 {
-        status(&self.top, &OPTIONS, &self.host, out, err)
+        status(&self.top, &options(), &self.host, out, err)
     }
 
     fn first_line(&self, state: &Path) -> String {
@@ -1116,7 +1304,9 @@ fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_nev
     };
     assert_eq!(first.expect("the first line reads"), cell.first_line(state));
     assert!(state.join("arguments").is_file(), "the measure ran");
-    assert_eq!(text(state.join("cell-samples")), CLEAN);
+    let rows = |samples: &str| samples.split_once('\n').map(|(_, rows)| rows.to_owned());
+    let stand = rows(&text(state.join("cell-samples")));
+    assert_eq!(stand, rows(CLEAN), "the rows behind the launch's header");
     let reason = shown(err);
     let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
     assert_eq!(reason, wanted);
@@ -1175,13 +1365,15 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
         ("ADMITTED_SERIAL", "vol0123456789abcdef0".to_owned()),
         ("BYTES", "8192".to_owned()),
         ("CLASS", "characterization".to_owned()),
+        ("CLOCK", "scripted".to_owned()),
         ("COMMIT", COMMIT.to_owned()),
+        ("COMPARE", "whole".to_owned()),
         ("CYCLE", "1".to_owned()),
         ("DEVICE", "/dev/nvme1n1".to_owned()),
         ("LIMIT_S", "60".to_owned()),
         ("RUN", name.to_owned()),
         ("SEED", "3".to_owned()),
-        ("SHAPE", shown(cell.top.join(SHAPE))),
+        ("SHAPE", shown(cell.top.join(BENCH).join(SHAPE))),
         ("STATE", shown(state.clone())),
         (
             "TOOLS",
@@ -1189,13 +1381,75 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
         ),
         ("TOP", shown(cell.top.clone())),
         ("WC_MANIFEST", "/m/wc.json".to_owned()),
-        ("WORKLOAD", shown(cell.top.join(WORKLOAD))),
+        ("WORKLOAD", shown(cell.top.join(BENCH).join(WORKLOAD))),
     ];
     let mut environment = "KESTRIKE_ALLOW_NO_IOMMU=1\n".to_owned();
     for (name, value) in wanted {
         environment.push_str(&format!("KESTRIKE_CELL_{name}={value}\n"));
     }
     assert_eq!(text(state.join("environment")), environment);
+}
+
+#[test]
+fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the_cache_s_name() {
+    launched_on_a_disk(&[], "KESTRIKE_CELL_COMPARE=edges");
+    launched_on_a_disk(&["--compare", "whole"], "KESTRIKE_CELL_COMPARE=whole");
+}
+
+fn on_a_disk(added: &[&str]) -> (Cell, PathBuf, Options) {
+    let cell = Cell::new("disk");
+    let disk = cell.top.join(DISK_BENCH);
+    fs::create_dir_all(&disk).expect("made");
+    fs::write(disk.join(WORKLOAD), b"{\"kind\": \"nvme\"}\n").expect("written");
+    fs::write(disk.join(SHAPE), b"{}\n").expect("written");
+    cell.plan(0, Some(CLEAN));
+    let words = "--inputs campaign-perf/nvme/bench --bytes 8192 --seed 3 --limit-s 60";
+    let words = words.split(' ').chain(added.iter().copied());
+    let words: Vec<String> = words.map(str::to_owned).collect();
+    let options = Options::parse(&words).expect("the options read");
+    (cell, disk, options)
+}
+
+#[test]
+fn a_run_of_a_local_disk_whose_record_states_another_compare_than_its_launch_is_unknown() {
+    for (added, stated, launched) in [
+        (&["--compare", "whole"][..], "edges", "whole"),
+        (&[][..], "whole", "edges"),
+    ] {
+        let (cell, _, options) = on_a_disk(added);
+        fs::write(cell.top.join("plan").join("compare"), stated).expect("written");
+        let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
+        let refusal = ran.expect_err("another compare is refused");
+        assert!(refusal.contains("its outcome is unknown"), "{refusal}");
+        let fault = format!("the record is of another compare than {launched}");
+        assert!(refusal.ends_with(&fault), "{refusal}");
+    }
+}
+
+fn launched_on_a_disk(added: &[&str], compare: &str) {
+    let (cell, disk, options) = on_a_disk(added);
+    let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
+    ran.expect("the run is verified");
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    assert_eq!(text(state.join("arguments")), "kinds-measure\n");
+    let environment = text(state.join("environment"));
+    for line in [
+        "KESTRIKE_CELL_KIND=nvme",
+        compare,
+        "KESTRIKE_CELL_SERIAL=vol0123456789abcdef0",
+        "KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0",
+        "KESTRIKE_CELL_VOLUME=vol-0",
+        &format!("KESTRIKE_CELL_WORKLOAD={}", disk.join(WORKLOAD).display()),
+        &format!("KESTRIKE_CELL_SHAPE={}", disk.join(SHAPE).display()),
+    ] {
+        assert!(
+            environment.lines().any(|held| held == line),
+            "{environment}"
+        );
+    }
 }
 
 #[test]
@@ -1216,6 +1470,22 @@ fn with_no_base_commit_the_run_s_record_and_the_measure_name_the_copy_s_tree() {
 }
 
 #[test]
+fn a_run_whose_record_states_another_run_or_shape_is_unknown() {
+    for (name, text, fault) in [
+        ("run", "check-1-2-3\n", "the record is of another run"),
+        ("shape", "/dev/null\n", "the record is of another shape"),
+        ("executable", "ab\n", "the record is of another executable"),
+    ] {
+        let cell = Cell::new("other-record");
+        cell.plan(0, Some(CLEAN));
+        fs::write(cell.top.join("plan").join(name), text).expect("written");
+        let refusal = cell.run().expect_err("another record is refused");
+        assert!(refusal.contains("its outcome is unknown"), "{refusal}");
+        assert!(refusal.contains(fault), "{refusal}");
+    }
+}
+
+#[test]
 fn a_run_whose_samples_are_absent_or_cut_is_unknown() {
     let cell = Cell::new("unknown");
     cell.plan(0, None);
@@ -1230,6 +1500,28 @@ fn a_run_whose_samples_are_absent_or_cut_is_unknown() {
         .expect_err("the samples end behind the saturation");
     assert!(reason.contains("ends after 3 of its 5 phases"), "{reason}");
     assert_eq!(cell.runs().len(), 2);
+}
+
+#[test]
+fn a_run_whose_record_is_right_and_whose_samples_file_is_gone_exits_128_and_names_the_file() {
+    let cell = Cell::new("unsampled");
+    cell.plan(0, Some(CLEAN));
+    fs::write(cell.top.join("plan").join("unsampled"), b"").expect("written");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 128);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let samples = state.join("cell-samples");
+    assert!(state.join(CELL_RECORD).is_file() && !samples.exists());
+    let reason = shown(err);
+    assert!(reason.contains("its outcome is unknown"), "{reason}");
+    let named = format!(
+        "{}: it cannot be read: No such file or directory (os error 2)\n",
+        samples.display()
+    );
+    assert!(reason.ends_with(&named), "{reason}");
 }
 
 #[test]

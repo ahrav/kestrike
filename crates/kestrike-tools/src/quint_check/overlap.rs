@@ -10,7 +10,7 @@ use regex::Regex;
 
 use super::dispatch::{Family, Module, WitnessModel};
 use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
-use crate::fixtures::case::turned;
+use crate::fixtures::case::{grouped, turned};
 use crate::json::{Integer, Value};
 use crate::text::Text;
 use crate::{classes, python};
@@ -37,6 +37,78 @@ pub(super) const FAMILY: Family = Family {
     },
     argv: |case, quint, directory, port, _| {
         forms::instance_argv(case, quint, directory, port, "overlap")
+    },
+    binds_traces: Traces::None,
+};
+
+const REOPEN_NAME: &str = "reopen";
+const REOPEN_BOUND: &str = "30";
+const REOPEN_WITNESSES: &[&str] = &[
+    "witnessClean",
+    "witnessQuiet",
+    "witnessReset",
+    "witnessOldLanding",
+    "witnessLateReply",
+    "witnessUnknownCommitted",
+    "witnessUnknownUncommitted",
+];
+
+fn reopen_cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut cases = forms::checked(REOPEN_NAME, REOPEN_WITNESSES.iter().copied(), &[])?;
+    for case in &mut cases {
+        let mut fields = case.fields().clone();
+        if fields.expected == Expected::Violation {
+            fields.after = Some(Integer::from(1u64));
+        } else if fields.invariant.as_deref() == Some("safety") {
+            fields.depth = Some(Depth::from(Integer::from(22u64)));
+        } else {
+            continue;
+        }
+        *case = Case::try_from(fields)?;
+    }
+    let reset = (
+        "next: \"connected\", oldWork: settled(s.oldWork)",
+        "next: \"connected\"",
+    );
+    for (name, invariant, (anchor, replacement)) in [
+        (
+            "reopen-mutant-reset-leaves-admission",
+            "afterCustody",
+            reset,
+        ),
+        (
+            "reopen-mutant-reset-leaves-medium",
+            "mediumAfterCustody",
+            reset,
+        ),
+        (
+            "reopen-mutant-cross-without-ack",
+            "ownWindow",
+            (
+                "action crossNew = all {s.next == \"acknowledged\",",
+                "action crossNew = all {Set(\"acknowledged\", \"unknown\").contains(s.next),",
+            ),
+        ),
+    ] {
+        let mut fields = forms::declaration(REOPEN_NAME, name.into());
+        fields.invariant = Some(invariant.into());
+        fields.expected = Expected::Violation;
+        fields.after = Some(Integer::from(1u64));
+        fields.mutations = vec![(anchor.into(), replacement.into())];
+        cases.push(Case::try_from(fields)?);
+    }
+    Ok(cases)
+}
+
+pub(super) const REOPEN: Family = Family {
+    constants: &[("BOUND", REOPEN_BOUND)],
+    module: &Module {
+        witness_model: None,
+        cases: reopen_cases,
+    },
+    inputs: |case, source| forms::instance(case, source, REOPEN_NAME, REOPEN_BOUND, grouped),
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, REOPEN_NAME)
     },
     binds_traces: Traces::None,
 };
@@ -91,7 +163,8 @@ const MUTANTS: &[(&str, &[(&str, &str)])] = &[
 const MUTANT_CASES: &[(&str, &str, &str, Expected)] = &[
     ("L", "answerTime", "H1", HIT), ("L", "answerTime", "end", HIT), ("D", "answerTime", "H1", HIT),
     ("D", "anyRecord", "H2", HIT), ("D", "anyRecord", "end", HIT), ("U", "answerTime", "H1", HIT),
-    ("U", "anyRecord", "H2", HIT), ("L", "lateEnd", "H1", HIT), ("D", "lateEnd", "H2", HIT),
+    ("U", "answerTime", "end", HIT), ("U", "anyRecord", "H2", HIT), ("L", "lateEnd", "H1", HIT),
+    ("D", "lateEnd", "H2", HIT), ("U", "lateEnd", "end", HIT),
     ("D", "lapsed", "H3", PASS), ("U", "lapsed", "H3", PASS), ("D", "unrenewed", "H3", PASS),
     ("U", "unrenewed", "H3", PASS), ("W", "noHold", "H3", HIT), ("W", "noHold", "H4", HIT),
     ("W", "shortHold", "H3", HIT), ("W", "failedReadReplaces", "H3", HIT), ("W", "anyRecord", "H3", HIT),
