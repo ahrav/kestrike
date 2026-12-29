@@ -2443,6 +2443,7 @@ pub(crate) fn publishing_cycles(
     let mut lines = Vec::new();
     let (mut publications, mut fills, mut removals, mut checks) = (0, 0, 0, 0);
     for seed in seeds.clone() {
+        let _run = crate::storage::device::sim::Run::hold(seed);
         let mut choices = Choices::of(seed);
         let mut held = warm_objects();
         let mut reached = Reached::default();
