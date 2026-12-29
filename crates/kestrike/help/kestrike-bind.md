@@ -339,14 +339,27 @@ runs that agree and lack a proxy entry that a run before them printed
 do not settle the read, which runs on, and the bind is refused with
 `neighbors` where no two runs in a row agree and hold each entry
 printed before them inside the six; a run that lacks an entry
-those two list costs a further run, and a proxy entry added behind
-the last of those runs is
-not seen by that read. Two runs that each lack the same entry agree,
-and proxy entries that leave in another network namespace can make
-them lack it with no trace in either run: the kernel counts the
+those two list costs a further run. Two runs that each lack the same
+entry agree, and proxy entries that leave in another network namespace
+can make them lack it with no trace in either run: the kernel counts the
 entries of every namespace toward the place it resumes a listing at
-and prints those of the bind's own alone. A release reads the host's links as the JSON
-`ip -json -details link show` prints, ahead of its first command and
+and prints those of the bind's own alone. These listings therefore show
+no entry absent, and behind them, in each of its reads, the bind asks
+the kernel for the proxy entry of each next hop by its address and the
+ENI's device, as `ip -4 neigh get proxy <ip> dev <name>` does, the next
+hops an earlier read resolved among them. It takes a next hop's MAC
+only where the kernel answers that no such entry stands on that device
+or on no device. An entry the kernel finds refuses the bind with
+`Neighbor(<ip>)`, as a listed one does; an entry on another device alone
+refuses nothing; and every other answer refuses it with `neighbors`.
+The answer holds for its own instant: it is no snapshot with the
+listings, and a proxy entry added behind the last of these lookups is
+not seen by the bind. A read also takes the interface index of the
+device that carries the ENI's name on the ENI's PCI function, ahead of
+the listing of the ENI's own entries and behind the lookups, and the
+bind is refused with `neighbors` where one of the two cannot be read or
+they differ, as behind a rename. A release reads the host's links as the
+JSON `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
 unsigned whole number, its `ifname` a string and its `altnames`, where
@@ -427,14 +440,19 @@ bind reads the ENI's neighbor entries as JSON as well: it starts
 `ip -4 -json -N` for each of two listings with that listing's one
 command, for `neigh show proxy`, the proxy entries of every device and
 of none, in two to six runs where the read succeeds, and for
-`neigh show dev <name> nud all` in one run behind them. Each run may
+`neigh show dev <name> nud all` in one run behind them. One run of
+`ip -4 -json -N -force` with a `neigh get proxy <ip> dev <name>` for
+each next hop follows them, and a second one for a single next hop
+where that run did not show its proxy entry absent. Each run may
 print 1 MiB, the proxy listing with the proxy entries of other devices
 among them and the ordinary listing with the entries of addresses no
 peer routes through: about 13,600 to 15,000 reachable entries fit the
 ordinary listing, fewer where entries hold more members. A proxy
 listing that prints more refuses each bind of an ENI in the host's
 network namespace with `neighbors`, and an ordinary listing that
-prints more refuses each bind of that ENI. A
+prints more refuses each bind of that ENI. The run of the lookups has
+room for the answers of more next hops, over 16,000, than the ordinary
+listing has for their entries. A
 release's route read asks its `ip` program for the two route listings
 alone and reads the links from a listing of their own. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
@@ -1640,10 +1658,25 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   driver supports. `Unverifiable("<what>")`: the ENI's network state
   could not be read or lies outside what a release restores; `<what>`
   names the part, as `routes`, `rules`, `text` and `tables` do above.
+  `neighbors` stands for the neighbor listings, for the device they are
+  held to and for the lookups of the next hops' proxy entries, as stated
+  above. The bind takes one sentence for the kernel's answer that a proxy
+  entry is absent, `Error: Proxy neighbour entry not found.`, which `ip`
+  prints from the kernel's own message. Under a kernel that words that
+  message otherwise, or with an `ip` that prints no message of the
+  kernel, as one built without libmnl, each bind of an ENI in the host's
+  network namespace is refused with `neighbors`. The command
+  `ip -4 neigh get proxy 192.0.2.1 dev lo`, given to the `ip` the bind
+  starts, shows it: it changes nothing, and must print that sentence
+  alone, on its standard error, unless a proxy entry of that address
+  stands.
   `Neighbor(<ip>)`: the kernel's neighbor entry for that next hop is one
   the bind refuses and leaves in place, or a proxy entry for the hop
   stands on the ENI's device or on no device; `ip -4 neigh show proxy`
-  lists the proxy entries of every device and of none. `Limit("<what>")`: the metadata
+  lists the proxy entries of every device and of none, and
+  `ip -4 neigh get proxy <ip> dev <name>`, with the name of the ENI's
+  device, prints such an entry also where that listing lacks it.
+  `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`). `Names(<refusal>)`: the host's
   names files of `ip` are outside the form stated above.
