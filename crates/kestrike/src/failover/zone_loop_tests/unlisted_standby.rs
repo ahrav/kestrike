@@ -791,6 +791,7 @@ fn a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeo
     for (settle_s, takeover_s) in [(300, 960), (600, 1_860)] {
         let mut config = super::config::config_of(8);
         config.detach_settle_us = settle_s * S;
+        config.standby_target_us = 601 * S;
         let (mut cell, standby) = protected_under(6, config.validate().unwrap());
         let refusals = [AttachFault::Refuse; 2048];
         cell.fixture.world.faults.attach.extend(refusals);
