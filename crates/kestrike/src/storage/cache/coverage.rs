@@ -56,12 +56,17 @@
 //!   format it is stored in ([`keeps_meaning`]): the check of every read page asks that table ahead of the page's
 //!   form and answers [`Withdraw::Placement`] for any other page. A pass that read a page of format 1 writes no
 //!   page until every page of the shard is fenced or was read in that pass, and a fence write is the one write that
-//!   stores in format 2 a page the tenure read in format 1. So where a shard stored in format 1 holds a page the
-//!   table refuses, the tenure withdraws before it writes any page of the shard. That holds while no writer of
-//!   format 1 runs beside the tenure, and the rollout gate refuses beside this build each build that reads
-//!   format 1 alone: a format-1 write between a pass's read of a page and its fence write fails that page's
-//!   write alone, and the next read of the page can then refuse a shard whose other pages the pass stored in
-//!   format 2.
+//!   stores in format 2 a page the tenure read in format 1 (PAGE-WRITES in the store client). So where a shard
+//!   stored in format 1 holds a page the table refuses, the tenure withdraws before it writes any page of the
+//!   shard. That holds while no write of format 1 can still commit on the shard, and one that a stopped tenure of
+//!   a build of that format left with an unknown outcome is such a write. The rollout gate refuses beside this
+//!   build each build that reads format 1 alone, which keeps a running writer of that format away and is no proof
+//!   against a write it sent. A format-1 write that commits between a pass's read of a page and its fence write
+//!   fails that page's write alone, since a fence write is conditioned on the version the pass read, and the next
+//!   read of the page can then refuse a shard whose other pages the pass stored in format 2; no entry of the late
+//!   write is lost. The reads of two passes do not add up: a start over a shard that holds a page of format 1
+//!   ends fenced only by a pass that reads every page not yet fenced, so a store that answers fewer reads a pass
+//!   than such a shard has unfenced pages holds its start until the start's span ends.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -112,7 +117,7 @@ pub const FENCE_SPAN_US: u64 = 30_000_000;
 pub const FENCE_LIMIT_US: u64 = 600_000_000;
 
 /// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a throttled
-/// write.
+/// write, and after one that wrote nothing because it read a page of format 1 beside an unread page (PLACEMENT).
 pub const FENCE_WAIT_US: u64 = FENCE_CALL_US;
 
 /// `fence_calls` returns two store calls for each [`AT_ONCE`] pages, a partial group included.
