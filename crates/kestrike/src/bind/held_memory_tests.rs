@@ -639,6 +639,50 @@ fn ranges(place: &Place, count: u32) -> HeldRanges {
     held
 }
 
+fn unlocked(directory: &Path) -> bool {
+    let beside = fs::File::open(directory).unwrap();
+    crate::bind::lock::alone_on(&beside, 0).unwrap()
+}
+
+#[test]
+fn a_living_start_s_directory_is_locked_and_leaves_the_native_library_s_flock_free() {
+    let place = Place::new();
+    let alone = place.lock.held_start(&place.pool).unwrap();
+    let held = ranges(&place, 2);
+    let shared = [held.start(), held.range(0).unwrap(), held.range(1).unwrap()];
+    let shared = shared.map(|held| held.directory().unwrap());
+    for directory in [alone.directory().unwrap()].into_iter().chain(shared) {
+        let (path, at) = (directory.path(), directory.path().display());
+        assert!(!unlocked(path), "{at}: a living start holds its lock");
+        let library = fs::File::open(path).unwrap();
+        let flocked = library.try_lock();
+        assert!(
+            flocked.is_ok(),
+            "{at}: the library's flock waits for no one"
+        );
+    }
+}
+
+#[test]
+fn the_native_library_s_files_stand_beside_the_ranges_and_go_back_with_them() {
+    let place = Place::new();
+    let held = ranges(&place, 2);
+    filled(held.start().directory().unwrap(), "library-0", 4096);
+    let start = place.owner_dir().join("0");
+    assert_eq!(names(&start), ["library-0", "owner.0", "owner.1"]);
+    assert!(
+        !super::RANGE.contains(SWEPT),
+        "the library's sweep passes a range over"
+    );
+    let standing = place.lock.held_standing(&place.pool).unwrap();
+    assert_eq!((standing.held.files, standing.held.bytes), (3, 12288));
+    assert_eq!(held.start().clear_behind(true).unwrap(), None);
+    assert_eq!(names(&start).len(), 3, "the start gives nothing back alone");
+    let gone = held.clear_behind(true).unwrap().unwrap();
+    assert_eq!((gone.files, gone.bytes), (3, 12288));
+    assert!(!start.exists());
+}
+
 #[test]
 fn each_range_has_a_directory_of_its_own_under_the_start_s_in_the_order_of_the_ranges() {
     let place = Place::new();
@@ -702,10 +746,9 @@ fn a_drive_whose_close_was_kept_leaves_every_range_s_files_under_their_locks() {
     let start = place.owner_dir().join("0");
     drop(held);
     for name in ["owner.0", "owner.1"] {
-        let range = fs::File::open(start.join(name)).unwrap();
         assert_eq!(names(&start.join(name)), ["arena"], "{name} stays");
         assert!(
-            range.try_lock().is_err(),
+            !unlocked(&start.join(name)),
             "{name}: the process keeps its lock"
         );
     }

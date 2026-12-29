@@ -258,7 +258,7 @@ pub struct HeldStart {
     pool: PathBuf,
     owner: String,
     made: OnceLock<HeldMemory>,
-    range: bool,
+    shared: bool,
     #[cfg(test)]
     page: Option<u64>,
 }
@@ -385,7 +385,7 @@ impl HeldStart {
 
     pub fn clear_behind(&self, released: bool) -> io::Result<Option<Held>> {
         match (released, self.made.get()) {
-            (true, Some(made)) if !self.range => made.clear_released().map(Some),
+            (true, Some(made)) if !self.shared => made.clear_released().map(Some),
             _ => Ok(None),
         }
     }
@@ -502,11 +502,16 @@ fn cleared<'a>(
 
 #[derive(Debug)]
 pub struct HeldRanges {
-    start: HeldMemory,
+    start: Arc<HeldStart>,
     ranges: Vec<Arc<HeldStart>>,
 }
 
 impl HeldRanges {
+    #[must_use]
+    pub fn start(&self) -> &Arc<HeldStart> {
+        &self.start
+    }
+
     #[must_use]
     pub fn range(&self, k: u32) -> Option<&Arc<HeldStart>> {
         self.ranges.get(usize::try_from(k).ok()?)
@@ -518,20 +523,20 @@ impl HeldRanges {
 
     fn clear(&self) -> io::Result<Held> {
         let mut removed = Held::default();
-        let ranges = self.ranges.iter().filter_map(|range| range.made());
-        cleared(ranges.chain([&self.start]), &mut removed)?;
+        let all = self.ranges.iter().chain([&self.start]);
+        cleared(all.filter_map(|held| held.made()), &mut removed)?;
         Ok(removed)
     }
 
     #[cfg(test)]
     pub(crate) fn killed(self) -> PathBuf {
         self.killed_but(u32::MAX);
-        self.start.path().to_owned()
+        self.start.made().unwrap().path().to_owned()
     }
 
     #[cfg(test)]
     pub(crate) fn killed_but(&self, living: u32) {
-        drop(self.start.0.ended());
+        drop(self.start.made().unwrap().0.ended());
         for (k, range) in (0..).zip(&self.ranges) {
             if k != living {
                 drop(range.made().unwrap().0.ended());
@@ -547,22 +552,26 @@ impl OwnerLock {
 
     pub fn held_ranges(&self, pool: &Path, ranges: NonZeroU32) -> io::Result<HeldRanges> {
         let owner = named(&self.directory().metadata()?);
-        let mut held = HeldRanges {
-            start: started(pool, &owner)?,
-            ranges: Vec::new(),
-        };
-        for k in 0..ranges.get() {
-            let made = held.start.lay_range(k).inspect_err(|_| {
-                let _ = held.clear();
-            })?;
-            held.ranges.push(Arc::new(HeldStart {
+        let start = started(pool, &owner)?;
+        let shared = |made| {
+            Arc::new(HeldStart {
                 pool: pool.to_owned(),
                 owner: owner.clone(),
                 made: OnceLock::from(made),
-                range: true,
+                shared: true,
                 #[cfg(test)]
                 page: None,
-            }));
+            })
+        };
+        let mut held = HeldRanges {
+            start: shared(start.clone()),
+            ranges: Vec::new(),
+        };
+        for k in 0..ranges.get() {
+            let made = start.lay_range(k).inspect_err(|_| {
+                let _ = held.clear();
+            })?;
+            held.ranges.push(shared(made));
         }
         Ok(held)
     }
@@ -572,7 +581,7 @@ impl OwnerLock {
             pool: pool.to_owned(),
             owner: named(&self.directory().metadata()?),
             made: OnceLock::new(),
-            range: false,
+            shared: false,
             #[cfg(test)]
             page: None,
         })
