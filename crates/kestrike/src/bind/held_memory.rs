@@ -18,13 +18,13 @@
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, Permissions};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::held_directory::HeldDirectory;
 use super::local_fs;
@@ -41,6 +41,20 @@ pub const SWEPT: &str = "map_";
 
 fn named(state: &Metadata) -> String {
     format!("{PREFIX}{:x}-{:x}", state.dev(), state.ino())
+}
+
+const LOCKED: u32 = 0o1000;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static KILLED_AT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn step() {
+    let left = KILLED_AT.get();
+    KILLED_AT.set(left.and_then(|left| left.checked_sub(1)));
+    assert_ne!(left, Some(0), "killed at this step of the removal");
 }
 
 pub(super) fn owner_named(part: &OsStr) -> bool {
@@ -101,6 +115,21 @@ struct Directory {
     path: PathBuf,
     /// The page size on hugetlbfs, and `None` elsewhere.
     page: Option<u64>,
+    living: Mutex<Option<File>>,
+}
+
+impl Directory {
+    fn ended(&self) -> Option<File> {
+        self.living.lock().ok()?.take()
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        if let Some(living) = self.ended() {
+            std::mem::forget(living);
+        }
+    }
 }
 
 /// One owner's directory, held by a descriptor. A clone holds the same directory.
@@ -405,7 +434,16 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
         let _ = owner.remove_directory(&name);
         return Err(refused);
     }
-    HeldMemory::opened(owner, &at, name)
+    let start = HeldMemory::opened(owner, &at, name)?;
+    let living = start.0.held.readable()?;
+    living.try_lock()?;
+    living.set_permissions(Permissions::from_mode(0o700 | LOCKED))?;
+    *start
+        .0
+        .living
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(living);
+    Ok(start)
 }
 
 impl OwnerLock {
@@ -431,6 +469,7 @@ impl OwnerLock {
     ) -> (Held, io::Result<()>) {
         let mut removed = Held::default();
         let cleared = self.each_earlier(pool, |start| {
+            let _ended = start.shown_ended()?;
             let held = start.clear_released()?;
             removed.files = removed.files.saturating_add(held.files);
             removed.bytes = removed.bytes.saturating_add(held.bytes);
@@ -511,6 +550,7 @@ impl HeldMemory {
             held,
             path,
             page,
+            living: Mutex::default(),
         })))
     }
 
@@ -564,6 +604,8 @@ impl HeldMemory {
         let mut removed = Held::default();
         let mut first = None;
         for name in self.0.held.names_where(|_| true)? {
+            #[cfg(test)]
+            step();
             let bytes = sized(&self.0.held, &name).unwrap_or(0);
             match self.0.held.unlink(&name) {
                 Ok(()) => removed = removed.with(bytes),
@@ -573,13 +615,35 @@ impl HeldMemory {
         if let Some(error) = first {
             return Err(error);
         }
+        #[cfg(test)]
+        step();
         let entry = CString::new(self.0.name.as_bytes())?;
         let above = self.0.above.as_fd().as_raw_fd();
         // SAFETY: `entry` is NUL-terminated and outlives the call, and `self` keeps `above` open.
         match unsafe { libc::unlinkat(above, entry.as_ptr(), libc::AT_REMOVEDIR) } {
-            0 => Ok(removed),
+            0 => {
+                drop(self.0.ended());
+                Ok(removed)
+            }
             _ => Err(io::Error::last_os_error()),
         }
+    }
+
+    #[cfg(any(test, kestrike_lab))]
+    fn shown_ended(&self) -> io::Result<File> {
+        let living = self.0.held.readable()?;
+        let locks = living.metadata()?.mode() & LOCKED != 0;
+        let free = living.try_lock().is_ok();
+        if free && (locks || self.0.held.names_where(|_| true)?.is_empty()) {
+            return Ok(living);
+        }
+        Err(refused(&self.0.path, "no lock shows that its start ended"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn killed(self) -> PathBuf {
+        drop(self.0.ended());
+        self.path().to_owned()
     }
 
     /// The returned handle uses the supplied hugetlbfs page size for the same ordinary directory.
@@ -591,6 +655,7 @@ impl HeldMemory {
             held: self.0.held.try_clone().unwrap(),
             path: self.0.path.clone(),
             page: Some(page),
+            living: Mutex::new(self.0.ended()),
         }))
     }
 }

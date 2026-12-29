@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 98 |
+| Revision | 99 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -956,8 +956,8 @@ reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)), or one start of that directory's owner whose line ends
 `the next start goes on`, behind which a bind and a release are open again. Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
-the removal skips every check of the proof, and the next start then sets bus mastering for a function that
-can still write the memory of an ended process.
+the removal skips every check of the proof, and the next start then goes on beside a function that no reset
+has ended and that can still write the memory of an ended process.
 
 A start on a host of the no-IOMMU list keeps its memory in files of a directory under the hugepage pool, and
 it is refused, with the pool's path in its line, where the group or other users can write the pool's directory
@@ -1001,8 +1001,11 @@ Three things follow for a person.
   Each of these gives the pages to other processes while a device can still write them. One road
   of the owner's removes another start's files: the start that lifts the mark of the boot removes those of the
   earlier starts of its own state directory, behind the certificates of each recorded function and ahead of the
-  mark's removal, and its line counts them. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
-- **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** `grep HugePages_ /proc/meminfo` prints the pool's
+  mark's removal, and its line counts them. It keeps the files of a start whose own lock on its directory is
+  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
+- **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a
+  short pool counts the arena's pages alone. The native library takes pages of its own beside them, 2 beside an
+  arena of 21 on the one host that was read, so lay the pool for both. `grep HugePages_ /proc/meminfo` prints the pool's
   count and what is free, and `ls -lR` of the owner's directory, as root, prints the files. A start of any
   owner of the host that finds too few free pages is refused: its line holds `the dataplane did not start: Arena(`
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run

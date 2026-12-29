@@ -68,9 +68,12 @@ fn each_start_takes_a_numbered_directory_of_mode_0700_under_the_owner_s_name() {
     let (first, second) = (place.start(), place.start());
     assert_eq!(first.path(), place.owner_dir().join("0"));
     assert_eq!(second.path(), place.owner_dir().join("1"));
-    for dir in [place.owner_dir(), first.path().to_owned()] {
+    for (dir, wanted) in [
+        (place.owner_dir(), 0o700),
+        (first.path().to_owned(), 0o1700),
+    ] {
         let mode = fs::metadata(dir).unwrap().permissions().mode();
-        assert_eq!(mode & 0o7777, 0o700);
+        assert_eq!(mode & 0o7777, wanted);
     }
     assert_eq!(first.page_bytes(), None);
 }
