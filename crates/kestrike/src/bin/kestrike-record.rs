@@ -4,6 +4,11 @@
 //! It prints a value only after the record's own decoder accepts it (`Record::decode` of the shard record, the volume
 //! record, the coverage page, the census and the replacement receipt), and only where the record names the key's
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
+//!
+//! `kestrike-record format-set` reads no key and no value: it prints the SHA-256 of the decoder's own executable
+//! and the format set its build declares, through the word that the programs beside the inspector share
+//! (`kestrike::failover::rollout::print::word`). The inspector holds a word of its own, which prints through
+//! the same text of a set and through no call of that word.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -650,7 +655,23 @@ fn main() -> ExitCode {
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let mut args = words.into_iter();
+    let mut args = words.into_iter().peekable();
+    // The word `format-set` stands as the first argument and is no key of a store record.
+    match args.peek().and_then(|first| first.to_str()) {
+        Some("format-set") => {
+            args.next();
+            match args.next() {
+                None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-record")),
+                Some(_) => usage("format-set takes no argument"),
+            }
+        }
+        _ => keyed(args),
+    }
+}
+
+/// Reads `args`, the command line behind the program's name, as one key, and prints the record that standard
+/// input holds under it; `--help` and `-h` in the key's place print the help text.
+fn keyed(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let (Some(first), None) = (args.next(), args.next()) else {
         return usage("give one key");
     };

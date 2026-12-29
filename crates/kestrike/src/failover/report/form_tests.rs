@@ -96,18 +96,39 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let nine = sealed_as::<ENTRY_9>(9, id, &counted, &[plain], (2, 0));
     let ten = sealed_as::<ENTRY_10>(10, id, &counted, &[carrying], (3, 0));
     let twelve = sealed_as::<ENTRY_12>(12, id, &counted, &[counting], (1, 0));
+    let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let thirteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
+    let fourteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
     assert_eq!(
         (
             nine.len(),
             ten.len(),
             eleven.len(),
             twelve.len(),
-            thirteen.len()
+            thirteen.len(),
+            fourteen.len()
         ),
-        (336 + 518, 336 + 544, 345 + 548, 354 + 573, 354 + 611)
+        (
+            336 + 518,
+            336 + 544,
+            345 + 548,
+            354 + 573,
+            354 + 611,
+            354 + 611
+        )
     );
+    let sixth = Reader::default().accept(&fourteen, key).unwrap();
+    assert_eq!((sixth.schema, sixth.entries), (14, vec![counting]));
+    // A schema-13 report has the bytes of a schema-14 one between its schema field and its tag.
+    let body = 6..thirteen.len() - TAG_LEN;
+    assert_eq!(thirteen[body.clone()], fourteen[body]);
+    // The tag covers the schema field: each report under the other's number, with its own tag, is refused.
+    for (sealed, other) in [(&fourteen, 13_u16), (&thirteen, 14)] {
+        let mut renumbered = sealed.clone();
+        renumbered[4..6].copy_from_slice(&other.to_be_bytes());
+        let refused = Reader::default().accept(&renumbered, key);
+        assert_eq!(refused, Err(ReportError::Tag), "schema {other}");
+    }
     let fifth = Reader::default().accept(&thirteen, key).unwrap();
     assert_eq!((fifth.schema, fifth.entries), (13, vec![counting]));
     let mut reader = Reader::default();
@@ -165,13 +186,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let part = &eleven[eleven.len() - TAG_LEN - 30..eleven.len() - TAG_LEN];
     assert_eq!(part, expected);
     assert_eq!(eleven[48 + 256..48 + 265], [1, 0, 0, 0, 0, 0, 0, 0, 7]);
-    for found in [8_u16, 14] {
+    for found in [8_u16, 15] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
     }
-    for found in [9_u16, 10, 12, 13] {
+    for found in [9_u16, 10, 12, 13, 14] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
@@ -473,7 +494,7 @@ fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_re
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
     let report = Reader::default().accept(&sealed, key).unwrap();
-    assert_eq!((report.schema, report.entries), (13, vec![later]));
+    assert_eq!((report.schema, report.entries), (14, vec![later]));
     let one = entry(1, Some(3));
     let id = (host(1), &KEY, [9; 16]);
     for (schema, sealed) in [
@@ -985,9 +1006,12 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     assert_eq!((report.schema, report.entries), (12, vec![without(held)]));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[held], 0, 0).unwrap();
+    let report = Reader::default().accept(&written, key).unwrap();
+    assert_eq!((report.schema, report.entries), (14, vec![held]));
+    let tag = written.len() - TAG_LEN;
     assert_eq!(
-        written[48..],
-        sealed[48..],
+        written[48..tag],
+        sealed[48..tag],
         "the writer seals the entry whole"
     );
 }
