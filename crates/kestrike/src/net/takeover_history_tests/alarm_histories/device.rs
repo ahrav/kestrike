@@ -1,7 +1,9 @@
 //! Histories of one duties-run tenure over its device, judged by the alarm catalog: a device that answers, under
-//! a tenure that serves nothing and then under INVALIDATEs; a process that stands still past the number of
-//! `owner-report-stale`; and a device that stalls in each of two forms, one that ends no command and one that
-//! fails each Report with a status that neither aborts nor deposes.
+//! a tenure that serves nothing, then under INVALIDATEs, and while it withholds one read; a process that stands
+//! still past the number of `owner-report-stale`, behind a tenure that recorded no cause, behind one that
+//! recorded a cause, and with a suffix block that waits across the stop; and a device that stalls in each of two
+//! forms, one that ends no command and one that fails each Report with a status that neither aborts nor deposes,
+//! with a block that waits when the stall starts and with a read sent once the device answers again.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -9,9 +11,10 @@
 //! through each Report period: on the round its Report is due and on the rounds behind it, so a device that
 //! answers ends each Report inside its deadline, and the storage clock reads each round's time. The duties publish
 //! a status every status period, which is ten Report periods, and the driver seals each status's entry as one
-//! report of C. Every round's duties turn names no exit, and neither does the owner's state, so a history that
-//! ends was served by one tenure throughout; the stored shard record names the same generation, owner and attempt
-//! count behind the history as ahead of it.
+//! report of C. The tenure's client takes a round only where a history sends a read; such a round turns no
+//! duties and leaves the storage clock at its last reading. Every round's duties turn names no exit, and neither
+//! does the owner's state, so a history that ends was served by one tenure throughout; the stored shard record
+//! names the same generation, owner and attempt count behind the history as ahead of it.
 //!
 //! A stall starts behind the Report that the status round submitted, so the stalled statuses read Report ages of
 //! whole status periods: the status at the row's number is the last one of the shorter stall, and the next one is
@@ -64,17 +67,18 @@ impl Stall {
     }
 }
 
-type Served<'w> = crate::host::Duties<'w, Shared, crate::storage::store::sim::MemLog, TestPlatform>;
-
 /// C's tenure under its serving duties, with the driver that seals the entry of each status they publish.
 struct Tenure<'t, 'w> {
     serving: &'t mut Serving<'w>,
+    /// The tenure's world, whose history takes each client read the tenure's client ends.
+    world: &'t mut World,
     duties: Served<'w>,
     link: &'static crate::host::Link,
     driver: &'t mut Driver,
     /// The objects the tenure's load restored, which an INVALIDATE can remove.
     objects: Vec<u8>,
-    /// The time of the first round of the last Report period, in microseconds.
+    /// The time of the first round of the last Report period, or of the last round the tenure's client took where
+    /// that round is the later one, in microseconds.
     due: u64,
     stall: Option<Stall>,
 }
@@ -185,6 +189,55 @@ impl Tenure<'_, '_> {
         let read = (self.serving.storage).with_suffix(|log| (log.head(), log.durable()));
         read.expect("the tenure's suffix log")
     }
+
+    /// Sends a client read of the newest object the tenure still holds, which waits `wait_us` for its answer. The
+    /// send takes one round with the client.
+    fn ask(&mut self, wait_us: u64) -> GetRecord {
+        let held = self.objects.last();
+        let n = *held.expect("an object the tenure still holds");
+        let id = self.serving.send_within(object_key(n), wait_us);
+        self.due = self.serving.now.get();
+        GetRecord::new(id, (n, &[first(n)]), self.serving)
+    }
+
+    /// [`ask`](Self::ask), and rounds with the client until the device holds the read's command, which the
+    /// device then keeps out of every round until its release. The device goes on executing each other command
+    /// and answering each Report.
+    fn ask_withheld(&mut self, wait_us: u64) -> (GetRecord, CommandToken) {
+        let mut get = self.ask(wait_us);
+        for _ in 0..64 {
+            let held = self.serving.control.held();
+            let waiting = (held.iter())
+                .find(|command| command.operation == Operation::Read && !command.moved);
+            if let Some(command) = waiting {
+                self.serving.control.hold(command.token);
+                return (get, command.token);
+            }
+            self.serving.step();
+            self.due = self.serving.now.get();
+            let ended = self.serving.observe(self.world, &mut get);
+            assert!(ended.is_none(), "the read ended ahead of its command");
+        }
+        panic!("the read's command reached the device on no round");
+    }
+
+    /// Takes rounds with the client until `get` ends. Returns how it ended, who ended it, and whether the client
+    /// surfaced the object's bytes, whole.
+    fn answered(&mut self, get: &mut GetRecord) -> (Fetched, Decider, bool) {
+        let ended = self.serving.finish(self.world, get);
+        self.due = self.serving.now.get();
+        let whole = get.bytes == content(get.n, first(get.n));
+        (ended.outcome, ended.decided_by, whole)
+    }
+
+    /// A block takes its first record from an INVALIDATE, and the device stalls silent ahead of the block's
+    /// write for the status periods the row's number holds and [`PAST`] more. Returns the entries of the stall's
+    /// statuses.
+    fn waits(&mut self) -> Vec<VolumeEntry> {
+        self.invalidate();
+        self.set_stall(Some(Stall::Silent));
+        self.statuses(number() / STATUS_US + PAST)
+    }
 }
 
 /// Serves C's tenure of a clean takeover of `objects` objects under the production serving duties, runs `script`
@@ -193,9 +246,6 @@ fn tenure<R>(
     objects: u8,
     script: impl for<'t, 'w> FnOnce(&mut Tenure<'t, 'w>) -> R,
 ) -> (Driver, R) {
-    use crate::host::duties::capture_tests::policy_bounded;
-    use crate::host::duties::step_tests::NEVER;
-    let host = c_host();
     let mut world = World::new(objects, false);
     world.set_moving_clock(honest(0));
     let fixture = limits();
@@ -208,25 +258,10 @@ fn tenure<R>(
         TAU,
     );
     world.bounds = bounds.expect("a window above its period, deadline and clock error");
-    let mut driver = Driver::new(&world);
-    let (taken, _) = take_over(&world, &mut driver, host, (None, &[]));
-    driver.recovery.complete();
-    let link: &'static crate::host::Link = Box::leak(Box::default());
-    let linked = crate::host::duties::Linked {
-        link,
-        run: crate::host::link::tests::run(1),
-        status_us: STATUS_US,
-        recovery: Some(driver.recovery),
-        ended: None,
-    };
-    let taken = taken.expect("the takeover");
-    let played = serve(
-        &mut world,
-        taken,
-        Source::Named,
-        |world, serving, outcome| {
-            assert_eq!(outcome, MetadataOutcome::Open, "a warm load");
-            let _inline = Inline::set();
+    serve_under_duties(
+        world,
+        (1 << 12, STATUS_US),
+        |world, serving, duties, link, driver| {
             let named = |world: &World| {
                 let record = restart_tests::shard_now_of(&world.records, world.shard);
                 let named = (record.generation, record.owner, record.attempts);
@@ -239,12 +274,6 @@ fn tenure<R>(
                 (registry.entries.clone(), others)
             };
             let ahead = named(world);
-            let log = crate::storage::store::sim::MemLog::default();
-            let client = StoreClient::open(world.records.clone(), log);
-            let periods = super::super::fleet::duty_periods(&world.bounds);
-            let policy = policy_bounded(NEVER, 1 << 12);
-            let client = client.expect("the duties' store client");
-            let duties = capturing_duties(serving, host, client, (periods, policy));
             // The first period starts behind a Report that just renewed the window, so none stands at the device
             // across the driver's first step to a period's start.
             let renewed = |serving: &Serving<'_>| {
@@ -266,9 +295,10 @@ fn tenure<R>(
                 due: serving.now.get(),
                 objects: world.objects.iter().map(|object| object.n).collect(),
                 serving,
-                duties: duties.linked(linked),
+                world,
+                duties,
                 link,
-                driver: &mut driver,
+                driver,
                 stall: None,
             };
             let played = script(&mut tenure);
@@ -277,11 +307,14 @@ fn tenure<R>(
                 kept, held,
                 "the tenure keeps custody and sends Reports alone"
             );
-            assert_eq!(named(world), ahead, "the record names the tenure it named");
+            assert_eq!(
+                named(tenure.world),
+                ahead,
+                "the record names the tenure it named"
+            );
             played
         },
-    );
-    (driver, played)
+    )
 }
 
 /// The entries the tenure published while its device stalled, with what it published ahead and behind.
@@ -304,8 +337,17 @@ const PAST: u64 = 4;
 /// number holds and [`PAST`] more, then lets the device answer and polls until a status carries no refusal. The
 /// stalled tenure submits no medium command.
 fn over_a_stall(stall: Stall) -> Stalled {
+    over_a_stall_and(stall, |_| ()).0
+}
+
+/// [`over_a_stall`], and `script` over the tenure behind the status that carries no refusal. Returns what `script`
+/// returned beside the stall's entries.
+fn over_a_stall_and<R>(
+    stall: Stall,
+    script: impl for<'t, 'w> FnOnce(&mut Tenure<'t, 'w>) -> R,
+) -> (Stalled, R) {
     let periods = number() / STATUS_US + PAST;
-    let (driver, (ahead, sealed_ahead, stalled, behind)) = tenure(4, |tenure| {
+    let (driver, (ahead, sealed_ahead, stalled, behind, played)) = tenure(4, |tenure| {
         tenure.status();
         let ahead = tenure.status();
         let sealed_ahead = tenure.driver.sealed.len();
@@ -317,20 +359,26 @@ fn over_a_stall(stall: Stall) -> Stalled {
         tenure.set_stall(None);
         let behind = (tenure.statuses(4).into_iter()).find(|entry| entry.refusal.is_none());
         let behind = behind.expect("a status with no refusal");
-        (ahead, sealed_ahead, stalled, behind)
+        (ahead, sealed_ahead, stalled, behind, script(tenure))
     });
-    Stalled {
+    let stalled = Stalled {
         driver,
         ahead,
         sealed_ahead,
         stalled,
         behind,
-    }
+    };
+    (stalled, played)
 }
 
 /// The number of the shipped `owner-report-stale`, in microseconds.
 fn number() -> u64 {
-    let row = crate::failover::report::alarm_tests::row(&catalog(), STALE);
+    number_of(STALE)
+}
+
+/// The number of the shipped row `id`, in microseconds.
+fn number_of(id: &str) -> u64 {
+    let row = crate::failover::report::alarm_tests::row(&catalog(), id);
     row["condition"]["value"]
         .as_u64()
         .expect("the row's number")
@@ -389,14 +437,38 @@ fn a_tenure_whose_device_answers_fires_no_row_while_it_serves_nothing_and_under_
     assert_eq!(listed(&driver.fired(&catalog())), QUIET);
 }
 
-/// Every status of a stall, in both forms, reads the serving state `serving` under the tenure of the status ahead
-/// of it, with no withdrawal and no exit, and a Report older by one status period than the status before read.
-/// Each carries the stall's refusal, `report-timeout` where the device ends no Report and `report-malformed`
-/// where it fails each one: the first Report that passes its deadline, or ends with such a status, closes the
-/// window. Once the device answers again the tenure serves on: a status reads no refusal and a Report no older
-/// than one period and its deadline, under the same tenure. The duties name no exit on any round, the reservation
-/// keeps its registrants and takes Reports alone, and the stored record names the tenure and the volume it named,
-/// as [`tenure`] holds for every history.
+/// A device that answers its Reports and withholds one read leaves the page silent. The tenure's client sends one
+/// read, and the device keeps that read's command, and no other, out of its rounds from then on. The read ends at
+/// the client's wait of one Report period, with no answer, while the device holds its command. For the status
+/// periods the row's number holds and [`PAST`] more, each status reads the serving state `serving`, no refusal
+/// and a Report no older than one period and its deadline: each Report renews the window whatever the tenure
+/// serves. The device still holds the command, unexecuted, behind the last of those statuses, and no row that
+/// reads these entries fires. Rejects an owner that submits its Reports only while its device holds no command of
+/// the tenure.
+#[test]
+fn a_device_that_answers_its_reports_and_withholds_one_read_fires_no_page() {
+    let periods = number() / STATUS_US + PAST;
+    let (driver, (unanswered, withheld, kept)) = tenure(4, |tenure| {
+        tenure.statuses(2);
+        let (mut get, command) = tenure.ask_withheld(PERIOD_US);
+        let unanswered = tenure.answered(&mut get);
+        let withheld = tenure.statuses(periods);
+        let held = tenure.serving.control.held();
+        let kept = (held.iter()).any(|held| held.token == command && !held.moved);
+        (unanswered, withheld, kept)
+    });
+    let timed_out = (Fetched::Failed(Status::TimedOut), Decider::Wait, false);
+    assert_eq!(unanswered, timed_out, "the withheld read");
+    for entry in &withheld {
+        let read = (entry.serving, entry.refusal);
+        assert_eq!(read, (Some(State::Serving), None), "{entry:?}");
+        let age = entry.report_age_us;
+        assert!(age.is_some_and(|age| age <= ANSWERED_US), "{age:?}");
+    }
+    assert!(kept, "the device holds the read's command, unexecuted");
+    assert_eq!(listed(&driver.fired(&catalog())), QUIET);
+}
+
 #[test]
 fn a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_device_answers() {
     for stall in [Stall::Silent, Stall::Failing] {
@@ -411,7 +483,10 @@ fn a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_d
             let serving = (Some(State::Serving), ahead.tenure, None, None);
             assert_eq!(kept, serving, "{stall:?}: status {at}");
             assert_eq!(entry.report_age_us, Some(age), "{stall:?}: status {at}");
-            let refusal = Some(stall.refusal());
+            let refusal = match stall {
+                Stall::Silent if age < WINDOW_US => None,
+                _ => Some(stall.refusal()),
+            };
             assert_eq!(entry.refusal, refusal, "{stall:?}: a Report {age} us old");
         }
         let behind = played.behind;
@@ -423,6 +498,34 @@ fn a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_d
             age.is_some_and(|age| age <= ANSWERED_US),
             "{stall:?}: {age:?}"
         );
+    }
+}
+
+/// One client read sent behind each form of the stall is served. The stall's last status carries the stall's
+/// refusal. The status that carries none once the device answers reads the serving state `serving` under the
+/// tenure of the status ahead of the stall and a Report no older than one period and its deadline, and the read
+/// sent behind that status ends complete with the object's bytes. Rejects an owner that publishes that entry
+/// behind a stall and still turns each read back.
+#[test]
+fn a_read_sent_once_a_stalled_device_answers_again_is_served_under_the_same_tenure() {
+    for stall in [Stall::Silent, Stall::Failing] {
+        let (played, read) = over_a_stall_and(stall, |tenure| {
+            let mut get = tenure.ask(WINDOW_US);
+            tenure.answered(&mut get)
+        });
+        let closed = played.stalled.last().expect("a status of the stall");
+        assert_eq!(closed.refusal, Some(stall.refusal()), "{stall:?}");
+        let behind = played.behind;
+        let served = (behind.serving, behind.tenure, behind.refusal);
+        let again = (Some(State::Serving), played.ahead.tenure, None);
+        assert_eq!(served, again, "{stall:?}: the device answers again");
+        let age = behind.report_age_us;
+        assert!(
+            age.is_some_and(|age| age <= ANSWERED_US),
+            "{stall:?}: {age:?}"
+        );
+        let complete = (Fetched::Complete, Decider::Owner, true);
+        assert_eq!(read, complete, "{stall:?}: the read");
     }
 }
 
@@ -460,11 +563,6 @@ fn the_page_fires_one_status_period_behind_its_number_for_both_stalls_and_for_no
     }
 }
 
-/// A suffix block that waits when a silent stall starts waits through it: a closed window takes no block for
-/// writing. Every status of the stall reads the one block pending and a lag older by one status period than the
-/// status before read, counted from the block's first record, which the INVALIDATE appended inside the Report
-/// period ahead of the stall. Neither row has fired through the status at the page's number, where the lag reads
-/// below it; the next status fires both, `suffix-flush-lag` beside the page.
 #[test]
 fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
     let shipped = catalog();
@@ -482,7 +580,7 @@ fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
         let stalled = (
             Some(State::Serving),
             Some(age),
-            Some(Refusal::ReportTimeout),
+            (age >= WINDOW_US).then_some(Refusal::ReportTimeout),
         );
         assert_eq!(read, stalled, "status {at}");
         assert_eq!(entry.suffix.blocks, Gauge::known(1, 8), "status {at}");
@@ -494,6 +592,28 @@ fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
     assert_eq!(fired_over(&shipped, &driver, through), QUIET);
     assert_eq!(fired_over(&shipped, &driver, through + 1), [STALE, LAG]);
     assert_eq!(listed(&driver.fired(&shipped)), [STALE, LAG]);
+}
+
+/// The lag of a block that waits is one status period older on each status. Each status of the stall reads one
+/// block pending, and from the stall's first status through the statuses behind the row's number its lag stands
+/// exactly one status period above the lag of the status before it. Rejects a lag that stays inside one Report
+/// period below the Report's age on every status and counts short of the log's clock.
+#[test]
+fn a_waiting_block_s_lag_is_one_status_period_older_on_each_status() {
+    let (_, stalled) = tenure(4, |tenure| {
+        tenure.opened();
+        tenure.waits()
+    });
+    let lags: Vec<u64> = (stalled.iter())
+        .map(|entry| {
+            assert_eq!(entry.suffix.blocks, Gauge::known(1, 8), "{entry:?}");
+            entry.suffix.flush_lag_us.expect("a lag")
+        })
+        .collect();
+    assert_eq!(lags.len() as u64, number() / STATUS_US + PAST);
+    for (at, pair) in lags.windows(2).enumerate() {
+        assert_eq!(pair[1], pair[0] + STATUS_US, "status {}", at + 1);
+    }
 }
 
 /// The first status behind a stop over a device that answers is built on the round that submits the next Report,
@@ -530,4 +650,88 @@ fn a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s
     let age = last.report_age_us;
     assert!(age.is_some_and(|age| age > number), "{age:?}");
     assert_eq!(listed(&driver.fired(&shipped)), [STALE]);
+}
+
+/// A tenure that recorded a cause ahead of the stop names that cause on the late page. Its device stalls for one
+/// serving window, in each form, so the last stalled status carries the stall's refusal, and then answers, so a
+/// status reads no refusal and a young Report; the stall ends far below the row's number and fires nothing. The
+/// process then stands still past the number. The first status behind the stop fires the row and carries the
+/// refusal the stall recorded, where a tenure with no recorded cause reads the read gate's own `Admission`. The
+/// next status reads no refusal. Rejects a report that names the gate's own refusal whatever the tenure
+/// recorded, and a tenure that drops its recorded cause once a Report shows it holding.
+#[test]
+fn the_late_page_behind_a_stop_names_the_cause_its_tenure_recorded_ahead_of_the_stop() {
+    let shipped = catalog();
+    let number = number();
+    for stall in [Stall::Silent, Stall::Failing] {
+        let (driver, (stalled, answered, stopped, sealed_stopped, resumed)) = tenure(4, |tenure| {
+            tenure.statuses(2);
+            tenure.set_stall(Some(stall));
+            let stalled = tenure.statuses(WINDOW_US / STATUS_US);
+            tenure.set_stall(None);
+            let answered = (tenure.statuses(4).into_iter()).find(|entry| entry.refusal.is_none());
+            let answered = answered.expect("a status with no refusal");
+            let stopped = tenure.resumed_behind(number + STATUS_US);
+            let sealed_stopped = tenure.driver.sealed.len();
+            (stalled, answered, stopped, sealed_stopped, tenure.status())
+        });
+        let read = (stopped.serving, stopped.tenure, stopped.refusal);
+        let late = (Some(State::Serving), answered.tenure, Some(stall.refusal()));
+        assert_eq!(read, late, "{stall:?}: the first status behind the stop");
+        let age = stopped.report_age_us;
+        assert!(age.is_some_and(|age| age > number), "{stall:?}: {age:?}");
+        assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), QUIET);
+        assert_eq!(fired_over(&shipped, &driver, sealed_stopped), [STALE]);
+        assert_eq!(listed(&driver.fired(&shipped)), [STALE], "{stall:?}");
+        let recorded = stalled.last().expect("a status of the stall");
+        let read = (recorded.refusal, recorded.report_age_us);
+        let closed = (Some(stall.refusal()), Some(WINDOW_US));
+        assert_eq!(read, closed, "{stall:?}: the stall's last status");
+        for entry in [answered, resumed] {
+            let served = (entry.serving, entry.refusal);
+            assert_eq!(served, (Some(State::Serving), None), "{stall:?}");
+            let age = entry.report_age_us;
+            assert!(
+                age.is_some_and(|age| age <= ANSWERED_US),
+                "{stall:?}: {age:?}"
+            );
+        }
+    }
+}
+
+/// A block that takes its first record as the process stops waits across the stop. The process stands still past
+/// the numbers of both rows over a device that answers, and the first status behind the stop reads the block
+/// pending under a lag above the number of `suffix-flush-lag`: the window closed while the process stood, and a
+/// closed window takes no block for writing. That status fires the ticket beside the late page. The next status
+/// reads every block durable and a lag of 0. A second block of the same tenure then waits past the number under
+/// a silent stall, and neither row fires again: the tenure spent its one firing of each. Rejects a row that fires
+/// anew once its lag has read at or below the number in between.
+#[test]
+fn a_block_that_waits_across_a_stop_tickets_late_and_spends_its_tenure_s_ticket() {
+    let shipped = catalog();
+    let ticket = number_of(LAG);
+    let stop = number().max(ticket) + STATUS_US;
+    let (driver, (stopped, sealed_stopped, resumed, stalled)) = tenure(4, |tenure| {
+        tenure.opened();
+        tenure.invalidate();
+        let stopped = tenure.resumed_behind(stop);
+        let sealed_stopped = tenure.driver.sealed.len();
+        let resumed = tenure.status();
+        (stopped, sealed_stopped, resumed, tenure.waits())
+    });
+    assert_eq!(stopped.suffix.blocks, Gauge::known(1, 8), "{stopped:?}");
+    let lag = stopped.suffix.flush_lag_us;
+    assert!(lag.is_some_and(|lag| lag > ticket), "{lag:?}");
+    assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), QUIET);
+    assert_eq!(fired_over(&shipped, &driver, sealed_stopped), [STALE, LAG]);
+    let durable = Backlog {
+        blocks: Gauge::known(0, 8),
+        flush_lag_us: Some(0),
+    };
+    assert_eq!(resumed.suffix, durable, "the block behind the stop");
+    let last = stalled.last().expect("a status of the stall");
+    assert_eq!(last.tenure, stopped.tenure, "one tenure throughout");
+    let lag = last.suffix.flush_lag_us;
+    assert!(lag.is_some_and(|lag| lag > ticket), "{lag:?}");
+    assert_eq!(listed(&driver.fired(&shipped)), [STALE, LAG]);
 }

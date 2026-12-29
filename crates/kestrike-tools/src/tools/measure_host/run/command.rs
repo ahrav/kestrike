@@ -177,13 +177,7 @@ pub(in super::super) fn run(top: &Path, args: &[OsString]) -> u8 {
         .and_then(|call| worked(&call, top));
     match ended {
         Ok(Ok(status)) => status,
-        Ok(Err(why)) => {
-            said(&format!("the run ended: {why}"));
-            1
-        }
-        Err(why) => {
-            said(&why);
-            2
-        }
+        Ok(Err(why)) => said(&format!("the run ended: {why}"), 1),
+        Err(why) => said(&why, 2),
     }
 }

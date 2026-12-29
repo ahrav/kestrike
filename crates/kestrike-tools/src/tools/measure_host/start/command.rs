@@ -285,13 +285,10 @@ pub(in super::super) fn run(args: &[OsString]) -> u8 {
             let left = ran.owners.iter().enumerate().filter_map(|(at, owner)| {
                 Some(format!("owner {at}: {}", owner.unread.as_deref()?))
             });
-            refusal.chain(left).for_each(|why| said(&why));
-            u8::from(ran.refusal.is_some())
+            let exit = u8::from(ran.refusal.is_some());
+            refusal.chain(left).fold(exit, |exit, why| said(&why, exit))
         }
-        Err((exit, why)) => {
-            said(&why);
-            exit
-        }
+        Err((exit, why)) => said(&why, exit),
     }
 }
 

@@ -22,7 +22,6 @@ mod share;
 mod start;
 #[cfg(target_os = "linux")]
 mod unit;
-
 #[cfg(target_os = "linux")]
 pub use command::run;
 

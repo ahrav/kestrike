@@ -14,8 +14,13 @@
 //!   records already read and the loop's `uncounted` set.
 //!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
-//! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, starting at index
-//!   `tick.saturating_sub(1) % count` and wrapping at the end. `count` is the shard count.
+//! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, wrapping at the
+//!   end. It starts at the shard `ZoneLoop::read_from` holds where the directory lists that shard, and at index
+//!   `tick.saturating_sub(1) % count` otherwise. `count` is the shard count. Each call that reads shards sets
+//!   `read_from` to the first shard behind its own start, in its read order, whose records or page 0 its store
+//!   reads left unread, and to `None` where they read each of them. A call therefore read every shard between its
+//!   start and the shard it keeps, and a shard whose reads fail at every call is kept only by a call that started
+//!   at another shard.
 //! - READ-ONLY: [`ZoneLoop::observe`] and `ZoneLoop::omitted`, the restart read of a survey, issue only read
 //!   requests to the store.
 //! - REPORT-AUTHENTICATED: `report::Reader::accept` verifies each host's report bytes under that host's own report
@@ -58,18 +63,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
-use crate::failover::loss::{Cause, Decision, Health, Phase, Receipt, unserved};
-use crate::failover::reconcile::{PageZero, replaced, unused};
+use crate::failover::loss::{Cause, Decision, Health, Phase, RECEIPT_CAUSE_LEN, Receipt, unserved};
+use crate::failover::reconcile::{PageZero, Reconciler, replaced, unused};
 use crate::failover::records::{
-    CoveragePage, Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    CoveragePage, Host, Reach, SINGLE_REACH_LEN, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{
-    Directory, DirectoryState, Follows, HostEntry, ReconcilerProjection, ShardEntry,
-    SuccessionRefusal,
+    Directory, DirectoryState, Follows, HostEntry, ReconcilerProjection, SuccessionRefusal,
 };
 use crate::failover::zone_loop::disks::DiskRecords;
 use crate::failover::zone_loop::evidence::{
@@ -81,7 +86,9 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard};
-use crate::storage::store::{Key, Read, Store, StoreError, Tracked, Version, WatermarkLog};
+use crate::storage::store::{
+    AT_ONCE, ITEM_LIMIT, Key, Read, Resends, Store, StoreError, Tracked, Version, WatermarkLog,
+};
 
 pub const RESENDS_A_TICK: u32 = 16;
 
@@ -727,6 +734,23 @@ fn rows_read(
     }
 }
 
+fn answer<R>(
+    held: &mut [Result<Option<ShardRecords>, Source>],
+    asks: &[usize],
+    read: Vec<Result<Read<R>, StoreError>>,
+    mut take: impl FnMut(&mut ShardRecords, Result<Read<R>, StoreError>) -> Result<(), StoreError>,
+) {
+    for (&at, read) in asks.iter().zip(read) {
+        let taken = match &mut held[at] {
+            Ok(Some(records)) => take(records, read),
+            _ => Ok(()),
+        };
+        if let Err(error) = taken {
+            held[at] = Err(Source::Store(error));
+        }
+    }
+}
+
 fn first_read(tick: u64, shards: usize) -> usize {
     match u64::try_from(shards) {
         Ok(count) if count > 0 => usize::try_from(tick.saturating_sub(1) % count).unwrap_or(0),
@@ -749,7 +773,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let id = ObservationId::issue();
         self.latest = Some(id.clone());
         self.unread_now.clear();
-        self.marked = None;
         self.named.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
@@ -759,6 +782,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.counted_us = Some(now_us);
             self.resends = RESENDS_A_TICK;
             self.resent_us = 0;
+            self.relost.turn();
         }
         let tick = self.ticks;
         let tick_us = self.bounds.config().tick_us;
@@ -872,9 +896,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(_) => self.none_listed(),
         }
         let hosts = self.verdicts(&directory, (&unanswered, &read), tick, now_us);
-        self.clocked(sources);
-        let census =
-            present(self.census(zone)).map(|held| held.unwrap_or_else(|| Census::empty(zone)));
+        let census = present(self.census(zone, sources))
+            .map(|held| held.unwrap_or_else(|| Census::empty(zone)));
         let entries = match census {
             Ok(_) => entries_by_shard(&hosts),
             Err(_) => BTreeMap::new(),
@@ -885,20 +908,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let (live, lost) = (of(HostEvidence::Live), of(HostEvidence::Lost));
         let listed = directory.shards();
-        let (ahead, from) = listed.split_at(first_read(tick, listed.len()));
-        let mut read = |entry: &ShardEntry| {
-            let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
-            self.clocked(sources);
-            ShardView {
-                shard: entry.shard,
-                records: (census.as_ref().map_err(|&source| source))
-                    .and_then(|_| self.shard_records(entry.shard, held, (&live, &lost))),
-            }
-        };
-        let mut behind: Vec<ShardView> = from.iter().map(&mut read).collect();
-        let mut shards: Vec<ShardView> = ahead.iter().map(&mut read).collect();
-        shards.append(&mut behind);
+        let kept = |kept| listed.iter().position(|entry| entry.shard == kept);
+        let first =
+            (self.read_from.and_then(kept)).unwrap_or_else(|| first_read(tick, listed.len()));
+        let (ahead, from) = listed.split_at(first);
+        let order: Vec<Shard> = (from.iter().chain(ahead))
+            .map(|entry| entry.shard)
+            .collect();
+        let width = self.reconciler.width(VOLUME_MAX).min(AT_ONCE);
+        let mut shards: Vec<ShardView> = Vec::with_capacity(order.len());
+        for group in order.chunks(width) {
+            let records = match &census {
+                Ok(_) => self.shard_records(group, &entries, (&live, &lost), sources),
+                Err(source) => group.iter().map(|_| Err(*source)).collect(),
+            };
+            let views = group.iter().zip(records);
+            shards.extend(views.map(|(&shard, records)| ShardView { shard, records }));
+        }
         let read = |shard: &ShardView| shard.records.is_ok() && page_error(shard).is_none();
+        let mut unread = shards.iter().skip(1).filter(|shard| !read(shard));
+        self.read_from = unread.next().map(|shard| shard.shard);
+        shards.rotate_right(first);
         let store = census.is_ok() && shards.iter().all(read);
         let answered = |shard: &ShardView| {
             let records = &shard.records;
@@ -914,8 +944,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let viewed =
             (census.as_ref()).is_ok_and(|census| shards.iter().all(|shard| !shard.unread(census)));
         let countable = store && volumes.is_ok();
-        self.clocked(sources);
-        let (looked_up, unnamed) = self.judge(&mut shards, (viewed, countable), tick, !advanced);
+        let (looked_up, unnamed) =
+            self.judge(&mut shards, (viewed, countable), tick, !advanced, sources);
         let unnamed = unnamed.filter(|_| store && volumes.is_ok());
         let counted = unnamed.is_some() || volumes.is_err();
         let complete = Completeness {
@@ -1099,80 +1129,176 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory.zone_hosts().map(view).collect()
     }
 
-    pub(super) fn clocked(&mut self, sources: &mut impl VolumeSource) {
-        let read = sources.spent_us().map(|spent_us| (spent_us, self.resends));
-        if let (Some((before_us, left)), Some((spent_us, _))) = (self.marked, read)
-            && self.resends < left
-        {
-            let took_us = spent_us.saturating_sub(before_us);
-            self.resent_us = self.resent_us.saturating_add(took_us);
-        }
-        self.marked = read;
-    }
-
-    fn spent(&self) -> bool {
-        self.resent_us >= self.bounds.config().tick_us / 2
+    /// Census and keyed reads share the tick's remaining resend count and a resend time budget of `tick_us / 2`
+    /// microseconds.
+    fn resending<T>(
+        &mut self,
+        sources: &mut impl VolumeSource,
+        read: impl FnOnce(&mut Reconciler<S, L>, &mut Resends<'_>) -> T,
+    ) -> T {
+        let mut clock = || sources.spent_us();
+        let spent = (self.resent_us, self.bounds.config().tick_us);
+        let mut resends = Resends::timed(self.resends, spent, &mut clock).over(&mut self.relost);
+        let read = read(&mut self.reconciler, &mut resends);
+        (self.resends, self.resent_us) = (resends.left(), resends.took_us());
+        read
     }
 
     fn census(
         &mut self,
         zone: crate::failover::standbys::Zone,
+        sources: &mut impl VolumeSource,
     ) -> Result<Read<Census>, StoreError> {
-        match self.spent() {
-            true => self.reconciler.read_census_resent(zone, &mut 0),
-            false => (self.reconciler).read_census_resent(zone, &mut self.resends),
-        }
+        self.resending(sources, |reconciler, resends| {
+            reconciler.read_census_resent(zone, resends)
+        })
     }
 
-    pub(super) fn read<R: Tracked>(&mut self, key: Key) -> Result<Read<R>, StoreError> {
-        match self.spent() {
-            true => self.reconciler.read_resent(key, &mut 0),
-            false => self.reconciler.read_resent(key, &mut self.resends),
-        }
+    pub(super) fn read<R: Tracked>(
+        &mut self,
+        key: Key,
+        sources: &mut impl VolumeSource,
+    ) -> Result<Read<R>, StoreError> {
+        self.resending(sources, |reconciler, resends| {
+            reconciler.read_resent(key, resends)
+        })
     }
 
-    fn volume(&mut self, id: VolumeId) -> Result<VolumeRecord, Source> {
-        let read = self.read::<VolumeRecord>(Key::Volume(id));
-        read.map(Read::into_value).map_err(Source::Store)
+    pub(super) fn read_all<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        bytes: usize,
+        sources: &mut impl VolumeSource,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let mut read = self.resending(sources, |reconciler, resends| {
+            reconciler.read_all_resent(keys, bytes, resends)
+        });
+        read.resize_with(keys.len(), || Err(StoreError::Unavailable));
+        read
     }
 
     fn shard_records(
         &mut self,
-        shard: Shard,
-        held: &[(Host, &VolumeEntry)],
+        group: &[Shard],
+        entries: &BTreeMap<Shard, Vec<(Host, &VolumeEntry)>>,
         (live, lost): (&BTreeSet<Host>, &BTreeSet<Host>),
-    ) -> Result<Option<ShardRecords>, Source> {
-        let Some(record) = present(self.read::<ShardRecord>(Key::Shard(shard)))? else {
-            return Ok(None);
+        sources: &mut impl VolumeSource,
+    ) -> Vec<Result<Option<ShardRecords>, Source>> {
+        let keys: Vec<Key> = group.iter().map(|&shard| Key::Shard(shard)).collect();
+        let records = self.read_all::<ShardRecord>(&keys, SINGLE_REACH_LEN, sources);
+        let records: Vec<Result<Option<ShardRecord>, Source>> =
+            records.into_iter().map(present).collect();
+        let read = || (records.iter()).filter_map(|read| read.as_ref().ok()?.as_ref());
+        for record in read() {
+            self.named.insert(record.active);
+            self.named.extend(record.spare.map(|(spare, _)| spare));
+        }
+        let keys: Vec<Key> = read().map(|record| Key::Volume(record.active)).collect();
+        let actives = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+        let actives: Vec<Result<VolumeRecord, Source>> = (actives.into_iter())
+            .map(|read| read.map(Read::into_value).map_err(Source::Store))
+            .collect();
+        let keys: Vec<Key> = (read().zip(&actives))
+            .filter(|(_, active)| active.is_ok())
+            .filter_map(|(record, _)| Some(Key::Volume(record.spare?.0)))
+            .collect();
+        let spares = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+        let unanswered = Source::Store(StoreError::Unavailable);
+        let (mut actives, mut spares) = (actives.into_iter(), spares.into_iter());
+        let mut held: Vec<Result<Option<ShardRecords>, Source>> = (records.into_iter().zip(group))
+            .map(|(record, shard)| {
+                let Some(record) = record? else {
+                    return Ok(None);
+                };
+                let active = actives.next().unwrap_or(Err(unanswered))?;
+                self.owe_mark(&record, &active);
+                let spare = match record.spare {
+                    Some(_) => {
+                        let read = spares.next().ok_or(unanswered)?;
+                        Some(read.map(Read::into_value).map_err(Source::Store)?)
+                    }
+                    None => None,
+                };
+                let reported = entries.get(shard).map_or(&[][..], Vec::as_slice);
+                Ok(Some(self.reported(record, (active, spare), reported, live)))
+            })
+            .collect();
+
+        let asks: Vec<usize> = (0..held.len())
+            .filter(|&at| matches!(held[at], Ok(Some(_))))
+            .collect();
+        let keys: Vec<Key> = (asks.iter().map(|&at| Key::Replacement(group[at]))).collect();
+        let receipts = self.read_all::<Receipt>(&keys, RECEIPT_CAUSE_LEN, sources);
+        answer(&mut held, &asks, receipts, |records, receipt| {
+            match receipt {
+                Ok(read) => {
+                    records.receipt_version = Some(read.version());
+                    records.receipt = Some(read.into_value());
+                }
+                Err(StoreError::Absent) => {}
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        });
+
+        let pending = |held: &Result<Option<ShardRecords>, Source>| {
+            let records = held.as_ref().ok()?.as_ref()?;
+            let record = &records.record;
+            let named = |id: &VolumeId| {
+                *id == record.active || record.spare.is_some_and(|(spare, _)| spare == *id)
+            };
+            created(record, records.receipt.as_ref()).filter(|id| !named(id))
         };
-        self.named.insert(record.active);
-        self.named.extend(record.spare.map(|(spare, _)| spare));
-        let active = self.volume(record.active)?;
-        self.owe_mark(&record, &active);
-        let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;
-        let (receipt_version, receipt) = match self.read::<Receipt>(Key::Replacement(shard)) {
-            Ok(read) => (Some(read.version()), Some(read.into_value())),
-            Err(StoreError::Absent) => (None, None),
-            Err(error) => return Err(Source::Store(error)),
+        let created: Vec<(usize, VolumeId)> = (held.iter().enumerate())
+            .filter_map(|(at, held)| Some((at, pending(held)?)))
+            .collect();
+        let (asks, keys): (Vec<usize>, Vec<Key>) = (created.into_iter())
+            .map(|(at, volume)| (at, Key::Volume(volume)))
+            .unzip();
+        let replacements = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+        answer(&mut held, &asks, replacements, |records, replacement| {
+            records.replacement = Some(replacement?.into_value());
+            Ok(())
+        });
+
+        let exits = |held: &Result<Option<ShardRecords>, Source>| {
+            let Ok(Some(records)) = held else {
+                return false;
+            };
+            let receipt = records.receipt.as_ref();
+            exit_read(
+                &self.bounds,
+                (&records.record, &records.active),
+                receipt,
+                lost,
+            )
         };
-        let named = |id: &VolumeId| {
-            *id == record.active || record.spare.is_some_and(|(spare, _)| spare == *id)
-        };
-        let pending = created(&record, receipt.as_ref()).filter(|id| !named(id));
-        let replacement = pending.map(|id| self.volume(id)).transpose()?;
-        let page_zero = match exit_read(&self.bounds, (&record, &active), receipt.as_ref(), lost) {
-            true => match self.read::<CoveragePage>(Key::Page(shard, 0)) {
-                Ok(page) => Some(Ok(PageZero::judge(page.value(), &record))),
+        let asks: Vec<usize> = (0..held.len()).filter(|&at| exits(&held[at])).collect();
+        let keys: Vec<Key> = (asks.iter().map(|&at| Key::Page(group[at], 0))).collect();
+        let pages = self.read_all::<CoveragePage>(&keys, ITEM_LIMIT, sources);
+        answer(&mut held, &asks, pages, |records, page| {
+            records.page_zero = Some(match page {
+                Ok(page) => Ok(PageZero::judge(page.value(), &records.record)),
                 Err(
                     error @ (StoreError::Unavailable
                     | StoreError::Unknown
                     | StoreError::Codec(_)
                     | StoreError::Absent),
-                ) => Some(Err(error)),
-                Err(error) => return Err(Source::Store(error)),
-            },
-            false => None,
-        };
+                ) => Err(error),
+                Err(error) => return Err(error),
+            });
+            Ok(())
+        });
+        held
+    }
+
+    fn reported(
+        &self,
+        record: ShardRecord,
+        (active, spare): (VolumeRecord, Option<VolumeRecord>),
+        held: &[(Host, &VolumeEntry)],
+        live: &BTreeSet<Host>,
+    ) -> ShardRecords {
         let tenure = (record.attempts.checked_mul(2))
             .filter(|&epoch| epoch > 0)
             .and_then(ActivatedEpoch::new)
@@ -1192,7 +1318,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .collect();
         let held = held_restart(&record, held, live);
         let kept = self.reports.unformatted(record.owner);
-        let unformatted = live.contains(&record.owner) && kept.contains(&(shard, record.active));
+        let unformatted =
+            live.contains(&record.owner) && kept.contains(&(record.shard, record.active));
         let judgement = VolumeJudgement {
             health: None,
             others: 0,
@@ -1200,20 +1327,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             streak: 0,
             confirmed: false,
         };
-        Ok(Some(ShardRecords {
+        ShardRecords {
             record,
             active,
             spare,
-            receipt,
-            receipt_version,
-            replacement,
-            page_zero,
+            receipt: None,
+            receipt_version: None,
+            replacement: None,
+            page_zero: None,
             entries,
             held,
             unsent,
             unformatted,
             judgement,
-        }))
+        }
     }
 
     /// Sets `ShardRecords::judgement` for each read shard. The first return value is `true` when every volume-record
@@ -1240,6 +1367,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (viewed, countable): (bool, bool),
         tick: u64,
         repeat: bool,
+        sources: &mut impl VolumeSource,
     ) -> (bool, Option<u32>) {
         let mut runs: BTreeMap<Shard, ViewRun> = (shards.iter())
             .filter(|shard| !matches!(shard.records, Ok(Some(_))))
@@ -1259,13 +1387,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (lookup, unnamed) = match needed {
             true => {
                 let listed: BTreeSet<Shard> = shards.iter().map(|shard| shard.shard).collect();
-                let lookup = self.look_up(read(), &listed, tick);
+                let lookup = self.look_up(read(), &listed, tick, sources);
                 let unnamed = lookup.read.then_some(lookup.unnamed);
                 (lookup, unnamed)
             }
             false => {
                 let unnamed = countable
-                    .then(|| self.count_unnamed(read(), tick))
+                    .then(|| self.count_unnamed(read(), tick, sources))
                     .flatten();
                 let listed = |volume| self.volumes.listed(volume, tick);
                 (Lookup::skipped(read(), listed), unnamed)
@@ -1321,16 +1449,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         read: impl Iterator<Item = &'r ShardRecords>,
         tick: u64,
+        sources: &mut impl VolumeSource,
     ) -> Option<u32> {
         let (named, settled) = Lookup::named(read, |volume| self.volumes.listed(volume, tick));
         let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
+        let known = |volume: &VolumeId| named.contains(volume) || settled.contains(volume);
+        let asked: Vec<VolumeId> = (unavailable.into_iter())
+            .filter(|volume| !known(volume) && !self.uncounted.contains(volume))
+            .filter(|&volume| self.unsound(volume, tick))
+            .collect();
+        let keys: Vec<Key> = asked.iter().map(|&volume| Key::Volume(volume)).collect();
+        let read = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
         let mut count = Some(0u32);
-        for volume in unavailable {
-            let known = named.contains(&volume) || settled.contains(&volume);
-            if known || self.uncounted.contains(&volume) || !self.unsound(volume, tick) {
-                continue;
-            }
-            match present(self.read::<VolumeRecord>(Key::Volume(volume))) {
+        for (volume, read) in asked.into_iter().zip(read) {
+            match present(read) {
                 Ok(Some(record)) if live(&record) => count = count.map(|n| n.saturating_add(1)),
                 Ok(Some(_)) => {
                     self.uncounted.insert(volume);
@@ -1387,6 +1519,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         read: impl Iterator<Item = &'r ShardRecords> + Clone,
         listed: &BTreeSet<Shard>,
         tick: u64,
+        sources: &mut impl VolumeSource,
     ) -> Lookup {
         let issuing = |records: &&ShardRecords| {
             records.record.reach == Reach::Shared
@@ -1405,7 +1538,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut orphans = 0u32;
         let unseen: Vec<Shard> = self.issuers.difference(listed).copied().collect();
         for shard in unseen {
-            match present(self.read::<Receipt>(Key::Replacement(shard))) {
+            match present(self.read::<Receipt>(Key::Replacement(shard), sources)) {
                 Ok(Some(receipt)) if receipt.phase == Phase::Issued => {
                     issuers.insert(shard);
                 }
@@ -1417,8 +1550,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(_) => answered = false,
             }
         }
-        for volume in unnamed {
-            match present(self.read::<VolumeRecord>(Key::Volume(volume))) {
+        let keys: Vec<Key> = unnamed.iter().map(|&volume| Key::Volume(volume)).collect();
+        let read = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+        for (volume, read) in unnamed.into_iter().zip(read) {
+            match present(read) {
                 Ok(Some(record)) if live(&record) => {
                     named.insert(volume);
                     if let Some(shard) = record.shard {
@@ -1466,18 +1601,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Some(due.collect())
     }
 
-    pub(super) fn omitted(&mut self, view: &ZoneView, due: &BTreeSet<VolumeId>) -> Pass {
+    pub(super) fn omitted(
+        &mut self,
+        view: &ZoneView,
+        due: &BTreeSet<VolumeId>,
+        sources: &mut impl VolumeSource,
+    ) -> Pass {
         let mut pass = Pass {
             omitted: Vec::new(),
             named: Vec::new(),
             unread: BTreeSet::new(),
         };
-        for &volume in due {
-            let held = present(self.read::<VolumeRecord>(Key::Volume(volume)));
+        let keys: Vec<Key> = due.iter().map(|&volume| Key::Volume(volume)).collect();
+        let read = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+        for (&volume, read) in due.iter().zip(read) {
+            let held = present(read);
             let selected = held.map(|held| held.and_then(|held| held.shard.zip(debtor(&held))));
             match selected {
                 Ok(Some((shard, host)))
-                    if !self.surveyed(view, (shard, volume), &mut pass.omitted) =>
+                    if !self.surveyed(view, (shard, volume), &mut pass.omitted, sources) =>
                 {
                     pass.named.push((volume, (shard, host)));
                 }
@@ -1500,12 +1642,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         view: &ZoneView,
         (shard, volume): (Shard, VolumeId),
         omitted: &mut Vec<ShardView>,
+        sources: &mut impl VolumeSource,
     ) -> bool {
         if let Ok(at) = view.shards.binary_search_by_key(&shard, |held| held.shard) {
             return match &view.shards[at].records {
                 Ok(Some(read)) if read.record.reach != Reach::Shared => true,
                 Ok(Some(read)) => {
-                    let receipt = present(self.read::<Receipt>(Key::Replacement(shard)));
+                    let receipt = self.read::<Receipt>(Key::Replacement(shard), sources);
+                    let receipt = present(receipt);
                     receipt.is_ok_and(|held| created(&read.record, held.as_ref()) != Some(volume))
                 }
                 Ok(None) => true,
@@ -1515,7 +1659,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let at = omitted.binary_search_by_key(&shard, |held| held.shard);
         let at = at.unwrap_or_else(|at| {
             let none = BTreeSet::new();
-            let records = self.shard_records(shard, &[], (&none, &none));
+            let read = self.shard_records(&[shard], &BTreeMap::new(), (&none, &none), sources);
+            let unanswered = Err(Source::Store(StoreError::Unavailable));
+            let records = read.into_iter().next().unwrap_or(unanswered);
             omitted.insert(at, ShardView { shard, records });
             at
         });

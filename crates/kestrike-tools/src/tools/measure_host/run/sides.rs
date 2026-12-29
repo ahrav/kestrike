@@ -318,7 +318,7 @@ impl Run<'_> {
         let ran = self.host.start(&owners)?;
         self.ended_us = self.host.now_us()?;
         if let Some(why) = &ran.refusal {
-            said(&format!("the owners of {name}: {why}"));
+            said(&format!("the owners of {name}: {why}"), 1);
         }
         let ended = ran.owners.iter().zip(&self.drives);
         let held = ended
