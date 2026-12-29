@@ -893,7 +893,11 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Retry or reconcile:** read again on later ticks; `loss_ticks` complete `error` observations in a row make the
   volume lost. A row that stays `VolumeImpaired` over a volume that lists in state `error` on more ticks than
   that: read `complete.volumes` on each document, since a failed or incomplete volume listing starts the run
-  again, and read the journal of the unit `kestrike-reconciler` on `{reconciler_host}` over the ticks on which
+  again. Where it reads false on every second document or more often, no run reaches `loss_ticks` and the page
+  `volume-lost` stays out however long the volume reads `error`: once two reads of this step in a row show state
+  `error`, take the volume as that page does, by
+  [RB-route-device step G1](RB-route-device.md#step-g1-read-the-alarms-series), and wait for no `{recovery_wait}`.
+  Otherwise read the journal of the unit `kestrike-reconciler` on `{reconciler_host}` over the ticks on which
   the row stayed so (`journalctl -u kestrike-reconciler --since '{since}'`, a read of the journal alone) for its
   lines on a tick's timing, and read the lines of one tick together, as
   [a late status](RB-control-plane.md#a-late-status) reads them. A tick that printed an overrun line, a line on
