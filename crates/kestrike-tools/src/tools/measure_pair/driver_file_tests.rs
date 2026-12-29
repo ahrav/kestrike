@@ -38,7 +38,7 @@ const WORKLOAD: &str = r#"{
 
 /// [`WORKLOAD`] and the tape of its seed 1 under a plan of its values, as the driver's reader
 /// takes them.
-fn taped() -> (Workload, Tape) {
+pub(super) fn taped() -> (Workload, Tape) {
     let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
     let mut taped = Vec::new();
     tape::write(&workload, 1, &mut taped).expect("the tape is written");
