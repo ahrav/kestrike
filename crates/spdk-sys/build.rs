@@ -33,12 +33,19 @@
 //! as `ENA_PROBE_MARK` and `ENA_PROBE_MARKED`, and the crate compiles with
 //! `cfg(spdk_sys_ena_probe_marked)` where the archive defines the probe's
 //! mark, under which its case on the driver's failed probe is compiled. An
-//! archive without a mark, as an install of an earlier patch set
-//! holds it, fails no build: a start of the main crate that attaches a port
-//! over a driver without a mark notes so in one line for each mark it
-//! lacks. A
-//! listing that `nm` cannot give fails the build, as each listing of the
-//! build's checks of a patch does.
+//! archive that `nm` cannot list fails the build.
+//!
+//! The build checks one archive symbol per patch in `metadata::MARKED_PATCHES`:
+//! the three marks in the ENA driver's archive and
+//! `eal_memalloc_set_page_hold` in the EAL's archive. An install lacks a
+//! patch when the linked archive does not define the patch's symbol. Cargo
+//! sets `PROFILE` to `debug` for `dev` and its derived profiles, and to
+//! `release` for `release` and its derived profiles. When `PROFILE` is
+//! `debug`, the build continues and prints one `cargo::warning` line that
+//! names each absent patch file. For every other value of `PROFILE`, the
+//! build stops with the same line before it writes the shim, the published
+//! copies or the link plan. Only the required archive symbols and `PROFILE`
+//! determine the build's response.
 //!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
@@ -150,6 +157,8 @@
 //! generated output, `cfg(spdk_sys_asan)` where the record states the
 //! sanitizer, the commit's patch set with no install's, the ENA driver's
 //! two marks as absent and a library that does not exist.
+//! A bindings-only build skips archive inspection and patch checks. A link of
+//! the crate fails there, since the named library is missing.
 
 use std::env;
 use std::ffi::OsStr;
@@ -489,14 +498,24 @@ fn main() {
             metadata::check_ena_metrics_result(&ena_archive.installed, prefix.as_bytes(), &code)
         })
         .unwrap_or_else(|reason| fail(&reason));
-    // The marks are read in the copy of the driver's archive that the link takes. An archive that
-    // lacks one is an older install's and fails nothing here.
     let symbols = archive_symbols(&ena_archive).unwrap_or_else(|reason| fail(&reason));
     emit_ena_marks(
         metadata::ena_marked(&symbols, metadata::ENA_STATISTICS_MARK),
         metadata::ena_marked(&symbols, metadata::ENA_PROBE_MARK),
         metadata::ena_marked(&symbols, metadata::ENA_START_MARK),
     );
+    let eal = archive_symbols(&archive(metadata::EAL_ARCHIVE)).unwrap_or_else(|e| fail(&e));
+    let listings = [
+        (metadata::ENA_ARCHIVE, symbols.as_str()),
+        (metadata::EAL_ARCHIVE, eal.as_str()),
+    ];
+    let absent = metadata::absent_patches(&listings);
+    let profile = env::var("PROFILE").unwrap_or_default();
+    match metadata::lacking(&absent, &profile, &prefix) {
+        Ok(None) => {}
+        Ok(Some(line)) => println!("cargo::warning={line}"),
+        Err(line) => fail(&line),
+    }
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
     let mut recorded = String::new();
