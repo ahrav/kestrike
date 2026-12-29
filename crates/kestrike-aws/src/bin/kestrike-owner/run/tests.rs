@@ -2461,7 +2461,8 @@ fn unprotected() {
 }
 
 /// The lab build's refusal with its line feed, written out: the one line the binary's entry writes behind
-/// the lab line for words that open with none of the six lab words.
+/// the lab line for a command line that opens with none of the seven lab words, and for `format-set` with a
+/// word behind it. The line names six of the seven, and not `format-set`.
 const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, run, supervise, status and launch, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
@@ -2496,13 +2497,14 @@ fn full_device() -> std::fs::File {
 
 /// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe that the child
 /// reads for each call but the last two, which go over the full device and over a pipe whose reader has
-/// gone. For a first word that is none of the six lab words, with a
+/// gone. For a first word that is none of the seven lab words, with a
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
-/// its module answered from a command line the entry refused. For each of the six lab words in its full
+/// its module answered from a command line the entry refused. For each of the six lab words that take a
+/// configuration, in its full
 /// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
 /// again that status and, behind the lab line, the word's own line on the refused configuration and no
 /// other: the entry hands the word's module the whole command line. The form of `run` is sent once more
@@ -2783,7 +2785,8 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
-/// ignored ahead of its lab line and of all six lab words, so the write of the lab line and the write of
+/// ignored ahead of its lab line and of all seven lab words, `launch` among them, so the write of the lab
+/// line and the write of
 /// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
 /// child answers `run` and `reset` through the binary's entry and requires of each the status of a refused
@@ -2799,7 +2802,7 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
     child::run_through(alone, UNPROTECTED_CASE, deadline, unprotected);
 }
 
-/// A command line that opens with none of the six lab words, one with no word among them, ends with the
+/// A command line that opens with none of the seven lab words, one with no word among them, ends with the
 /// lab build's own refusal behind the lab line and with status 2 ([`unanswered`]): the default build's
 /// refusal says that the build constructs no host gate, and a lab build's `run` constructs both gates. An
 /// entry that answers nothing for such a command line, which leaves it to the default build's refusal,

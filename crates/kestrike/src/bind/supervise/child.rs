@@ -261,7 +261,8 @@ pub fn file_sha256(path: &Path) -> Option<[u8; 32]> {
 /// the process executes at that open, an interpreter for a script, whatever the path of a program names by
 /// then. For a child whose spawn has returned that is the file the kernel executed for the spawn only
 /// where the started program has not replaced itself by a further exec ahead of the open: the digest is of
-/// the image the child ran when it was read, and no witness of the spawn's own exec. An exec or an end of
+/// the image the child ran when the supervisor read it, and no witness of the spawn's own exec. Where the
+/// program has replaced itself by then, the digest is the second program's. An exec or an end of
 /// the process behind the open changes nothing of the pass, which reads the file that open reached. The
 /// kernel executes regular files alone, so the open of the link for data reaches no device, and the file's
 /// type is read through the descriptor all the same (`Host::regular`).

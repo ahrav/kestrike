@@ -32,8 +32,10 @@
 //!   earlier start, and one that names another volume, is never returned.
 //! - IMAGE-BY-PLACE: a start's digest is the one its own line states in the field's one place, the word
 //!   behind `started=`, as 64 lowercase hexadecimal digits. A line with `unread` there, with another text
-//!   there, or with no such field, as an earlier build wrote it, is a start with no digest, and so is one
-//!   whose command line holds the field's text. The reader carries no digest from one `start` line to
+//!   there, or with no such field, as an earlier build wrote it, is a start with no digest. The command
+//!   line's text neither supplies nor invalidates the digest: a line with no field whose command line
+//!   holds the field's text is a start with no digest, and a line whose field states a digest reads as
+//!   that digest whatever its command line holds. The reader carries no digest from one `start` line to
 //!   another.
 
 use std::collections::VecDeque;
@@ -61,8 +63,8 @@ pub struct Started {
     /// The boot clock's reading at which the shell wrote the line, in microseconds.
     pub at_us: u64,
     pub pid: u32,
-    /// The SHA-256 of the executable the child ran, as its line states it (IMAGE-BY-PLACE); `None` for a
-    /// line that states `unread` or holds no such field.
+    /// The SHA-256 of the image the child ran when its supervisor read it, as its line states it
+    /// (IMAGE-BY-PLACE); `None` for a line that states `unread` or holds no such field.
     pub image: Option<[u8; 32]>,
 }
 

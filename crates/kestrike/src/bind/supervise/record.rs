@@ -9,15 +9,18 @@
 //! wait that returned the end, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
-//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256 of the executable
-//!   the child runs as 64 lowercase hexadecimal digits, read from the child's own image behind its spawn,
-//!   on a thread beside the shell's loop, or `unread` where that read gave the shell no digest inside 1 s
-//!   of the spawn's return (`IMAGE_WAIT` of `shell`): the image could not be read, its read was still out
-//!   at that bound, or an earlier start's read was still out at this start; `command=`, its command line to
-//!   the line's end. The
-//!   digest's field stands in that one place, so a text of the command line that reads as the field is
-//!   none. A line that an earlier build wrote holds no such field, and reads as a start whose digest is
-//!   `unread`.
+//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256 of the image the
+//!   child ran when the supervisor read it, as 64 lowercase hexadecimal digits, read from the child's own
+//!   image behind its spawn, on a thread beside the shell's loop, or `unread` where that read gave the
+//!   shell no digest inside 1 s of the spawn's return (`IMAGE_WAIT` of `shell`): the image could not be
+//!   read, its read was still out at that bound, or an earlier start's read was still out at this start;
+//!   `command=`, its command line to the line's end. The digest is of the file the child's process
+//!   executed at the read's open. That is the program of the command line only where that program had not
+//!   replaced itself by a further exec ahead of the open: where it had, the line states the second
+//!   program's digest under the first's command line. The digest's field stands in that one place: the
+//!   command line's text neither supplies a digest nor invalidates the field's. A line that an earlier
+//!   build wrote holds no such field, and reads as a start whose digest is `unread`. A reader of the build
+//!   before the field stops at `pid=` and ignores the field.
 //! - `status`: `phase=`, the phase of a status the child wrote to its status pipe, and for the phase
 //!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where it holds one. Each
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
@@ -241,8 +244,8 @@ impl Record {
     }
 
     /// The `start` line of the child `pid` the shell started as `incarnation` with `command`, whose process
-    /// started in the clock tick `started` and runs the executable of the SHA-256 `image`, `None` where the
-    /// shell took no digest of that image inside its bound.
+    /// started in the clock tick `started` and ran the image of the SHA-256 `image` when the shell read it,
+    /// `None` where the shell took no digest of that image inside its bound.
     ///
     /// # Errors
     ///

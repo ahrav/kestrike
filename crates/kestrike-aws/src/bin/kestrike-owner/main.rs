@@ -52,9 +52,11 @@
 //! backoff or, behind a planned end of a run of 50 s or longer, with no wait, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
 //! device. `status` reads the supervisor's record, prints its newest start with that start's latest phase,
 //! its newest end and the lines that start's child left in it, and opens no device. `launch` reads three
-//! digests and writes nothing but its three lines: the executable that answers it, from its own image; the
-//! digest that the record's newest start states for the child the supervisor started; and the file at this
-//! executable's path, which a supervisor of it would start next. Each line states a digest that was read or
+//! digests and writes nothing but its three lines, to its standard output: the executable that answers it,
+//! from its own image; the digest that the newest complete start in the part of the record it reads states
+//! for the image that start's child ran when the supervisor read it; and the file at the path the kernel
+//! names for this invocation's executable at that lookup, which it opens only where a pin of the entry
+//! shows a regular file. Each line states a digest that was read or
 //! `unread` with its cause. The first is the running supervisor's own digest only where that supervisor
 //! was started from the same file and the file was not replaced since, which the word does not show.
 

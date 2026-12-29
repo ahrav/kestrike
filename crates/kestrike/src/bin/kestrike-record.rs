@@ -6,8 +6,9 @@
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
 //!
 //! `kestrike-record format-set` reads no key and no value: it prints the SHA-256 of the decoder's own executable
-//! and the format set its build declares, through the word every program of a build shares
-//! (`kestrike::failover::rollout::print::word`).
+//! and the format set its build declares, through the word that the programs beside the inspector share
+//! (`kestrike::failover::rollout::print::word`). The inspector holds a word of its own, which prints through
+//! the same text of a set and through no call of that word.
 
 use std::ffi::OsString;
 use std::fmt::Display;

@@ -677,7 +677,8 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
 /// a holder of the supervisor's lock:
 ///
 /// - no record: `unread` with the open's error, status 1, and no record is made;
-/// - a record with no `start` line, empty or an `end` alone: `unread`, the record holds no start, status 1;
+/// - a record with no `start` line, empty or an `end` alone: `unread`, since no complete start stands in
+///   the part of the record the word read, status 1;
 /// - a start of the form before the field: its incarnation and its pid with `unread`, status 1;
 /// - a start with its field: the digest the line states, status 0;
 /// - a start whose field reads `unread`, or holds 63 digits: `unread`, status 1;
@@ -737,7 +738,8 @@ fn launched() {
              executable-sha256={digest}\n"
         )
     };
-    let none = "newest-start executable-sha256=unread cause=the record holds no start\n";
+    let none = "newest-start executable-sha256=unread cause=no complete start stands in the part of the \
+                record the word read\n";
     let earlier = "started=9 command=owner run";
     let torn = start(8, 43, &stated(&second));
     let rows = [

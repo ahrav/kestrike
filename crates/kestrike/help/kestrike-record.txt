@@ -250,4 +250,7 @@ format-set` prints its own, and exits 0. It reads no key and no standard
 input. It exits 2 where the executable could not be read or the set could
 not be written, with one line on standard error, `kestrike-record:
 format-set: ` and the cause, where that line can be written. A word behind
-`format-set` is a usage fault and exits 2.
+`format-set` is a usage fault and exits 2, unless `--version` or `-V`
+stands anywhere on the command line: that word takes precedence, as the
+paragraph on the version states, and the decoder answers the version and
+prints no set.
