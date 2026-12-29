@@ -1382,6 +1382,67 @@ fn a_request_frame_the_send_leaves_behind_an_answer_it_took_is_owed_the_next_tok
     );
 }
 
+/// A request frame that the send leaves behind an answer it left too earns
+/// no turn and does not lead the next poll. The bucket holds two tokens:
+/// the answer takes the first and the first fragment the second, behind
+/// the answer's token, and the send takes nothing. Both tokens come back
+/// and the turn goes back with the answer, to where it stood ahead of it,
+/// so the next poll offers the answer and the first fragment again, in
+/// that order. A core that had the next poll stage requests first behind
+/// every returned frame that had staged behind an answer's token would
+/// offer the first two fragments there, and the answer that never left
+/// would wait behind them.
+#[test]
+fn a_request_frame_the_send_leaves_behind_an_answer_it_left_too_does_not_lead_the_next_poll() {
+    let (mut core, _) = paced_under(2);
+    let queued = parked_answer(&mut core);
+    let left = offered_taking(&mut core, 0, 0);
+    let again = sent(&mut core, 0);
+    assert_eq!(
+        (queued, left, again),
+        (Answer::Queued, vec![PARKED, data(0)], vec![PARKED, data(0)]),
+        "the send took neither the answer nor the first fragment behind it, so the next poll stages replies first again and offers both in the same order"
+    );
+}
+
+/// An answer that the send leaves with the frame behind it leaves at the
+/// next poll, ahead of that frame, beside another peer's answers. Peer 0
+/// has an answer queued at every poll; peer 1 has one answer and a GET's
+/// fragments ready; each bucket holds two tokens and the send takes one
+/// frame a poll. The first poll offers peer 0's answer, peer 1's answer
+/// and peer 1's first fragment, and the send takes peer 0's answer. Peer
+/// 1's answer never left, so its first fragment is owed nothing and the
+/// second poll stages replies first, from peer 1's ring: the send takes
+/// peer 1's answer. Behind that answer the first fragment is owed the
+/// token, so the third poll stages requests first and the send takes the
+/// fragment. A core that had the second poll stage requests first would
+/// give the send peer 1's fragments, one a poll, and peer 1's answer would
+/// wait until its transfer had no frame ready.
+#[test]
+fn an_answer_the_send_leaves_beside_its_frame_is_taken_next_ahead_of_that_frame() {
+    let mut core = paced_with(2, 2);
+    let id = admitted_for(&mut core, 1);
+    deliver(&mut core, id, 4, 0..4, 0);
+    let queued = answer_of(&mut core, 1);
+    let mut taken = Vec::new();
+    for poll in 0..3 {
+        let _ = answer_of(&mut core, 0);
+        taken.extend(taken_first(&mut core, poll * 1_000));
+    }
+    assert_eq!(
+        (queued, taken),
+        (
+            Answer::Queued,
+            vec![
+                (0, Kind::Parked, 0),
+                (1, Kind::Parked, 0),
+                (1, Kind::Data, 0)
+            ]
+        ),
+        "with two tokens a peer and a send that takes one frame a poll, peer 1's answer that the send left is taken at the second poll and its first fragment at the third"
+    );
+}
+
 /// A request frame that the send leaves and that was owed nothing gains no
 /// turn. The first fragment takes the peer's token with no answer sent before it,
 /// and the send takes nothing. An answer queued behind the refused poll
