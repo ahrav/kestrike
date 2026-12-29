@@ -1416,6 +1416,7 @@ fn a_failed_stop_behind_a_drain_s_fault_is_the_mark_unworded_or_both_sentences()
     let program = OsStr::new("prog");
     let unread = "`prog`: its output cannot be read: boom";
     let unlooked = "`prog`: it cannot be waited for: Operation not permitted (os error 1)";
+    crate::process::tests::sole_waiter();
     for (drain, sentence) in [
         (Refusal::unfit(), None),
         (
