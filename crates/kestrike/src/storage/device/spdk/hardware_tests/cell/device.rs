@@ -25,7 +25,7 @@ use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
 use crate::failover::evidence::Pair;
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
+    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
 #[cfg(test)]
 use crate::storage::ControllerEvent;
@@ -376,6 +376,9 @@ pub(crate) fn pooled<E>(
     move |nvme| {
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
+            if let Some(roads) = DmaObserved::read(&host.0).movable {
+                return Err(Refused::new(format!("registration: Frames: {roads}")));
+            }
         }
         start(nvme)
     }
@@ -1092,7 +1095,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         ) {
             Ok(mut volume) => {
                 if self.bounded {
-                    super::binding::bounded(&mut volume);
+                    super::binding::bounded(&mut volume, None);
                 }
                 Ok(volume)
             }

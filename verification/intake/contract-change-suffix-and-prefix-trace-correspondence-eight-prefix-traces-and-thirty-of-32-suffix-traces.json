@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-and-prefix-trace-correspondence-eight-prefix-traces-and-thirty-of-32-suffix-traces",
+  "kind": "contract-change",
+  "changed": "The invariants of two records in verification/obligations.json, by their counts alone. prefix-trace-correspondence: the directory of the prefix model's traces holds unknownLands beside the seven earlier ones, so the invariant holds at the initial state and after each of 56 steps in place of 45, and the set's slots and its quarantine are compared at 44 states in place of 36. suffix-trace-correspondence: the directory of the suffix model's traces holds 32 traces, and the invariant names the thirty that its replay drives against the suffix log, where it read every committed trace. The other two, handoffSealed and appenderWrap, are held by the new record planned-handoff-and-suffix-manifest-trace-correspondence. No compared component, model or rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-and-suffix-manifest-trace-correspondence",
+    "reason": "The new record states what holds on the two suffix traces that suffix-trace-correspondence leaves out and on the three traces of the outgoing transfer."
+  }
+}

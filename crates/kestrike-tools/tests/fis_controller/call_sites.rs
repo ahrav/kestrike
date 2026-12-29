@@ -789,7 +789,7 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 40] = [
+const ITEMS: [(&str, &str); 41] = [
     ("fixtures", "close"),
     ("fixtures", "drained"),
     ("git", "spawned"),
@@ -815,6 +815,7 @@ const ITEMS: [(&str, &str); 40] = [
     ("host_stop_controller", "list_repr"),
     ("host_stop_controller", "os_error_class"),
     ("host_stop_controller", "pure"),
+    ("kani", "top"),
     ("measurement_frame", "child"),
     ("ownership", "Opened"),
     ("ownership", "ignored"),

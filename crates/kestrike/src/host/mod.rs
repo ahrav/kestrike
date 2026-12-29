@@ -124,6 +124,8 @@ pub mod cycle;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
+#[cfg(kani)]
+mod fallback_kani;
 pub mod fencer;
 pub mod gate;
 pub mod incarnation;

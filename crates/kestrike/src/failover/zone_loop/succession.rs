@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::InstanceId;
+use crate::failover::flip::next_generation;
 use crate::failover::loss::{
-    CreateError, Decision, Evidence, Phase, Provider, Receipt, refused, single_reach,
+    CreateError, Decision, Evidence, Phase, Provider, Receipt, refused, single_reach, tick_judges,
 };
 use crate::failover::reconcile::{ReconcileError, StandbyGate, marks, misstated};
 use crate::failover::records::{Host, Layout, MIN_ERA, Reach, VolumeId, VolumeRecord, VolumeState};
@@ -235,6 +236,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn prove(
         &mut self,
         view: &mut ZoneView,
+        listed: bool,
         now_us: u64,
         sources: &mut impl VolumeSource,
     ) {
@@ -250,10 +252,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (self.survey.exposure).park(shard, target, refused(records), now_us);
             }
         }
+        let instances = listed && !view.late_instances;
+        let listed = (instances, view.volumes.is_ok() && !view.late_volumes);
         let proves = |records: &ShardRecords| {
-            let evidence = self.judged(view, records, now_us)?;
-            let decision = single_reach(&records.record, &evidence);
-            Some((records.record.shard, decision))
+            let record = &records.record;
+            let Some(evidence) = self.judged(view, records, now_us) else {
+                let mut hosts = view.hosts.iter().filter(|_| !view.late_instances);
+                let owner = hosts.find(|host| host.entry.host == record.owner);
+                let judged = tick_judges(records, owner.map(|host| host.verdict), listed);
+                let kept = self.telemetry.keeps_exhausted(record.shard, judged)
+                    && next_generation(record).is_none();
+                return kept.then_some((record.shard, Decision::Hold(None)));
+            };
+            Some((record.shard, single_reach(record, &evidence)))
         };
         let held = view.shards.iter().filter_map(read_of).filter(single);
         view.proved = held.filter_map(proves).collect();

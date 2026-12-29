@@ -11,7 +11,7 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::DiskEntry;
 use crate::failover::zone_loop::disks::NoDisk;
-use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
+use crate::failover::zone_loop::evidence::{HostEvidence, Instance, InstanceState, StatusCheck};
 use crate::failover::zone_loop::observe::ZoneView;
 use crate::failover::zone_loop::plan::{Moves, Step, Survey};
 use crate::failover::zone_loop::replace::Replaced;
@@ -2569,6 +2569,181 @@ fn a_loss_at_the_last_generation_reads_exhausted_and_no_tick_writes() {
         let claimed = reconciler(cell.store()).claim(&gate, id(1), &evidence);
         assert_eq!(claimed.err(), Some(ReconcileError::Exhausted), "{reach:?}");
         assert_eq!(single_commits(&cell, 1), written, "{reach:?}");
+    }
+}
+
+fn exhausted_tick(
+    cell: &mut Cell,
+    own: Option<VolumeEntry>,
+) -> ((ShardState, Option<Blocker>), u32, HostEvidence) {
+    let owner = owner_of(1, HOSTS).get();
+    for number in 1..=cell.fixture.hosts {
+        if !cell.silent.contains(&number) {
+            let entries = own.filter(|_| number == owner);
+            cell.fixture.publish(number, entries.as_slice());
+        }
+    }
+    let directory = Ok(cell.fixture.directory());
+    let tick = (cell.zone).tick(directory, &mut cell.fixture.world, cell.now_us);
+    cell.now_us += 10 * S;
+    let counted = tick.part.blockers[Blocker::ReplacementExhausted.position()];
+    let zone = tick
+        .survey
+        .observation()
+        .zone
+        .as_ref()
+        .expect("a read zone");
+    let mut hosts = zone.hosts.iter();
+    let view = hosts.find(|view| view.entry.host == host(owner)).unwrap();
+    (row(&tick.survey, 1), counted, view.verdict)
+}
+
+#[test]
+fn an_exhausted_shard_of_single_reach_keeps_its_row_and_its_count_while_no_tick_judges_its_instance()
+ {
+    let mut cell = cell_of(&[Reach::Instance]);
+    let last = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+        generation: last,
+        ..record
+    });
+    offer(&mut cell, &[own_disk(1, Reach::Instance)]);
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    let ticked = |cell: &mut Cell| {
+        let (read, counted, _) = exhausted_tick(cell, None);
+        (read, counted)
+    };
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    let listed = (0..12).map(|_| ticked(&mut cell)).last();
+    assert_eq!(
+        listed,
+        Some((exhausted, 1)),
+        "the listing shows the bound instance terminated"
+    );
+    cell.fixture.world.faults.instances = true;
+    assert_eq!(
+        ticked(&mut cell),
+        (exhausted, 1),
+        "the instance listing fails"
+    );
+    assert_eq!(
+        ticked(&mut cell),
+        (exhausted, 1),
+        "the instance listing fails again"
+    );
+    cell.fixture.world.faults.instances = false;
+    cell.fixture.world.faults.late.0 = true;
+    assert_eq!(
+        ticked(&mut cell),
+        (exhausted, 1),
+        "the instance listing is late"
+    );
+    cell.fixture.world.faults.late.0 = false;
+    cell.faults.borrow_mut().unread = Some(Key::Shard(id(1)));
+    let (unread, _) = ticked(&mut cell);
+    assert_eq!(
+        unread.1,
+        Some(Blocker::StoreUnavailable),
+        "the record is unread"
+    );
+    cell.faults.borrow_mut().unread = None;
+    cell.fixture.world.faults.instances = true;
+    assert_eq!(
+        ticked(&mut cell),
+        (exhausted, 1),
+        "no listing behind the unread record"
+    );
+    cell.fixture.world.faults.instances = false;
+    assert_eq!(
+        ticked(&mut cell),
+        (exhausted, 1),
+        "the listing shows the instance terminated again"
+    );
+    let owner = instance(owner_of(1, HOSTS).get());
+    let mut rows = cell.fixture.world.instances.iter_mut();
+    rows.find(|row| row.instance == owner).unwrap().state = InstanceState::Running;
+    let (running, counted) = ticked(&mut cell);
+    assert_ne!(running, exhausted, "the listing shows the instance running");
+    assert_eq!(counted, 0, "the listing shows the instance running");
+    cell.fixture.world.faults.instances = true;
+    let (unlisted, counted) = ticked(&mut cell);
+    assert_ne!(
+        unlisted, exhausted,
+        "no listing behind a row that read another state"
+    );
+    assert_eq!(
+        counted, 0,
+        "no listing behind a row that read another state"
+    );
+}
+
+#[test]
+fn an_exhausted_shard_whose_owner_is_parked_keeps_its_row_and_its_count_while_no_tick_judges_the_park()
+ {
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    for reach in SINGLE {
+        let mut cell = cell_of(&[reach]);
+        let last = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+        rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+            generation: last,
+            ..record
+        });
+        offer(&mut cell, &[own_disk(1, reach)]);
+        let own = Some(parked(&cell, Metadata::OtherDevice));
+        let settled = (0..34).map(|_| exhausted_tick(&mut cell, own)).last();
+        assert_eq!(
+            settled,
+            Some((exhausted, 1, HostEvidence::Live)),
+            "{reach:?}: the live owner's entry reads parked and refused past the dwell"
+        );
+        cell.fixture.world.faults.volumes = true;
+        assert_eq!(
+            exhausted_tick(&mut cell, own),
+            (exhausted, 1, HostEvidence::Live),
+            "{reach:?}: the volume listing fails"
+        );
+        cell.fixture.world.faults.volumes = false;
+        cell.fixture.world.faults.late.1 = true;
+        assert_eq!(
+            exhausted_tick(&mut cell, own),
+            (exhausted, 1, HostEvidence::Live),
+            "{reach:?}: the volume listing is late"
+        );
+        cell.fixture.world.faults.late.1 = false;
+        let owner = host(owner_of(1, HOSTS).get());
+        cell.fixture.world.faults.reports.insert(owner);
+        let unread: Vec<_> = (0..5).map(|_| exhausted_tick(&mut cell, own)).collect();
+        for (tick, &(read, counted, _)) in unread.iter().enumerate() {
+            let what = format!("{reach:?}: the owner's report is unread, tick {tick}");
+            assert_eq!((read, counted), (exhausted, 1), "{what}");
+        }
+        assert_eq!(
+            unread.last().map(|read| read.2),
+            Some(HostEvidence::Unknown),
+            "{reach:?}: premise: the unread host leaves its verdict unknown"
+        );
+        cell.fixture.world.faults.reports.clear();
+        assert_eq!(
+            exhausted_tick(&mut cell, own),
+            (exhausted, 1, HostEvidence::Live),
+            "{reach:?}: the owner's report reads again"
+        );
+        let (served, counted, verdict) = exhausted_tick(&mut cell, None);
+        assert_eq!(verdict, HostEvidence::Live, "{reach:?}: the park ended");
+        assert_ne!(served, exhausted, "{reach:?}: the park ended");
+        assert_eq!(counted, 0, "{reach:?}: the park ended");
+        cell.fixture.world.faults.volumes = true;
+        let (unlisted, counted, _) = exhausted_tick(&mut cell, None);
+        let what = format!("{reach:?}: no volume listing behind a row that read another state");
+        assert_ne!(unlisted, exhausted, "{what}");
+        assert_eq!(counted, 0, "{what}");
     }
 }
 
