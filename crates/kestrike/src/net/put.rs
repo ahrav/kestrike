@@ -1020,6 +1020,11 @@ impl<'m> PutCore<'m> {
         self.report
     }
 
+    pub(super) fn room_waiting(&self) -> Option<(u32, u64)> {
+        let waiters = self.report.room_waiters;
+        (waiters != 0).then_some((waiters, self.room_began_us))
+    }
+
     /// Whether this turn lends: a PUT takes any write command the volume admits, where a turn that lends nothing gives a PUT a command only while its peer holds fewer than its share.
     #[cfg(test)]
     pub(super) fn lends(&self) -> bool {
