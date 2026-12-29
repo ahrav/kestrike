@@ -5045,11 +5045,13 @@ fn short_rise_run(
 /// behind the successor's first status, are one boot's with no gap in their sequence, the entry they carry
 /// is the builder's, and the catalog's test evaluator, given each report's contract view under the
 /// catalog's own row, fires once: on the first report that carries the entry. No report behind the
-/// successor's first status carries it: the agent keeps a final status of an end held ahead of a tenure
-/// until one report carried it, and that status then gives way to the successor's in the agent's one row of
-/// the volume. The seal is a test build's, under the crate-test gate; outside the tests a lab build alone
-/// seals, and no build of a deployment does. The plant of this case is its clean twin's supervision, whose
-/// child is this one's with the final status withheld.
+/// successor's first status carries it: in this supervision a seal falls due within a second of the end,
+/// so one sealed report carries the entry, and the agent drops the copy it keeps of such a final status
+/// apart from its volume's row once a sealed report carried the entry (LATEST-INSTALLED of `agent` states
+/// each end of that keep); the successor's status holds the row from its receipt. The seal is a test
+/// build's, under the crate-test gate; outside the tests a lab build alone seals, and no build of a
+/// deployment does. The plant of this case is its clean twin's supervision, whose child is this one's with
+/// the final status withheld.
 #[test]
 fn a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each_of_its_two_phases()
 {
