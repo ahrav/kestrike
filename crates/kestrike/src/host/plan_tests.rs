@@ -10957,7 +10957,10 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
  {
     let mut bodies = vec![LARGEST; 13];
     bodies.extend([16_384; 100]);
-    let (pool, each, refusals, found) = fills_behind_the_pool(&bodies, 0);
+    let (pool, each, refusals, found) = {
+        let _sealed_at_once = BlockAChange::held();
+        fills_behind_the_pool(&bodies, 0)
+    };
     assert!(
         pool >= 7_400 && found.len() == 113,
         "premise: thirteen fills at the cap, which take the free run beside the mark, and 100 of five units in a \
@@ -10970,10 +10973,26 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
         (gone, *dearest),
         (0, 5),
         "the fills of five units gone of 100 and the residents that the dearest of them cost, on the keys of \
-         the two older cases. The warm load's members are old to the window by the load's clock, so each \
+         the two older cases, where a removal's block seals at the poll behind its record. The warm load's \
+         members are old to the window by the load's clock, so each \
          fill's run is made from the five one-unit residents beside the free units and each of the 100 fills \
          is found at the end: {:?}, {refusals} refusals",
         &each[13..]
+    );
+    let (_, gathered, _, kept) = fills_behind_the_pool(&bodies, 0);
+    let costs = |each: &[u64]| {
+        let dearest = each[13..].iter().max().copied().unwrap_or(0);
+        (each[13..].iter().sum::<u64>(), dearest)
+    };
+    let (total, dearest) = costs(&gathered);
+    let gone = kept[13..].iter().filter(|found| !**found).count();
+    assert_eq!(
+        (gone, total, dearest <= 15),
+        (0, costs(&each).0, true),
+        "under the plan's flush age the removals of a run rest in the open block, the window takes up to two \
+         further runs of five residents meanwhile and the fills behind find them made: no fill is gone, the \
+         100 fills cost the same residents in sum, and the dearest costs {dearest}: {:?}",
+        &gathered[13..]
     );
 }
 
@@ -10984,7 +11003,12 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
     let bodies = bodies.as_slice();
     let runs: Vec<_> = std::thread::scope(|scope| {
         let runs: Vec<_> = (1..=10_u64)
-            .map(|seed| scope.spawn(move || fills_behind_the_pool(bodies, seed)))
+            .map(|seed| {
+                scope.spawn(move || {
+                    let _sealed_at_once = BlockAChange::held();
+                    fills_behind_the_pool(bodies, seed)
+                })
+            })
             .collect();
         (runs.into_iter())
             .map(|run| run.join().expect("the tenures of one set of keys end"))
