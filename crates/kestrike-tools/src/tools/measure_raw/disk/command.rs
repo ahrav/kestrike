@@ -34,6 +34,7 @@ const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 /// The limit is 511 segments of 8 jobs each.
 const FIO_JOBS_MAX: u64 = 4_088;
 const FILES_BESIDE: u64 = 32;
+const STREAMS_AND_PROGRAM: u64 = 3 + 1;
 const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
 const RUNG_S: (u64, u64) = (2, 10);
@@ -129,6 +130,16 @@ fn runs(jobs: u64) -> Result<(), String> {
     }
 }
 
+fn least_s(host: &Host, word: Word, asked: &Asked) -> Option<u64> {
+    let again = Load::CLIMBED.iter().filter(|load| **load != Load::Read);
+    let runs = match word {
+        Word::Sweep => host.overwrites.runs_least + again.count() * WINDOW_RUNS,
+        Word::Point | Word::Condition => host.overwrites.runs_least,
+    };
+    let least = (runs as u64).saturating_mul(OVERWRITE_S);
+    (asked.condition == Condition::Sustained).then_some(least)
+}
+
 fn paced(point: Point, share: u64) -> Result<Option<[u64; 3]>, String> {
     let Some(rate) = point.rate else {
         return Ok(None);
@@ -210,11 +221,12 @@ impl Command<'_> {
             Condition::Sustained => self.overwriting(),
             _ => 1,
         };
-        let least = (self.host.overwrites.runs_least as u64).saturating_mul(OVERWRITE_S);
-        if self.asked.condition == Condition::Sustained && self.asked.limit.as_secs() < least {
+        let least = least_s(self.host, word, self.asked);
+        let left = self.left().as_secs();
+        if let Some(least) = least.filter(|least| left < *least) {
             return Err(format!(
-                "--limit-s {} ends the command ahead of the {least} s that the overwrites of \
-                 sustained run at the least",
+                "{left} s are left of --limit-s {} behind the drives' locks, and the overwrites \
+                 of sustained run {least} s at the least",
                 self.asked.limit.as_secs()
             ));
         }
@@ -271,11 +283,12 @@ impl Command<'_> {
         let unread = |error: io::Error| format!("the limit of open files does not read: {error}");
         let files = (self.host.files)(&self.host.root).map_err(unread)?;
         let opened = jobs.max(over * drives);
-        if opened.saturating_add(FILES_BESIDE) > files {
+        let inherited = STREAMS_AND_PROGRAM + Drive::HELD * drives;
+        if opened.saturating_add(inherited + FILES_BESIDE) > files {
             return Err(format!(
-                "fio opens a drive once for each of its {opened} jobs, and with {FILES_BESIDE} \
-                 descriptors more they pass the limit of {files} open files: a higher `ulimit -n` \
-                 helps"
+                "fio opens a drive once for each of its {opened} jobs and inherits {inherited} \
+                 descriptors, and with {FILES_BESIDE} more for what it opens by itself they pass \
+                 the limit of {files} open files: a higher `ulimit -n` helps"
             ));
         }
         let requests = match (&parts, self.asked.point) {
@@ -965,6 +978,14 @@ fn admitted<'c>(
         read.map_err(|reason| format!("--workload {path:?}: {reason}"))
     });
     let split = split.transpose()?;
+    let least = least_s(host, word, asked);
+    if let Some(least) = least.filter(|least| asked.limit.as_secs() < *least) {
+        return Err(format!(
+            "--limit-s {} ends the command ahead of the {least} s that the overwrites of \
+             sustained run at the least",
+            asked.limit.as_secs()
+        ));
+    }
     let drives = asked
         .drives
         .iter()

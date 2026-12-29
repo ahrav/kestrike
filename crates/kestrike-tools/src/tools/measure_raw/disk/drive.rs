@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -122,12 +122,36 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
 /// across `exec` while that descriptor stays open in the process that resolves the name.
 pub(super) fn inherited(pin: &File) -> io::Result<PathBuf> {
     let number = pin.as_raw_fd();
+    kept(number).map(|()| Path::new("/proc/self/fd").join(number.to_string()))
+}
+
+fn kept(number: RawFd) -> io::Result<()> {
     // SAFETY: `fcntl` with `F_SETFD` takes a descriptor and a word of flags and reads no memory of
     // the caller.
     match unsafe { libc::fcntl(number, libc::F_SETFD, 0) } {
-        0 => Ok(Path::new("/proc/self/fd").join(number.to_string())),
+        0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
+}
+
+/// `handed_on` clears close-on-exec on each descriptor of the process that names the file of
+/// `pin`: the pin, the `O_EXCL` claim and the `flock`. A child inherits the claim and the `flock`
+/// across `exec`.
+fn handed_on(pin: &File) -> io::Result<()> {
+    let own = pin.metadata()?;
+    for entry in fs::read_dir("/proc/self/fd")? {
+        let entry = entry?;
+        let number = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok());
+        let held = fs::metadata(entry.path()).ok();
+        let held = held.filter(|held| (held.dev(), held.ino()) == (own.dev(), own.ino()));
+        if let (Some(number), Some(_)) = (number, held) {
+            kept(number)?;
+        }
+    }
+    Ok(())
 }
 
 fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
@@ -256,6 +280,10 @@ pub(super) struct Drive {
 }
 
 impl Drive {
+    /// A child of the command inherits `HELD` descriptors of each drive: the pin, the `O_EXCL`
+    /// claim and the `flock`.
+    pub(super) const HELD: u64 = 3;
+
     pub(super) fn marked(
         host: &Host,
         path: &str,
@@ -282,6 +310,7 @@ impl Drive {
             .open(&name)
             .map_err(unopened)?;
         locked(path, &file, end)?;
+        handed_on(&pin).map_err(unopened)?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
