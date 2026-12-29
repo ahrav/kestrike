@@ -1853,15 +1853,24 @@ impl<'m> PutCore<'m> {
             };
             return Err(BeginRefusal::Admission(status));
         }
-        let attempt = volume
-            .storage()
-            .begin_fill(
+        let storage = volume.storage();
+        let begin = || {
+            storage.begin_fill(
                 &header.key,
                 version,
                 self.tries,
                 &mut WorkBudget::new(self.work),
             )
-            .map_err(BeginRefusal::Fill)?;
+        };
+        let mut begun = begin();
+        if matches!(begun, Err(BeginError::FillSlotsFull)) {
+            let mut work = WorkBudget::new(self.work.saturating_mul(2));
+            let served = storage.service_fills_of(&header.key, self.tries, &mut work);
+            if served.is_ok_and(|served| served.released > 0) {
+                begun = begin();
+            }
+        }
+        let attempt = begun.map_err(BeginRefusal::Fill)?;
         let deadline_us = now_us.saturating_add(self.wait_us(header));
         let put = Put {
             peer: session.peer,
