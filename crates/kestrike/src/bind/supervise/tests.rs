@@ -581,7 +581,7 @@ fn the_shell_s_policy_states_the_two_bounds_and_sums_to_the_restart_grace() {
 }
 
 /// A child killed with `SIGKILL` is read through its descriptor as a death by signal 9 with no label, and
-/// behind the backoff one child starts with a greater incarnation and no label of a last end, while the
+/// behind the backoff one child starts with a greater incarnation, while the
 /// holder mark shows one child at a time and the first child reads as reaped when the shell asks for the
 /// second start's words. The stop then ends the second child, whose exit names its label, and the record's
 /// reader returns that start and that end as the newest. The first start's
@@ -607,7 +607,7 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             assert!(first.incarnation < second.incarnation, "{starts:?}");
             assert_eq!(
                 (first.label.as_str(), second.label.as_str()),
-                ("none", "none")
+                ("none", "fault")
             );
             let record = stage.record();
             let [start, end, restart, stopped] = &record[..] else {
@@ -1094,6 +1094,27 @@ fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
                 assert!(*wait >= least * BACKOFF_US, "{waits_us:?}");
             }
             assert_eq!(waits_us.len(), 4);
+        },
+    );
+}
+
+#[test]
+fn the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_takes_none() {
+    exact_child::run(
+        "bind::supervise::tests::the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_takes_none",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-signal-label");
+            let (ended, said) = supervised(&stage, &["serve", "exit-7", "serve"], |stage| {
+                let began = until("the first start", || stage.starts().first().cloned());
+                kill(began.pid);
+                until("the third start", || stage.starts().get(2).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let starts = stage.starts();
+            let labels: Vec<&str> = starts.iter().map(|began| began.label.as_str()).collect();
+            assert_eq!(labels, ["none", "fault", "none"]);
         },
     );
 }
@@ -2186,7 +2207,7 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
-            assert_eq!(stage.starts()[1].label, "none");
+            assert_eq!(stage.starts()[1].label, "fault");
         },
     );
 }

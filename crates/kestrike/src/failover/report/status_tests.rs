@@ -1795,6 +1795,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         R::ProgressUnverified,
         R::ResumedTwice,
         R::Halted,
+        R::OwnerEnded,
     ];
     let beside = |state, reasons: &[R]| -> Vec<(Option<State>, Option<R>)> {
         let pairs = reasons.iter().map(|&reason| (Some(state), Some(reason)));
@@ -1809,7 +1810,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
     published.extend(beside(State::Verifying, &waits));
     published.extend(beside(State::Held, &holds));
     published.extend(beside(State::Halted, &halts));
-    assert_eq!(published.len(), 44, "the pairs a gate tick publishes");
+    assert_eq!(published.len(), 45, "the pairs a gate tick publishes");
     let states = std::iter::once(None).chain(State::ALL.map(Some));
     let mut sealed = 0;
     for state in states {
@@ -1828,12 +1829,12 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
             }
         }
     }
-    assert_eq!(sealed, 45, "the 44 pairs and the closed phase");
+    assert_eq!(sealed, 46, "the 45 pairs and the closed phase");
 }
 
 const TABLES: (u16, &str) = (
     11,
-    "0be4f67d7b2df60a77f507b601c045370581a4eb6778a7b66ee3cc054220b99f",
+    "a618154093c4ff227f00874d213d0c25cca45f9a187394464778d8fc06ce9753",
 );
 
 #[test]

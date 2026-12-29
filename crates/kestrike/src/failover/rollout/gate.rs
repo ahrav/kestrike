@@ -175,7 +175,7 @@ use crate::failover::records::{
 };
 use crate::failover::report::status::positions;
 use crate::failover::report::{
-    Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
+    Ended, Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
 };
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
@@ -191,6 +191,8 @@ use crate::net::ownership::{Shard, ShardGeneration};
 mod reading;
 
 pub use reading::{ABANDONED_MAX, Abandoned, GateReading, Installed, published};
+
+const ENDS_MAX: usize = 2;
 
 /// One color of one zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -674,10 +676,11 @@ pub enum Reason {
     OwnBuild,
     /// [`Gate::ordered`] returns `Overtaken` when a command's order is below the gate's highest decided order.
     Overtaken,
+    OwnerEnded,
 }
 
 impl Reason {
-    pub const COUNT: usize = 43;
+    pub const COUNT: usize = 44;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -722,6 +725,7 @@ impl Reason {
         Self::HostUnhealthy,
         Self::OwnBuild,
         Self::Overtaken,
+        Self::OwnerEnded,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -771,6 +775,7 @@ impl Reason {
             host_unhealthy,
             own_build,
             overtaken,
+            owner_ended,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -816,6 +821,7 @@ impl Reason {
             Self::HostUnhealthy => host_unhealthy,
             Self::OwnBuild => own_build,
             Self::Overtaken => overtaken,
+            Self::OwnerEnded => owner_ended,
         }
     }
 
@@ -1146,6 +1152,7 @@ struct Admitted {
     /// UNSENT: this gate admitted the restart and the phase has attempted no copy of it.
     unsent: bool,
     ended: Option<InstanceId>,
+    attempts_read: Option<u32>,
 }
 
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -1440,6 +1447,7 @@ struct Started {
     /// Each member with the host of the wave's color that owes its restart: the owner the install read, then the
     /// owner of each later tick that lists the member under a host of that color ([`Gate::follow`]).
     members: BTreeMap<Shard, Host>,
+    ends: usize,
 }
 
 fn owner_of(observation: &Observation<'_>, shard: Shard, color: Color) -> Option<Host> {
@@ -2313,6 +2321,7 @@ impl Gate {
                 owes: self.seeded.is_some(),
                 unsent: false,
                 ended: None,
+                attempts_read: None,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -2543,6 +2552,7 @@ impl Gate {
         }
         let mut admitted = Vec::new();
         self.grade_all(observation);
+        self.read_ends(observation);
         self.shed(observation);
         let taken = self.changes(observation);
         let mut raised = self.latch(observation, &taken, self.rebuilt);
@@ -2849,6 +2859,7 @@ impl Gate {
             self.ended_taken |= !kept;
             self.last_read.insert(shard, owner);
         }
+        self.read_ends(observation);
         if self.seeded.is_some() && self.halt.is_none() {
             self.halt = self.passing(observation);
             let told = self.halt.is_none_or(|reason| reason == Reason::Takeover);
@@ -3287,6 +3298,38 @@ impl Gate {
         }
     }
 
+    fn read_ends(&mut self, observation: &Observation<'_>) {
+        let Some(started) = self.wave.as_ref().filter(|started| !started.finished()) else {
+            return;
+        };
+        let release = started.release.id;
+        let canary = self.canary(release, None).map(|row| row.action.id);
+        let mut ends = 0;
+        for row in &mut self.actions {
+            let counted = match row.progress {
+                Progress::Verified { .. } => true,
+                Progress::Unverified => canary == Some(row.action.id),
+                _ => false,
+            };
+            if !counted || !row.of(release) {
+                continue;
+            }
+            let Some((attempts, faulted)) = tenure_of(&row.action, observation) else {
+                continue;
+            };
+            let read = row.attempts_read.replace(attempts);
+            ends += usize::from(faulted && read.is_some_and(|read| attempts > read));
+        }
+        if let Some(started) = self.wave.as_mut() {
+            started.ends += ends;
+        }
+    }
+
+    fn ends_halt(&self) -> Option<Reason> {
+        let read = self.wave.as_ref().map_or(0, |started| started.ends);
+        (read >= ENDS_MAX).then_some(Reason::OwnerEnded)
+    }
+
     fn displaced(&self) -> Option<Reason> {
         let owed = self.debts.values().any(|debt| !debt.paid);
         owed.then_some(Reason::Takeover)
@@ -3544,7 +3587,7 @@ impl Gate {
                 }
             }
         }
-        None
+        self.ends_halt()
     }
 
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
@@ -3607,7 +3650,7 @@ impl Gate {
                 Grade::Unhealthy(reason) => Some(reason),
                 _ => None,
             };
-        match self.watched(observation).find_map(unhealthy) {
+        match (self.watched(observation).find_map(unhealthy)).or(self.ends_halt()) {
             Some(reason) => (0, Some(reason)),
             None => self.halt_input(observation, None),
         }
@@ -3824,6 +3867,9 @@ impl Gate {
         };
         if renews && decision == Decision::Accepted {
             self.renew();
+            if let Some(started) = self.wave.as_mut() {
+                started.ends = 0;
+            }
         }
         let listed = matches!(
             decision,
@@ -4244,6 +4290,9 @@ impl Gate {
             done.push(color);
         }
         let members = self.members_of(release.id, wave.color, observation);
+        let ends = (self.wave.as_ref())
+            .filter(|_| installed && self.halt.is_none())
+            .map_or(0, |started| started.ends);
         if rollback {
             self.halt = None;
         }
@@ -4274,6 +4323,7 @@ impl Gate {
             done,
             finished_hosts,
             members,
+            ends,
         });
         Decision::Accepted
     }
@@ -4800,6 +4850,7 @@ impl Gate {
             owes: false,
             unsent: target(&action).is_none(),
             ended: None,
+            attempts_read: action.shard.2.checked_add(1),
         });
         out.push(action);
     }
@@ -6010,6 +6061,20 @@ fn spent(action: &Action, observation: &Observation<'_>) -> bool {
         .filter(|exit| matches!(exit.status, ExitStatus::Resumed(_)))
         .map(|exit| exit.operation);
     resumed.any(|operation| operation == action.id || operation == cancel_identity(action.id))
+}
+
+fn tenure_of(action: &Action, observation: &Observation<'_>) -> Option<(u32, bool)> {
+    let ActionKind::Restart { digest, .. } = action.kind else {
+        return None;
+    };
+    let (shard, generation, _) = action.shard;
+    let record = observation.shard(shard)?.record?;
+    let report = observation.report(action.host)?;
+    let entry = owner_entry(report, record)?;
+    let stands = record.owner == action.host
+        && record.generation == generation
+        && report.host.build.digest == Some(digest);
+    stands.then_some((record.attempts, entry.ended == Some(Ended::Fault)))
 }
 
 /// The identity of a wave action: a digest of its release, host, shard and `(g, E)`, so a restarted gate derives the
