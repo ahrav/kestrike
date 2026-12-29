@@ -189,7 +189,7 @@ fn a_port_that_recovered_reads_otherwise_than_one_that_stood() {
     recovered_beside_stood(None);
 }
 
-/// The four behind the second turn of a runtime over the mock port whose slot lists one endpoint or, with `paired`, an owner and its standby. A get submitted ahead of the first turn opens a session at each endpoint in that turn's offers, the port announces a reset between the first turn and the second, and each endpoint's poll of the second turn sends its HELLO.
+/// The four behind the second turn of a runtime over the mock port whose slot lists one endpoint or, with `paired`, an owner and its standby. The driver's first turn opens a session at each endpoint, the port announces a reset between the first turn and the second, and each endpoint's poll of the second turn sends its HELLO.
 fn reset_in_the_turn_of_the_hellos(paired: bool) -> Four {
     let mut seen = None;
     let (link, report) = over_endpoints(
@@ -198,10 +198,7 @@ fn reset_in_the_turn_of_the_hellos(paired: bool) -> Four {
         |_| {},
         mock::watch(),
         |_, _| {},
-        |handle| {
-            // The get's own ending is not this case's: the close of admission ends it.
-            let _ = get(handle, KEY);
-        },
+        |_| {},
         |script, handle, turn| {
             if turn == 1 {
                 script.reset.set(true);
