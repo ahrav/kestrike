@@ -332,6 +332,44 @@ fn a_wait_s_end_is_judged_by_the_reading_that_started_its_turn_and_not_by_the_on
     });
 }
 
+#[test]
+fn a_start_in_a_resting_turn_that_finds_every_fill_record_held_ends_the_rest_and_begins_behind_the_next_turn_s_call()
+ {
+    let plays: [(u64, &[Play]); 1] = [(1, &[Play::Recordless])];
+    driven(Some(TURN), &plays, |driven| {
+        for at_us in [200, 300, 400] {
+            driven.turn(at_us, &[]);
+        }
+        assert_eq!(driven.calls, [300, 400], "premise: the turn rests from 400");
+        assert_eq!(driven.turn(500, &[request(Op::Fill, 1)]), [None]);
+        assert_eq!(
+            driven.calls,
+            [300, 400],
+            "premise: the start stands in a resting turn"
+        );
+        driven.turn(600, &[]);
+        assert_eq!(driven.ops.ops.log, ["start 1", "start 1"]);
+        assert_eq!(
+            driven.calls,
+            [300, 400, 600],
+            "the call ahead of the start again"
+        );
+        driven.turn(700, &[]);
+        assert_eq!(driven.ended, [(1, Outcome::Acked)]);
+        assert_eq!(driven.ops.tally.record_waits, Some(1));
+    });
+    driven(Some(TURN), &[], |driven| {
+        for at_us in (200..=1_400).step_by(100) {
+            driven.turn(at_us, &[]);
+        }
+        assert_eq!(
+            driven.calls,
+            [300, 400, 1_400],
+            "with no start the turn rests its rest_us"
+        );
+    });
+}
+
 /// A fill's record returns at a maintenance call, and the loop offers an ended fill's place again ahead of that call, so a start can find every fill record held. Under the planned turn such a fill stays in flight, starts again behind the next turn's stage and is acknowledged, with one record wait and no refusal. A loop that hands the storage's answer on ends the fill refused in the turn of its start, as the cell's turn does.
 #[test]
 fn a_fill_whose_start_finds_every_fill_record_held_starts_again_in_the_next_turn_and_counts_one_record_wait()

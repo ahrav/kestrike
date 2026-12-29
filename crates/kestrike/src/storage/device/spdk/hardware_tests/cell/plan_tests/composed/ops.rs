@@ -371,6 +371,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
                 return None;
             }
             Some(Unbegun::Begin(BeginError::FillSlotsFull)) => {
+                turn.changed();
                 self.recordless.push(id);
                 let waits = self.tally.record_waits;
                 self.tally.record_waits = waits.map(|waits| waits.saturating_add(1));
@@ -905,7 +906,8 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             let met = late.iter().position(|&(unbegun, _)| unbegun == id);
             let met = met.map(|at| late.swap_remove(at).1);
             let recordless = met == Some(Unbegun::Begin(BeginError::FillSlotsFull));
-            if recordless && self.turn.is_some() {
+            if let (true, Some(turn)) = (recordless, self.turn.as_mut()) {
+                turn.changed();
                 self.recordless.push(id);
                 let waits = self.tally.record_waits;
                 self.tally.record_waits = waits.map(|waits| waits.saturating_add(1));
