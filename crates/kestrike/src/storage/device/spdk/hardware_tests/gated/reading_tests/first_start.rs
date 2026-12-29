@@ -192,8 +192,9 @@ impl Cut {
 /// `cut` runs one cycle over the simulated disk up to the open of its last start, and `commands` beside the
 /// owner that start serves: the first start held at `instant`, the park's state restored, the start `reader`
 /// with its records and, at start 2, its reading of `unit`, and that start's tenure. A reader of 3 stands
-/// behind a start 2 that left its start record alone, as a start refused at its bind does. `None` where the
-/// commands cannot run.
+/// behind a start 2 that left its start record alone, as a start refused at its bind does. Ahead of the
+/// commands it lays the gated start's record of start 1 in the form its owner writes ahead of the open, which
+/// a held first start of the gated owner leaves. `None` where the commands cannot run.
 fn cut<T: Send>(
     instant: Instant,
     (reader, unit): (u64, Unit),
@@ -277,6 +278,15 @@ fn cut<T: Send>(
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert!(open.exists(), "{name}: no open record of start {reader}");
+            // A gated owner writes its start's record ahead of its open, and the simulated tenure of the held
+            // start does not: here the record of the last start as its owner wrote it, at start 1's ordinal,
+            // with no checkpoint named and no first Publish.
+            let mut ahead = cut.record(&record_name("gated", reader));
+            ahead["ordinal"] = json!(1);
+            ahead["checkpoint_named"] = json!(false);
+            ahead["first_publish"] = Value::Null;
+            let ahead = format!("{ahead}\n");
+            state::publish(dir, &record_name("gated", 1), ahead.as_bytes()).unwrap();
             commands(&cut)
         });
         let run = Run {
@@ -814,24 +824,23 @@ fn a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal() {
 const UNSERVED: &str = "a status of start 1 with no entry";
 
 /// The rows of a second open that is no restart's cold open: behind a first start whose store named no
-/// checkpoint, and behind one whose record names one or left none.
+/// checkpoint, and behind one whose record names one.
 const WARM: &str = "a warm second open behind a first start that named no checkpoint";
-const WARM_NAMED: &str =
-    "a warm second open behind a first start that named a checkpoint or left no record";
+const WARM_NAMED: &str = "a warm second open behind a first start that named a checkpoint";
 const FRESH: &str = "a second open coded as a first acquisition's behind a held first start";
 
 /// A held first start of the cell's own gated owner leaves three records that the simulated tenure does not:
 /// the took record, which the cell's owner writes behind its tenure record and ahead of the hold; the gated
-/// start's record in its form ahead of the open, with no first Publish and the start's seed and key count;
-/// and the failed end record of the interrupted unit. With the three standing the cycle is judged as it is
-/// without them, also beside a status of start 1 that holds no entry. Over them each of these keeps the
-/// refusal, exit 2 with no line, one at a time: a gated record of start 1 under another seed, under another
-/// key count, short of a member, and with a first Publish, with its turn or with none; an entry at the name
-/// of start 1's check report; a status of start 1 that holds an entry; and an entry at the name of start 2's
-/// endings record. And the second open is held to what such a first start leaves: behind a first start whose
-/// record names no checkpoint, a warm second open and a cold one coded as a first acquisition's read
-/// `check:3`, exit 0; the same warm open passes behind a first start whose record names a checkpoint, and
-/// behind one that left no such record.
+/// start's record in its form ahead of the open, with no first Publish and the start's seed and key count,
+/// which the fixture lays for every case; and the failed end record of the interrupted unit. With the three
+/// standing the cycle is judged, also beside a status of start 1 that holds no entry. Over them each of these
+/// keeps the refusal, exit 2 with no line, one at a time: no gated record of start 1; one under another seed,
+/// under another key count, short of a member, and with a first Publish, with its turn or with none; an
+/// entry at the name of start 1's check report; a status of start 1 that holds an entry; and an entry at the
+/// name of start 2's endings record. And the second open is held to what such a first start leaves: behind a
+/// first start whose record names no checkpoint, a warm second open and a cold one coded as a first
+/// acquisition's read `check:3`, exit 0; the same warm open passes behind a first start whose record names a
+/// checkpoint.
 #[test]
 fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_proof() {
     for instant in STATES {
@@ -846,20 +855,17 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             put(&record_name("took", 1), took.as_bytes());
             let end = end_record(&cut.base, 1, Ended::Failed);
             put(&record_name("end", 1), end.as_bytes());
-            // The owner writes its start's record ahead of its open: here the record of start 2 as its owner
-            // wrote it, at start 1's ordinal, with no checkpoint named and no first Publish.
-            let mut ahead = cut.record(&record_name("gated", 2));
-            ahead["ordinal"] = json!(1);
-            ahead["checkpoint_named"] = json!(false);
-            ahead["first_publish"] = Value::Null;
             let (gated, check, status, endings) = (
                 record_name("gated", 1),
                 record_name("check", 1),
                 record_name(STATUS, 1),
                 record_name("endings", 2),
             );
+            // The gated record of start 1 as the fixture laid it: no checkpoint named and no first Publish.
+            let ahead = cut.record(&gated);
+            let stated = (&ahead["checkpoint_named"], &ahead["first_publish"]);
+            assert_eq!(stated, (&json!(false), &Value::Null), "{name}");
             let whole = line(&ahead);
-            put(&gated, &whole);
             let with = |member: &str, value: Value| {
                 let mut other = ahead.clone();
                 other[member] = value;
@@ -891,6 +897,12 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             let blank = b"{}\n".to_vec();
             let rows: Vec<Wrong<'_>> = vec![
                 (UNSERVED, status.as_str(), Some(stated(&unserved)), None),
+                (
+                    "no gated record of start 1",
+                    gated.as_str(),
+                    None,
+                    Some(whole.as_slice()),
+                ),
                 (
                     "a gated record of start 1 under another seed",
                     gated.as_str(),
@@ -971,8 +983,6 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             put(&started, &line(&loaded));
             read.push((WARM, cut.checked().read()));
             put(&gated, &with("checkpoint_named", json!(true)));
-            read.push((WARM_NAMED, cut.checked().read()));
-            std::fs::remove_file(dir.join(&gated)).unwrap();
             read.push((WARM_NAMED, cut.checked().read()));
             put(&gated, &whole);
             put(&opened, &line(&fresh));

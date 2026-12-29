@@ -1435,11 +1435,11 @@ pub(crate) fn uncheckpointed(dir: &Path, ordinal: u64, base: &Base) -> bool {
     matches!(gated(dir, ordinal, base), Ok(Some(start)) if !start.named)
 }
 
-/// `unpublished` is whether the gated start's record of start `ordinal`, where one stands, is the record of a
-/// start ahead of its open under the exercise's own pattern: whole, with the exercise's seed and key count,
-/// and with no first Publish stated. It is `true` where no entry stands at the record's name, and `false` for
-/// a record that does not read. A caller's proof that a cycle was cut ahead of its first open asks it of that
-/// start; the gated check alone does, and its module is built under test.
+/// `unpublished` is whether the gated start's record of start `ordinal` stands as the record of a start ahead
+/// of its open under the exercise's own pattern: whole, with the exercise's seed and key count, and with no
+/// first Publish stated. A gated owner writes that record ahead of its open, so a record that does not stand
+/// is none, as one that does not read is. A caller's proof that a cycle was cut ahead of its first open asks
+/// it of that start; the gated check alone does, and its module is built under test.
 #[cfg(test)]
 pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> bool {
     let base = &exercise.base;
@@ -1447,7 +1447,6 @@ pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> bool {
     let ahead = held(&base.state, "gated", ordinal, base)
         .map(|record| record.map(|record| record["first_publish"].is_null()));
     match (gated(&base.state, ordinal, base), ahead) {
-        (Ok(None), Ok(None)) => true,
         (Ok(Some(start)), Ok(Some(ahead))) => {
             ahead && start.pattern == (exercise.seed, exercise.keys)
         }

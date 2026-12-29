@@ -3604,8 +3604,7 @@ fn checked_held_with<'p, C: Call>(
 /// which stands behind its acknowledged bump of the attempt counter, and it served and published nothing. So
 /// the second start is a restart that finds no checkpoint, and it opens cold with the restart's code: a warm
 /// open, and a cold one with the code of a first acquisition, are opens no such start gives, and a result
-/// that passed reads `check:3`. Where that record names a checkpoint or does not stand, `result` is returned
-/// as it is.
+/// that passed reads `check:3`. Where that record names a checkpoint, `result` is returned as it is.
 fn cut_ruled(mut result: serde_json::Value, opening: &Opening, unnamed: bool) -> serde_json::Value {
     let unread = opening.open == Opened::Warm || opening.reason_code == OPENED_FRESH;
     if unnamed && unread && result["ok"] == true {

@@ -24,12 +24,13 @@
 //!   holds no pattern record, since its held owner opened nothing and no fill ran. The cell's check refuses
 //!   a warm or cold open with no pattern record, and takes such a cycle only behind the proof this module
 //!   hands it ([`held_ahead`]), read from the first start's records under the instant [`check_by`] admitted:
-//!   the writes record of start 1, the trip record of its hold, no open of that start, and no record of it
-//!   that states a serve or another pattern. The proof reads those records through the directory the cell's
-//!   check holds; the case's judgment reads them again through its own descriptor (ONE-DIRECTORY), and
-//!   [`Witness`] and [`tied`] hold the two to one directory and start. Behind the proof the cell's check
-//!   credits no version of any key, so a hit fails the cycle, and the reading is judged as in every other
-//!   cycle. Where the proof fails the cell's refusal stands, exit 2, and the case prints no line.
+//!   the writes record of start 1, the trip record of its hold, that start's gated record as its owner
+//!   writes it ahead of the open, no open of that start, and no record of it that states a serve. The proof
+//!   reads those records through the directory the cell's check holds; the case's judgment reads them again
+//!   through its own descriptor (ONE-DIRECTORY), and [`Witness`] and [`tied`] hold the two to one directory
+//!   and start. Behind the proof the cell's check credits no version of any key, so a hit fails the cycle,
+//!   and the reading is judged as in every other cycle. Where the proof fails the cell's refusal stands,
+//!   exit 2, and the case prints no line.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -210,9 +211,10 @@ pub(crate) fn check_by(
 ///   ([`reading::tripped`]);
 /// - no entry stands at the name of start 1's open, ready, endings or check record, nor at the name of
 ///   start 2's endings record, where only a lookup that answers that no entry stands counts;
-/// - the gated start's record of start 1, where one stands, is whole, holds the seed and the key count of
-///   the check's words and states no first Publish ([`unpublished`]), and a status record of start 1, where
-///   one stands, reads as its reader takes it and holds no entry of the volume ([`status::last`]).
+/// - the gated start's record of start 1 stands whole, as its owner writes it ahead of the open, with the
+///   seed and the key count of the check's words and no first Publish ([`unpublished`]), and a status record
+///   of start 1, where one stands, reads as its reader takes it and holds no entry of the volume
+///   ([`status::last`]).
 ///
 /// An endings record is written by a tenure that its start's words arm for it, at the first fill or
 /// invalidation it ends, so its absence at start 2 shows no act there only for such a tenure.

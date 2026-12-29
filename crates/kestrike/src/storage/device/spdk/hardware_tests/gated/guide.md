@@ -1333,9 +1333,9 @@ no line past the exercise's bytes, as the record of start 1, whose start record 
 header states and whose tenure record stands. `cell-trip` stands as a reader takes it, for the hold that the
 record's last line states. No entry stands at the name of start 1's open, ready, endings or check record,
 nor at the name of start 2's endings record, where only a lookup that answers that no entry stands counts.
-And where the gated start's record of start 1 stands, it is whole, holds the seed and the key count of the
-check's words and states no first Publish; where a status record of start 1 stands, it reads and holds no
-entry of the volume. The hold then stood ahead of the open, and behind a hold the wrapper passes no later
+The gated start's record of start 1 stands whole, as its owner writes it ahead of the open: it holds the seed
+and the key count of the check's words and states no first Publish. And where a status record of start 1
+stands, it reads and holds no entry of the volume. The hold then stood ahead of the open, and behind a hold the wrapper passes no later
 command to the device and hands on no completion, so that owner opened nothing and took no fill. Behind the
 proof the cell's check takes the ledger only where it is absent or holds its matching header alone: a
 standing ledger is read once, under the lock the check then keeps through its judgment, and an absent one is
@@ -1348,7 +1348,7 @@ rule 3 asks one thing more where the gated start's record of start 1 states that
 checkpoint. That start was held at a write of its open, behind its acknowledged count of the attempt, and it
 served and published nothing, so the second start is a restart that finds no checkpoint and opens cold with
 the restart's code: a warm open, and a cold one with the code `opened fresh` of a first acquisition, read
-`check:3`. Where that record names a checkpoint or does not stand, rule 3 judges the reopen as in every other
+`check:3`. Where that record names a checkpoint, rule 3 judges the reopen as in every other
 cycle, so a store that an earlier cycle left reopens warm by right. The cycle passes only where the second open passes rule 3, every key
 answers a miss and the reading passes, the held unit among its facts. The check writes no pattern record. Where a
 part of the proof fails, and where the ledger holds a row or a torn tail or does not read, the cell's check
