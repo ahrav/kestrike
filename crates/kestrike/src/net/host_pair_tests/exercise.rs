@@ -160,14 +160,18 @@
 //! behind its reading that each names the incarnation of the readiness line: witnesses of another
 //! child's kill are printed by no run.
 //!
-//! The second case reads its configuration through the owner's loader and fails ahead of every command
-//! where `no_iommu` is set. With that key set, whatever IOMMU the host has, each start of the owner lays
-//! the mark of the boot ahead of its bring-up and lifts it behind a stop that it proved; a killed owner
-//! lifts none, a start that finds a mark of the running boot is refused, and the mark goes by a boot of
-//! the host alone, behind which an admission reads it as stale: no word and no option lifts it. So under
-//! such a configuration the restart behind the kill cannot be admitted, and the case would leave a bound
-//! volume, a killed holder and a host that needs a boot. The first case stays open to such a
-//! configuration.
+//! Both cases run under a configuration that sets `no_iommu` as under any other. With that key set,
+//! whatever IOMMU the host has, each start of the owner lays the mark of the boot ahead of its bring-up
+//! and lifts it behind a stop that it proved; a killed owner lifts none. So behind the second case's
+//! kill the supervisor's next start runs under that mark: it proves its devices quiet, lifts the mark
+//! and ends with status 10, and the start behind it serves. The restart's line can then name a successor
+//! two incarnations behind the killed one, with that successor's start and service as its times, so the
+//! time from the kill to the service holds the start that proved. The case holds the line to the killed
+//! child alone and to no number of the successor. Where the start under the mark is refused, it ends
+//! with status 10 as well and leaves the mark; the supervisor starts the next child behind it, and while
+//! each is refused `supervised-restart` waits, up to the lane's deadline of the case. The hold-device
+//! runbook (`docs/runbooks/failover/RB-hold-device.md`) then restores the host. No run has shown a
+//! restart under the mark.
 //!
 //! Neither case has run on a host, and neither can pass at this revision of the tree. The lab build
 //! answers each command line a case sends, but the owner program has no word that seeds a fresh volume's
@@ -1801,16 +1805,6 @@ fn supervised(beside: Beside) {
     let seconds = std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
     let serve = Duration::from_secs(seconds);
     let bind: Vec<&str> = bind.split(' ').collect();
-    if kill {
-        // Under `no_iommu` every start lays the mark of the boot, and a killed owner lifts none: the
-        // restart would be refused. So nothing is bound and no signal sent for such a configuration.
-        let loaded = crate::host::config::Config::load(std::path::Path::new(&config));
-        let loaded = loaded.unwrap_or_else(|refused| panic!("{config} loads: {refused:?}"));
-        assert!(
-            !loaded.no_iommu,
-            "{config} sets `no_iommu`: the mark of the boot refuses the start behind a kill"
-        );
-    }
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
     let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
     if let Some(refusing) = refusing {
