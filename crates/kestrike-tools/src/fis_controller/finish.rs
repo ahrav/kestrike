@@ -408,7 +408,14 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 
 /// The reading of the lane receipt that `receipt` names. `close` takes the receipt's file once its
 /// bytes are read; an open, read, or close error or a nonregular file yields `None`. Invalid
-/// UTF-8, malformed JSON, or a missing or null `hardware.credited` also yields `None`.
+/// UTF-8, malformed JSON, or a missing or null `hardware.credited` also yields `None`. So does
+/// an entry of `cases` that the lane does not write, which is read in every entry ahead of the
+/// scans for a failed test and for a death by a signal: one that is no object, one whose
+/// `summary` is an object that holds a member, one whose `exit` is an integer below -64, the
+/// negative of the kernel's last signal, and one whose exit event `end` holds a `status` that
+/// is not the entry's `exit`. An `end` that is no object, or that holds no `status`, is held to
+/// nothing. The scan for a failed test still ends at the first failed summary line, so a
+/// summary line that is no text makes the receipt unreadable only ahead of that line.
 fn read_receipt(
     receipt: Option<&Text>,
     close: impl FnOnce(File) -> io::Result<()>,
@@ -431,6 +438,25 @@ fn read_receipt(
         Some(_) => return None,
         None => &[],
     };
+    // The lane writes a summary as an array of lines, a death as the negative of one of the
+    // kernel's 64 signals, and its exit event's status from the entry's exit. An entry that says
+    // otherwise shows no failed test and no death, so the receipt is unreadable.
+    let lowest = whole(-64);
+    for entry in cases {
+        let Value::Object(entry) = entry else {
+            return None;
+        };
+        let exit = entry.get("exit");
+        let keyed = matches!(entry.get("summary"), Some(Value::Object(lines)) if !lines.is_empty());
+        let signal = !matches!(exit, Some(Value::Integer(exit)) if *exit < lowest);
+        let status = match entry.get("end") {
+            Some(Value::Object(end)) => end.get("status"),
+            _ => None,
+        };
+        if keyed || !signal || status.is_some_and(|status| Some(status) != exit) {
+            return None;
+        }
+    }
     let prefix = Text::from(FAILED_LINE);
     let mut failed = false;
     'cases: for entry in cases {
@@ -448,12 +474,6 @@ fn read_receipt(
                         failed = true;
                         break 'cases;
                     }
-                }
-            }
-            Some(Value::Object(lines)) => {
-                if lines.iter().any(|(key, _)| key.starts_with(&prefix)) {
-                    failed = true;
-                    break 'cases;
                 }
             }
             Some(_) => return None,

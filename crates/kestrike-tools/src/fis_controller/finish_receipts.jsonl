@@ -17,7 +17,7 @@
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [null]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [7]}]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": \"test result: FAILED. 0 passed\"}]}}", "kind": "uncredited", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": {\"test result: FAILED. 0 passed\": 1}}]}}", "kind": "uncredited", "failed": true, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": {\"test result: FAILED. 0 passed\": 1}}]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"ok\", \"test result: FAILED. 0 passed\"]}]}}", "kind": "uncredited", "failed": true, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\", 7]}]}}", "kind": "uncredited", "failed": true, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, null]}}", "kind": "unreadable", "failed": false, "died": null}
@@ -28,9 +28,19 @@
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6.0}]}}", "kind": "uncredited", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": true}]}}", "kind": "uncredited", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": \"-6\"}]}}", "kind": "uncredited", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -99999999999999999999999}]}}", "kind": "uncredited", "failed": false, "died": -99999999999999999999999}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -99999999999999999999999}]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\" test result: FAILED. 0 passed\"]}]}}", "kind": "uncredited", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": true}, \"hardware\": {\"credited\": false}}", "kind": "uncredited", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": NaN}}", "kind": "credited", "failed": false, "died": null}
 {"receipt": " {\"hardware\": {\"credited\": true}} ", "kind": "credited", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": true}} x", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"end\": {\"kind\": \"exit\", \"status\": 101}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"end\": {\"kind\": \"exit\", \"status\": -6}}]}}", "kind": "uncredited", "failed": false, "died": -6}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": 101, \"end\": {\"kind\": \"exit\"}}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": null, \"end\": {\"kind\": \"exit\", \"status\": null}}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"end\": null}]}}", "kind": "uncredited", "failed": false, "died": -6}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"end\": {\"kind\": \"exit\", \"status\": 0}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, {\"summary\": {\"x\": 1}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, {\"exit\": -6, \"end\": {\"status\": 101}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -64}]}}", "kind": "uncredited", "failed": false, "died": -64}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -65}]}}", "kind": "unreadable", "failed": false, "died": null}

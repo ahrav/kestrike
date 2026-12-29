@@ -555,9 +555,26 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
     }
 }
 
+/// A receipt whose `cases` hold an entry the lane does not write is unreadable, and the verdict
+/// is INCONCLUSIVE: an entry that is no object and a summary line that is no text, and then the
+/// entries whose fields say other than the lane writes them. An exit of -6 beside an exit event
+/// of status 101, an object as the summary whose one key is a failed summary line, and an exit
+/// that is the negative of no signal each stand in an entry with no other fault, and the exit
+/// of -6 beside the status 101 stands once more behind an entry with a failed summary line. A
+/// controller that scans for a failed line or a negative exit ahead of these reads calls each
+/// of the four DISPROVEN; the control, an exit of -6 beside an exit event of the same status,
+/// is DISPROVEN by signal 6 in the case of the declared kill.
 #[test]
 fn a_lane_receipt_with_malformed_cases_is_inconclusive_and_still_written() {
-    for cases in ["[null]", r#"[{"id": "case", "summary": [7]}]"#] {
+    for cases in [
+        "[null]",
+        r#"[{"id": "case", "summary": [7]}]"#,
+        r#"[{"id": "case", "exit": -6, "end": {"kind": "exit", "status": 101}}]"#,
+        r#"[{"id": "case", "exit": 101, "summary": {"test result: FAILED. 0 passed": 1}}]"#,
+        r#"[{"id": "case", "exit": -99999999999999999999999}]"#,
+        r#"[{"id": "first", "exit": 101, "summary": ["test result: FAILED. 0 passed"]},
+        {"id": "case", "exit": -6, "end": {"kind": "exit", "status": 101}}]"#,
+    ] {
         let close = |closing: &mut Closing| {
             closing.credited = "false";
             closing.cases = Some(cases);
