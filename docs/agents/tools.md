@@ -760,7 +760,8 @@ fields, argv and input texts. The mint family's case
 cases whose search and whose mutation the added case shares. Each other added mint case takes the
 argv of a recorded case of its form under its own invariant, and holds its `case.qnt` to a digest
 of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
-holds the mutated `mint.qnt` to a second digest; where the blob differs, it skips both.
+holds the mutated `mint.qnt` to a second digest; where the blob differs and `BEHIND` names the family,
+it skips both.
 The join family's case takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
@@ -795,6 +796,15 @@ as `<case>: the dispatch gives inputs the recording has none of`; elsewhere the 
 refusal `<case>: the <family> replay requires committed traces`. The
 recordings of join, prefix and preserve keep their pinned models and are read by
 `recorded` of `crates/kestrike-tools/src/quint_check/coverage_tests.rs`.
+
+Where a change gives a model another text, the recordings taken over the earlier one no longer hold the
+digests of its copies, and the cases of each such family fail as `<family>: the recording was taken over
+another text of <model>: take its rows again, or name it in BEHIND`. Take the rows again from the
+family's frozen Python program, whose blob the header names, over the changed model, and record the act
+under `again`; first run the program over the earlier model and see that it gives the standing rows.
+Or add the family and the model to `BEHIND` in
+`crates/kestrike-tools/src/quint_check/recorded_tests.rs`: the cases then pass over those digests, and
+fail once the rows are taken again until the name leaves the table.
 
 A recording whose header holds `over` was taken from the tree of the header's `commit` with the paths
 `over.paths` lists taken from the commit `over.commit`. Most such headers list eight paths, the check
