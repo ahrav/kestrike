@@ -66,8 +66,8 @@ pub(super) struct Bare {
     /// The content of each write it took, by its token.
     bytes: Vec<(CommandToken, Vec<u8>)>,
     pub(super) medium: BTreeMap<u64, Vec<u8>>,
-    takes: Option<usize>,
-    unwinds: bool,
+    pub(super) takes: Option<usize>,
+    pub(super) unwinds: bool,
     /// The next pick unwinds behind its pushes, where it finds no completion in `late`.
     pub(super) pick_unwinds: bool,
     /// The completions that come to the driver behind its next pick.
@@ -837,7 +837,7 @@ impl<'a> Streaming<'a> {
         let (setup, inner, kept) = (owner_setup(), Handle::default(), Kept::default());
         let whole = free(arena);
         let desk = armed(&setup, 20_000);
-        let mut disk = Recorder::new(inner.clone(), desk, arena, Rc::clone(&kept));
+        let mut disk = Recorder::new(inner.clone(), desk, arena, kept.clone());
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         inner.0.borrow_mut().unrung = !shown;
@@ -868,7 +868,7 @@ fn left(
     });
     assert_eq!(standing(setup).unwrap()["ended"], ended);
     assert_eq!(
-        (kept.borrow().len() as u32, free(arena)),
+        (kept.offsets().len() as u32, free(arena)),
         (out, whole - out)
     );
 }
@@ -1015,7 +1015,11 @@ fn a_stream_that_an_unwound_pick_ended_counts_each_terminal_that_comes_behind_it
             "{row}"
         );
         assert_eq!(inner.own(EXTENTS), [], "{row}");
-        assert_eq!((kept.borrow().len(), free(&arena)), (3, whole - 3), "{row}");
+        assert_eq!(
+            (kept.offsets().len(), free(&arena)),
+            (3, whole - 3),
+            "{row}"
+        );
     }
 }
 
@@ -1269,7 +1273,7 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
     assert_eq!(standing(&setup).unwrap()["ended"], ended);
 }
 
-fn free(arena: &BufferArena<TestPlatform>) -> u32 {
+pub(super) fn free(arena: &BufferArena<TestPlatform>) -> u32 {
     arena.report(PoolKind::ReceiveWrite).free
 }
 
@@ -1285,12 +1289,7 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
         let arena = shape().arena(TestPlatform::heap(4096));
         let whole = free(&arena);
         let (inner, held) = (Handle::default(), Kept::default());
-        let mut disk = Recorder::new(
-            inner.clone(),
-            armed(&setup, 20_000),
-            &arena,
-            Rc::clone(&held),
-        );
+        let mut disk = Recorder::new(inner.clone(), armed(&setup, 20_000), &arena, held.clone());
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         turned(&mut disk, 8);
@@ -1319,12 +1318,7 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
             "submitted": 4, "terminals": landed(comes as u64), "outstanding": 4 - comes,
         });
         assert_eq!(ended(&setup), expected, "{row}");
-        let offsets = |held: &Kept<'_>| -> Vec<_> {
-            let held = held.borrow();
-            let ranges = held.iter().map(|buffer| buffer.range(4096).unwrap());
-            ranges.map(|range| range.offset()).collect()
-        };
-        let mut kept_at = offsets(&held);
+        let mut kept_at = held.offsets();
         kept_at.sort_unstable();
         match stops {
             true => assert!(kept_at.is_empty(), "{row}"),

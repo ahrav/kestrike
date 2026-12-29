@@ -2078,7 +2078,7 @@ fn overwrite() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume whose named extents the step overwrite wrote in the tenure that serves, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER and KESTRIKE_CELL_READBACK_MS; the exercise's step readback runs it behind the step overwrite"]
+#[ignore = "needs a cell: root, a disposable EBS volume whose named extents the step overwrite wrote in the tenure that serves, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER and, where the wait is another than 2000 ms, KESTRIKE_CELL_READBACK_MS; the exercise's step readback runs it behind the step overwrite"]
 fn readback() {
     commands::run(takeover::readback_command);
 }

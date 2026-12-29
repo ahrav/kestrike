@@ -225,8 +225,9 @@ the cache's own owner.
   operator removes that staging file alone and syncs its directory. An entry of another type, user or
   content at either name stays as it stands, with the cycle cut, until its origin is known: a record that
   another writer or a person put there reads like a cut write's.
-- The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill`,
-  `reuse`, `check` and the takeover's `pending`. The workload file gives the pattern's classes and weights and no key count. Unset, the
+- The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern or holds the count to the last
+  start's record: both starts, `fill`, `reuse`, `check` and the takeover's `pending`, `overwrite` and `readback`. The
+  workload file gives the pattern's classes and weights and no key count. Unset, the
   count is 2048, which a gated `start` refuses with 2.
 - The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
   or above 11 where it is given a takeover's form,
@@ -440,14 +441,30 @@ the tenure's own. Once no write of that stream is out, the disk writes a verifie
 and reads it back behind its write. The command prints `OVERWRITE <record>`. `readback` waits until
 `KESTRIKE_CELL_READBACK_MS` have passed behind that record's time (2,000 where unset; below the command's
 limit), has the disk read each named extent again and prints `READBACK <record>`. It is exit 1 with no line where
-the tenure that serves wrote no overwrite record. Like `pending`, both end with 1 and no line where they cannot sync
-the state directory ahead of it.
+the tenure that serves wrote no overwrite record, where a stream began behind that overwrite and so wrote over its
+blocks, and where the overwrite's record states a time ahead of the command's clock. Like `pending`, both end with 1
+and no line where they cannot sync the state directory ahead of it. Both take the cycle's `KESTRIKE_CELL_KEYS` and
+`KESTRIKE_CELL_SEED`, and exit 2 where `pending` does; `readback` exits 2 for a wait it cannot take as well.
+
+An exact readback is a result only where the disk itself waited as long as the command was asked to, by its
+`waited_us`, and where the overwrite whose record stands behind it is the one that the command waited on. The command
+exits 1 with no line elsewhere, and the record stays in the state directory with the wait that the disk made. A record
+of another session than the start's accepted open, or one that does not state the four named extents in their order
+with an equal extent only behind a whole transfer, is neither an answer nor a base: both commands exit 1 with no line,
+ask for nothing and leave it.
 
 Each of the two exits 1 with its line where an extent is not equal to its verified block, by a failed command or
 by another byte. A write of the former that lands behind the verified block and ahead of a read shows in that
 read, and the record names the write by its tag, its session and its sequence number. A write that lands ahead of
 the verified block, or behind the last read, shows nowhere. The record of an unequal extent stays: a further
-`overwrite` or `readback` of that tenure exits 1 with no line and asks for nothing.
+`overwrite` or `readback` of that tenure exits 1 with no line and asks for nothing. An ask that stood before that
+record did gets no answer, since the disk takes none for a check behind the first unequal extent, and its command ends
+at its limit.
+
+Behind the first status that deposes the owner, the driver's loss, the first request for the driver's stop and a pick
+of the driver that unwinds, the disk submits no further command for either. Behind the first two a running check ends
+with its commands that are out, and its record states an extent that was not read as unequal. Behind the last two it
+states no record.
 
 `cell-overwrite.<start>` and `cell-readback.<start>` open as `cell-pending.<start>` does. The first adds `at_us`,
 the reading of `CLOCK_MONOTONIC` behind the last read; the second `waited_us`, the time from that reading to its
@@ -455,9 +472,9 @@ first read. Each holds a row for each extent under `extents`:
 
 | Member | Value |
 | --- | --- |
-| `sequence`, `sha256`, `write` | in the overwrite record alone: the verified block's sequence number, its digest and the raw status of its write |
+| `sequence`, `sha256`, `write` | in the overwrite record alone: the verified block's sequence number, its digest and the raw status of its write, `null` where none was made. The block is the stream's 32-byte word with the tag `verified`, eight bytes with no zero behind it |
 | `range` | the extent as `[start, end)`, in bytes of the device |
-| `read` | the raw status of the read, `null` where the overwrite's write ahead of it failed |
+| `read` | the raw status of the read, `null` where the overwrite's write ahead of it failed or the owner was deposed or its driver lost ahead of it |
 | `equal` | `true` only where that read succeeded and every byte is the verified block's |
 | `differs` | `null`, also behind a failed command, or the `offset` of the first other byte with the `tag`, the `session` and the `sequence` that its 32-byte word carries, all three `null` where that word starts with no tag |
 
