@@ -333,6 +333,14 @@ impl ValidRecordConfig {
         }
         Ok(layout)
     }
+
+    pub(crate) fn other_format(&self, bytes: &[u8]) -> bool {
+        bytes.get(..CHUNK_TABLE).is_some_and(|fixed| {
+            let format = (read_u32(fixed, VERSION), read_u32(fixed, CHUNK_LEN));
+            u64::from_le_bytes(field(fixed, MAGIC)) == HEADER_MAGIC
+                && format != (HEADER_VERSION, self.chunk_len())
+        })
+    }
 }
 
 #[cfg(test)]

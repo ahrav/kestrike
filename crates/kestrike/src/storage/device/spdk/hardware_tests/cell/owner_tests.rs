@@ -8866,7 +8866,7 @@ fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries(
     stop(&mut rig, tenure).unwrap();
 }
 
-/// With one read operation and `read_ahead = 0`, `settle` reports `Error` in the corrupt get's `Done` turn, which frees the read record. The next get submits its first command during `start` and hits.
+/// The next get submits its first command during `start` and hits.
 #[test]
 fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -8901,6 +8901,8 @@ fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
         }
         ops.step(&mut ended);
     }
+    assert_eq!((ended.len(), ops.in_flight()), (0, 1));
+    read_twice(&mut ops, &control, 0, &mut ended);
     assert_eq!(control.pending(), 0, "no command is held");
     assert_eq!(
         (ended.as_slice(), ops.in_flight()),
@@ -9026,7 +9028,19 @@ fn mismatches<'a>(ops: &Local<'_, '_, 'a, Sim<'a>>) -> u64 {
     report.header_mismatch + report.chunk_mismatch
 }
 
-/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release. With `read_ahead = 0`, `settle` reports `Error` in the `Done` turn.
+fn read_twice<'a>(
+    ops: &mut Local<'_, '_, 'a, Sim<'a>>,
+    control: &crate::storage::device::sim::SimControl,
+    held: usize,
+    ended: &mut Vec<(u64, Outcome)>,
+) {
+    let out = "the failed command is out once more";
+    assert_eq!(control.pending(), held + 1, "{out}");
+    ops.step(ended);
+    assert_eq!(control.pending(), held, "the second command ended");
+}
+
+/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release.
 #[test]
 fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -9064,12 +9078,14 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             decided + 1,
             "the read's `Done` is decided"
         );
+        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
+        assert_eq!((ended.len(), ops.in_flight()), (0, 1), "at {ahead}");
+        read_twice(&mut ops, &control, usize::from(ahead), &mut ended);
         for turn in 0..64 * usize::from(ahead) {
             let read = (ended.len(), ops.in_flight(), control.pending());
             assert_eq!(read, (0, 1, 1), "held at turn {turn}");
             ops.step(&mut ended);
         }
-        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
         if let Some(&held) = commands.get(1) {
             assert_eq!(
                 (ended.len(), ops.in_flight()),
@@ -9083,10 +9099,7 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             (ended.as_slice(), ops.in_flight()),
             (&[(0, Outcome::Error)][..], 0)
         );
-        let read = Drained {
-            hit: 0,
-            other: u64::from(ahead),
-        };
+        let read = Drained { hit: 0, other: 1 };
         assert_eq!(ops.drained(), read, "at {ahead}");
         drop(ops);
         stop(&mut rig, tenure).unwrap();
@@ -9318,6 +9331,7 @@ fn two_gets_that_end_in_error_are_each_reported_in_the_turn_their_own_read_drain
             decided + 1,
             "the read's `Done` is decided"
         );
+        read_twice(&mut ops, &control, held.len(), &mut ended);
     }
     for turn in 0..64 {
         let read = (ended.len(), ops.in_flight(), control.pending());
@@ -9437,6 +9451,7 @@ fn a_get_through_a_new_local_reads_refused_while_a_dropped_locals_read_drains() 
         decided + 1,
         "the read's `Done` is decided"
     );
+    read_twice(&mut ops, &control, 1, &mut ended);
     let read = (ended.len(), ops.in_flight(), control.pending());
     assert_eq!(read, (0, 1, 1), "the get drains");
     drop(ops);

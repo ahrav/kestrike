@@ -581,7 +581,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         continue;
                     }
                     record.stage = Stage::Ended;
+                    let sent = self.report.reads_submitted;
                     self.second_read(slot, status);
+                    let second = u32::from(self.report.reads_submitted != sent);
+                    submitted += second;
+                    quota = quota.saturating_sub(second);
                     let reading = self.seconds.reading(slot);
                     match self.reads.slot_mut(slot) {
                         Some((_, record)) if reading || record.outstanding() => {
@@ -798,7 +802,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.report.reads_failed += u64::from(!arrived);
             let same = match (&terminal, noted.failed.crc) {
                 (Terminal::Read { done, .. }, Some(crc)) => self.crc.checksum(done.bytes()) == crc,
-                _ => own,
+                (_, None) => own,
+                _ => false,
             };
             let serving = crate::failover::serving::Operation::Read;
             if let Some((_, object, span)) = noted.reading
@@ -1194,8 +1199,9 @@ fn verify<'a>(
         }
         Verdict::Verified
     };
-    let noted = matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
-        .then(|| Failed::of(command, Some(crc.checksum(bytes))));
+    let noted = (matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
+        && !(matches!(verdict, Verdict::Header(_)) && config.other_format(bytes)))
+    .then(|| Failed::of(command, Some(crc.checksum(bytes))));
     let (upto, failed) = match verdict {
         Verdict::Suspended => return None,
         Verdict::Header(mismatch) => {

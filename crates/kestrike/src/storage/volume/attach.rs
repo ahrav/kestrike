@@ -1810,7 +1810,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(object) = record.right else {
             return;
         };
-        if !self.one_copy || !failed.ends(&command, status, first) {
+        if !(self.one_copy || failed.crc.is_some()) || !failed.ends(&command, status, first) {
             return;
         }
         let Some(span) = command.span() else {
