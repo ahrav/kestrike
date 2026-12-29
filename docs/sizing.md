@@ -1250,7 +1250,13 @@ behind such a write:
   log's head rises: once the head has stood for a view period such a pass
   is due as every other is, by the blocks it lets in, so a burst that ends
   short of those last blocks gets its pass in the quiet behind it and the
-  next burst finds the region whole. A tenure that opens with the settled cut more than those
+  next burst finds the region whole. The first pass that a tenure starts
+  while its log's head rises is due half the region's blocks ahead of that
+  last block, where the blocks it lets in and the margin are fewer: the
+  tenure has measured no pass beside its changes until that pass ends, and
+  half the region is the most a pass lets in while a second pass can follow
+  it. A pass at the tenure's open starts ahead of every change and does not
+  count as that pass. A tenure that opens with the settled cut more than those
   32 or 128 blocks under its first block has published nothing of its own
   and starts a pass at its open. This rests on the premise
   COMPLETED-LANDS-NO-LATER of
