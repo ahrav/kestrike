@@ -391,6 +391,10 @@ fn a_driver_s_notes_are_told_once_each_and_the_growth_names_its_act() {
     use super::statistics::{DeviceNotes, Grown};
     let told = |notes: DeviceNotes, before| notes.since(&before).collect::<Vec<_>>();
     let none = DeviceNotes::default();
+    let instance = DeviceNotes {
+        instance_store: true,
+        ..none
+    };
     let refused = DeviceNotes {
         list_refused: Some(0x0212),
         ..none
@@ -403,6 +407,13 @@ fn a_driver_s_notes_are_told_once_each_and_the_growth_names_its_act() {
         ..refused
     };
     assert_eq!(told(none, none), Vec::<String>::new());
+    assert_eq!(
+        told(instance, none),
+        [
+            "the device answers the statistics page as an instance's own drive: this owner reports no counts of its \
+          volume and asks for its list of changed namespaces alone"
+        ]
+    );
     assert_eq!(
         told(refused, none),
         [

@@ -56,8 +56,8 @@ use super::native::{Native, Spdk};
 use super::place::place;
 use super::staging::{self, Held, Slots, Staging};
 use super::statistics::{
-    DeviceNotes, Grown, LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle,
-    StatisticsReceipt, parse,
+    DeviceNotes, Grown, INSTANCE_STORE_PAGE, LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure,
+    StatisticsHandle, StatisticsReceipt, parse,
 };
 use crate::bind::{
     AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, MappingsError, NvmeBinding,
@@ -2429,6 +2429,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             self.take_log_page(request);
         } else if let Some(answered) = self.statistics.take_request() {
+            if self.notes.instance_store {
+                self.statistics.publish(answered, Err(INSTANCE_STORE_PAGE));
+                self.read_changed_list();
+                return;
+            }
             let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
             // SAFETY: the request was just allocated and stays live.
             let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
@@ -2501,6 +2506,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         } else {
             Err(StatisticsFailure::Status(status))
         };
+        if outcome == Err(INSTANCE_STORE_PAGE) {
+            self.notes.instance_store = true;
+            self.statistics.note(self.notes);
+        }
         self.statistics.publish(answered, outcome);
         self.read_changed_list();
     }

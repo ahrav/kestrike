@@ -1518,14 +1518,17 @@ fn a_namespace_that_shrinks_under_a_serving_owner_ends_the_tenure_and_one_that_g
 #[test]
 fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
     let answered = Some(statistics_page(3, &[]));
+    let mut instance = statistics_page(3, &[]);
+    instance[..4].copy_from_slice(&0xEC2C_0D7E_u32.to_le_bytes());
     type Case = (&'static str, Option<[u8; 4096]>, fn());
-    let cases: [Case; 5] = [
+    let cases: [Case; 6] = [
         ("never", None, || {}),
         ("failed", answered, || ScriptedAdmin::fail_next_page(0x0004)),
         ("refused", answered, || {
             ScriptedAdmin::refuse_next_page(-libc::ENOMEM)
         }),
         ("unparsed", Some([0; 4096]), || {}),
+        ("instance", Some(instance), || {}),
         ("listless", answered, || {
             ScriptedAdmin::refuse_changed_list((1 << 9) | (0x09 << 1))
         }),
@@ -1556,10 +1559,15 @@ fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
             assert_eq!(outcome, Some(Fetched::Complete), "{name}");
             assert_eq!(get.expect("a GET").1, content(1, 1), "{name}");
             let [pages, lists, _] = admin_calls();
-            let expected = if name == "never" { 1..=1 } else { 4..=5 };
+            let expected = match name {
+                "never" | "instance" => 1..=1,
+                _ => 4..=5,
+            };
             assert!(expected.contains(&pages), "{name}: {pages} page commands");
-            if name == "listless" {
-                assert_eq!(lists, 1, "{name}");
+            match name {
+                "listless" => assert_eq!(lists, 1, "{name}"),
+                "instance" => assert!((4..=5).contains(&lists), "{name}: {lists} lists"),
+                _ => {}
             }
         });
     }
