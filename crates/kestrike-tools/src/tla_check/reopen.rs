@@ -15,6 +15,8 @@ const JOINT_ACTIONS: &[&str] = &[
     "AckWrite",
     "StaleWrite",
     "LoseReply",
+    "ThrottleWrite",
+    "SilentWrite",
     "HealStore",
     "LandLate",
     "ReadConfirm",
@@ -93,7 +95,8 @@ pub(super) fn cases() -> Vec<Case> {
             ..live("reopen-live", &[], JOINT_ACTIONS)
         },
         Case {
-            extra: "PROPERTY AdmissionPath\nPROPERTY NameKept\n".to_owned(),
+            extra: "PROPERTY AdmissionPath\nPROPERTY NameKept\nPROPERTY MovedByAnother\nPROPERTY GoesOnByOwnWrite\n"
+                .to_owned(),
             ..case("reopen-safety", SAFETY, &safety_actions)
         },
         bad_live("reopen-held-name-stays", &[("HeldName", "TRUE")]),
@@ -152,6 +155,53 @@ pub(super) fn cases() -> Vec<Case> {
         ends: commits,
         ..case("reopen-names-under-hold", SAFETY, &[])
     });
+    for (name, property, old, new) in [
+        (
+            "reopen-later-refusal-reads-moved",
+            "MovedByAnother",
+            "RefusalIsFinal == p.sent = {}",
+            "RefusalIsFinal == TRUE",
+        ),
+        (
+            "reopen-goes-on-by-a-read-between-asks",
+            "GoesOnByOwnWrite",
+            "GoesOnByRead == FALSE",
+            "GoesOnByRead == TRUE",
+        ),
+    ] {
+        all.push(Case {
+            invariant: Some("TypeOK".to_owned()),
+            extra: format!("PROPERTY {property}\n"),
+            expected: format!("Error: Action property {property} is violated."),
+            mutation: mutation(old, new),
+            ends: owned(&["StaleWrite"]),
+            ..case(name, SAFETY, &[])
+        });
+    }
+    for (name, property, ends, old, new) in [
+        (
+            "reopen-third-ask-behind-silence",
+            "OneAskBehindSilence",
+            &["ThrottleWrite"][..],
+            "AsksOn == p.ask # \"last\"",
+            "AsksOn == TRUE",
+        ),
+        (
+            "reopen-later-ask-encoded-anew",
+            "AsksHoldOneWrite",
+            &["ThrottleWrite", "SilentWrite"][..],
+            "Further(id) == id",
+            "Further(id) == IF id = \"a\" THEN \"b\" ELSE \"a\"",
+        ),
+    ] {
+        all.push(Case {
+            invariant: Some(property.to_owned()),
+            expected: violation(property),
+            mutation: mutation(old, new),
+            ends: owned(ends),
+            ..case(name, SAFETY, &[])
+        });
+    }
     for (name, property, end, settings, old, new) in [
         (
             "cold-reset-skips-verification",
@@ -230,6 +280,13 @@ pub(super) fn cases() -> Vec<Case> {
     for (name, property, end, settings) in [
         ("ReopenNoLateCommit", "NoLateCommit", "LandLate", &[][..]),
         ("ReopenNoLateRefusal", "NoLateRefusal", "LandLate", &[][..]),
+        (
+            "ReopenNoAckBehindDoubt",
+            "NoAckBehindDoubt",
+            "AckWrite",
+            &[][..],
+        ),
+        ("ReopenNoSecondCopy", "NoSecondCopy", "LandLate", &[][..]),
         (
             "ColdNoFirstReadWins",
             "NoFirstReadWins",
