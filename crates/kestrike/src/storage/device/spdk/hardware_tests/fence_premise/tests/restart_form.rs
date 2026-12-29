@@ -658,8 +658,9 @@ fn end_a_stray_child() {
     });
 }
 
-/// Gives the end `end` of [`ENDS`] to the form's last stop, over the scripted driver at `bdf` where the end
-/// holds one and over a registration on `env`, and returns the watchdog the last stop returned.
+/// Gives the end `end` to the form's last stop, over the scripted driver at `bdf` where the end holds one and
+/// over a registration on `env`, and returns the watchdog the last stop returned. The end is one of [`ENDS`]
+/// or `refused`, a fencer released with the word that its connect refused.
 fn last_stop_at(
     end: &str,
     bdf: &str,
@@ -681,6 +682,10 @@ fn last_stop_at(
         "unconnected" => {
             let registration = registration_tests::registered(env, arena);
             last_stop::<Scripted>(None, Some((Release::Unconnected, registration)))
+        }
+        "refused" => {
+            let registration = registration_tests::registered(env, arena);
+            last_stop::<Scripted>(None, Some((Release::Refused, registration)))
         }
         "none" => last_stop::<Scripted>(None, None),
         other => panic!("no end of the restart's form is named {other}"),
@@ -768,11 +773,14 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
 /// watchdog returned, whose deadline has time left, with no native finalizer run. An unconnected arm that left
 /// its registration standing, where the form ends it through the connect module's unregistration, would have
 /// that finish refused as registered. The finish case does not tell such an arm: each of its children finishes
-/// under an expired watchdog, whose drop parks ahead of the finish's result.
+/// under an expired watchdog, whose drop parks ahead of the finish's result. One more end runs here beside
+/// those of [`ENDS`]: a fencer released with the word that its connect refused, which holds a registration and
+/// no driver as an unconnected one does and ends through the same unregistration. A last stop that sent that
+/// word to the stop of a released driver, which takes a driver or a table alone, would not return here.
 #[test]
 fn the_restarts_last_stop_leaves_no_driver_attached_and_no_registration_live_at_each_end() {
     const BDF: &str = "scripted:restart-last-stop-ends";
-    for end in ENDS {
+    for end in ENDS.into_iter().chain(["refused"]) {
         let (env, arena) = (
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
