@@ -160,9 +160,6 @@ impl<'a> Lending<'a> {
     }
 
     fn take(&mut self, set: WriteSet) -> Option<usize> {
-        if let Some(pair) = self.pair(set) {
-            return Some(pair);
-        }
         let slot = set.slot as usize;
         let stale = usize::from(*self.of.get(slot)?);
         if stale < self.pairs.len() {
@@ -776,13 +773,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.writes.get(set.slot, set.generation).is_none() {
             return Err(piece);
         }
-        if self.lending.pair(set).is_none()
-            && self.lending.live as usize == self.lending.pairs.len()
-        {
-            self.return_ended_lent();
-        }
-        let Some(pair) = self.lending.take(set) else {
-            return Err(piece);
+        let pair = match self.lending.pair(set) {
+            Some(pair) => pair,
+            None => {
+                if self.lending.live as usize == self.lending.pairs.len() {
+                    self.return_ended_lent();
+                }
+                match self.lending.take(set) {
+                    Some(pair) => pair,
+                    None => return Err(piece),
+                }
+            }
         };
         let run = &mut self.lending.pairs[pair].runs[run];
         let listed = match pad {

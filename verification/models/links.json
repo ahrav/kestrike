@@ -346,7 +346,7 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn move_head(&mut self, next: u32, first: u32, taken: u32)", "digest": "ee2bc5183c575cd9eb18a72f422ee1899e2a6f45ebb965e9cff097c0fb7ce4f2"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub fn lend<D: Disk>(", "digest": "375d0d7059c340b9aff1542e47a16ff79892476a100a13682b18fb583dbede94"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub fn lend_offer<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(", "digest": "6a8ea9c6d679e087e4c253291317d9b000b93d1ffaf028e33849da6e11affaf8"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn lend_piece<D: Disk>(", "digest": "6eb71377396c3c3cd365928b02c32ace9c7ccb0d25223d360d06a60905b34ea8"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn lend_piece<D: Disk>(", "digest": "5baf87a52dd9a1d90c5e7ad40d850b42d2bb2d035d475247cf2eaba961e1a029"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn lend_between<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(", "digest": "5a2935af9125edcf5afb9df6b7967047f672b857bfd7aedc0f2adb04e105fd15"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<Listing<'_, 'a>>", "digest": "fa8e07aeba9f12085561af2aaa481a591f9fca2e231966d5e1429c27ad70ae20"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn lend_rest<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(", "digest": "7b3696b37ee30d40994cd25139620f535835b7a4509243b440cfabed34de90e7"},

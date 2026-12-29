@@ -1102,7 +1102,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     fn later_first<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<(usize, usize)> {
         let ahead = self.ahead == Some(true) && !self.refuted;
         let staging = self.staging.as_ref().filter(|_| ahead)?;
-        self.lends(volume)?;
         let layout = &self.extent.layout;
         let segment = Cut::of(volume, layout).bound(0);
         let received = self.received - self.extent.offset;
@@ -1391,20 +1390,21 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if (self.received == 0 && !fronts) || !whole || joins {
             return self.copy_lent(volume, piece, checksum, budget);
         }
-        if let Err(refusal) = self.offered(volume, len, budget) {
-            return Err((piece, refusal));
-        }
         let extent = self.extent;
         let layout = &extent.layout;
-        let Some(staging) = self.staging.as_mut() else {
-            unreachable!("the first fragment staged the fill")
-        };
         let cut = Cut::of(volume, layout);
         let at = layout.header_bytes() as u64 + self.received - extent.offset;
-        let mut index = staging.index;
+        let mut index = self.staging.as_ref().map_or(0, |staging| staging.index);
         if at == cut.end(layout, index) {
             index += 1;
         }
+        let ends = at + len as u64 == cut.end(layout, index);
+        if let Err(refusal) = self.offered(volume, ends, budget) {
+            return Err((piece, refusal));
+        }
+        let Some(staging) = self.staging.as_mut() else {
+            unreachable!("the first fragment staged the fill")
+        };
         let within = (at - cut.start(index)) as u32;
         let kind = usize::from(index > 0);
         let (set, run) = (staging.set, staging.lent[kind]);
@@ -1450,7 +1450,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         #[cfg(test)]
         LENT.set((LENT.get().0, LENT.get().1 + 1));
         let received = self.received - extent.offset;
-        if at + len as u64 == cut.end(layout, index) {
+        if ends {
             // A fill that sends ahead passes the whole admission again at its next piece, ahead of the retry of a submit this flush leaves staged.
             self.admitted &= !ahead;
             if flush(
@@ -1500,23 +1500,15 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.refuted = true;
     }
 
-    /// `offered` checks admission before lending `len` bytes or retrying a staged submission.
+    /// `offered` checks admission before lending a piece or retrying a staged submission. `ends` states whether the piece ends its segment.
     /// `offered` runs [`receive`](Self::receive)'s full admission checks for the first piece of each call. On a fill that sends ahead, it also runs them for each segment-ending piece and each piece immediately following a flush or a copied piece. For all other pieces, `offered` rechecks only the storage's cutoff and the record's revocation.
     fn offered<D: Disk>(
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
-        len: usize,
+        ends: bool,
         budget: &mut WorkBudget,
     ) -> Result<(), ReceiveError> {
-        let submits = self.ahead == Some(true)
-            && self.staging.as_ref().is_none_or(|staging| {
-                let layout = &self.extent.layout;
-                let cut = Cut::of(volume, layout);
-                let at = layout.header_bytes() as u64 + self.received - self.extent.offset;
-                let index = staging.index + u64::from(at == cut.end(layout, staging.index));
-                at + len as u64 == cut.end(layout, index)
-            });
-        if !self.admitted || submits {
+        if !self.admitted || (ends && self.ahead == Some(true)) {
             self.receive_piece(volume, &[], None, budget)?;
             self.admitted = true;
             return Ok(());
@@ -1543,8 +1535,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
         let received = self.received - extent.offset;
         let at = extent.layout.header_bytes() as u64 + received;
-        let cut = Cut::of(volume, &extent.layout);
-        if (staging.current.is_some() && at == cut.end(&extent.layout, staging.index))
+        let ended = |index| at == Cut::of(volume, &extent.layout).end(&extent.layout, index);
+        if (staging.current.is_some() && ended(staging.index))
             || received == extent.layout.payload_len()
         {
             flush(
@@ -1586,14 +1578,20 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     }
 
     fn next_fragment<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<usize> {
-        self.lends(volume)?;
         let layout = &self.extent.layout;
-        let at = layout.header_bytes() as u64 + self.received;
-        let index = match self.received {
-            0 => 0,
-            _ => at / u64::from(layout.chunk_len()) - layout.first_window(),
+        let chunk = match &self.staging {
+            // The piece that set `ahead` passed `lends`, whose terms stand for the fill's life, and the staging names the chunk that the next byte lies in.
+            Some(staging) if self.ahead.is_some() => layout.chunk(staging.chunk)?,
+            _ => {
+                self.lends(volume)?;
+                let at = layout.header_bytes() as u64 + self.received;
+                let index = match self.received {
+                    0 => 0,
+                    _ => at / u64::from(layout.chunk_len()) - layout.first_window(),
+                };
+                layout.chunk(u32::try_from(index).ok()?)?
+            }
         };
-        let chunk = layout.chunk(u32::try_from(index).ok()?)?;
         (chunk.start == self.received).then_some((chunk.end - chunk.start) as usize)
     }
 
