@@ -511,7 +511,7 @@ that reads no health while the loop holds failed views of it
 module's documentation:
 "inputs of the takeover and restart paths, and this decision reads only volume health."; `decide`:
 "The decision for `record`'s active volume given `evidence`, the health the control plane reports for one volume,"
-"while `others` other volumes of the AZ are impaired or lost. A replacement names a generation of at most"; on `Reach::Attached` the loop also counts the `error_views` cases above).
+"while `others` other volumes of the AZ are impaired or lost. A replacement names a generation of at most").
 Neither the run nor the constant caps the number of listings, and neither bounds how much time a loss
 decision takes. The row DETACHED-STATUS states a provider premise on that time: a volume with no attachment
 can list the status `insufficient-data`, which the loop reads as no value, and a loss decision behind the
