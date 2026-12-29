@@ -20,6 +20,7 @@ pub(super) const THREE_UNITS: usize = 9_000;
 pub(super) fn storage() -> Storage<TestPlatform> {
     let mut config = wide_config(8, 128);
     config.volume.maintenance = Some(watermarks(64, 1));
+    (config.volume.read_ops, config.volume.read_commands) = (4, 3);
     wide_from(2, &config)
 }
 
@@ -78,6 +79,7 @@ fn a_read_command_counts_each_block_its_range_crosses_and_a_repeat_counts_again(
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
+    dev.volume.rewrite_in_place(false);
     let leases: Vec<_> = (1..=7)
         .map(|n| publish(&storage, &mut dev, n, THREE_UNITS))
         .collect();

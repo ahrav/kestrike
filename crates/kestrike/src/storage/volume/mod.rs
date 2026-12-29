@@ -234,6 +234,9 @@ mod report;
 mod report_tests;
 #[cfg(test)]
 mod reuse_tests;
+mod rewrite;
+#[cfg(test)]
+mod rewrite_tests;
 #[cfg(test)]
 mod root_area_tests;
 #[cfg(test)]
