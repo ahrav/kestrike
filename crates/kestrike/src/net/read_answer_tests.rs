@@ -3,6 +3,7 @@ use crate::storage::EngineBudget;
 use super::datagram::PeerId;
 use super::frame::{Header, Kind, Status};
 use super::get_retry_wait_tests::owner_poll as sent;
+use super::pace::Shaper;
 use super::requests::{RequestId, RequestTable};
 use super::serve::{Answer, GetOutcome, Manifest, ReadEnd, ServeConfig, WireRequest};
 use super::serve_tests::{CONFIG, Core, ack, get, payload, session};
@@ -1397,5 +1398,107 @@ fn a_request_frame_the_send_leaves_that_was_owed_nothing_gains_no_turn() {
         (left, queued, behind),
         (vec![data(0)], Answer::Queued, [vec![PARKED], vec![data(0)]]),
         "the first fragment that the send left on no owed turn waits behind the answer queued behind the refused poll"
+    );
+}
+
+/// One poll of replies alone at `now_us` under a batch of four frames, each
+/// of which the send takes: the frames, by kind and index.
+fn replies_alone(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u32)> {
+    let mut sent = Vec::new();
+    (core.serve).poll_replies(&mut core.requests, now_us, 4, |frames| {
+        frames
+            .map(|out| sent.push((out.header.kind, out.header.index)))
+            .count()
+    });
+    sent
+}
+
+/// A poll of replies alone leaves the owed turn standing. The owner sends
+/// queued replies ahead of its receive in a turn that published a fill, and
+/// that poll has no request round. Here each millisecond brings one token,
+/// one such poll and then a poll with both rounds, with an answer queued
+/// ahead of each pair and a GET's four fragments ready. The first answer
+/// leaves in the poll of replies alone and the first fragment finds no
+/// token behind it. At the next token the answer stands aside in both
+/// polls of the pair, and the fragment that is owed the token takes it in
+/// the second. The answers and the fragments therefore leave in turn, as
+/// they do with no poll of replies alone. A core whose turn passed to the
+/// answer in the poll of replies alone would send an answer at every pair
+/// and no fragment in any of the eight.
+#[test]
+fn a_poll_of_replies_alone_leaves_the_request_frame_owed_its_token() {
+    let (mut core, _) = paced();
+    let pairs = [0, 1, 2, 3, 4, 5, 6, 7].map(|pair| {
+        let _ = parked_answer(&mut core);
+        let alone = replies_alone(&mut core, pair * 1_000);
+        (alone, sent(&mut core, pair * 1_000))
+    });
+    let answer = || (vec![PARKED], vec![]);
+    let fragment = |index| (vec![], vec![data(index)]);
+    assert_eq!(
+        pairs,
+        [
+            answer(),
+            fragment(0),
+            answer(),
+            fragment(1),
+            answer(),
+            fragment(2),
+            answer(),
+            fragment(3),
+        ],
+        "with a poll of replies alone ahead of each poll of both rounds, the answers take every second token there and the fragments the others"
+    );
+}
+
+/// A short read's owed fragment that the send leaves comes back behind a
+/// longer read's fragment that came back with it. The core is shaped, so a
+/// read of one fragment stages in a pass ahead of the data round once a
+/// longer read has sent a frame. Peer 0's read is of one fragment and peer
+/// 1's of four; the answers of peers 0 and 2 are queued at every poll, and
+/// each millisecond brings one token of each peer. The first poll sends
+/// both answers and the longer read's first fragment, and the short read's
+/// finds no token behind its peer's answer. At the next token that answer
+/// stands aside, and the owed fragment stages in the pass, ahead of the
+/// longer read's second. The send takes peer 2's answer and leaves both.
+/// An unsent frame of the data round leads the next poll, so the longer
+/// read's fragment is taken first there and the owed one at the poll
+/// behind it, ahead of its peer's answer, which waits throughout. A core
+/// that led the next poll with the short read's fragment would put it ahead
+/// of the longer read's; one that kept the order of the polls as it was
+/// would offer peer 2's next answer ahead of both.
+#[test]
+fn a_short_reads_owed_fragment_comes_back_behind_the_longer_reads_that_came_back_with_it() {
+    let start_us = Shaper::CONTROL_US;
+    let mut core = paced_among(3);
+    core.control(0, Some(0));
+    core.control(start_us, Some(1));
+    let longer = admitted_for(&mut core, 1);
+    deliver(&mut core, longer, 4, 0..4, start_us);
+    let short = admitted_for(&mut core, 0);
+    deliver(&mut core, short, 1, 0..1, start_us);
+    // Each poll's time behind the start, and the frames of its batch that the send takes.
+    let polls = [(0, 3), (1_000, 1), (1_000, 1), (1_000, 1)].map(|(behind_us, take)| {
+        for peer in [0, 2] {
+            let _ = answer_of(&mut core, peer);
+        }
+        let mut offered = Vec::new();
+        let taken = core.poll(start_us + behind_us, 64, |frames| {
+            offered.extend(frames.map(|out| (out.peer.0, out.header.kind, out.header.index)));
+            take
+        });
+        (offered, taken)
+    });
+    let parked = |peer| (peer, Kind::Parked, 0);
+    let fragment = |peer, index| (peer, Kind::Data, index);
+    assert_eq!(
+        polls,
+        [
+            (vec![parked(0), parked(2), fragment(1, 0)], 3),
+            (vec![parked(2), fragment(0, 0), fragment(1, 1)], 1),
+            (vec![fragment(1, 1), fragment(0, 0)], 1),
+            (vec![fragment(0, 0)], 1),
+        ],
+        "each poll's frames by peer and the count the send takes: the owed fragment of the short read stages ahead of the longer read's second, comes back with it, stands behind it in the next poll and leaves in the one after"
     );
 }
