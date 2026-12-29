@@ -33,7 +33,9 @@ use super::owners::{Cleaned, Ending, Pulse, Start, clean_up};
 use super::panic_note::{PanicNote, bounded};
 use crate::bind::OwnerLock;
 use crate::failover::report::Ended;
-use crate::native::{ArenaRegistration, DeviceStopped, RegistrationError, Watchdog};
+use crate::native::{
+    ArenaRegistration, DeviceStopped, RegistrationError, RegistrationStep, Watchdog,
+};
 use crate::storage::{BufferArena, DRAIN_BOUND_US, FormatId, Platform, Released, Storage, contain};
 
 /// Bytes that one range's ends left mapped in this process.
@@ -78,7 +80,9 @@ pub enum Step {
 pub struct End {
     pub kept: Kept,
     pub undo: Option<RegistrationError>,
-    /// `unproven` is `true` when the registration counted a device and received no stop proof.
+    /// [`Ending::held`] mirrors `unproven`: an attempted undo sets it on a [`RegistrationStep::DeviceStop`]
+    /// error; if the watchdog refuses startup, the thread sets it when `registration.devices() > 0` after
+    /// processing any stop proof.
     pub unproven: bool,
     /// `note` holds the tenure's first panic.
     pub note: Option<PanicNote>,
@@ -297,7 +301,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
     if end.unwound {
         (label, planned) = (Some(Ended::Rerun), false);
     }
-    let kept = carried.with(end.kept);
+    let (kept, held) = (carried.with(end.kept), end.unproven);
     owner.ended(at, end);
     Ending {
         label,
@@ -305,6 +309,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
         unpublished,
         entry: Some(Entry { kept }),
         last,
+        held,
     }
 }
 
@@ -373,7 +378,6 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                 None if leased => told.proof.recv_timeout(owner.patience()).ok(),
                 proof => proof,
             };
-            ran.end.unproven = leased && proof.is_none();
             let _serial = owner.serial();
             match owner.watchdog() {
                 Ok(watchdog) => {
@@ -384,10 +388,15 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                     } = clean_up(&mut storage, registration, proof, &watchdog, &mut closing);
                     ran.end.kept.storage = left as u64;
                     ran.end.undo = undone.err().map(|retained| retained.error);
+                    let live =
+                        |error: RegistrationError| error.step == RegistrationStep::DeviceStop;
+                    ran.end.unproven = ran.end.undo.is_some_and(live);
                 }
                 Err(refusal) => {
                     owner.refused(at, Step::Watchdog, refusal);
                     ran.end.kept.storage = closed(&mut storage);
+                    let _ = proof.map(|proof| registration.device_stopped(proof));
+                    ran.end.unproven = registration.devices() > 0;
                     drop(registration);
                 }
             }

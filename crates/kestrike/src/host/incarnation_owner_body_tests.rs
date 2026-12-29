@@ -41,6 +41,7 @@ enum Act {
     Refuse(Step),
     StrikeInRegister,
     LoseLease,
+    LosePort,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -526,6 +527,9 @@ fn tenure<'s>(
     if act == Act::LeakReader {
         std::mem::forget(storage.register().expect("a reader registration"));
     }
+    if act == Act::LosePort {
+        std::mem::forget(registration.device_attached());
+    }
     let lent = Lent::take(sim, owner);
     let link = Link::default();
     let (turn, last) = (Cell::new(0_u32), Cell::new(None::<Status>));
@@ -621,7 +625,7 @@ fn policy() -> Policy {
     Policy::new(terms, None).unwrap()
 }
 
-fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> Over {
+fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
     let rig = Rig(sim);
     let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start);
     let owned = |range: &'s Range| Owned {
@@ -646,9 +650,8 @@ fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> Over {
         now_us: &mut now_us,
         park: &mut park,
     };
-    owners::run(owners, &body)
-        .expect("a time namespace the cores admit")
-        .0
+    let ran = owners::run(owners, &body).expect("a time namespace the cores admit");
+    (ran.over, ran.held)
 }
 
 impl Sim {
@@ -761,7 +764,11 @@ fn played(acts: &[Act], tell: bool, serves: usize, room: u64) -> Played {
             sim.stop.store(true, Ordering::Release);
         }
     };
-    let over = ran(&sim, &mut script);
+    let (over, held) = ran(&sim, &mut script);
+    assert!(
+        held.is_empty(),
+        "no owner of these cases ends held: {held:?}"
+    );
     let lines = sim.lines();
     let beside = (ended.unwrap_or(u32::MAX), again.unwrap_or(0));
     Played {
@@ -963,7 +970,8 @@ fn a_refused_finalize_keeps_its_bytes_counted_and_a_full_table_ends_the_process_
                 sim.room.store(0, Ordering::Release);
             }
         };
-        let over = ran(&sim, &mut script);
+        let (over, held) = ran(&sim, &mut script);
+        assert!(held.is_empty(), "{held:?}");
         let lines = sim.lines();
         assert_eq!(
             over,
@@ -998,37 +1006,58 @@ fn a_refused_finalize_keeps_its_bytes_counted_and_a_full_table_ends_the_process_
 }
 
 #[test]
-fn an_end_with_no_stop_proof_keeps_its_arena_counted_and_the_next_start_enters_with_it() {
+fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner_starts_no_more() {
     let id = format!(
-        "{MODULE}::an_end_with_no_stop_proof_keeps_its_arena_counted_and_the_next_start_enters_with_it"
+        "{MODULE}::an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner_starts_no_more"
     );
     crate::exact_child::run(&id, DEADLINE, || {
-        let played = played(&[Act::LoseLease], true, 2, 1 << 40);
-        let lines = &played.lines;
-        assert_eq!(played.over, Over::Requested, "{lines:?}");
-        let (kept, unwound, noted, unproven, undone) = ends(lines, 0)[0];
-        assert!(
-            kept.storage == 0 && kept.arena > 0,
-            "the storage is finalized and the arena stays registered and mapped: {lines:?}"
-        );
-        assert_eq!(
-            (unwound, noted, unproven, undone),
-            (false, false, true, false),
-            "the end reads unproven and its undo refused: {lines:?}"
-        );
-        let entered = |line: &Line| match line {
-            Line::Placed { owner: 0, kept } => Some(*kept),
-            _ => None,
-        };
-        let entered: Vec<Kept> = lines.iter().filter_map(entered).collect();
-        assert_eq!(
-            entered,
-            [Kept::default(), kept],
-            "the next start enters with the arena's bytes: {lines:?}"
-        );
-        assert_eq!(played.sim.count(&Line::Served(0)), 2, "{lines:?}");
-        sibling_served(&played);
-        settled(&played.sim, lines);
+        for act in [Act::LoseLease, Act::LosePort] {
+            let sim = Sim::new(1 << 40);
+            sim.act(0, &[act]);
+            let (mut told, mut ended) = (false, None);
+            let mut script = || {
+                let now = sim.clock.load(Ordering::Acquire);
+                if !told && sim.turns(0) >= 3 && sim.turns(1) >= 3 {
+                    told = true;
+                    sim.ranges[0].word.store(true, Ordering::Release);
+                }
+                if ended.is_none() && sim.ranges[0].ends.load(Ordering::Acquire) > 0 {
+                    ended = Some((now, sim.turns(1)));
+                }
+                if ended.is_some_and(|(at, _)| now >= at + 10 * BACKOFF_US) {
+                    sim.stop.store(true, Ordering::Release);
+                }
+            };
+            let (over, held) = ran(&sim, &mut script);
+            let lines = sim.lines();
+            assert_eq!(
+                (over, held),
+                (Over::Requested, vec![0]),
+                "{act:?}: the loop names the owner: {lines:?}"
+            );
+            let (kept, unwound, noted, unproven, undone) = ends(&lines, 0)[0];
+            assert!(
+                kept.storage == 0 && kept.arena > 0,
+                "{act:?}: the storage is finalized and the arena stays registered and mapped: {lines:?}"
+            );
+            assert_eq!(
+                (unwound, noted, unproven, undone),
+                (false, false, true, false),
+                "{act:?}: the end reads unproven and its undo refused: {lines:?}"
+            );
+            assert_eq!(
+                (sim.began(0), sim.began(1)),
+                (1, 1),
+                "{act:?}: ten backoffs behind the end the owner has not started again: {lines:?}"
+            );
+            let beside = ended.map(|(_, turns)| turns);
+            assert!(
+                beside.is_some_and(|turns| sim.turns(1) > turns + 10),
+                "{act:?}: the sibling serves on: {beside:?} to {}",
+                sim.turns(1)
+            );
+            settled(&sim, &lines);
+        }
     });
 }
 
@@ -1131,7 +1160,8 @@ fn twenty_rounds_of_a_stop_and_a_start_leave_threads_mappings_and_locks_at_their
                 sim.stop.store(true, Ordering::Release);
             }
         };
-        let over = ran(&sim, &mut script);
+        let (over, held) = ran(&sim, &mut script);
+        assert!(held.is_empty(), "{held:?}");
         let lines = sim.lines();
         assert_eq!(over, Over::Requested, "{lines:?}");
         assert_eq!(threads(), before, "every thread of the rounds is joined");
