@@ -178,7 +178,11 @@ shard, and every shard of the host moves once its heartbeats stop.
   counted stand; go to step G2.
   `read-failed` and `write-failed` fire on a rise of their count and on each report that reads 254. A count below
   254 that stands still across two readings of one tenure shows no newly failed command, not a healed device, and
-  the first reading of a tenure follows the rule of `read-defect` above; go to step G2.
+  the first reading of a tenure follows the rule of `read-defect` above. A count of 254 means 254 failed commands or
+  more since the tenure began and cannot show a rise. On a record of single reach do not wait for one: such a
+  tenure has no end of its own, so read the host's own record of the device and replace the disk, or ask a planned
+  restart, which begins the count anew. On a record of shared reach the next tenure begins it anew by itself; go
+  to step G2.
   `unit-disputed` and `block-disputed` read the account of one warm load, which stands for its tenure. A later
   tenure's account that reads zero shows that its own load's reads agreed and nothing about the earlier pair; go
   to step G2.

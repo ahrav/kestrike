@@ -31,7 +31,7 @@
 //! [`Event::Expire`]: super::Event::Expire
 
 #[cfg(kani)]
-mod verification {
+pub(super) mod verification {
     use super::super::{
         Denial, Effect, Event, Machine, MetadataKind, Outcome, Reason, Rejection, State, Token,
     };
@@ -44,10 +44,10 @@ mod verification {
     use crate::storage::Basis;
 
     #[derive(Clone, Copy)]
-    struct Window {
-        start: Option<u64>,
-        end: Option<u64>,
-        closed: Option<u64>,
+    pub(in super::super) struct Window {
+        pub(in super::super) start: Option<u64>,
+        pub(in super::super) end: Option<u64>,
+        pub(in super::super) closed: Option<u64>,
     }
 
     fn later(held: Option<u64>, time: u64) -> u64 {
@@ -57,7 +57,7 @@ mod verification {
         }
     }
 
-    fn denied(denial: Denial) -> Outcome {
+    pub(in super::super) fn denied(denial: Denial) -> Outcome {
         Outcome::Rejected(Rejection::AuthorityDenied(denial))
     }
 
@@ -97,7 +97,7 @@ mod verification {
             }
         }
 
-        fn admission(self, token: Token, now: u64) -> Outcome {
+        pub(in super::super) fn admission(self, token: Token, now: u64) -> Outcome {
             match (self.start, self.end) {
                 (Some(start), _) if now < start => denied(Denial::WindowNotStarted),
                 (Some(_), Some(end)) if now < end => Outcome::Admitted(token),
@@ -107,7 +107,7 @@ mod verification {
     }
 
     #[derive(Clone, Copy)]
-    enum Step {
+    pub(in super::super) enum Step {
         Refresh(u64),
         ReadFailed(u64),
         Expire(u64),
@@ -121,7 +121,7 @@ mod verification {
     /// `start` holds the latest send time of a renewing refresh; a failed read sent after it closes the window.
     /// Every admission satisfies `start <= now < renewed.saturating_add(delta)`.
     #[derive(Clone, Copy)]
-    struct Closes {
+    pub(in super::super) struct Closes {
         latest: Option<u64>,
         sealed: Option<u64>,
         start: Option<u64>,
@@ -129,7 +129,16 @@ mod verification {
     }
 
     impl Closes {
-        fn step(&mut self, step: Step) -> Option<u64> {
+        pub(in super::super) fn behind(closed: Option<u64>) -> Self {
+            Self {
+                latest: closed,
+                sealed: closed,
+                start: None,
+                renewed: None,
+            }
+        }
+
+        pub(in super::super) fn step(&mut self, step: Step) -> Option<u64> {
             let close = match step {
                 Step::Refresh(at) => {
                     if self.latest.is_none_or(|close| at > close) {
@@ -183,7 +192,12 @@ mod verification {
             }
         }
 
-        fn reference(self, window: &mut Window, state: State, delta: u64) -> Outcome {
+        pub(in super::super) fn reference(
+            self,
+            window: &mut Window,
+            state: State,
+            delta: u64,
+        ) -> Outcome {
             match self {
                 Self::Refresh(at) => window.refresh(state, at, delta),
                 Self::ReadFailed(sent_at) => window.read_failed(sent_at),
@@ -233,7 +247,7 @@ mod verification {
         }
     }
 
-    fn admits_inside_the_window(
+    pub(in super::super) fn admits_inside_the_window(
         machine: &Machine,
         closes: Closes,
         delta: u64,
@@ -278,7 +292,7 @@ mod verification {
         }
     }
 
-    fn setup() -> (Token, u64, State, Option<u64>, Window, Machine) {
+    pub(in super::super) fn setup() -> (Token, u64, State, Option<u64>, Window, Machine) {
         let token = token();
         let delta = delta();
         let state = if kani::any() {
@@ -302,7 +316,7 @@ mod verification {
         )
     }
 
-    fn observe(machine: &Machine, token: Token) -> (u64, Outcome) {
+    pub(in super::super) fn observe(machine: &Machine, token: Token) -> (u64, Outcome) {
         let now: u64 = kani::any();
         let outcome = machine.clone().step(Event::Metadata {
             token,
@@ -316,12 +330,7 @@ mod verification {
     #[kani::unwind(17)]
     fn the_record_window_closes_and_renews_by_its_rule_over_four_events() {
         let (token, delta, state, closed, mut reference, mut machine) = setup();
-        let mut closes = Closes {
-            latest: closed,
-            sealed: closed,
-            start: None,
-            renewed: None,
-        };
+        let mut closes = Closes::behind(closed);
         let (now, answer) = observe(&machine, token);
         kani::cover!(
             answer == denied(Denial::WindowExpired) && closes.bars(now),
