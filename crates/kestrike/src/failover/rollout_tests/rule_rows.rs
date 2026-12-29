@@ -544,6 +544,96 @@ fn standby_rows() -> Vec<(&'static str, Arrange, Grade)> {
     ]
 }
 
+fn pair_rows() -> Vec<(&'static str, Arrange, Grade)> {
+    fn retiring(world: &mut World) {
+        let row = (
+            ShardState::RetirementRequested,
+            Some(Blocker::RetirementRequested),
+        );
+        world.states.insert(shard(3), row);
+    }
+    fn leaves(world: &mut World, cause: Withdrawal) {
+        world.entry(3).withdrawal = Some(cause);
+        world.entry(3).serving = Some(Serving::Withdrawn);
+    }
+    vec![
+        (
+            "shard 3, which names the host standby: its owner reports no entry of it",
+            |world, _| world.unreported.push(shard(3)),
+            SHORT,
+        ),
+        (
+            "shard 3: its owner's entry reads no serving state",
+            |world, _| world.entry(3).serving = None,
+            SHORT,
+        ),
+        (
+            "shard 3: its owner's entry reads withheld",
+            |world, _| world.entry(3).withheld = true,
+            SHORT,
+        ),
+        (
+            "shard 3: its owner's entry stands one attempt below the record",
+            |world, _| world.records.get_mut(&shard(3)).unwrap().attempts += 1,
+            SHORT,
+        ),
+        (
+            "shard 3: the host reports no wait entry of it",
+            |world, _| world.unlisted.push(shard(3)),
+            SHORT,
+        ),
+        (
+            "shard 3: the host's wait entry of it reads the phase parked",
+            |world, _| world.parked.push(shard(3)),
+            SHORT,
+        ),
+        (
+            "shard 3: its owner's entry reads the planned withdrawal beside present service",
+            |world, _| world.entry(3).withdrawal = Some(Withdrawal::Planned),
+            FULL,
+        ),
+        (
+            "shard 3: its owner's entry reads the planned withdrawal and the state withdrawn",
+            |world, _| leaves(world, Withdrawal::Planned),
+            SHORT,
+        ),
+        (
+            "shard 3: its owner's entry reads a withdrawal for a conflict",
+            |world, _| leaves(world, Withdrawal::Conflict),
+            Grade::Unhealthy(Reason::Withdrawal),
+        ),
+        (
+            "shard 3: a withdrawal that requests a flip, the shard protected",
+            |world, _| leaves(world, Withdrawal::Report),
+            SHORT,
+        ),
+        (
+            "shard 3: a withdrawal that requests a flip, the shard in a retirement request",
+            |world, _| {
+                leaves(world, Withdrawal::Report);
+                retiring(world);
+            },
+            FULL,
+        ),
+        (
+            "shard 3: a withdrawal for a conflict, the shard in a retirement request",
+            |world, _| {
+                leaves(world, Withdrawal::Conflict);
+                retiring(world);
+            },
+            Grade::Unhealthy(Reason::Withdrawal),
+        ),
+        (
+            "shard 3: the record names another standby than the host, its owner out of service",
+            |world, _| {
+                world.records.get_mut(&shard(3)).unwrap().standby = Some(host(2));
+                world.entry(3).serving = None;
+            },
+            FULL,
+        ),
+    ]
+}
+
 fn unhealthy_rows() -> Vec<(&'static str, Arrange, Grade)> {
     use crate::failover::report::RecoveryKind::{Fresh, Takeover};
     vec![
@@ -622,8 +712,8 @@ fn unhealthy_rows() -> Vec<(&'static str, Arrange, Grade)> {
 fn the_wave_grade_s_answers_stand_beside_its_version() {
     assert_eq!(
         grade::VERSION,
-        2,
-        "the tables hold the answers of wave grade 2: write the answers of the version this build keeps"
+        3,
+        "the tables hold the answers of wave grade 3: write the answers of the version this build keeps"
     );
     let saved: Vec<(&'static str, Arrange, Grade)> = vec![
         ("a checkpoint named at the admission", |_, _| {}, FULL),
@@ -638,19 +728,19 @@ fn the_wave_grade_s_answers_stand_beside_its_version() {
             SHORT,
         ),
     ];
-    let unsaved = [grade_rows(), standby_rows(), unhealthy_rows()].concat();
+    let unsaved = [grade_rows(), standby_rows(), pair_rows(), unhealthy_rows()].concat();
     let rows = (unsaved.into_iter().map(|row| (false, row)))
         .chain(saved.into_iter().map(|row| (true, row)));
     let changed: Vec<String> = rows
         .filter_map(|(saved, (name, arrange, expected))| {
             let read = graded_behind(saved, arrange);
             (read != expected)
-                .then(|| format!("{name}: {read:?}, where grade 2 reads {expected:?}"))
+                .then(|| format!("{name}: {read:?}, where grade 3 reads {expected:?}"))
         })
         .collect();
     assert!(
         changed.is_empty(),
-        "the grade's rule changed under `grade::VERSION` 2: raise `VERSION` in `failover/rollout/grade.rs` \
+        "the grade's rule changed under `grade::VERSION` 3: raise `VERSION` in `failover/rollout/grade.rs` \
          where a healthy grade requires more or a halt reads a further field, and write the new answers: \
          {changed:#?}"
     );

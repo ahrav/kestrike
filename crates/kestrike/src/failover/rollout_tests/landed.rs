@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 13), (13, 13)),
-    ("Report", (9, 12), (12, 12)),
+    ("Link", (10, 14), (13, 13)),
+    ("Report", (9, 13), (12, 12)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 2), (0, 0)),
+    ("SuffixRun", (0, 2), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -76,7 +76,7 @@ const TABLE: &[Row] = &[
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (2, u32::MAX), (2, 2)),
+    ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
     ("SuffixRun", (0, 2), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
@@ -160,12 +160,17 @@ target's build or a later one, by step 1 of RB-wave: the gate of a reconciler th
 refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release; \
 no landed build that keeps wave grade 1 has the generation wait's row, so this step's road serves no wave";
 
+const PAIR_GRADE_ROAD: &str = "\
+ahead of the first Start of a release whose target keeps wave grade 3, the zone's reconciler runs that \
+target's build or a later one, by step 1 of RB-wave: the gate of a reconciler that keeps wave grade 2 \
+refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release";
+
 const MAPPINGS_WRITER: Versions = Versions {
     reads: (4, 5),
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 34] = [
+const BREAKS: [Break; 35] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -502,6 +507,21 @@ const BREAKS: [Break; 34] = [
                 writes: (2, 2),
             },
             road: GRADE_ROAD,
+        },
+    },
+    Break {
+        family: "WaveGrade",
+        change: "release-reads-both-sides-of-a-pair",
+        migration: Migration::Crossing {
+            before: Versions {
+                reads: (2, u32::MAX),
+                writes: (2, 2),
+            },
+            after: Versions {
+                reads: (3, u32::MAX),
+                writes: (3, 3),
+            },
+            road: PAIR_GRADE_ROAD,
         },
     },
 ];
@@ -1015,21 +1035,24 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         ["TakeoverFence 1 to 2 is refused with no break that holds its two rows"]
     );
     assert_eq!(
-        unrecorded(&moved("WaveGrade", 3), &BREAKS),
-        ["WaveGrade 3 to 2 is refused with no break that holds its two rows"]
+        unrecorded(&moved("WaveGrade", 4), &BREAKS),
+        ["WaveGrade 4 to 3 is refused with no break that holds its two rows"]
     );
     let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
     assert_eq!(landed.map(versions), Some(rule(2)), "the landed grade");
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "WaveGrade")
         .collect();
-    assert_eq!(unrecorded(&moved("WaveGrade", 1), &BREAKS), [""; 0]);
+    assert_eq!(unrecorded(LANDED, &BREAKS), [""; 0]);
     assert_eq!(
-        unrecorded(&moved("WaveGrade", 1), &without),
-        ["WaveGrade 1 to 2 is refused with no break that holds its two rows"]
+        unrecorded(LANDED, &without),
+        ["WaveGrade 2 to 3 is refused with no break that holds its two rows"]
     );
-    assert_eq!(unrecorded(&moved("WaveGrade", 1), &BREAKS), [""; 0]);
-    for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 2)] {
+    assert_eq!(
+        unrecorded(&moved("WaveGrade", 1), &BREAKS),
+        ["WaveGrade 1 to 3 is refused with no break that holds its two rows"]
+    );
+    for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 3)] {
         assert_eq!(
             unrecorded(&moved(name, version), &BREAKS),
             [""; 0],
