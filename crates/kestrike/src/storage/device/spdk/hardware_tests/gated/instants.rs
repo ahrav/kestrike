@@ -278,10 +278,9 @@ impl Given {
             Some(RECORD) => true,
             Some(_) => return Err(admits(ENDINGS, RECORD)),
         };
-        let point = self.instant.and_then(Instant::point);
         Ok(Self {
             endings,
-            ceiling_ns: super::ceiling::named(var, point)?,
+            ceiling_ns: super::ceiling::named(var)?,
             ..self
         })
     }

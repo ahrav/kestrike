@@ -2,70 +2,52 @@
 //!
 //! Invariants:
 //!
-//! - PLAN-GIVES-IT: Under the word [`PLAN`] the ceiling is the one that the product's plan of an owner's start gives
-//!   its capture policy. No figure of it stands in this harness.
+//! - PLAN-GIVES-IT: Under the word [`PLAN`] the ceiling is the constant by which the product's plan builds an owner's
+//!   capture policy. The harness defines no figure of its own for it.
 //! - UNSET-AS-BEFORE: With the variable unset a tenure runs under the ceiling its arming gives it
 //!   ([`super::commands::ceiling`]).
-//! - NO-CHECKPOINT-POINT: The word and a point at a checkpoint's write refuse the command that names both. Such a
-//!   point sets its own tenure's ceiling, by which its hold stands inside the command's limit.
+//! - NO-ARMED-CHECKPOINT: The word refuses the command whose tenure arms its hold at a checkpoint's write
+//!   ([`apart`]). Such an arming sets its own tenure's ceiling, by which its hold stands inside the command's limit.
+//!   A later tenure of the cycle names the same point and arms nothing, so it takes the word.
 
 use super::super::cell::commands::Var;
 use super::super::cell::inputs::Reader;
+use super::hold::Armed;
 use super::instant::Instant;
 use super::instants::{POINT, admits};
-use crate::bind::mappings_tests::sample;
-use crate::failover::bounds::Bounds;
-use crate::host::duties::Periods;
-use crate::host::lane::Plane;
-use crate::host::plan::{Hosted, Plan, sizing::rated};
-use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::{BootClock, EngineBudget, ReservationLimits};
+use crate::host::plan::Plan;
 
 pub(crate) const CEILING: &str = "CEILING";
 pub(crate) const PLAN: &str = "plan";
 
 /// `named` is the plan's ceiling in nanoseconds of the turn clock where the word of `var` names it, and `None` where
-/// the variable is unset. `point` is the point of a kill that the command's words name.
+/// the variable is unset.
 ///
 /// # Errors
 ///
-/// The variable's name with what it admits, for every other value, an empty one included, and for the word beside a
-/// point at a checkpoint's write; and the plan's refusal.
-pub(crate) fn named(var: Var<'_>, point: Option<Instant>) -> Result<Option<u64>, String> {
+/// The variable's name with what it admits, for every other value, an empty one included.
+pub(crate) fn named(var: Var<'_>) -> Result<Option<u64>, String> {
     let word = Reader(var).set(CEILING);
     match word.map_err(|_| admits(CEILING, PLAN))?.as_deref() {
-        None => return Ok(None),
-        Some(PLAN) => {}
-        Some(_) => return Err(admits(CEILING, PLAN)),
+        None => Ok(None),
+        Some(PLAN) => Ok(Some(Plan::CAPTURE_CEILING_NS)),
+        Some(_) => Err(admits(CEILING, PLAN)),
     }
-    if let Some(point @ (Instant::CheckpointWrite | Instant::CheckpointLanded)) = point {
-        let beside = format!("no word beside {} of {}", point.name(), Reader::name(POINT));
-        return Err(admits(CEILING, &beside));
-    }
-    let planned = planned_ns().map_err(|why| format!("{}: {why}", Reader::name(CEILING)))?;
-    Ok(Some(planned))
 }
 
-/// The time ceiling of the capture policy in what [`Plan::serving`] gives an owner's start on a network disk. The
-/// plan is the one of a volume of 1 GiB ([`rated`]); the plan's ceiling follows no size and no rate.
-fn planned_ns() -> Result<u64, String> {
-    let refused = |refusal: &dyn std::fmt::Debug| format!("the plan's start: {refusal:?}");
-    let mapped = sample(None).nvme.ok_or("the sample's mapped device")?;
-    let plan = rated(&mapped, (None, None), None, Plan::starting).map_err(|why| refused(&why))?;
-    let limits = ReservationLimits::new(8, 2, 100_000, 200_000).map_err(|why| refused(&why))?;
-    let bounds = Bounds::new(limits.registrants(), 1, 10_000_000, 100_000, 90_000, 0);
-    let bounds = bounds.map_err(|why| refused(&why))?;
-    let periods = Periods::new(&bounds, 50_000, 1_000_000, (5_000, 5_000));
-    let periods = periods.map_err(|why| refused(&why))?;
-    let hosted = Hosted::read_at_once(
-        ScriptedClock::trusted(),
-        TestPlatform::heap(4096),
-        Box::new(BootClock::default()),
-        EngineBudget::new(plan.allowance()),
-    );
-    let plane = Plane(Box::new(crate::failover::sim::Plane::default()));
-    let capture = plan.serving(plane, periods, hosted).capture;
-    let (policy, ..) = capture.ok_or("the plan's start captures nothing")?;
-    Ok(policy.time_ceiling_ns)
+/// `apart` holds the word of `var` apart from an arming that gives its tenure a ceiling of its own.
+///
+/// # Errors
+///
+/// The variable's name with the point's, for the word beside a tenure that arms its hold at a checkpoint's write; and
+/// [`named`]'s.
+pub(super) fn apart(var: Var<'_>, armed: Armed) -> Result<(), String> {
+    match (named(var)?, armed) {
+        (Some(_), Armed::Pointed(at @ (Instant::CheckpointWrite | Instant::CheckpointLanded))) => {
+            let point = Reader::name(POINT);
+            let beside = format!("no word beside a hold that {point} arms at {}", at.name());
+            Err(admits(CEILING, &beside))
+        }
+        _ => Ok(()),
+    }
 }

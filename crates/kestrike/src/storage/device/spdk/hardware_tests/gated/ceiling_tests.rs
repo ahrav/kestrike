@@ -7,10 +7,12 @@ use super::super::cell::binding::{Binder, Host};
 use super::super::cell::commands::{Owner, own_euid};
 use super::super::cell::exercise::USAGE;
 use super::super::cell::owner::Opened;
-use super::commands::{Cased, ceiling, owner_under, start_under};
+use super::super::cell::tools::sha256_of;
+use super::commands::{Cased, admitted, arms, ceiling, owner_under, start_under};
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{Cycle, Log};
-use super::hold::Armed;
+use super::hold::{Armed, Header, Writes};
+use super::instant::Instant;
 use super::instant_tests::heard;
 use super::instants::Given;
 use super::owner_tests::{Doubled, Run, record, rig, shape, tenured_by};
@@ -32,7 +34,11 @@ fn worded(
     }
 }
 
-fn read(word: Option<&'static str>, point: Option<&'static str>) -> Result<Given, String> {
+/// What a gated start and its owner read of the two variables.
+pub(super) fn read(
+    word: Option<&'static str>,
+    point: Option<&'static str>,
+) -> Result<Given, String> {
     let var = worded(word, point);
     Given::read(&var)?.recording(&var)
 }
@@ -40,12 +46,12 @@ fn read(word: Option<&'static str>, point: Option<&'static str>) -> Result<Given
 /// Each start reads the word for its own tenure: with the word unset its record states the ceiling of 1 ms that a
 /// gated tenure has with no word, and under `plan` the 60 seconds of the plan's documentation.
 ///
-/// A restart under `plan` that opens warm behind a served tenure waits for no such ceiling before it listens. Its
-/// journal opens behind the 64 blocks its predecessor reserved, which shortens the journal's bound past the margin,
-/// so the duties start its first pass at its open. The turn clock advances by 1 ms at each reading, and the first
-/// Publish stands under one second of it.
+/// A restart under `plan` that opens warm behind a served tenure waits for no such ceiling. Its journal opens behind
+/// the 64 blocks its predecessor reserved, which shortens the journal's bound past the margin, so the duties start
+/// its first pass at its open. The turn clock advances by 1 ms at each reading, and the first Publish stands under
+/// one second of it. Each tenure's channel opens behind its first Publish.
 #[test]
-fn the_word_unset_leaves_the_start_record_s_ceiling_as_it_was_and_a_restart_under_plan_listens_at_once()
+fn the_word_unset_leaves_the_start_record_s_ceiling_as_it_was_and_a_warm_restart_under_plan_publishes_at_once()
  {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -56,22 +62,25 @@ fn the_word_unset_leaves_the_start_record_s_ceiling_as_it_was_and_a_restart_unde
         turns.set(turns.get() + 1_000_000);
         Some(turns.get())
     };
-    let mut start = |ordinal: u64, word: Option<&'static str>| {
+    let mut start = |ordinal: u64, word: Option<&'static str>, open: Opened| {
         let begun = turns.get() / 1_000;
         let given = read(word, None).unwrap();
+        let listened = Cell::new(false);
         let run = Run {
             ceiling_ns: ceiling(Armed::Nothing, given.ceiling_ns, 160),
             ticks_ns: &ticks,
+            opened: &|_| listened.set(true),
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
-        assert_ne!(tenured.open, Opened::Refused, "{tenured:?}");
+        assert_eq!((tenured.open, &tenured.ended), (open, &None), "{tenured:?}");
+        assert!(listened.get(), "{tenured:?}");
         let start = record(&setup, &format!("cell-gated.{ordinal}"));
         let published = start["first_publish"]["turn_us"].as_u64().unwrap();
         (start["ceiling_ns"].clone(), published - begun)
     };
-    assert_eq!(start(1, None).0, 1_000_000);
-    let (planned, waited_us) = start(2, Some("plan"));
+    assert_eq!(start(1, None, Opened::Cold).0, 1_000_000);
+    let (planned, waited_us) = start(2, Some("plan"), Opened::Warm);
     assert_eq!(planned, 60_000_000_000_u64);
     assert!(waited_us < 1_000_000, "{waited_us} us behind its start");
 }
@@ -91,47 +100,43 @@ fn the_word_plan_reaches_the_unit_of_its_own_start_alone() {
     assert_eq!((passed(None), passed(Some("plan"))), (vec![], vec![set]));
 }
 
+fn beside(point: &str) -> String {
+    format!(
+        "KESTRIKE_CELL_CEILING: it admits no word beside a hold that KESTRIKE_CELL_POINT arms at {point}"
+    )
+}
+
 /// The start and the owner each end with 2 ahead of a launch and of a custody step, and each tells the word's one
-/// refusal with the usage text: for a value other than `plan`, an empty one included, and for `plan` beside either
-/// point at a checkpoint's write. Beside every other point the word is admitted.
+/// refusal with the usage text: for a value other than `plan`, an empty one included, and for `plan` where the
+/// tenure arms its hold at a checkpoint's write. Both commands read what a tenure arms only in the host's PID
+/// namespace, so the rows of the second kind run there alone.
 #[test]
 fn another_word_and_the_word_beside_a_checkpoint_s_point_refuse_the_start_with_the_usage_text() {
     crate::exact_child::run(
         "storage::device::spdk::hardware_tests::gated::ceiling_tests::another_word_and_the_word_beside_a_checkpoint_s_point_refuse_the_start_with_the_usage_text",
         std::time::Duration::from_secs(120),
         || {
-            let cycle = Cycle::new();
+            let mut cycle = Cycle::new();
+            cycle.manifested();
+            cycle.started(1);
             let host = Host::system();
             let caller = (own_euid(), (0, &host));
             let records = cycle.records(&cycle.host.0);
             let unknown = "KESTRIKE_CELL_CEILING: it admits plan";
-            let beside = |point: &str| {
-                format!(
-                    "KESTRIKE_CELL_CEILING: it admits no word beside {point} of KESTRIKE_CELL_POINT"
-                )
-            };
-            let rows = [
+            let (written, landed) = ("checkpoint-write", "checkpoint-landed");
+            let mut rows = vec![
                 (Some(""), None, unknown.to_owned()),
                 (Some("Plan"), None, unknown.to_owned()),
                 (Some("60000000000"), None, unknown.to_owned()),
-                (
-                    Some("60000000000"),
-                    Some("checkpoint-write"),
-                    unknown.to_owned(),
-                ),
-                (
-                    Some("plan"),
-                    Some("checkpoint-write"),
-                    beside("checkpoint-write"),
-                ),
-                (
-                    Some("plan"),
-                    Some("checkpoint-landed"),
-                    beside("checkpoint-landed"),
-                ),
+                (Some("60000000000"), Some(written), unknown.to_owned()),
             ];
+            if host.in_initial_pid_namespace().ok() == Some(true) {
+                rows.push((Some("plan"), Some(written), beside(written)));
+                rows.push((Some("plan"), Some(landed), beside(landed)));
+            }
             for (word, point, why) in rows {
-                let given = worded(word, point);
+                let (own, cycled) = (worded(word, point), cycle.var());
+                let given = |name: &str| own(name).or_else(|| cycled(name));
                 let launched = Cell::new(0);
                 let units = |_: &_| -> Lingering { panic!("a refused word makes no units") };
                 let (started, told) = heard(|| {
@@ -162,8 +167,52 @@ fn another_word_and_the_word_beside_a_checkpoint_s_point_refuse_the_start_with_t
             }
         },
     );
-    for point in super::instant::Instant::POINTS.map(super::instant::Instant::name) {
-        let admitted = read(Some("plan"), Some(point)).is_ok();
-        assert_eq!(admitted, !point.starts_with("checkpoint"), "{point}");
+}
+
+/// The start's binder and the owner's admission each refuse `plan` where the cycle's first tenure arms its hold at a
+/// checkpoint's write, and admit it at every other point. A later tenure of the cycle names the same point beside the
+/// first one's writes record and arms nothing: the word is admitted at each point, and the tenure takes the plan's
+/// ceiling. A start hands its owner's unit the point and the word together.
+#[test]
+fn the_word_is_refused_beside_the_arming_of_a_checkpoint_s_point_and_admitted_for_a_later_tenure() {
+    for point in Instant::POINTS {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let (own, base, name) = (
+            worded(Some("plan"), Some(point.name())),
+            cycle.base(),
+            point.name(),
+        );
+        let cycled = cycle.var();
+        let var = |name: &str| own(name).or_else(|| cycled(name));
+        let given = read(Some("plan"), Some(name)).unwrap();
+        let both = [
+            ("KESTRIKE_CELL_POINT", name),
+            ("KESTRIKE_CELL_CEILING", "plan"),
+        ];
+        assert_eq!(
+            given.passed(),
+            both.map(|(name, word)| (name.to_owned(), word.to_owned()))
+        );
+        let binder = Cased(Binder::new(cycle.host.clone(), cycle.state.clone()), given);
+        let start = super::commands::worded(&var, binder).map(drop);
+        let owner = admitted(&var, &base, 1);
+        let refused = name.starts_with("checkpoint").then(|| beside(name));
+        assert_eq!(start.err(), refused, "the start: {name}");
+        let armed = refused.map_or(Ok(Armed::Pointed(point)), Err);
+        assert_eq!(owner, armed, "the owner: {name}");
+
+        let first = Header {
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal: 1,
+            started: sha256_of(b"the record of the start 1"),
+            instant: point,
+        };
+        drop(Writes::begin(&cycle.state, &first).unwrap());
+        let later = arms(&var, &cycle.state, (&base.run, base.cycle));
+        assert_eq!(later, Ok(Armed::Later(point, 1)), "{name}");
+        let ceiling_ns = ceiling(Armed::Later(point, 1), given.ceiling_ns, 160);
+        assert_eq!(ceiling_ns, 60_000_000_000, "{name}");
     }
 }

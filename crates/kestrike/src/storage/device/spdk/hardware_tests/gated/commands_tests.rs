@@ -5548,6 +5548,16 @@ fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_
     }
     let plain = today(Armed::First(Instant::SegmentWrite));
     assert_eq!((plain, today(Armed::Nothing)), (default, default));
+    let plan = 60_000_000_000;
+    let planned = |armed| super::commands::ceiling(armed, Some(plan), 160);
+    for armed in [
+        Armed::Pointed(Instant::SuffixWrite),
+        Armed::Later(Instant::SuffixWrite, 1),
+        Armed::First(Instant::SegmentWrite),
+        Armed::Nothing,
+    ] {
+        assert_eq!(planned(armed), plan, "{armed:?} under the plan's word");
+    }
     let source = include_str!("commands.rs");
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];

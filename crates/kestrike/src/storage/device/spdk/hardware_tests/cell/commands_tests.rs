@@ -23159,6 +23159,11 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         noted(line(&short).as_bytes());
         let code = judged(&cell, &mut mem, &row("one pair granted of two"));
         assert_eq!(code, expected, "{open:?}: a stated grant");
+        let mut restarted = whole.clone();
+        restarted["recovery"] = serde_json::json!({"installed": 7, "omitted": 0, "replayed": 17});
+        noted(line(&restarted).as_bytes());
+        let code = judged(&cell, &mut mem, &row("a restart's three counts"));
+        assert_eq!(code, expected, "{open:?}: a stated recovery");
     }
 }
 

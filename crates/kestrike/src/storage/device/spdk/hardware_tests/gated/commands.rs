@@ -62,8 +62,8 @@ pub(crate) fn usage(why: &str) -> i32 {
     2
 }
 
-/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash and of the
-/// endings record, which the start hands its owner's unit.
+/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, of the endings
+/// record and of the capture ceiling, which the start hands its owner's unit.
 pub(crate) struct Cased<B = Binder>(pub(crate) B, pub(crate) Given);
 
 pub(crate) trait Cast: Owner {
@@ -146,7 +146,7 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
 ///
 /// # Errors
 ///
-/// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
+/// As [`named`], [`instant::refused`] with the reason of [`hold::armed`], and [`super::ceiling::apart`].
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
     let (point, state) = (instants::pointed(var)?, named(var)?);
     let (pointed, instant) = (
@@ -181,10 +181,12 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
              cycle take the same words"
         )));
     }
-    Ok(match armed {
+    let armed = match armed {
         hold::Armed::First(instant) if point.is_some() => hold::Armed::Pointed(instant),
         armed => armed,
-    })
+    };
+    super::ceiling::apart(var, armed)?;
+    Ok(armed)
 }
 
 /// `worded` is [`ebs`] for a start: it refuses what [`arms`] and [`written`] refuse for the start's words and
@@ -195,7 +197,7 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
 /// its bind, which waits [`READING_SHARE`] of the limit for the reading. A start hands this function the
 /// words in which it observed the count of bytes once ([`start_under`]), so the cap read here is the count
 /// the cell's start admits. `cased` is the binder with what the
-/// start was given of the cycle's crash.
+/// start was given of the cycle's crash, of the endings record and of the capture ceiling.
 pub(crate) fn worded<B: Cast + 'static>(
     var: Var<'_>,
     cased: Cased<B>,
@@ -1735,7 +1737,8 @@ pub(super) fn hosted_over<U>(
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word and where
+/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word or the capture
+/// ceiling's, where [`arms`] refuses what the words arm and where
 /// [`ahead_of_launch`] refuses the workload or the crash. The start
 /// observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
@@ -1749,11 +1752,14 @@ pub(super) fn hosted_over<U>(
 /// Under the word of the capture ceiling ([`super::ceiling`]) the owner it launches captures on the ceiling of the
 /// product's plan, 60 seconds. Each start reads the word for its own tenure. The owner opens its channel, and its
 /// ready record stands, only behind its tenure's first committed Publish. A tenure that opens cold owes that Publish
-/// from its open, whatever the ceiling. A restart that opens warm owes none, and its first pass starts at the first
-/// of two: one ceiling behind its open, or as soon as the predecessor's journal behind the named cut takes more than
-/// the margin of [`BOUNDS`] from the bound of its own. A gated tenure reserves its journal past that margin when it
-/// opens it, so the restart behind it waits about two view periods, 50 ms each, and not the ceiling. A restart
-/// behind a tenure that opened no journal waits the 60 seconds, inside the start's limit.
+/// from its open, whatever the ceiling; where the pass that served it wrote a unit and committed none, the retry
+/// starts one ceiling behind that pass's start. A restart that opens warm owes none, and its first pass starts at the
+/// first of two: one ceiling behind its open, or its open itself, where the journal that the store records behind the
+/// named cut, whichever tenure reserved it, is longer than the margin of the tenure's bounds ([`Wide`]). A tenure
+/// reserves one step of those bounds, twice the margin, when it opens its journal, so as a rule a restart behind it
+/// starts its pass at its open. A restart waits the 60 seconds, inside the start's limit, where that record is no
+/// longer than the margin, as behind a first tenure that was ended ahead of its journal's opening: this is read from
+/// the code, and no case runs it.
 /// Its owner object is
 /// [`worded`]'s, which reads the start's words of the writes record and hands the owner's unit what `var` names.
 /// Behind the launch it exits as [`behind_launch`] does.
