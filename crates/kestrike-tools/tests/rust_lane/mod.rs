@@ -387,6 +387,62 @@ impl Lane {
         command
     }
 
+    /// `over_mount` returns `command` in a user and mount namespace of its own, where the scratch
+    /// directory `outside` is bound over the scratch directory `held`: a mount of the same file
+    /// system. The command does not start and the status is 77 where the host makes no such mount.
+    pub(crate) fn over_mount(&self, command: &Command, held: &str) -> Command {
+        for directory in ["outside", held] {
+            fs::create_dir_all(self.path(directory))
+                .unwrap_or_else(|error| panic!("{directory}: {error}"));
+        }
+        fs::write(self.path("outside/kept"), "kept\n").expect("the entry beyond the mount");
+        let mut mounted = self.command("unshare");
+        mounted
+            .args(["--user", "--map-root-user", "--mount", "bash", "-c"])
+            .arg("mount --bind \"$OUTSIDE\" \"$HELD\" || exit 77; exec \"$@\"")
+            .arg("bash")
+            .arg(command.get_program())
+            .args(command.get_args())
+            .current_dir(command.get_current_dir().expect("a lane has a directory"));
+        for (name, value) in command.get_envs() {
+            match value {
+                Some(value) => mounted.env(name, value),
+                None => mounted.env_remove(name),
+            };
+        }
+        mounted
+            .env("OUTSIDE", self.path("outside"))
+            .env("HELD", self.path(held));
+        mounted
+    }
+
+    /// `mount_kept` checks a run of [`Lane::over_mount`] whose evidence directory is `evidence`: the
+    /// lane names the mount and `tree`, the directory it was to remove, and leaves the entry beyond
+    /// the mount. `false` is a run on a host that makes no such mount.
+    pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {
+        if step.code == Some(77) {
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {step:?}"
+            );
+            eprintln!("not run: no mount in a user namespace here: {step:?}");
+            return false;
+        }
+        assert_eq!(step.code, Some(1), "{held}: {step:?}");
+        let root = fs::canonicalize(&self.dir).expect("the scratch directory resolves");
+        assert_eq!(
+            self.read(&format!("{evidence}/failure.txt")),
+            format!(
+                "{} is a mount point, and the lane removes {}\n",
+                root.join(held).display(),
+                tree.display()
+            ),
+            "{step:?}"
+        );
+        assert_eq!(self.read("outside/kept"), "kept\n", "{held}: {step:?}");
+        true
+    }
+
     pub(crate) fn run(&self, command: Command) -> Run {
         self.run_within(command, LIMIT)
     }
