@@ -34,14 +34,54 @@ fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
 }
 
 #[test]
-fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond_on_the_other_kinds()
+fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_at_two_milliseconds_on_ebs_and_at_one_nanosecond_on_hdd()
  {
     let config = configured();
     let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
-    assert_eq!(nvme.limits.flush_ns, 250_000);
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
-        assert_eq!(bounds_of(&config, kind), SUFFIX, "{kind:?}");
+    assert_eq!(
+        (nvme.limits.flush_ns, nvme.limits.rest_ns),
+        (250_000, 50_000_000)
+    );
+    assert_eq!(SUFFIX.limits.rest_ns, 50_000_000);
+    let gathered = SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: 2_000_000,
+            rest_ns: 10_000_000,
+            ..SUFFIX.limits
+        },
+        ..SUFFIX
+    };
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(bounds_of(&config, kind), gathered, "{kind:?}");
     }
+    let hdd = bounds_of(&config, Some(DeviceKind::Hdd));
+    assert_eq!((hdd.limits.flush_ns, hdd.limits.rest_ns), (1, 50_000_000));
+}
+
+#[test]
+fn an_hdd_plan_queues_144_blocks_and_holds_256_uncertified_over_a_region_of_1024_blocks_or_more() {
+    let sized = |keys_max| {
+        let config = Config {
+            keys_max,
+            ..configured()
+        };
+        let plan = planned_on(&config, DeviceKind::Hdd).expect("the configuration plans");
+        let region = crate::failover::records::delta_blocks(&plan.layout());
+        (region, bounds_of(&config, Some(DeviceKind::Hdd)))
+    };
+    let wide = SuffixBounds {
+        limits: SuffixLimits {
+            queue_blocks: 144,
+            uncertified: 256,
+            ..SUFFIX.limits
+        },
+        step: 256,
+        margin: 128,
+    };
+    assert_eq!(SUFFIX.limits.queue_blocks, 8);
+    assert_eq!(sized(256), (1027, wide));
+    assert_eq!(sized(255), (1023, SUFFIX_SMALL));
+    assert_eq!(wide.admitted(), Ok(()));
 }
 
 /// The region of a plan of `keys_max` keys on `kind` and its bounds: the blocks above the certified end, the queue,
@@ -80,14 +120,15 @@ const SMALL_ROW: (u64, usize, u64, u64) = (64, 8, 64, 32);
 fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_of_128_over_a_region_of_1024_blocks_or_more()
  {
     assert_eq!(2 * (256 + 128) + 256, 1_024);
+    let queued = (WIDE.0, 144, WIDE.2, WIDE.3);
     let kinds = [
-        (None, 1),
-        (Some(DeviceKind::Ebs), 1),
-        (Some(DeviceKind::Hdd), 1),
-        (Some(DeviceKind::Nvme), 250_000),
+        (None, WIDE, 2_000_000),
+        (Some(DeviceKind::Ebs), WIDE, 2_000_000),
+        (Some(DeviceKind::Hdd), queued, 1),
+        (Some(DeviceKind::Nvme), WIDE, 250_000),
     ];
-    for (kind, flush_ns) in kinds {
-        assert_eq!(sized(256, kind), (1_027, WIDE, flush_ns), "{kind:?}");
+    for (kind, wide, flush_ns) in kinds {
+        assert_eq!(sized(256, kind), (1_027, wide, flush_ns), "{kind:?}");
         assert_eq!(sized(255, kind), (1_023, SMALL_ROW, flush_ns), "{kind:?}");
         assert_eq!(sized(64, kind), (259, SMALL_ROW, flush_ns), "{kind:?}");
     }
@@ -95,10 +136,10 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
 
 /// The row of `nvme` is 2,048 blocks above the certified end and 128 blocks not yet durable; its step is the first
 /// and its margin half of it, so the region it needs is `2 * (2,048 + 1,024) + 2,048` blocks. A layout holds four
-/// delta blocks a key and three more, so 2,048 keys are the fewest whose region holds the row. A volume and a
-/// rotating disk keep 256 and 8 over every region of 1,024 blocks or more.
+/// delta blocks a key and three more, so 2,048 keys are the fewest whose region holds the row. A volume keeps 256
+/// and 8 and a rotating disk 256 and 144 over every region of 1,024 blocks or more.
 #[test]
-fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_8192_blocks_or_more_and_the_other_kinds_keep_256_and_8()
+fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queue_128_and_144_and_a_volume_keeps_256_and_8()
  {
     assert_eq!(2 * (2_048 + 1_024) + 2_048, 8_192);
     let nvme = Some(DeviceKind::Nvme);
@@ -106,9 +147,15 @@ fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_81
     assert_eq!(sized(4_096, nvme), (16_387, row, 250_000));
     assert_eq!(sized(2_048, nvme), (8_195, row, 250_000));
     assert_eq!(sized(2_047, nvme), (8_191, WIDE, 250_000));
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
-        assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
-        assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");
+    let hdd = Some(DeviceKind::Hdd);
+    let row = (2_048, 144, 2_048, 1_024);
+    assert_eq!(sized(4_096, hdd), (16_387, row, 1));
+    assert_eq!(sized(2_048, hdd), (8_195, row, 1));
+    let queued = (WIDE.0, 144, WIDE.2, WIDE.3);
+    assert_eq!(sized(2_047, hdd), (8_191, queued, 1));
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(sized(4_096, kind), (16_387, WIDE, 2_000_000), "{kind:?}");
+        assert_eq!(sized(2_048, kind), (8_195, WIDE, 2_000_000), "{kind:?}");
     }
 }
 
@@ -169,13 +216,19 @@ fn blocks_of(bounds: SuffixBounds) -> u64 {
 }
 
 #[test]
-fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_two_on_the_other_kinds()
+fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_by_two_on_hdd_and_fill_each_block_on_ebs()
  {
     let config = configured();
     let blocks = |kind| blocks_of(bounds_of(&config, kind));
     assert_eq!(blocks(Some(DeviceKind::Nvme)), CHANGES / 14);
-    for kind in [None, Some(DeviceKind::Hdd)] {
-        assert_eq!(blocks(kind), CHANGES / 2, "{kind:?}");
+    assert_eq!(blocks(Some(DeviceKind::Hdd)), CHANGES / 2);
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(
+            blocks(kind),
+            CHANGES.div_ceil(54),
+            "{kind:?}: two milliseconds hold a hundred of these changes and a block holds 54 of them, so each \
+             block is sealed when the 55th does not fit it and not when its first is two milliseconds old"
+        );
     }
 }
 
@@ -366,7 +419,7 @@ fn a_restart_just_above_and_just_below_1024_delta_blocks_serves_what_a_tenure_un
                 served.extend(get(client, &mut fetch, start_key(n), round.now));
                 return;
             }
-            if client.state() != SessionState::Active {
+            if client.state() != SessionState::Active || taken.is_some() {
                 return;
             }
             let object = start_object(0, u64::MAX);
@@ -895,10 +948,11 @@ fn an_nvme_owner_s_journal_turns_twice_past_its_region_at_a_drive_s_rate_inside_
 
 /// The free-slot floor of the kind's row. A plan of 1,000,000 keys holds 1,000,064 object slots. On `nvme`
 /// maintenance keeps one in 256 of them free, 3,906, which is more than the 2,816 removals that a full queue of
-/// 128 blocks holds at 22 fills a block; on a volume and a rotating disk it keeps one in 1,024, 976. A plan of
+/// 128 blocks holds at 22 fills a block; on a volume it keeps one in 1,024, 976. A plan of
 /// 1,024 keys keeps its 64 spare slots on every kind.
 #[test]
-fn an_nvme_plan_of_a_million_keys_keeps_3906_object_slots_free_and_the_other_kinds_keep_976() {
+fn an_nvme_plan_and_an_hdd_plan_of_a_million_keys_keep_3906_object_slots_free_and_a_volume_keeps_976()
+ {
     let floor = |keys_max, kind: Option<DeviceKind>| {
         let config = Config {
             keys_max,
@@ -918,11 +972,13 @@ fn an_nvme_plan_of_a_million_keys_keeps_3906_object_slots_free_and_the_other_kin
         )
     };
     assert_eq!(
-        (1_000_064 / 256, 1_000_064 / 1_024, 128 * 22),
-        (3_906, 976, 2_816)
+        (1_000_064 / 256, 1_000_064 / 1_024, 128 * 22, 144 * 22),
+        (3_906, 976, 2_816, 3_168)
     );
-    assert_eq!(floor(1_000_000, Some(DeviceKind::Nvme)), (1_000_064, 3_906));
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+    for kind in [Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)] {
+        assert_eq!(floor(1_000_000, kind), (1_000_064, 3_906), "{kind:?}");
+    }
+    for kind in [None, Some(DeviceKind::Ebs)] {
         assert_eq!(floor(1_000_000, kind), (1_000_064, 976), "{kind:?}");
     }
     for kind in [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)] {
