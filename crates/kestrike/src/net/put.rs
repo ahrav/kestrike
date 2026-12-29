@@ -2974,9 +2974,12 @@ impl<'m> PutCore<'m> {
         let Some(put) = requests.put_mut(table) else {
             return;
         };
-        let ring = &mut self.lanes[usize::from(put.lane)].ring;
+        let lane = &mut self.lanes[usize::from(put.lane)];
+        let places = (put.count().max(1) as usize).min(lane.ring.len());
+        let (ring, past) = lane.ring.split_at_mut(places);
         ring.iter_mut().for_each(|entry| *entry = None);
-        self.lanes[usize::from(put.lane)].owed.fill(0);
+        debug_assert!(past.iter().all(Option::is_none));
+        lane.owed.fill(0);
         put.held = 0;
         if std::mem::take(&mut put.recording) {
             self.report.record_waiters -= 1;
@@ -3029,10 +3032,12 @@ impl<'m> PutCore<'m> {
         };
         let (peer, slot, lane) = (put.peer, RequestId::from_wire(put.request).slot(), put.lane);
         let class = put.class;
+        let lent = if put.lends() { put.count() as usize } else { 0 };
         self.commands[usize::from(peer.0)] -= put.commands;
         if requests.release(table, peer, slot) {
-            let kept = &mut self.lanes[usize::from(lane)].kept;
+            let (kept, past) = self.lanes[usize::from(lane)].kept.split_at_mut(lent);
             kept.iter_mut().for_each(|packet| *packet = None);
+            debug_assert!(past.iter().all(Option::is_none));
             self.unpark(table.slot());
             self.unstall(table.slot(), peer);
             if let Some(class) = class {
