@@ -443,9 +443,9 @@ const PRESSURE: Shape = Shape {
     keys: (6, 8),
     sizes: &[2 * FRAGMENT_LEN, 3 * FRAGMENT_LEN - 100],
     hot: 2,
-    concurrency: 1,
+    concurrency: 2,
     phases: 2,
-    phase_ops: 40,
+    phase_ops: 160,
     faults: link_faults(5, 5, 5, 1),
     device: SOUND,
     sustained: false,
@@ -480,13 +480,6 @@ const PRESSURE: Shape = Shape {
 /// `narrate::rules`), which also judges the pressure profile's runs: a
 /// complete GET's bytes are exactly one upload of its key at its uploaded
 /// length.
-///
-/// Several owners' whole extents fall at one world time, 31 supplies and
-/// 31 fragments read each. Under the supervisor's default turn limits
-/// (`turns` 20,000, `same_time` 400, `no_progress` 5,000), 250 of the
-/// roots 1 to 500 end inconclusive at `same_time` and none fails; with
-/// `same_time` at 800 and the other two unchanged all 500 end done. A
-/// sweep that takes the profile sets `same_time` to 800 or more.
 const EXTENT: Shape = Shape {
     name: "cluster-extent",
     sizes: &[EXTENT_PAYLOAD as u32],
