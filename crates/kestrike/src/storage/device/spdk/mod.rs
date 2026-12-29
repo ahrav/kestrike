@@ -113,6 +113,8 @@ mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
+mod page_list_tests;
+#[cfg(test)]
 mod pairs_tests;
 mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]

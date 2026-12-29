@@ -251,6 +251,7 @@ pub(super) struct MaintainCursor {
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
+    pub(super) hand_back: AtomicU64,
     window: std::sync::Mutex<Window>,
     /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.
     seen: Seen,
@@ -278,6 +279,7 @@ impl MaintainCursor {
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
+            hand_back: AtomicU64::new(super::evict::NO_HAND_BACK),
             window: std::sync::Mutex::new(Window::idle()),
             seen: Seen::none(),
         }
