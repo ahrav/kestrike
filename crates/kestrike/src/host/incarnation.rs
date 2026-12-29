@@ -193,7 +193,7 @@ use super::recover::{
 use super::renewal::Renewal;
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
-    ended, serve, teardown, wait_seen,
+    ended, progress_until, serve, teardown, wait_seen,
 };
 use super::time_namespace;
 use crate::bind::{NvmeBinding, identity_reach};
@@ -2086,7 +2086,8 @@ where
         };
         read = Some(role);
         let accepted = Opening::accepted(&tenure, role);
-        tenure.capturing(serving.capture.is_some());
+        let until = progress_until(recovery.started_us());
+        tenure.capturing(until.filter(|_| serving.capture.is_some()));
         // The checkpoint the tenure's load is given, for the fallback of a bring-up that ends short: the warm
         // source's own value, read ahead of the bring-up that consumes the tenure, and no reading of the
         // tenure's read, which the fallback's drop conditions on.

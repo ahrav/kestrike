@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 211 |
+| Revision | 213 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -535,7 +535,11 @@ by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](..
 The first acquisition's window produces the park too, with no device event: a process stopped between its bump and
 its Acquire leaves the shard record at `E = 1` and nobody holding, so the host's next start runs the restart, which
 refuses `unheld` and parks, and the service has no exit from that park either, by the same decision, as from the
-others.
+others. A process that ends while it settles a lost reply of its first bump writes no marker and no retirement
+request. Where the records then name this host owner at `E = 1` and nobody holds, its next start parks here too; where
+another incarnation of this host made that bump and holds the reservation, that start does not read `unheld`. A stop
+request alone ends no process there: the settlement reads none, so a start that is asked to stop inside it can still
+get its bump acknowledged, take the reservation and activate before it reads the request.
 
 A first acquisition leaves this hold too. A fresh acquisition whose process ends between its acknowledged bump
 and its Acquire leaves the shard record naming the host owner at `E = 1` with nobody holding, its own pair
@@ -1191,14 +1195,16 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   end with no cause, the code `Limits` included, hold;
 - no slot unit and no suffix block went unread: a read that the device fails, a short read and a read that a stop
   ended are no verification refusal and hold. The start issues no such read again, and one failed read of several
-  units leaves each of them unread; a slot read that ends in an unrecovered read error at a tenure that runs
-  capture passes is the one exception, and a data unit it loses counts as unread here
+  units leaves each of them unread, save the first read of a slot window that the item on a lost data unit takes;
+  a data unit that this read loses counts as unread here
   ([a unit or block that went unread](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read)). The load
   refuses `unreadable` with no cause, the verdict reads `Hold(Cause)`, and `unread_units` or `suffix_unread` counts
   the unit or block. A load that refuses for another cause beside an unread unit or block holds as well, with
-  `Hold(Unread)` beside a refusal of cause `Saved` or `Limit`;
+  `Hold(Unread)` beside a refusal of cause `Saved` or `Limit`, and so does one behind a failed slot command whose units
+  each then read alone, with no unit counted;
 - the load confirmed each failure it counts. It judges every unit and block by its first read. It then issues once
-  more, whole, each read that the judgment rests on: the window of a failed slot unit, and for a suffix the read of
+  more, whole, each read that the judgment rests on: the window of a failed slot unit, or that unit alone where one
+  command read each unit of the window, and for a suffix the read of
   its first hole, of a block that verifies under the other block-write encoding, of each block that a failed record
   check read, of the block whose passed checks first class a first hole at or above the certified end as damage,
   and, where no read of a block failed, of each block behind a tail up to the suffix's recorded end or, for a
@@ -1211,8 +1217,7 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   unit and block in them, one that passed its checks among them: a block byte for byte, and a unit by the result of
   its checks and a crc32c over all its bytes, which two different images share with odds of one in 2^32. Where all
   agree, the judgment stands. A unit or block whose two reads differ, or whose second read failed or came back
-  short, counts as unread and holds, save a unit of a slot window whose second read ends in an unrecovered read
-  error at a tenure that runs capture passes, which the item on a lost data unit states
+  short, counts as unread and holds
   ([a unit or block that went unread](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read)). So one wrong read that fails a check ends the start held with the checkpoint
   named, and the next
   start reads anew; a drop for a failed check needs two equal failing reads, and a drop for a withheld suffix
@@ -1786,11 +1791,10 @@ which has four sources (`stage_warm` in `storage/volume/warm.rs`):
 
 - The device failed a read, or a read ended short or with a count above its request, or a stop ended it. The load
   issues no such read again in the same start, and each unit or block the read spans is unread. One read is an
-  exception: a slot read that ends in an unrecovered read error, at a tenure that runs capture passes, which the
-  item on a lost data unit below states.
+  exception: the first read of a slot window that ends in an unrecovered read error, at a tenure that runs capture
+  passes and over a slot of two or more data units, which the item on a lost data unit below states.
 - A second read that the load issued to confirm a failed check or a withheld suffix entry failed or came back
-  short. A second slot read that ends in an unrecovered read error, at a tenure that runs capture passes, is the
-  first item's exception as well.
+  short, whatever its length and the status it ended in.
 - Two completed reads of one unit or block returned other bytes
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) states which reads the load issues
   twice). One misread anywhere in those reads is enough.
@@ -1820,18 +1824,29 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
 - A unit of the named slot holds: unit 0, which carries the counts, and each data unit that the next item does
   not take.
 - A data unit of the named slot is lost, and holds no start, where each of these stands (row `unit-unread`): the
-  tenure runs capture passes; the slot read that covered the unit
+  tenure runs capture passes; the slot holds two or more data units; the first read of the window that covered the unit
   ended in the NVMe status Unrecovered Read Error; one read of the unit alone and each of `metadata_retries`
   further ones ended in that status; the load has classed fewer units lost than the lesser of 4 and the units of one read window; and the
-  slot's decoded units hold a whole entry. A second read of the unit's window that ends in that status is followed
-  by one read alone of each of the window's units that is not lost, which the load compares with the window's
-  first read; a unit that fails that read stays unread, so a lost unit holds no start beside a unit of its window
-  that fails a check. Four units may be lost in a load, and no more than one read window holds; above that the units
+  slot's decoded units hold a whole entry. Where another unit of the window fails a check, the load reads that
+  unit once more by a command over it alone. Where its two reads agree, the start goes on with the rows of both
+  units lost; where they differ or that command fails, the unit is unread and the start holds. Four units may be lost in a load, and no more than one read window holds; above that the units
   stay unread and the start holds. A device that fails many units at once is no device with a bad unit. The
   number is assumed (`LOST_UNITS` in `storage/checkpoint.rs`), and behind the first read that leaves a unit unread, or the loss of
-  unit 0, the load reads no further unit alone. The load installs the other
-  entries. The owner's entry reads `serving`, `entries.retention` counts the unit in `unread_units` and names an
-  unread unit as its first damage where no unit of the slot failed a check, and the row `retention-damage` fires. A GET of a restored entry answers
+  unit 0, the load reads no further unit alone. The load reads the units of at most four windows alone
+  (`SPLIT_WINDOWS` there); a further window whose command fails stays unread and the start holds. The count of
+  reads alone is assumed as well: `metadata_retries` is the setting that bounds the retries of a RESET root's
+  write, and no reading of a real failing disk stands behind it. At 64 units a window and four retries a load
+  reads one unit by itself at most 528 times. Behind failed commands over several units that is 524: each of 256
+  units once, each of four units whose own read failed four times more, and each other unit once more where it
+  fails its check. A window of one unit at either end of the slot adds its first and its confirming read, and as an
+  ordinary window it is read behind an unread unit as well. A fifth unit whose own read fails is unread
+  at that read. The reads alone of a start share one deadline, 600 s behind the attempt's begin, at which the
+  serving loop also ends the start's progress statuses (`PROGRESS_US` in `host/agent.rs`): a unit whose read is due
+  or under way then stays unread, and the start holds with its checkpoint named once its remaining ordinary reads
+  end, which can be past the agent's silence grace of 60 s. A device on which the reads alone do not fit in that
+  deadline holds each start, and the report does not tell this end from a failed read. The load installs the other
+  entries. The owner's entry reads `serving`, `entries.retention` counts the unit in `unread_units`, in units and not in the rows lost with it (`omitted` counts none of those rows), and names an
+  unread unit as its first damage, also where another unit of the slot failed a check, and the row `retention-damage` fires. A GET of a restored entry answers
   `Contended` until the tenure's Publish names another slot, and a FILL is refused meanwhile, with the status
   that a FILL below `Live` takes; the entry reads a
   publication due until then, and the row `publication-stuck` fires where that Publish stays away, as behind a
@@ -1841,7 +1856,9 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   the fills because a start that ends before the Publish reads the slot again, and the rows of a unit that then
   reads may return only where no start served a row beside them. A tenure whose capture start is refused for every later turn, or for want of a free
   checkpoint slot, while that Publish is owed and no roll or accepted restart runs ends with a rerun (the duties' capture start): the next
-  incarnation reads the slot again and holds no slot quarantined. No rule of this tree bounds the count of such
+  incarnation reads the slot again and holds no slot quarantined. The row `replacement-refused` pages a capture start
+  that is refused while the Publish is owed, also where another unit of the slot failed a check
+  ([RB-route-recovery](RB-route-recovery.md)). No rule of this tree bounds the count of such
   reruns in a row; each spends one attempt of the shard record and its tenure fires `retention-damage` again. Each
   such tenure reserves a suffix in the record's chain, which only a Publish shortens: once the chain holds
   `MAX_CHAIN` (4) suffixes, the next tenure's suffix reservation is refused, its log stays closed, and it refuses
@@ -1851,8 +1868,13 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   start that is refused for memory or for the entry bound is tried again each view period and ends no tenure. A
   start that ends before that Publish leaves the record naming the slot, and the
   next start reads it again: where the unit then reads, its rows load. Behind the Publish no start reads the slot,
-  and no row of the unit returns. A unit one of whose reads returned bytes, came back short or ended in another
-  status stays unread and holds, and so does every unit at a tenure with no capture policy. A device behind a
+  and no row of the unit returns. A unit is judged by the reads of it alone: a failed command over several units
+  spends nothing of a unit's count, and a unit, unit 0 among them, whose first read alone returns it whole is read
+  and installs where it passes its checks. A unit whose own read alone returned bytes behind a failed one, came back
+  short or ended in another status stays unread and holds, and so does every unit at a tenure with no capture policy.
+  A start in which a slot command failed clears no checkpoint: where each unit of the command then read alone, no
+  unit counts as unread, and a later refusal of that start with the cause `Saved` or `Limit` still holds, with the
+  verdict `Hold(Unread)` (`failed_reads` below). A device behind a
   kernel driver reports no such status, so its units hold.
 - A suffix block below its suffix's certified end holds. So does a block that a block of its suffix behind it
   follows with its identity and crc checks passed. Both stand for the blocks a start reads: of a suffix that a
@@ -1885,15 +1907,21 @@ back short. A count of 65,534 reads that many or more, and a count that reads nu
 the held incarnation prints the same two counts beside what the report does not carry: behind the
 refusal's code it prints `unread_units`, `first_unread_unit`, `unread_blocks`, `first_unread_lsn`,
 `disputed_units`, `disputed_blocks` and `second_reads` (the type `Unread` of the storage's open reason). The line
-carries these fields only where the load counted a unit or a block unread. `unread_blocks` counts the blocks a
+carries these fields only where the load counted a unit or a block unread, or a failed command whose units each then
+read alone. Such a command adds `failed_reads`, the count of them, and `failed_read_units`, the first unit of each. They are no damage: the host report carries no field for them and
+no row fires on them. The recovery line of an owner that served a hit prints the count under `failed-reads` and the
+first unit of each such command under `failed-read-units`, with `-` where there is none. The open line of a start that
+a command past its 30 s bound ended prints `failed_reads` and `failed_read_units` alone, behind
+`MetadataOutcome::Bootstrapping`, where such a command came first. `unread_blocks` counts the blocks a
 read left unread, where `suffix_unread` also counts the region end of each suffix recorded past its region and
 the first LSN of a replay that refused its limits. `unread_units` counts a lost data unit of the item above as
 well, where another unit or block holds the load beside it. `first_unread_unit`
 is the lowest unread unit of the named slot, a lost one among them, and `first_unread_lsn` the lowest unread LSN that a read of the load
 covered, each `-` where none is unread. The line's `disputed_units` and `disputed_blocks` are the account's two
 counts without the account's limit of 65,534.
-`second_reads` counts the second reads the load's decode asked for, one a slot window or suffix read; the reads
-of one unit alone behind an unrecovered read error are none of them.
+`second_reads` counts the second reads the load's decode asked for, one a slot window or suffix read. Of the reads
+of one unit alone behind an unrecovered read error the first reads and the retries are none of them, and the
+confirming reads of one window's units count once.
 
 ### Step K1: Read the hold and escalate
 
@@ -1942,8 +1970,7 @@ of one unit alone behind an unrecovered read error are none of them.
   past the delta region. With such a suffix or without, read the
   owner's next entry within the Timeout: one failed read, or one wrong read that fails a check, ends one start
   alone, and the next start reads
-  anew; a slot read that ends in an unrecovered read error at a tenure that runs capture passes ends no start
-  where the item on a lost data unit above takes each unit it fails. A held entry rises by one `E` each incarnation and reads the same refusal while a read fails or differs. Escalate to `{escalation_owner}` with the entries, the record items as
+  anew; the first read of a slot window that the item on a lost data unit above takes ends no start by itself. A held entry rises by one `E` each incarnation and reads the same refusal while a read fails or differs. Escalate to `{escalation_owner}` with the entries, the record items as
   read and the words that name each fact above that is unread.
 - **Expected invariant:** the shard record names the same checkpoint, cut and ancestry before and after. No step
   of this section clears the checkpoint, rewrites the record, formats the volume or releases a hold.
@@ -3916,9 +3943,8 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
 - A park (`entries.ended` `refused`, `next` `stop`): `records` with no store label for one of the two causes
   below, `volume` for a volume-record trigger, `exhausted`,
   `suffix-only`, `origin`, every other host-local refusal (`local`), `enroll-refused`, `persist` on a retained
-  refusal marker, `named` at any `E`, `confirm` where the fresh acquisition's read of the shard record behind a
-  confirming write that was refused or whose reply was lost did not judge the record
-  (`SingleReachCheck::Reread`; a `confirm` that reruns reads `entries.ended` `rerun`), `driver` where
+  refusal marker, `named` at any `E`, `confirm` where the fresh acquisition's confirming reread found a record
+  or client fault (below), `driver` where
   the SPDK configuration was refused (`SpdkAttachError::Config`), by the fresh acquisition's admission or by the
   restart's connect, each before its bump, or where the fencer refused the mapped kind or
   `begin` refused the mapped entry's volume (both below), `window` where the owner's serving window is above 10 s (below),
@@ -3927,21 +3953,16 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   the volume record's layout, which bounds a named checkpoint's slot and unit count. A `named` park behind a
   bump is decided before the record's other fields are compared with the acquisition's bump, so the record may
   also differ from that bump in its page count, page cap, namespace, binding, label, standby or reach: name
-  each such field in the escalation, since the restart that follows reads the record as it stands. A parked `confirm` reads one of two store classes.
-  With a read failure (`unavailable`, for example) the record is unread. With `successor` the read succeeded and
-  found a record of this tenure that breaks a successor rule, a changed page count or page cap for example.
-  Read the shard record first in both cases, and name in the escalation its page count and page cap and whether
-  it names a checkpoint or journal ancestry. The same-host restart loads a checkpoint the record names only
-  where no hold stands (below) and its predicate passes: a session of the record's generation with an even epoch in `2..=2E`, a capture
-  above zero, a slot and a unit count inside the volume record's layout, and a byte range that fits: the layout
-  passes its floor, and the end of the named units and the layout's end each leave one read window inside
-  64 bits. The fresh acquisition reads the
-  record once with no retry, so one failed read (`unavailable`) on an otherwise healthy store parks the first
-  acquisition, and that class leaves the store client usable: the park then holds until a stop or a changed
-  role. To end it, read the shard record, and where it is as the acquisition's bump left it, stop the owner
-  process under the two approvals of the Decision authority row; its next start runs the single-reach restart. The
-  command of that stop, bound to the parked incarnation: `TBD - BLOCKS EXECUTION`. Step T2 stops a serving tenure
-  and does not apply: escalate with the entry and the shard record. A `coverage` park that a single-reach sequence took in its record step, before any
+  each such field in the escalation, since the restart that follows reads the record as it stands. A parked
+  `confirm` with store class `successor` found a record of this tenure that breaks a successor rule, such as a
+  changed page count or page cap. A confirming reread also parks on a codec or missing-record fault, or a
+  withdrawn client, including log, namespace and regression faults. Read the shard record and include the
+  store class, page count, page cap and any checkpoint or journal ancestry in the escalation. If the record
+  read fails, include the failure. The same-host restart loads a checkpoint the record names only where no
+  hold stands (below) and its predicate passes: a session of the record's generation with an even epoch in
+  `2..=2E`, a capture above zero, a slot and a unit count inside the volume record's layout, and a byte range
+  that fits: the layout passes its floor, and the end of the named units and the layout's end each leave one
+  read window inside 64 bits. A `coverage` park that a single-reach sequence took in its record step, before any
   device call, names no malformed page: the shard record's `page_cap` is below the encoded empty page
   (`FencingRefusal::PageCap`); escalate with the entry and the record's `page_cap`. A mapped
   single-reach kind that no serving sequence of this build takes refuses where the fencer is built, before any sequence runs
@@ -4037,8 +4058,13 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   where the refusal left the record at `E = 0`, and the next incarnation runs the fresh acquisition again;
   `volume` with `entries.ended` `rerun` is a volume that holds no attach event yet, and the acquisition passes
   once the reconciler records the first attach. `next` reads `restart` where the bump committed, and the next
-  incarnation runs the same-host restart at `E = 1`. `hold` is a failed write of the hold's file, before the
-  enrollment and the bump, and `release` a failed removal of it behind the acknowledged confirming write; both
+  incarnation runs the same-host restart at `E = 1`. A fresh `confirm` with store class `unavailable` or
+  `unknown` reads `entries.ended` `rerun` and `next` `restart`. The confirmation hold stays in place. Let the
+  supervisor restart the owner and follow [RB-store-degraded](RB-store-degraded.md) if the outage continues.
+  Once the store answers again, if the record still names this owner and volume, names no checkpoint or ancestry,
+  and the other restart checks pass, the restart acknowledges its own bump, releases the hold and opens cold.
+  `hold` is a failed write of the hold's file, before the enrollment and the bump, and `release` a failed removal
+  of it behind the acknowledged confirming write; both
   rerun. The rerun behind `release` is a restart at `E = 1`, and it refuses at its local-record step, ahead of
   any connect or bump, while the stored host-local record is absent or cannot be read or the state directory
   fails its check. A refusal of the fresh acquisition's admission, which runs ahead of the bump
