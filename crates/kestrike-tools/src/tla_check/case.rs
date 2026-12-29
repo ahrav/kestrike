@@ -265,6 +265,7 @@ pub fn cases() -> Vec<Case> {
     all.extend(identity::cases());
     all.extend(recovery::cases());
     all.extend(device::cases());
+    all.extend(device::loss_cases());
     all.extend(loss_fence::cases());
     all
 }
