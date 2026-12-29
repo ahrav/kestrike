@@ -56,9 +56,12 @@
 //! between the signal and the exit.
 //!
 //! These are the ends of a load whose session opened. Where none opens, the case takes its transport
-//! back, stops its port and fails with the closing line of a fill that opened no session. Ahead of the
-//! bring-up, an input that is refused fails the case as the module's other client cases fail theirs,
-//! with no port to stop.
+//! back, stops its port and fails with the closing line of a fill that opened no session. The words of
+//! the load, the mappings file and the owner's address are read ahead of the bring-up: one that is
+//! refused fails the case as the module's other client cases fail theirs, with no port to stop. The key
+//! file and the client's index are read behind the bring-up, where the session is opened: one that is
+//! refused panics with no closing line, and the case ends behind the runner's own stop of the port's
+//! function, which holds the process where that stop is not shown.
 //!
 //! The handler stands from the case's first act until its port's stop has returned: a `SIGTERM` during
 //! the bring-up or the opening of the session ends the load ahead of its first PUT, behind the same close
@@ -120,7 +123,8 @@
 //! data may be lost, and `scripts/bind-holders.sh` showed no process that holds it right ahead of the
 //! case's start. Each case runs on a host that carries no other measured owner, no client of another
 //! run, no other job and no process whose memory matters, and behind it that host is restored by a boot,
-//! as the profiles' texts state.
+//! as the profiles' texts state: no time and no rate taken on that host between a case's end and the next
+//! boot is counted.
 //!
 //! - `KESTRIKE_OWNER_BINARY` is the path of the lab build of the owner program, which the workspace
 //!   lane's step `lab-owner` makes on the host. It names the program that issues the words. The process
@@ -163,11 +167,13 @@
 //! volume, a killed holder and a host that needs a boot. The first case stays open to such a
 //! configuration.
 //!
-//! Neither case can pass at this revision of the tree. An owner's stage takes the bound claim of its
-//! device ahead of the attach, and that claim is refused for every entry read from a mappings file until
-//! a bind records the mark of the instance it bound, so no child of the unit reaches `Serving`. `start`
-//! waits for a serving child only while its unit stays active and ends short where the unit reads
-//! `inactive` or `failed`, so a run by hand ends short with the volume bound. The cases give `start` and
+//! Neither case has run on a host, and neither can pass at this revision of the tree. The lab build
+//! answers each command line a case sends, but the owner program has no word that seeds a fresh volume's
+//! records: `init` writes neither the volume's record nor the shard's, and `reset` seeds nothing. A child
+//! of the unit that comes as far as its read of the two ends there, `rerun` at status 3, and the
+//! supervisor starts the next behind it, so no child reaches `Serving`. `start` waits for a serving child
+//! only while its unit stays active and ends short where the unit reads `inactive` or `failed`; behind
+//! such children the unit stays active, so the wait has no end of its own. The cases give `start` and
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!
@@ -1838,7 +1844,11 @@ fn supervised(beside: Beside) {
         let (status, note) = ran(&binary, &["kill", "--config", &config]);
         assert_eq!(status, Some(0), "kill: {note}");
         let (status, restart) = ran(&binary, &["supervised-restart", "--config", &config]);
-        assert_eq!(status, Some(0), "supervised-restart: {restart}");
+        assert_eq!(
+            status,
+            Some(0),
+            "supervised-restart: {restart}; the kill's note: {note}"
+        );
         // A signal was sent: a failure here releases nothing, and the host is restored as the profile's
         // text says.
         assert!(
@@ -1895,8 +1905,9 @@ fn the_bind_s_witness_is_the_first_line_of_start_for_a_bind_that_ended_at_0() {
 
 /// The second owner-side case prints the kill's note and the restart's line only where both name the
 /// child of the readiness line, each by a whole word. A note of a later child, a restart's line of a
-/// later child, an incarnation that only begins with the served one's digits, a restart's line with no
-/// kill, and a readiness line that names no incarnation give no witness.
+/// later child, an incarnation that only begins with the served one's digits, in the note or in the
+/// restart's line, a restart's line with no kill, and a readiness line that names no incarnation give no
+/// witness.
 #[test]
 fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
@@ -1906,11 +1917,13 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
     let later = note.replace("incarnation=2", "incarnation=3");
     let longer = note.replace("incarnation=2", "incarnation=21");
     let other = restart.replace("killed=2", "killed=3");
+    let beyond = restart.replace("killed=2", "killed=21");
     let unkilled = "supervised-restart volume=vol-0a serving=2\n";
     for (serving, note, restart) in [
         (serving, later.as_str(), restart),
         (serving, longer.as_str(), restart),
         (serving, note, other.as_str()),
+        (serving, note, beyond.as_str()),
         (serving, note, unkilled),
         ("start volume=vol-0a", note, restart),
     ] {
