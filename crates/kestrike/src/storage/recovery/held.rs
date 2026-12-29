@@ -5,11 +5,11 @@ use crate::index::Key;
 
 use super::super::portable::recovery::absent;
 use super::super::prefetch::hint_read;
-use super::super::tail_page::Member;
+use super::super::tail_page::{Member, Shift};
 use super::checkpoint::LANDED_READS;
 use super::delta::{
-    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, PART_HEADER, Part, REMOVE_LEN, UNIT_LEN,
-    removes_a_block, room, span,
+    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, MOVE_LEN, Move, PART_HEADER, Part,
+    REMOVE_LEN, UNIT_LEN, removes_a_block, room, span,
 };
 use super::delta_replay::{Bucketed, Fields, Patch, SuffixReport, fields, replayed};
 use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort_high};
@@ -17,6 +17,7 @@ use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort
 const CHUNK: usize = 1 << 10;
 const GONE: u32 = 1 << 31;
 const FREE: u32 = u32::MAX;
+const KEPT: u32 = FREE - 1;
 const LEFT: u32 = 1;
 
 const LOCATOR: usize = size_of::<u64>();
@@ -33,9 +34,11 @@ const EXCLUDED: usize = size_of::<Gone>() + size_of::<Fields>() + 2 * size_of::<
 const WAITING: usize = 3 * size_of::<Identity>();
 const WIDE: usize = 1 << 18;
 const A_BLOCK: usize = 192;
+const KEPT_SPANS: usize = HELD.div_ceil(EXTENT);
+const PAIR: usize = 2;
 const _: () = assert!(
-    EXTENT >= LOCATOR + size_of::<Member>(),
-    "a place is charged as an extent, with what the load's places hold of it"
+    EXTENT >= LOCATOR + size_of::<Member>() && PAIR * EXTENT >= PAIR * LOCATOR + size_of::<Shift>(),
+    "a place and a pair of a kept MOVE are charged as extents, with what the load's places hold of them"
 );
 const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
 
@@ -84,11 +87,17 @@ impl Bound {
         let held = words.checked_mul(EXTENT)?.checked_add(HELD)?;
         let insert = (words.checked_mul(LOCATOR)?).checked_add(PART_HEADER + INSERT_FIXED)?;
         let later = self.slots.checked_mul(self.levels.saturating_sub(1))?;
+        let (kept, pairs) = match self.tails {
+            true => (self.entries, usize::MAX),
+            false => (0, 0),
+        };
         let mut kinds = [
             (EXTENT, LOCATOR, WIDE),
             (held.checked_add(LIVE)?, insert, self.slots),
             (EXCLUDED, REMOVE_LEN, self.entries),
             (held, insert, later),
+            ((KEPT_SPANS + PAIR) * EXTENT, PART_HEADER + MOVE_LEN, kept),
+            (PAIR * EXTENT, PART_HEADER + MOVE_LEN, pairs),
         ];
         kinds.sort_by(|a, b| (b.0 as u128 * a.1 as u128).cmp(&(a.0 as u128 * b.1 as u128)));
         let (mut left, mut sum) = (self.payload()?, 0usize);
@@ -164,7 +173,7 @@ impl Held {
     }
 
     fn stands(&self) -> bool {
-        self.order != FREE
+        self.order < KEPT
     }
 }
 
@@ -311,7 +320,7 @@ impl Table {
         let extents = new.extents();
         self.count += 1;
         self.spans += extents.len() + usize::from(place.is_some());
-        if self.past() || self.order == FREE - 1 {
+        if self.past() || self.order == KEPT {
             return Placed::Past;
         }
         let run = match (extents.len(), place) {
@@ -345,6 +354,67 @@ impl Table {
         self.link(bucket, behind, at + 1);
     }
 
+    pub fn shift(&mut self, moved: &Move) -> bool {
+        let bucket = bucket_of(&moved.identity, self.buckets.len());
+        let (mut behind, mut node) = (0, self.buckets[bucket]);
+        while node & GONE != 0 {
+            let gone = self.gone.at((node & !GONE) - 1);
+            if gone.identity == moved.identity {
+                return true;
+            }
+            (behind, node) = (node, gone.next);
+        }
+        let first = node;
+        while node != 0 {
+            let entry = self.held.at_mut(node - 1);
+            if entry.identity != moved.identity {
+                node = entry.next;
+                continue;
+            }
+            let words = match &mut entry.run {
+                Run::Many(words) => &mut words[..],
+                Run::One(_) => return true,
+            };
+            if entry.order != KEPT {
+                if let [_, place] = words
+                    && apart_in_bounds(1, entry.tail)
+                    && *place == moved.from
+                {
+                    *place = moved.to;
+                }
+                return true;
+            }
+            let mut known = false;
+            for pair in words.as_chunks_mut::<PAIR>().0 {
+                known |= pair[0] == moved.from;
+                if pair[1] == moved.from {
+                    pair[1] = moved.to;
+                }
+            }
+            if !known {
+                let ends = [moved.from, moved.to];
+                entry.run = Run::Many(words.iter().copied().chain(ends).collect());
+                self.spans += PAIR;
+            }
+            return !self.past();
+        }
+        self.spans += KEPT_SPANS + PAIR;
+        if self.past() {
+            return false;
+        }
+        let entry = Held {
+            identity: moved.identity,
+            deadline_ns: 0,
+            run: Run::Many(Box::new([moved.from, moved.to])),
+            lifetime_ms: 0,
+            order: KEPT,
+            next: first,
+            tail: 0,
+        };
+        self.hang(bucket, behind, entry);
+        true
+    }
+
     fn link(&mut self, bucket: usize, behind: u32, node: u32) {
         match behind {
             0 => self.buckets[bucket] = node,
@@ -372,13 +442,14 @@ impl Table {
                 (behind, node) = (node, next);
                 continue;
             }
-            *paired += u64::from(entry.paired());
-            self.spans -= entry.run.as_slice().len();
-            self.count -= 1;
+            let stood = entry.stands();
+            *paired += u64::from(stood && entry.paired());
+            self.spans -= entry.run.as_slice().len() + if stood { 0 } else { KEPT_SPANS };
+            self.count -= usize::from(stood);
             (entry.run, entry.order, entry.next) = (Run::One(0), FREE, self.free);
             self.free = node;
             self.link(bucket, behind, next);
-            (node, found) = (next, true);
+            (node, found) = (next, found | stood);
         }
         if found {
             return true;
@@ -571,6 +642,18 @@ impl Live {
         let left = self.held.iter().map(|(_, entry)| entry);
         let left = left.filter(|entry| entry.stands() && entry.next == LEFT);
         left.filter_map(Held::place)
+    }
+
+    pub fn kept(&self) -> impl Iterator<Item = Shift> + '_ {
+        let kept = self.held.iter().filter(|(_, entry)| entry.order == KEPT);
+        kept.flat_map(|(_, entry)| {
+            let (pairs, _) = entry.run.as_slice().as_chunks::<PAIR>();
+            pairs.iter().map(|&[from, to]| Shift {
+                identity: entry.identity,
+                from,
+                to,
+            })
+        })
     }
 
     pub fn iter(&self) -> impl Iterator<Item = LiveEntry<'_>> {

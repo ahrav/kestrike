@@ -1129,6 +1129,7 @@ pub(crate) fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntr
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, .. } => (Some(*identity), None),
         Record::Replace { old, new, .. } => (Some(*old), Some(new)),
+        Record::Move(_) => (None, None),
     }
 }
 

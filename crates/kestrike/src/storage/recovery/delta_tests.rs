@@ -445,7 +445,7 @@ fn a_block_whose_parts_do_not_chain_or_hold_a_malformed_body_is_a_hole() {
     };
     for (unit, case) in [
         (patch(&one, 11, &[1]), "a nonzero pad byte"),
-        (patch(&one, 10, &[6]), "a kind past 5"),
+        (patch(&one, 10, &[7]), "a kind past 6"),
         (
             patch(&one, 22, &1u16.to_le_bytes()),
             "an index at its count",
@@ -912,7 +912,7 @@ fn a_body_with_a_place_that_names_no_row_of_a_tail_page_decodes_as_no_record() {
     assert_eq!(Record::decode(1, &body), None);
     assert_eq!(Record::decode(1, &body[..80]), None);
     assert_eq!(Record::decode(3, &body), None);
-    assert_eq!(Record::decode(6, &body), None);
+    assert_eq!(Record::decode(7, &body), None);
 }
 
 #[test]
@@ -932,4 +932,38 @@ fn a_block_that_holds_a_record_with_a_place_gives_its_other_records_too() {
             (1, remove(&other, Cause::Invalidate))
         ]
     );
+}
+
+pub(crate) fn move_body(entry: &CaptureEntry, from: u64, to: u64) -> Vec<u8> {
+    let mut body = entry.key.to_vec();
+    let words = [entry.allocation, entry.session, entry.version, from, to];
+    body.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+    body
+}
+
+const MOVE_BODY: &str = "0300000000000000000000000000000000000000000000000000000000000000\
+     020000000300000004000000030000000100000000000000\
+     8403000000000000ffffffff1f000000";
+
+#[test]
+fn a_move_decodes_from_a_body_laid_out_by_hand_and_from_no_other_length_or_unit() {
+    let entry = placed(3, 24);
+    let last = (1 << 37) - 1;
+    let body = move_body(&entry, TAIL_UNIT, last);
+    let hex: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!((hex.as_str(), body.len()), (MOVE_BODY, 72));
+    let expected = super::delta::Move {
+        identity: identity_of(&entry),
+        from: TAIL_UNIT,
+        to: last,
+    };
+    assert_eq!(Record::decode(6, &body), Some(Record::Move(expected)));
+    assert_eq!(place_of(6, &body), None, "a MOVE brings no entry");
+    let refused = [(0, 1), (1, 0), (1 << 37, 1), (1, 1 << 37)];
+    for (from, to) in refused {
+        let body = move_body(&entry, from, to);
+        assert_eq!(Record::decode(6, &body), None, "{from} to {to}");
+    }
+    assert_eq!(Record::decode(6, &body[..71]), None);
+    assert_eq!(Record::decode(6, &[&body[..], &[0]].concat()), None);
 }
