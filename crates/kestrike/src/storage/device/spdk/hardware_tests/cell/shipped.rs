@@ -463,6 +463,18 @@ pub(super) struct Report {
     pub lines: Vec<String>,
 }
 
+impl Report {
+    /// What the owner evicted from the begin of the phase named `name` to its last look, which the turn that sees the stop
+    /// takes.
+    pub(super) fn evicted_behind(&self, name: &str, phases: &[super::loads::Stated]) -> u64 {
+        let at = phases.iter().position(|phase| phase.name == name);
+        let ahead = self.evicted.iter().take(at.unwrap_or(phases.len()));
+        let ahead = ahead.filter_map(serde_json::Value::as_u64).sum();
+        let total = self.totals["evicted"].as_u64().unwrap_or(0);
+        at.map_or(0, |_| total.saturating_sub(ahead))
+    }
+}
+
 pub(super) struct Life<T> {
     pub report: Report,
     pub transport: Option<T>,
@@ -1154,6 +1166,7 @@ where
                         "writes_submitted": volume.writes_submitted,
                         "writes_done": volume.writes_done,
                         "maintained": base.maintained,
+                        "evicted": base.maintenance_evicted,
                     });
                     let (open, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);

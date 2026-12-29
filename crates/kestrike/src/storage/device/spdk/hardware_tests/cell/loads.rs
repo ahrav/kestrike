@@ -152,12 +152,16 @@ pub(super) enum Ask<'r> {
         sends: &'r [Row],
         flood: bool,
     },
+    /// `Held` asks once for each key that the load has filled, in the order of the fills, and keeps those that hit.
+    Held,
+    /// `Kept` asks once for each key that the last `Held` kept.
+    Kept,
 }
 
 impl Ask<'_> {
     fn gets(&self) -> bool {
         match self {
-            Self::Standing | Self::Fills { .. } => false,
+            Self::Standing | Self::Fills { .. } | Self::Held | Self::Kept => false,
             Self::Hits { .. } | Self::Mix { .. } => true,
             Self::Given { sends, .. } => sends.iter().any(|row| row.request.op == Op::Get),
         }
@@ -243,6 +247,9 @@ pub(super) struct Load {
     evicting: bool,
     late_ns: u64,
     full: bool,
+    opened: u64,
+    held: Vec<Planned>,
+    spared: u64,
 }
 
 fn coprime(mut left: u64, mut right: u64) -> bool {
@@ -320,14 +327,25 @@ impl Load {
             evicting: false,
             late_ns,
             full: false,
+            opened: fresh,
+            held: Vec::new(),
+            spared: 0,
         })
+    }
+
+    /// `evicted` counts what the owner evicted from the begin of the phase `Held` to its stop: so many of the kept keys
+    /// may be gone by its own hand.
+    pub(super) fn stopped(&mut self, evicted: u64) {
+        self.spared = evicted;
     }
 
     /// A load of a full volume. Each get plans a fill of its key behind it, and the lay goes on with new keys from
     /// `above` until the owner evicts.
     pub(super) fn filling(self, above: u64) -> Self {
+        let fresh = self.fresh.max(above);
         Self {
-            fresh: self.fresh.max(above),
+            fresh,
+            opened: fresh,
             full: true,
             ..self
         }
@@ -400,13 +418,18 @@ impl Load {
         self.send(at, Op::Get, row, self.version)
     }
 
+    fn newly(&self, key: u64) -> Keyed {
+        let laid = (key - self.first) % self.standing.len() as u64;
+        let class = self.standing[laid as usize].class;
+        Keyed { key, class }
+    }
+
     fn new_key(&mut self, at: u64) -> Option<Planned> {
         let key = self.fresh;
         self.fresh = key.checked_add(1)?;
-        let laid = (key - self.first) % self.standing.len() as u64;
-        let class = self.standing[laid as usize].class;
         self.evicting = true;
-        Some(self.send(at, Op::Fill, Keyed { key, class }, 1))
+        let row = self.newly(key);
+        Some(self.send(at, Op::Fill, row, 1))
     }
 
     fn given(&mut self, at: u64, request: super::ops::Request) -> Option<Planned> {
@@ -436,6 +459,13 @@ impl Load {
                 passes,
             } => ("fills", pace, passes.checked_mul(laid), sends),
             Ask::Mix { pace, sends, lead } => ("mix", pace, Some(lead), sends),
+            Ask::Held => (
+                "held",
+                Pace::Closed,
+                Some(0),
+                laid + (self.fresh - self.opened),
+            ),
+            Ask::Kept => ("kept", Pace::Closed, Some(0), self.held.len() as u64),
             Ask::Given { name, sends, flood } => {
                 let pace = Pace::Given { flood };
                 (name, pace, Some(0), sends.len() as u64)
@@ -448,7 +478,8 @@ impl Load {
             );
         }
         let total = lead.and_then(|lead| lead.checked_add(counted));
-        let behind = u64::from(self.full && ask != Ask::Standing) + 1;
+        let asked = matches!(ask, Ask::Standing | Ask::Held | Ask::Kept);
+        let behind = u64::from(self.full && !asked) + 1;
         let total = total.filter(|&total| {
             counted > 0
                 && total
@@ -461,7 +492,7 @@ impl Load {
             ));
         };
         let drawn = matches!(ask, Ask::Hits { .. } | Ask::Mix { .. });
-        if ask.gets() && self.version == 0 || drawn && self.asked.is_empty() {
+        if (ask.gets() || ask == Ask::Held) && self.version == 0 || drawn && self.asked.is_empty() {
             return Err(format!(
                 "the load: a phase of {name} ahead of the lay, or with no row to ask"
             ));
@@ -497,6 +528,14 @@ impl Load {
                 Ask::Mix { .. } if index % MIX == MIX - 1 => self.new_key(at),
                 Ask::Mix { .. } => Some(self.get(at)),
                 Ask::Given { sends: rows, .. } => self.given(at, rows[index as usize].request),
+                Ask::Held => Some(match self.standing.get(index as usize) {
+                    Some(&row) => self.send(at, Op::Get, row, self.version),
+                    None => {
+                        let row = self.newly(self.opened + (index - laid));
+                        self.send(at, Op::Get, row, 1)
+                    }
+                }),
+                Ask::Kept => self.held.get(index as usize).copied(),
             };
             let unplanned = || {
                 format!(
@@ -507,7 +546,7 @@ impl Load {
             let asked = |get: &Planned| get.op == Op::Get && (get.at, get.key) == (at, send.key);
             send.behind = send.op == Op::Fill && sends.last().is_some_and(asked);
             sends.push(send);
-            if self.full && send.op == Op::Get {
+            if self.full && send.op == Op::Get && !matches!(ask, Ask::Held | Ask::Kept) {
                 sends.push(Planned {
                     op: Op::Fill,
                     behind: true,
@@ -650,6 +689,9 @@ pub(super) struct Stated {
     pub(super) turned_away: u64,
     pub(super) first_sent: Option<u64>,
     pub(super) topped: u64,
+    held: Option<Vec<Planned>>,
+    allowed: Option<u64>,
+    youngest_missed: Option<[u8; 32]>,
     pub(super) refused: BTreeMap<u8, u64>,
     pub(super) late_ns: u64,
     pub(super) late: u64,
@@ -689,6 +731,11 @@ fn flood_head(sends: &[Planned], answers: &[Answer]) -> u64 {
     }
 }
 
+fn low(key: &[u8; 32]) -> u64 {
+    let key = key.last_chunk::<8>();
+    key.map_or(0, |bytes| u64::from_be_bytes(*bytes))
+}
+
 fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
     let (kind, code) = match answer.end_kind {
         End::Hit => (0, 0),
@@ -699,8 +746,7 @@ fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
         End::Unlike => (5, 0),
         End::Unsent => (6, 0),
     };
-    let key = send.key.last_chunk::<8>();
-    let key = key.map_or(0, |bytes| u64::from_be_bytes(*bytes));
+    let key = low(&send.key);
     let due = begin.saturating_add(send.at);
     let words = [due, answer.sent, answer.first_data, answer.end, key];
     let mut row = [0; ROW];
@@ -731,6 +777,9 @@ impl Stated {
             turned_away: 0,
             first_sent: None,
             topped: 0,
+            held: None,
+            allowed: None,
+            youngest_missed: None,
             refused: BTreeMap::new(),
             late: 0,
             flood: [(0, 0); 2],
@@ -761,8 +810,10 @@ impl Stated {
         }
     }
 
-    fn of(self, load: &Load) -> Self {
+    fn of(self, load: &Load, ask: Ask<'_>) -> Self {
         Self {
+            held: (ask == Ask::Held).then(Vec::new),
+            allowed: (ask == Ask::Kept).then_some(load.spared),
             full: load.full,
             ..self
         }
@@ -887,6 +938,10 @@ impl Stated {
             match answer.end_kind {
                 End::Hit => {
                     self.ended += 1;
+                    if let Some(held) = &mut self.held {
+                        kept &= held.try_reserve(1).is_ok();
+                        held.push(Planned { at: 0, ..*send });
+                    }
                     kept &= self.gets[class].take(answer.end - from);
                 }
                 End::Stored => {
@@ -896,6 +951,7 @@ impl Stated {
                 }
                 ended if ended.missed() && !fill => {
                     self.missed += 1;
+                    self.youngest_missed = Some(send.key);
                     self.standing_missed += u64::from(send.laid);
                 }
                 End::Miss => {}
@@ -918,6 +974,21 @@ impl Stated {
             if !kept {
                 self.fail(|| "no memory for the phase's times".to_owned());
             }
+        }
+    }
+
+    /// The keys that the owner ahead of the stop answered are here or were evicted, by that owner ahead of its stop or by
+    /// this one, which had evicted `evicted` objects at the phase's end.
+    fn lost(&mut self, evicted: u64) {
+        let (Some(allowed), missed) = (self.allowed, self.missed) else {
+            return;
+        };
+        let evicted = evicted.saturating_add(allowed);
+        if missed > evicted {
+            let (kept, key) = (self.offered, self.youngest_missed.map(|key| low(&key)));
+            self.fail(|| {
+                format!("{missed} of the {kept} keys that the owner answered ahead of its stop are gone, and {evicted} objects were evicted: the youngest of them is key {}", key.unwrap_or(0))
+            });
         }
     }
 
@@ -988,6 +1059,9 @@ impl Stated {
             "in_flight_most": {"gets": self.most.0, "puts": self.most.1, "small_puts": self.most.2},
             "failed": self.failed,
         });
+        if let Some(allowed) = self.allowed {
+            stated["evicted_ahead_of_the_stop"] = json!(allowed);
+        }
         if self.full {
             stated["fills_spared"] = json!(self.spared);
             stated["topped_up"] = json!(self.topped);
@@ -1209,6 +1283,11 @@ pub(super) fn record(
     }
     if said.life == Life::Full {
         full(phases, &evicted);
+    }
+    let mut evicted_so_far = 0_u64;
+    for (phase, &evicted) in phases.iter_mut().zip(&evicted) {
+        evicted_so_far = evicted_so_far.saturating_add(evicted);
+        phase.lost(evicted_so_far);
     }
     for (phase, &counted) in phases.iter_mut().zip(&turned_away) {
         let (client, given_up) = (phase.turned_away, phase.unanswered);
@@ -1432,7 +1511,7 @@ fn one(
         gate.map_err(|cut| format!("{name}: the gate: {}", cut.what))?;
     }
     let index = u32::try_from(phases.len() + 1).map_err(|_| "the load: phases past u32")?;
-    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns).of(load);
+    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns).of(load, ask);
     if beside.answers.is_some() {
         stated = stated.keeping();
     }
@@ -1463,6 +1542,9 @@ fn one(
         Ok(())
     })();
     flags.phase(0);
+    if let Some(held) = stated.held.take() {
+        load.held = held;
+    }
     stated.most = peer.most();
     let ended = stated.failed.clone();
     stated.judge();

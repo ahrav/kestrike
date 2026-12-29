@@ -10,7 +10,7 @@ use super::inputs::Reader;
 use super::loads::{
     self, Answer, Ask, Beside, Flags, Life, Load, Pace, Planned, Said, Stated, Tenure, Waits,
 };
-use super::loads_tape::{Marked, Played, Plays, Round, Sections, samples};
+use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, samples};
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
@@ -49,11 +49,23 @@ pub(crate) struct Turned {
     zeroed: Option<u64>,
     answers: Option<PathBuf>,
     said: Said,
-    plays: Option<Plays>,
+    road: Option<Road>,
     /// Whether the peers lay each body ahead of its fill or run the product's client.
     ahead: bool,
     turn_cpu: Option<u32>,
     commit: Option<String>,
+}
+
+impl Turned {
+    /// The words of a run whose workload fills its volume where `full` is set.
+    pub(super) fn over(self, full: bool) -> Self {
+        let said = if full {
+            self.said.of(Life::Full)
+        } else {
+            self.said
+        };
+        Self { said, ..self }
+    }
 }
 
 fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
@@ -123,10 +135,13 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         None => serde_json::json!("not measured"),
         Some(text) => serde_json::from_str(&text).map_err(|_| refused(BESIDE, "a JSON value"))?,
     };
-    let plays = (word(PLAYS))
-        .map(|said| Plays::worded(&said).ok_or_else(|| refused(PLAYS, Plays::RULE)))
+    let road = (word(PLAYS))
+        .map(|said| Road::worded(&said).ok_or_else(|| refused(PLAYS, Road::RULE)))
         .transpose()?;
-    let life = plays.map_or(Life::Asked, |_| Life::Fresh);
+    let life = match road {
+        Some(Road::Tape(_)) => Life::Fresh,
+        Some(Road::Restart { .. }) | None => Life::Asked,
+    };
     Ok(Some(Turned {
         store_ms: count(STORE)?.unwrap_or(STORE_MS),
         sends: count(SENDS)?.unwrap_or(20_000),
@@ -137,7 +152,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         zeroed: count(ZEROED)?,
         answers: word(ANSWERS).map(PathBuf::from),
         said: Said::checked(trimmed, Some(beside))?.of(life),
-        plays,
+        road,
         ahead: match word(PEER).as_deref() {
             None | Some("ahead") => true,
             Some("client") => false,
@@ -475,7 +490,8 @@ fn turn(
     let pool = Pool::drawn(tape.header().seed, largest, RUN_BYTES)
         .ok_or("the load: no memory for the bodies")?;
     let sections = turned
-        .plays
+        .road
+        .and_then(Road::plays)
         .map(|plays| Sections::of(tape, phases.saturation_s, plays, phases.full));
     let sections = sections.transpose()?;
     let gets: Vec<_> = match sections {
@@ -516,12 +532,17 @@ fn turn(
         false => fresh.extend(&turned.asks),
     }
     let warm = [Ask::Hits { pace, sends }];
+    let restart = match turned.road {
+        Some(Road::Restart { fills }) => Some(restarted(fills)),
+        _ => None,
+    };
     let named = sections.as_ref().map(Sections::asks);
     let taped: Option<Vec<Ask<'_>>> =
         (named.as_ref()).map(|named| named.iter().map(|&(_, ask)| ask).collect());
-    let planned = match &taped {
-        Some(taped) => vec![(1, taped.as_slice())],
-        None => vec![(1, &fresh[..]), (2, &warm[..])],
+    let planned = match (&taped, &restart) {
+        (Some(taped), _) => vec![(1, taped.as_slice())],
+        (None, Some((ahead, behind))) => vec![(1, &ahead[..]), (2, &behind[..])],
+        (None, None) => vec![(1, &fresh[..]), (2, &warm[..])],
     };
     let (asked, mut lives, mut sampled) = (planned.len(), Vec::new(), None);
     for (incarnation, asks) in planned {
@@ -573,6 +594,7 @@ fn turn(
         }
         if let Ok(report) = &tenure.report {
             logged(report, &mut tenure.phases);
+            load.stopped(report.evicted_behind("held", &tenure.phases));
         }
         let failed = tenure.phases.iter().any(|phase| phase.failed.is_some());
         let closed = tenure
@@ -658,13 +680,7 @@ pub(crate) fn ran(
     var: Var<'_>,
 ) -> Option<Ran> {
     let turned = asked(var).transpose()?;
-    let turned = turned.map(|turned| match phases.full {
-        true => Turned {
-            said: turned.said.of(Life::Full),
-            ..turned
-        },
-        false => turned,
-    });
+    let turned = turned.map(|turned| turned.over(phases.full));
     let lived = turned.and_then(|turned| {
         let lives = turn(&turned, bench, (phases, tape, step), var)?;
         Ok((turned, lives))

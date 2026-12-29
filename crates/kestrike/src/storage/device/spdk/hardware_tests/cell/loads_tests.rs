@@ -7,6 +7,7 @@ use super::loads::{
     Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned, ROW, Said,
     Stated, TOP_UP, TURNED_AWAY, Tenure, Times, Told, Waits, alike, clock, record, tenure,
 };
+use super::loads_tape::restarted;
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
 use super::owner_tests::Scratch;
 use super::phases::{self, Step};
@@ -1148,6 +1149,64 @@ fn a_fresh_life_that_evicts_or_misses_a_laid_key_fails_by_the_phase_s_name() {
     ];
     for (evicted, why) in unread {
         assert_eq!(life(Life::Fresh, evicted, None), Err(why.to_owned()));
+    }
+}
+
+/// The first life fills four keys and three new ones and misses the first two. The second fills three further keys.
+#[test]
+fn the_life_behind_a_stop_asks_each_key_that_the_first_one_answered_and_one_gone_with_no_eviction_fails_it()
+ {
+    let mut load = load(4, Compare::Whole);
+    let (ahead, behind) = restarted(3);
+    let miss = |at: [usize; 2]| {
+        move |round: usize, index: usize, send: &Planned| match send.op == Op::Get
+            && at.contains(&index)
+        {
+            true => ended(send, End::Miss),
+            false => answered(send, round as u64, 50),
+        }
+    };
+    let asked = |peer: &Scripted<_>, round: usize| -> Vec<u64> {
+        let keys = peer.offered[round].iter().map(|send| send.key);
+        keys.map(|key| {
+            (0..99)
+                .find(|&number| key_bytes(number) == key)
+                .expect("a key")
+        })
+        .collect()
+    };
+    let mut peer = Scripted::new(miss([0, 1]));
+    let (tenure, ..) = ran(&mut load, &ahead, &mut peer);
+    assert_eq!(tenure.cut, None);
+    let names: Vec<_> = tenure.phases.iter().map(|phase| phase.name).collect();
+    assert_eq!(names, ["lay", "fills", "held"]);
+    assert_eq!(asked(&peer, 2), [0, 1, 2, 3, 4, 5, 6]);
+
+    load.stopped(1);
+    let mut peer = Scripted::new(miss([1, 3]));
+    let (tenure, ..) = ran(&mut load, &behind, &mut peer);
+    assert_eq!(
+        (asked(&peer, 0), asked(&peer, 1)),
+        (vec![7, 8, 9], vec![2, 3, 4, 5, 6])
+    );
+    let judged = |evicted: [u64; 2]| {
+        let mut report = report();
+        report["evicted"] = json!(evicted);
+        report["owner_refused"][1] = refusals(2);
+        report["hits_hashed"][1] = json!({"tag": 1 << 20, "crc": 1 << 20});
+        let made = record(
+            Map::new(),
+            &said(),
+            &report,
+            &mut tenure.phases.clone(),
+            None,
+        );
+        made.unwrap()["phases"][1]["failed"].clone()
+    };
+    let lost = "2 of the 5 keys that the owner answered ahead of its stop are gone, and 1 objects were evicted: the youngest of them is key 5";
+    assert_eq!(judged([0, 0]), json!(lost));
+    for evicted in [[1, 0], [0, 1]] {
+        assert_eq!(judged(evicted), Value::Null);
     }
 }
 

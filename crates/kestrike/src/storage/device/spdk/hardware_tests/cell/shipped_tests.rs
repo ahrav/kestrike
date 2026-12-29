@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use super::cap::Capped;
 use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
 use super::loads::{Ask, Load, Pace, Tenure};
+use super::loads_tape::restarted;
 use super::measure_tests::{inputs, provenance, released, whole};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
@@ -57,8 +58,16 @@ pub(super) fn entry(kind: DeviceKind) -> NvmeBinding {
     }
 }
 
-fn facts(capacity: u64) -> Option<AttachFacts> {
-    let (kind, shape) = crate::host::plan::planned_shape("nvme");
+fn facts(kind: DeviceKind) -> fn(u64) -> Option<AttachFacts> {
+    match kind {
+        DeviceKind::Nvme => |capacity| facts_of("nvme", capacity),
+        DeviceKind::Hdd => |capacity| facts_of("hdd", capacity),
+        DeviceKind::Ebs => |capacity| facts_of("ebs", capacity),
+    }
+}
+
+fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
+    let (kind, shape) = crate::host::plan::planned_shape(word);
     let mut facts = facts_for(capacity, shape.buffer_bytes);
     facts.kind = kind;
     facts.identify.grant(QueueGrant {
@@ -188,7 +197,7 @@ fn lived(
     let view = ground.plan.view(&arena).expect("the receive view");
     let fencing = BootClock::default();
     let mut sim = Sim::new(&arena, SIZES.volume_bytes);
-    sim.facts = Some(facts);
+    sim.facts = Some(facts(ground.mapped.kind));
     sim.depth = ground.plan.product().depth();
     if let Some(media) = &ground.media {
         sim.media = Rc::clone(media);
@@ -254,6 +263,10 @@ const CLASSES: [Class; 2] = [
 ];
 
 fn load() -> Load {
+    load_of(KEYS)
+}
+
+fn load_of(keys: u64) -> Load {
     let rows = |op| {
         let row = |key| Row {
             offset_us: None,
@@ -264,7 +277,7 @@ fn load() -> Load {
                 class: (key % 2) as usize,
             },
         };
-        (0..KEYS).map(row).collect::<Vec<_>>()
+        (0..keys).map(row).collect::<Vec<_>>()
     };
     let pool = Pool::drawn(7, 200_064, BLOCKS * BLOCK * 64).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
@@ -401,6 +414,51 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         assert_eq!(of(name), Some(word), "{name}");
     }
     assert!(records[2]["store"]["calls"].as_u64() > Some(0));
+}
+
+/// The plan holds 1,024 keys, so the owner evicts at least 140 of the 1,164 that the first life fills. The owner behind the
+/// stop answers each key that the first one answered, but for as many as were evicted.
+#[test]
+fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_answered() {
+    const LAID: u64 = 1_100;
+    const FILLS: u64 = 64;
+    for kind in [DeviceKind::Hdd, DeviceKind::Nvme] {
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let turned = asked(&words(&product())).expect("the words read");
+        let turned = turned.expect("the product's owner is named").over(true);
+        let (mut ground, mut load) = (ground(kind, 0), load_of(LAID).filling(0));
+        let (ahead, behind) = restarted(FILLS);
+        let (mut answered, mut evicted) = (0, 0);
+        for (incarnation, asks) in [(1, &ahead[..]), (2, &behind[..])] {
+            let mut tenure = lived(&mut ground, incarnation, &mut load, (asks, false));
+            assert_eq!(tenure.cut, None, "{kind:?}: {:?}", tenure.report);
+            let report = tenure.report.clone().expect("the owner's report");
+            logged(&report, &mut tenure.phases);
+            load.stopped(report.evicted_behind("held", &tenure.phases));
+            let last = tenure.phases.last().expect("the last phase");
+            let counts = (last.name, last.offered, last.ended, last.missed);
+            let counted: Vec<u64> = report
+                .evicted
+                .iter()
+                .filter_map(serde_json::Value::as_u64)
+                .collect();
+            evicted += counted.iter().sum::<u64>();
+            if incarnation == 1 {
+                assert_eq!((counts.0, counts.1), ("held", LAID + FILLS), "{kind:?}");
+                assert_eq!(counts.2 + counts.3, LAID + FILLS, "{kind:?}");
+                assert!(
+                    counts.2 <= SIZES.keys_max && evicted >= 140,
+                    "{kind:?} {counts:?}"
+                );
+                answered = counts.2;
+            } else {
+                assert_eq!((counts.0, counts.1), ("kept", answered), "{kind:?}");
+                assert_eq!(report.start, "warm", "{kind:?}");
+            }
+            let (passed, record) = said(&turned, (incarnation as usize, None), tenure);
+            assert!(passed, "{kind:?}: {record}");
+        }
+    }
 }
 
 #[test]

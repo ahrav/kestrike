@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use super::loads::{Answer, Ask, End, Load, Pace, Peer, Planned, Waits, clock, tenure};
-use super::loads_tape::{Marked, Played, Plays, Sections, Write, right, samples};
+use super::loads_tape::{Marked, Played, Plays, Road, Sections, Write, right, samples};
 use super::loads_tests::{BEGIN, CLASSES, Flagged, STORAGE_PRESSURE, Scripted, answered, beside};
 use super::ops::{BLOCK, BLOCKS, Compare, Op, Pool, Request};
 use super::samples::FILE_LIMIT;
@@ -283,6 +283,24 @@ fn the_word_that_plays_a_tape_reads_strictly() {
         "steady:6",
     ] {
         assert_eq!(Plays::worded(word), None, "{word}");
+    }
+    let road = |word: &str| Road::worded(word);
+    assert_eq!(road("restart:64"), Some(Road::Restart { fills: 64 }));
+    assert_eq!(
+        road("tape:611").and_then(Road::plays),
+        Some(plays(611, false))
+    );
+    assert_eq!(road("restart:64").and_then(Road::plays), None);
+    for word in [
+        "restart",
+        "restart:",
+        "restart:0",
+        "restart:064",
+        "restart:+4",
+        "restart:4:4",
+        "warm:4",
+    ] {
+        assert_eq!(road(word), None, "{word}");
     }
 }
 
