@@ -20,7 +20,7 @@
 //! Bounds of the first harness: six events, each a tick, a status, an end, an answer or a stop request; every
 //! time any `u64`, in any order; every incarnation any value above zero, so an event names the running
 //! incarnation or another; a status in any of the eight phases; an end of any incarnation, the running child's
-//! or another, under any of the eight exit labels or by a signal, with an unpublished final status of any
+//! or another, under any of the exit labels or by a signal, with an unpublished final status of any
 //! incarnation or none; any terms the constructor admits,
 //! with a named wait or none; a core built behind any last incarnation or none. `kani::unwind(7)` covers the
 //! harness's loop of six events, the only loop it reaches.
