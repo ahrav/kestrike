@@ -39,7 +39,6 @@ pub struct VolumeConfig {
     /// `write_cut` bounds the bytes of one write command of a record that leaves as lists of device references; 0 leaves the bound at the largest write command.
     pub write_cut: u32,
     /// The most parts the allocator divides the payload into: with 8, a payload whose eighth holds 6 GiB takes eight parts and a smaller payload one. Each part's first unit stands at its own step of 2 GiB of device address. A placement reads one leaf of the free-run index, up to 16 runs, and takes among its runs that hold the record the run whose part has the fewest records out, then the longest; runs of `2^24 - 1` units and more take turns by part. The host's plan gives 8 for the kind `nvme` and 1 for `ebs` and `hdd`.
-    /// Validation requires `payload_parts` to be 1 or 8, and exactly 1 when `write_join` is nonzero.
     pub payload_parts: u32,
     pub best_fit: bool,
     pub hold_full: bool,
