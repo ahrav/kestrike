@@ -510,8 +510,10 @@ fn a_read_from_one_root_takes_no_function_inside_a_macro_call_s_input() {
 /// ignores any other attribute there, and the spliced text would carry it on the first item
 /// alone. The root's read is refused with
 /// the root's path, for an attribute on one line and for one that spans lines with a doc comment
-/// behind it, from each start. An inner attribute ahead of the include reads on, and so does an
-/// attributed include of a file that does not stand, which is left as written.
+/// behind it, from each start. An inner attribute ahead of the include reads on. A splice asks
+/// for an include's file ahead of the include's attributes: where the file of an attributed
+/// include does not stand, the walk over the package's roots leaves the include as written
+/// and reads on, and a read from the library's root refuses the file as one it cannot read.
 #[test]
 fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
     use std::ffi::OsStr;
@@ -566,7 +568,16 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
             .declares_test_from("second", inner, Start::Library)
             .unwrap()
     );
-    assert!(reader.declares_test("own", OsStr::new("absent")).unwrap());
+    let absent = OsStr::new("absent");
+    assert!(reader.declares_test("own", absent).unwrap());
+    let refused = reader.declares_test_from("own", absent, Start::Library);
+    let refused = refused.unwrap_err();
+    let unread = top.0.join("crates/absent/src/body.rs");
+    assert_eq!(refused.path(), unread);
+    assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+    let words = refused.error().to_string();
+    let named = "includes this file, and a strict read takes no sibling it cannot read: ";
+    assert!(words.contains(named), "{words}");
 }
 
 /// Rust decodes the escapes of a cooked string literal, so the root's `include!("a\x2ers")`
@@ -830,6 +841,135 @@ fn a_read_from_one_root_gives_a_module_the_run_ahead_of_its_visibility_in_any_sp
     }
 }
 
+const MARKED_VISIBILITIES: &str = concat!(
+    "#[cfg(any())]\npub(crate)\u{200e}\nmod gated {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\npub\u{200f}\nmod bare {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "pub(crate)\u{200e}\nmod lit {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "pub\u{200f}\nmod open {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "#[cfg(any())]\n#[test]\npub(crate)\u{200f}\nfn phantom() {\n    gated()\n}\n\n",
+    "#[cfg(any())]\n#[test]\npub\u{200e}\nfn hidden() {\n    gated()\n}\n\n",
+    "#[test]\npub(crate)\u{200e}\nfn kept() {\n    live()\n}\n\n",
+    "#[test]\npub\u{200f}fn joined() {\n    live()\n}\n",
+);
+
+/// The lexer reads U+200E and U+200F as white space, so one behind a visibility, ahead of
+/// the line break or in its place, parts the visibility from the keyword as a space does:
+/// the header starts at its visibility and owns the run above it. A module and a function
+/// so written under `cfg(any())` are compiled in no build and give no test and no text, and
+/// a live module or function so written is read. A constant is still no declaration with
+/// a mark in the place of the blank behind its keyword, which no pattern of the table takes.
+#[test]
+fn a_read_from_one_root_reads_a_lexer_s_mark_behind_a_visibility_as_a_blank() {
+    let top = placed_sources("reader-marked-visibilities", MARKED_VISIBILITIES);
+    for id in ["gated::t", "bare::t", "phantom", "hidden"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    for id in ["lit::t", "open::t"] {
+        let (declared, text) = placed_read(&top.0, id);
+        assert!(declared && text.contains("live()"), "{id}: {text}");
+    }
+    let kept = "#[test]\npub(crate)\u{200e}\nfn kept() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "kept"), (true, kept.to_owned()));
+    let joined = "#[test]\npub\u{200f}fn joined() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "joined"), (true, joined.to_owned()));
+    for mark in ["\u{200e}", "\u{200f}"] {
+        let named = format!(
+            "const{mark}NAME: &str = \"phantom::case\";\nconst CASES: [Case; 1] = [(NAME, run)];\n"
+        );
+        let words = super::table_cases(&named).unwrap_err();
+        assert!(words.contains("by `NAME`"), "{named}: {words}");
+    }
+}
+
+const QUALIFIED_HEADERS: &str = concat!(
+    "#[cfg(any())]\nunsafe\nmod lone {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\npub unsafe\nmod public {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())] unsafe\nmod trailing {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())] pub unsafe\nmod both {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\npub(crate) unsafe\nmod scoped {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\nunsafe\nfn gone() {\n    gated()\n}\n\n",
+    "#[cfg(any())]\nmod direct {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\nunsafe mod joined {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "mod open {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "fn plain() {\n    live()\n}\n",
+);
+
+/// A qualifier that ends the line above a header belongs to the header's item, and the
+/// run of attributes above it is that item's: `unsafe` or `pub unsafe`, on a line of its
+/// own or behind the attribute on its line. A reader that starts the item at the keyword's
+/// line reads such a module or function with no gate. The lookup asks whether an item may
+/// start behind the text ahead of the header, and refuses the module and the function where
+/// it may not: a test below such a module is no test and has no text, and the function has
+/// none. A gate directly above a header, and a qualifier on the header's own line, are
+/// refused too, and a module and a function behind the end of an item are read.
+#[test]
+fn a_read_from_one_root_takes_no_header_behind_a_qualifier_that_ends_the_line_above_it() {
+    let top = placed_sources("reader-qualified-headers", QUALIFIED_HEADERS);
+    let layouts = ["lone", "public", "trailing", "both", "scoped"];
+    for module in layouts.into_iter().chain(["direct", "joined"]) {
+        let id = format!("{module}::t");
+        assert_eq!(placed_read(&top.0, &id), (false, String::new()), "{id}");
+    }
+    assert_eq!(placed_read(&top.0, "gone"), (false, String::new()));
+    let (declared, text) = placed_read(&top.0, "open::t");
+    assert!(declared && text.contains("live()"), "{text}");
+    let plain = "fn plain() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "plain"), (false, plain.to_owned()));
+}
+
+/// The `main` that passes a table of cases is one the build compiles. A `main` behind a
+/// qualifier that ends the line above it, under `cfg(any())`, is compiled in no build:
+/// the reader takes no `main` from it in any of the five layouts, and the table counts for
+/// no case. The same root with a plain `main` gives its case.
+#[test]
+fn a_main_behind_a_qualifier_that_ends_the_line_above_it_passes_no_table() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, constant_gate};
+
+    let table = "const CASES: [Case; 1] = [(\"held::case\", run)];\nfn run(_: &[Case]) {}\n";
+    let main = "fn main() {\n    run(&CASES);\n}\n";
+    let layouts = [
+        ("lone", "\nunsafe\n"),
+        ("public", "\npub unsafe\n"),
+        ("trailing", " unsafe\n"),
+        ("both", " pub unsafe\n"),
+        ("scoped", "\npub(crate) unsafe\n"),
+    ];
+    let mut files = vec![(
+        "crates/plain/tests/probe.rs".to_owned(),
+        format!("{table}{main}"),
+    )];
+    for (name, ahead) in layouts {
+        let root = format!("{table}#[cfg(any())]{ahead}{main}");
+        files.push((format!("crates/{name}/tests/probe.rs"), root));
+    }
+    let held: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, root)| (path.as_str(), root.as_str()))
+        .collect();
+    let top = planted("reader-qualified-main", &held);
+    let mut reader = Reader::new(&top.0);
+    let mut read = |krate: &str| {
+        let gate = &mut constant_gate;
+        let found = reader.cases_from(OsStr::new(krate), Start::Target("probe"), "", gate);
+        found.unwrap()
+    };
+    assert_eq!(read("plain"), Ok(vec!["held::case".to_owned()]));
+    let found = layouts.map(|(name, _)| read(name));
+    for (answer, (name, _)) in found.iter().zip(layouts) {
+        let none = |words: &String| words.contains("declares no one `fn main`");
+        assert!(answer.as_ref().is_err_and(none), "{name}: {answer:?}");
+    }
+}
+
 const BODIES: &str = concat!(
     "#![allow(dead_code)]\n\n",
     "#[test]\nfn gated() {\n    #![cfg(any())]\n    inner()\n}\n\n",
@@ -1027,7 +1167,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     use super::{Reader, Start, constant_gate};
 
     let table = |case: &str| format!("pub const CASES: [Case; 1] = [(\"{case}\", run)];\n");
-    let main = "fn main() {\n    run(&cases::CASES);\n}\n";
+    let main = "fn run() {}\nfn main() {\n    run(&cases::CASES);\n}\n";
     let disabled = format!(
         "#[cfg(any())]\nmod cases {{\n    {}}}\n",
         table("inline::case")
@@ -1089,6 +1229,118 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     assert_eq!(read("worker", source), Ok(vec!["worker::case".to_owned()]));
     assert_eq!(read("spliced", source), Err(elsewhere.to_owned()));
     assert_eq!(read("stub", target), Ok(vec!["live::case".to_owned()]));
+}
+
+/// A table of cases counts where the build's one `main` passes it to a function of the
+/// target itself: a function that the root declares, at its own scope or in a module on
+/// the path the call writes, and that the build compiles. A call's path that opens with
+/// `crate::` or `self::` names that function from the root, where `main` stands, and one
+/// that names it under no module of the root is refused. A call of a function the root
+/// does not declare, as one of the prelude or of another crate, or of one that the build
+/// leaves out, runs no case the reader can name. A `main` whose body binds a name of its
+/// own, here an import that gives the table's module another meaning, is refused.
+#[test]
+fn a_table_of_cases_counts_where_a_compiled_main_passes_it_to_a_function_of_its_root() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, constant_gate};
+
+    let table = "pub const CASES: [Case; 1] = [(\"held::case\", run)];\n";
+    let runner = "pub fn run(_: &[Case]) {}\n";
+    let cases = format!("mod cases {{\n    {table}    {runner}}}\n");
+    let bare = format!("mod cases {{\n    {table}}}\n");
+    let main = |body: &str| format!("fn main() {{\n    {body}\n}}\n");
+    let inner = main("cases::run(&cases::CASES);");
+    let rebound = main("use crate::other as cases;\n    cases::run(&cases::CASES);");
+    let roots = [
+        ("inner", format!("{cases}{inner}")),
+        (
+            "nested",
+            format!(
+                "{cases}{}",
+                main("std::process::exit(cases::run(&cases::CASES));")
+            ),
+        ),
+        (
+            "outer",
+            format!("{bare}{runner}{}", main("run(&cases::CASES);")),
+        ),
+        (
+            "rooted",
+            format!("{cases}{}", main("crate::cases::run(&cases::CASES);")),
+        ),
+        (
+            "own",
+            format!("{bare}{runner}{}", main("self::run(&cases::CASES);")),
+        ),
+        (
+            "misplaced",
+            format!("{cases}{}", main("crate::run(&cases::CASES);")),
+        ),
+        (
+            "dropped",
+            format!("{cases}{}", main("drop(&cases::CASES);")),
+        ),
+        (
+            "foreign",
+            format!("{cases}{}", main("::harness::run(&cases::CASES);")),
+        ),
+        (
+            "gated",
+            format!(
+                "{bare}#[cfg(any())]\n{runner}{}",
+                main("run(&cases::CASES);")
+            ),
+        ),
+        (
+            "rebound",
+            format!("{cases}mod other {{\n    {runner}}}\n{rebound}"),
+        ),
+    ];
+    let files: Vec<(String, &str)> = roots
+        .iter()
+        .map(|(name, root)| (format!("crates/{name}/tests/probe.rs"), root.as_str()))
+        .collect();
+    let planted_files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, root)| (path.as_str(), *root))
+        .collect();
+    let top = planted("reader-table-callee", &planted_files);
+    let mut reader = Reader::new(&top.0);
+    let mut read = |krate: &str| {
+        let gate = &mut constant_gate;
+        let found = reader.cases_from(OsStr::new(krate), Start::Target("probe"), "", gate);
+        match found.unwrap() {
+            Ok(cases) => cases.join(" "),
+            Err(words) => {
+                let kinds = [
+                    "which is no function that the root declares and the build compiles",
+                    "passes its table to no call the reader reads",
+                ];
+                let kind = kinds.iter().find(|kind| words.contains(*kind));
+                kind.map_or(words.clone(), |kind| (*kind).to_owned())
+            }
+        }
+    };
+    let found: Vec<(&str, String)> = roots.iter().map(|(name, _)| (*name, read(name))).collect();
+    let undeclared = "which is no function that the root declares and the build compiles";
+    let expected = [
+        ("inner", "held::case"),
+        ("nested", "held::case"),
+        ("outer", "held::case"),
+        ("rooted", "held::case"),
+        ("own", "held::case"),
+        ("misplaced", undeclared),
+        ("dropped", undeclared),
+        ("foreign", undeclared),
+        ("gated", undeclared),
+        ("rebound", "passes its table to no call the reader reads"),
+    ];
+    let expected: Vec<(&str, String)> = expected
+        .iter()
+        .map(|(name, answer)| (*name, (*answer).to_owned()))
+        .collect();
+    assert_eq!(found, expected);
 }
 
 const NAMES: &str = concat!(
