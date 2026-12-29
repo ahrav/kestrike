@@ -2115,6 +2115,48 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
     assert_eq!(delta_units(&dev.control), [DELTA, DELTA + 1]);
 }
 
+/// The sample of the tick's wake test serves the writer's own test behind it, and a further call of the writer takes one of its own.
+#[test]
+fn a_tick_that_finds_an_open_block_waiting_samples_the_clock_once_for_its_wake_and_its_writer() {
+    let _kind = of_nvme();
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let limits = SuffixLimits {
+        flush_ns: 10,
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = super::super::super::recovery::suffix::SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    let samples = || storage.platform.samples_taken();
+    let before = samples();
+    assert!(!dev.volume.metadata_ready(), "premise: the block waits");
+    dev.volume.stage_delta();
+    assert_eq!(samples() - before, 1, "the wake test and the writer");
+    dev.volume.stage_delta();
+    assert_eq!(samples() - before, 2, "the writer alone");
+    storage.platform.ticks(&[Some(20)]);
+    assert!(dev.volume.metadata_ready(), "premise: the block is due");
+    let woken = samples();
+    dev.volume.stage_delta();
+    assert_eq!(
+        samples(),
+        woken,
+        "the block leaves on the sample that woke it"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(delta_units(&dev.control), [DELTA]);
+}
+
 fn open_flushing(storage: &Storage<TestPlatform>) {
     let limits = SuffixLimits {
         flush_ns: 10,
