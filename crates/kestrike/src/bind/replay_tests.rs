@@ -354,7 +354,7 @@ impl Replay {
     fn under(base: &Path) -> Self {
         let fixture = Fixture::under(base, 4096).unlisted();
         for owner in 0..2 {
-            fs::create_dir(fixture.root.join(format!("owner-{owner}"))).unwrap();
+            super::fixture::owner_dir(&fixture.root.join(format!("owner-{owner}")), None);
         }
         let net = fixture.host.sys.join("class/net").join(ENI_NETDEV);
         fs::write(net.join("addresses"), ADDRESSES).unwrap();
@@ -976,7 +976,7 @@ fn committed_traces_replay() {
 fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
     let base = crate::scratch::own_dir(&temp_base(), "bind-replay", 0o700);
     let long = base.join("d".repeat(108));
-    fs::create_dir(&long).unwrap();
+    super::fixture::owner_dir(&long, None);
     let mut replay = Replay::under(&long);
     let actions = replay.run(LOCK_GAP_PREFIX).unwrap();
     assert!(replay.spawned > 0 && actions > 0);

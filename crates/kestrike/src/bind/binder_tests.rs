@@ -18,7 +18,7 @@ use super::fake_routes::READ6;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, FakeKernel, FakeMetadata, Fixture, INSTANCE,
     LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
-    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, release,
+    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, owner_dir, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -1652,11 +1652,11 @@ fn a_device_another_owner_records_refuses() {
     let metadata = FakeMetadata::new();
     bind_eni(&binder, Some(VOLUME), &metadata).unwrap();
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
+    owner_dir(&other, None);
     fs::copy(mappings_path(&fixture.state_dir()), mappings_path(&other)).unwrap();
     binder.release(&[]).unwrap();
     let eni_owner = fixture.root.join("owner-5");
-    fs::create_dir_all(&eni_owner).unwrap();
+    owner_dir(&eni_owner, None);
     bind_eni(&binder, None, &metadata).unwrap();
     fs::copy(
         mappings_path(&fixture.state_dir()),
@@ -1665,36 +1665,30 @@ fn a_device_another_owner_records_refuses() {
     .unwrap();
     binder.release(&[]).unwrap();
     let garbled = fixture.root.join("owner-3");
-    fs::create_dir_all(&garbled).unwrap();
-    fs::write(mappings_path(&garbled), "not a record\n").unwrap();
+    owner_dir(&garbled, Some(b"not a record\n"));
     let oversized = fixture.root.join("owner-6");
-    fs::create_dir_all(&oversized).unwrap();
     {
-        use std::io::Write;
-        let mut file = fs::File::create(mappings_path(&oversized)).unwrap();
-        file.write_all(b"format=4\n").unwrap();
         let line = format!("nvme.bdf={BDF}\n");
         let lines = usize::try_from(MAPPINGS_BYTES).unwrap() / line.len() + 1;
-        for _ in 0..lines {
-            file.write_all(line.as_bytes()).unwrap();
-        }
+        let record = format!("format=4\n{}", line.repeat(lines));
+        owner_dir(&oversized, Some(record.as_bytes()));
     }
     let linked = fixture.root.join("owner-7");
-    fs::create_dir_all(&linked).unwrap();
+    owner_dir(&linked, None);
     symlink(mappings_path(&other), mappings_path(&linked)).unwrap();
     let dangling = fixture.root.join("owner-8");
-    fs::create_dir_all(&dangling).unwrap();
+    owner_dir(&dangling, None);
     symlink(fixture.root.join("no-record"), mappings_path(&dangling)).unwrap();
     let linked_elsewhere = fixture.root.join("owner-9");
-    fs::create_dir_all(&linked_elsewhere).unwrap();
+    owner_dir(&linked_elsewhere, None);
     symlink(mappings_path(&eni_owner), mappings_path(&linked_elsewhere)).unwrap();
     let holds_a_directory = fixture.root.join("owner-10");
-    fs::create_dir_all(mappings_path(&holds_a_directory)).unwrap();
+    owner_dir(&holds_a_directory, None);
+    fs::create_dir(mappings_path(&holds_a_directory)).unwrap();
     let holds_a_fifo = fixture.root.join("owner-11");
-    fs::create_dir_all(&holds_a_fifo).unwrap();
+    owner_dir(&holds_a_fifo, None);
     let _fifo_ends = held_fifo(&mappings_path(&holds_a_fifo));
     let holds_no_utf8 = fixture.root.join("owner-12");
-    fs::create_dir_all(&holds_no_utf8).unwrap();
     let record = bounded_record(&mappings_path(&other)).unwrap();
     let no_utf8 = not_utf8(&record).expect("premise: the record holds an ENI's subnet line");
     assert!(
@@ -1702,7 +1696,7 @@ fn a_device_another_owner_records_refuses() {
             .windows(BDF.len())
             .any(|window| window == BDF.as_bytes())
     );
-    fs::write(mappings_path(&holds_no_utf8), no_utf8).unwrap();
+    owner_dir(&holds_no_utf8, Some(&no_utf8));
     let any: fn(&MappingsError) -> bool = |_| true;
     let at_the_link: fn(&MappingsError) -> bool = refused_at_the_link;
     let as_invalid_data: fn(&MappingsError) -> bool = refused_as_invalid_data;
@@ -1867,8 +1861,7 @@ fn a_release_refuses_a_link_a_directory_a_fifo_and_a_non_utf8_file_at_another_ow
     let own = mappings_path(&fixture.state_dir());
     let record = bounded_record(&own).expect("premise: the bind wrote a regular record");
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
-    fs::write(mappings_path(&other), &record).unwrap();
+    owner_dir(&other, Some(&record));
     let no_utf8 = not_utf8(&record).expect("premise: the record holds the ENI's subnet line");
     let rows = [
         ("owner-7", Planted::Link(mappings_path(&other), true)),
@@ -1884,13 +1877,16 @@ fn a_release_refuses_a_link_a_directory_a_fifo_and_a_non_utf8_file_at_another_ow
     let mut missed = Vec::new();
     for (name, planted) in rows {
         let others = fixture.root.join(name);
-        fs::create_dir_all(&others).unwrap();
+        owner_dir(&others, None);
         let entry = mappings_path(&others);
         let fifo_ends = match &planted {
             Planted::Link(target, _) => symlink(target, &entry).map(|()| None),
             Planted::Directory => fs::create_dir(&entry).map(|()| None),
             Planted::Fifo => Ok(Some(held_fifo(&entry))),
-            Planted::NotUtf8 => fs::write(&entry, &no_utf8).map(|()| None),
+            Planted::NotUtf8 => {
+                owner_dir(&others, Some(&no_utf8));
+                Ok(None)
+            }
         }
         .unwrap();
         let refused = binder.release(std::slice::from_ref(&others));
@@ -1959,9 +1955,9 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
+    owner_dir(&other, None);
     let quiet = fixture.root.join("owner-3");
-    fs::create_dir_all(&quiet).unwrap();
+    owner_dir(&quiet, None);
     let alias = fixture.root.join("owner-2-alias");
     symlink(&other, &alias).unwrap();
     let listed = [fixture.state_dir(), alias.clone(), quiet];
@@ -1990,7 +1986,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
                 }
                 "directory replaced" => {
                     fs::rename(&dir, dir.with_file_name("owner-2-replaced")).unwrap();
-                    fs::create_dir(&dir).unwrap();
+                    owner_dir(&dir, None);
                 }
                 "directory aside" => fs::rename(&dir, dir.with_file_name("owner-2-aside")).unwrap(),
                 _ => {}
@@ -2044,7 +2040,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name refuses with RecordChanged printing the other owner's directory, listed between the binder's own directory and a quiet owner, and a failed lookup or the directory replaced or moved away refuses, each before any driver write or record"
     );
 
-    fs::create_dir(&other).unwrap();
+    owner_dir(&other, None);
     bind_eni(&binder, None, &metadata).unwrap();
     let own = mappings_path(&fixture.state_dir());
     let record = bounded_record(&own).expect("premise: the bind wrote a regular record");
@@ -2173,13 +2169,13 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
         let other = fixture.root.join("owner-2");
-        fs::create_dir_all(&other).unwrap();
+        owner_dir(&other, None);
         let (alias, quiet) = (
             fixture.root.join("owner-2-alias"),
             fixture.root.join("owner-3"),
         );
         symlink(&other, &alias).unwrap();
-        fs::create_dir_all(&quiet).unwrap();
+        owner_dir(&quiet, None);
         let listed = [fixture.state_dir(), alias.clone(), quiet];
         let record = mappings_path(&other);
         let planted = match entry {
@@ -2228,7 +2224,7 @@ fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_o
     let binder = new_binder(&fixture);
     let metadata = FakeMetadata::new();
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
+    owner_dir(&other, None);
     let record = mappings_path(&other);
     let staged = fixture.root.join("staged-record");
     let bound = bind_eni(&binder, None, &metadata).is_ok();
@@ -2301,8 +2297,8 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
         let metadata = FakeMetadata::new();
         let owner = fixture.root.join("owner-2");
         let replacement = fixture.root.join("owner-2-replacement");
-        fs::create_dir_all(&owner).unwrap();
-        fs::create_dir_all(&replacement).unwrap();
+        owner_dir(&owner, None);
+        owner_dir(&replacement, None);
         let named = fixture.root.join("owner-2-link");
         let other = if row == "the link retargeted" {
             symlink(&owner, &named).unwrap();
@@ -2399,7 +2395,7 @@ fn an_own_state_path_re_pointed_at_a_listed_peer_ahead_of_the_consult_refuses_wi
         let own = fixture.state_dir();
         let aside = fixture.root.join("run-aside");
         let peer = fixture.root.join("owner-2");
-        fs::create_dir_all(&peer).unwrap();
+        owner_dir(&peer, None);
         let bound = bind_eni(&binder, None, &metadata).is_ok();
         let copied = fs::copy(mappings_path(&own), mappings_path(&peer)).is_ok();
         let released = row == "release" || binder.release(&[]).is_ok();
@@ -2496,7 +2492,7 @@ fn an_own_state_path_re_pointed_at_a_listed_peer_leaves_the_bind_s_and_the_relea
         let own = fixture.state_dir();
         let aside = fixture.root.join("run-aside");
         let peer = fixture.root.join("owner-2");
-        fs::create_dir_all(&peer).unwrap();
+        owner_dir(&peer, None);
         let recorded = bind_volume(&binder, VOLUME, ALLOWLISTED).is_ok();
         let copied = fs::copy(mappings_path(&own), mappings_path(&peer)).is_ok();
         let released = binder.release(&[]).is_ok();
@@ -2899,7 +2895,7 @@ const REFUSED_TEXTS: [(&str, &str, &str, &str); 4] = [
 /// wrote it.
 fn other_owner_s_record(fixture: &Fixture) -> (std::path::PathBuf, std::path::PathBuf, String) {
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
+    owner_dir(&other, None);
     let mut client = super::mappings_tests::sample(None);
     client.nvme = None;
     let mut elsewhere = super::mappings_tests::eni(1);
@@ -3091,7 +3087,7 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
+    owner_dir(&other, None);
     let record = mappings_path(&other);
     let closed = fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).is_ok();
     let first = fs::symlink_metadata(&record)
@@ -3179,7 +3175,7 @@ fn a_confirming_lookup_that_fails_otherwise_refuses_where_the_reader_found_no_re
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
+    owner_dir(&other, None);
     let record = mappings_path(&other);
     let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
     let acted = std::rc::Rc::new(std::cell::Cell::new((false, Ok(()))));
@@ -3473,10 +3469,10 @@ fn a_contending_owner_cannot_publish_a_device_another_owner_s_bind_holds() {
     let boundaries: [(&str, bool, Boundary); 3] = [
         ("ownership check", false, |_, _, _, _| {}),
         ("publication", true, |_, a, _, record| {
-            fs::write(mappings_path(a), record).unwrap()
+            owner_dir(a, Some(record.as_bytes()))
         }),
         ("move", true, |f, a, bdf, record| {
-            fs::write(mappings_path(a), record).unwrap();
+            owner_dir(a, Some(record.as_bytes()));
             f.file(
                 &format!("sys/bus/pci/devices/{bdf}/driver_override"),
                 "vfio-pci\n",
@@ -3488,7 +3484,7 @@ fn a_contending_owner_cannot_publish_a_device_another_owner_s_bind_holds() {
             let fixture = Fixture::new(4096);
             stale_gateway(&fixture);
             let owner_a = fixture.root.join("owner-a");
-            fs::create_dir_all(&owner_a).unwrap();
+            owner_dir(&owner_a, None);
             let held = fixture.lock_device(bdf);
             boundary(&fixture, &owner_a, bdf, record);
             let owner_b = new_binder(&fixture);
@@ -3561,12 +3557,12 @@ fn a_stale_release_leaves_another_owner_s_binding_intact() {
             .unwrap();
         let published = fs::read(mappings_path(&owner_a.state_dir)).unwrap();
         owner_a.release(&[]).unwrap();
-        fs::write(mappings_path(&owner_a.state_dir), &published).unwrap();
+        owner_dir(&owner_a.state_dir, Some(&published));
         let owner_b = Binder {
             state_dir: fixture.root.join("owner-b"),
             ..new_binder(&fixture)
         };
-        fs::create_dir_all(&owner_b.state_dir).unwrap();
+        owner_dir(&owner_b.state_dir, None);
         owner_b
             .bind(&request(b_volume, b_eni, &metadata, &manifest, &[]))
             .unwrap();
@@ -3623,7 +3619,7 @@ fn an_owner_s_own_directory_among_the_others_is_skipped() {
     let binder = new_binder(&fixture);
     let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&fixture.host));
     let others = [fixture.root.join("owner-2"), fixture.state_dir()];
-    fs::create_dir_all(&others[0]).unwrap();
+    owner_dir(&others[0], None);
     binder
         .bind(&request(true, true, &metadata, &manifest, &others))
         .unwrap();
@@ -7919,7 +7915,7 @@ fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_l
     let path = mappings_path(&binder.state_dir);
     let other = EARLIER_RECORD.replace(EARLIER_BOOT, LATER_BOOT);
     let staged = fixture.root.join("staged-record");
-    fs::write(&path, &other).unwrap();
+    owner_dir(&binder.state_dir, Some(other.as_bytes()));
     fs::write(&staged, &other).unwrap();
     let (at, from) = (path.clone(), staged.clone());
     let ahead = super::replay_control::ahead_of("readRecord", move || {
@@ -8691,7 +8687,7 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
         state_dir: fixture.root.join("owner-b"),
         ..new_binder(&fixture)
     };
-    fs::create_dir_all(&other.state_dir).unwrap();
+    owner_dir(&other.state_dir, None);
     bind_beside(&other, (true, false), &[]).expect("premise: another owner's bind of this boot");
     let state = || {
         (
@@ -8736,7 +8732,7 @@ fn a_clear_and_the_bind_behind_it_pass_over_another_owner_s_record_of_the_earlie
         state_dir: fixture.root.join("client"),
         ..new_binder(&fixture)
     };
-    fs::create_dir_all(&client.state_dir).unwrap();
+    owner_dir(&client.state_dir, None);
     stale(&owner, (true, false));
     stale(&client, (false, true));
     boot_id(&fixture, LATER_BOOT);
@@ -8817,7 +8813,7 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
         state_dir: fixture.root.join("peer"),
         ..new_binder(&fixture)
     };
-    fs::create_dir_all(&peer.state_dir).unwrap();
+    owner_dir(&peer.state_dir, None);
     let record = rebooted(&fixture, &owner, (true, true));
     let peers = stale(&peer, (false, true));
     assert_eq!(
