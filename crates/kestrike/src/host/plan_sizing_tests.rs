@@ -36,7 +36,7 @@ fn planned(config: &Config) -> Plan {
 }
 
 fn sized(volume: u64, keys: u64, object: u64) -> Sizing {
-    Sizing::of(volume, keys, object, ENGINE_BYTES).expect("the sizing plans")
+    Sizing::of(volume, keys, object, ENGINE_BYTES, None).expect("the sizing plans")
 }
 
 fn client(host: u8) -> Client {
@@ -89,7 +89,7 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 
 #[test]
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
-    let past_budget = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
+    let past_budget = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES, None).unwrap_err();
     assert_eq!(past_budget.keys, ENGINE);
     let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438864 }; \
         the engine budget is `engine_bytes`";
@@ -120,7 +120,7 @@ fn a_refused_sizing_returns_the_plan_s_own_refusal() {
             "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }",
         ),
     ] {
-        let refused = Sizing::of(volume, keys, object, ENGINE_BYTES).unwrap_err();
+        let refused = Sizing::of(volume, keys, object, ENGINE_BYTES, None).unwrap_err();
         assert_eq!((refused.keys, refused.refusal.as_str()), (named, words));
         let config = configured(volume, keys, object, ENGINE_BYTES).unwrap();
         assert_eq!(
@@ -146,7 +146,7 @@ fn largest(admitted: impl Fn(u64) -> bool, from: u64, past: u64) -> u64 {
 
 fn most_keys(volume: u64, object: u64) -> u64 {
     largest(
-        |keys| Sizing::of(volume, keys, object, ENGINE_BYTES).is_ok(),
+        |keys| Sizing::of(volume, keys, object, ENGINE_BYTES, None).is_ok(),
         1024,
         1 << 32,
     )
@@ -304,7 +304,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
             let sizing = sized(*volume, keys, *object);
             assert_eq!(sizing.rest, *stated, "{volume} {object}");
             assert!(sizing.rest <= keys && sizing.delta_blocks == delta);
-            let above = Sizing::of(*volume, keys + 1, *object, ENGINE_BYTES).unwrap_err();
+            let above = Sizing::of(*volume, keys + 1, *object, ENGINE_BYTES, None).unwrap_err();
             assert!(above.refusal.contains("EngineBudgetExceeded"), "{above}");
         }
     }
@@ -452,9 +452,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(taken[2].0 as u64)
     ));
     let (many, raised) = (20_000_000_u64, 4 * GIB);
-    let refused = Sizing::of(128 * GIB, many, 1024, ENGINE_BYTES).unwrap_err();
+    let refused = Sizing::of(128 * GIB, many, 1024, ENGINE_BYTES, None).unwrap_err();
     assert_eq!(refused.keys, ENGINE);
-    let large = Sizing::of(128 * GIB, many, 1024, raised).expect("the larger owner plans");
+    let large = Sizing::of(128 * GIB, many, 1024, raised, None).expect("the larger owner plans");
     page.states(&format!(
         "At {} keys of {} bytes on 128 GiB the engine charge is {} bytes. Under an `engine_bytes` of {} the \
          start's allowance is about {} MB, the capture's headroom {} bytes and the sum about {} MB.",
@@ -497,7 +497,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ceiling_ns / shared * unit_entries),
         ceiling_ns / 1_000_000_000
     ));
-    let wide = Sizing::of(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys plan");
+    let wide = Sizing::of(64 * GIB, 8_000_000, 1024, 2 * GIB, None).expect("8,000,000 keys plan");
     let room = wide.delta_blocks;
     let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
     let pass_ms = written * shared / 1_000_000;
@@ -527,7 +527,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "a volume of more keys than {} bytes admit has no plan under an earlier build",
         grouped(ENGINE_BYTES)
     ));
-    let least = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
+    let least = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES, None).unwrap_err();
     assert!(least.refusal.contains("requested: 268438864 }"), "{least}");
     page.states(
         "two builds of 27 and 28 December 2026 moved the charge that the plan's cases hold for one sizing from \
@@ -556,9 +556,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(bits),
         grouped(whole.engine_charge as u64)
     ));
-    let plans = |units: u64| Sizing::of(units * unit, 1024, 253_888, ENGINE_BYTES).is_ok();
+    let plans = |units: u64| Sizing::of(units * unit, 1024, 253_888, ENGINE_BYTES, None).is_ok();
     let widest = largest(plans, GIB / unit, (1 << 44) / unit) * unit;
-    let wider = Sizing::of(widest + unit, 1024, 253_888, ENGINE_BYTES).unwrap_err();
+    let wider = Sizing::of(widest + unit, 1024, 253_888, ENGINE_BYTES, None).unwrap_err();
     assert_eq!(wider.keys, ENGINE, "{wider}");
     page.states(&format!(
         "Under the absent `engine_bytes` a volume of {} bytes plans at 1,024 keys, and one of {} bytes more \
@@ -576,8 +576,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(BUDGET as u64)
     ));
     let placed = 1_u64 << 37;
-    assert!(Sizing::of(placed * unit, 1024, 253_888, 64 * GIB).is_ok());
-    let past = Sizing::of((placed + 1) * unit, 1024, 253_888, 64 * GIB).unwrap_err();
+    assert!(Sizing::of(placed * unit, 1024, 253_888, 64 * GIB, None).is_ok());
+    let past = Sizing::of((placed + 1) * unit, 1024, 253_888, 64 * GIB, None).unwrap_err();
     assert_eq!(past.keys, SIZING, "{past}");
     page.states(&format!(
         "The storage places at most {} units in a volume.",
@@ -589,7 +589,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (one, two) = (EXTENT_PAYLOAD - metadata, EXTENT_PAYLOAD - metadata + 1);
     let entries = |object| sized(GIB, 1024, object).layout.entries;
     assert_eq!(entries(one), 1024 + 64 + 68);
-    let larger = Sizing::of(GIB, 1024, two, ENGINE_BYTES).unwrap_err();
+    let larger = Sizing::of(GIB, 1024, two, ENGINE_BYTES, None).unwrap_err();
     assert_eq!(larger.keys, ["object_bytes"]);
     page.states(&format!(
         "The largest object an owner stores is {} bytes, metadata and body together,",
@@ -1171,7 +1171,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let third = Plan::of(&crowd(3), CpuSet::empty(), None).unwrap_err();
     assert_eq!(third.keys, ["client"]);
     assert!(
-        Sizing::of(GIB, 1024, 253_888, ENGINE_BYTES).is_ok(),
+        Sizing::of(GIB, 1024, 253_888, ENGINE_BYTES, None).is_ok(),
         "the three values plan"
     );
     page.states(&format!(

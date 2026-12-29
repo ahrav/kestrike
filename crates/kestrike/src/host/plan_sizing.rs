@@ -26,18 +26,29 @@ pub struct Sizing {
     pub placed_bytes: u64,
     /// The most objects of `placed_bytes` at rest.
     pub rest: u64,
+    /// Bytes of the huge pages that the arena maps, a multiple of `arena_page`.
+    pub arena_bytes: u64,
+    /// Bytes of one page of the arena.
+    pub arena_page: u64,
 }
 
 impl Sizing {
+    /// `rates` are the operations and the bytes a second that the owner's file states of its volume, `None` for a
+    /// file that states neither.
     pub fn of(
         volume_bytes: u64,
         keys_max: u64,
         object_bytes: u64,
         engine_bytes: u64,
+        rates: Option<(u64, u64)>,
     ) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
-        let config =
-            configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?;
+        let (volume_iops, volume_bytes_per_sec) = rates.unzip();
+        let config = Config {
+            volume_iops,
+            volume_bytes_per_sec,
+            ..configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?
+        };
         let plan = Plan::starting(&config, CpuSet::empty(), None)?;
         let charges = StorageCharges::of(&plan.storage, Some(&plan.index));
         let engine_charge = charges.ok().and_then(|charges| charges.total());
@@ -57,6 +68,8 @@ impl Sizing {
             budgets: plan.budgets,
             placed_bytes: first.end - first.start,
             rest,
+            arena_bytes: plan.backing().map_err(unkeyed)?,
+            arena_page: plan.arena().hugepage.bytes() as u64,
         })
     }
 }
