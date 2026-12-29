@@ -9,7 +9,7 @@ use crate::failover::report::VolumeEntry;
 use crate::host::Exit;
 use crate::host::duties::step_tests::NEVER;
 use crate::host::duties::tests::{Filling, fill_bytes_until};
-use crate::host::serve::loop_tests::{Stage, staged_fresh};
+use crate::host::serve::loop_tests::{ROUND_US, Stage, staged_fresh};
 use crate::host::serve::tests::content;
 use crate::storage::checkpoint::Cut;
 use crate::storage::owner_fixture::{ask_sweep, residents, set_clock, try_reserve_at};
@@ -57,6 +57,8 @@ enum Removals {
     Unwound,
     /// [`Removals::Burst`], then a holder unwinds with the capture mutex held on the same turn.
     BurstThenPoison,
+    /// The storage clock advances 20 us per walk batch.
+    Resting,
 }
 
 fn duties_with_side<'w>(stage: &Stage<'w>, q_cap: usize) -> CaptureDuties<'w> {
@@ -88,6 +90,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
         let mut marked = Err(CaptureError::Idle);
         let mut entry = None;
         let (mut was_idle, mut sweeping) = (true, false);
+        let mut resting = None;
         let mut second = false;
         let mut second_ran = false;
         let ended = Cell::new(false);
@@ -107,6 +110,9 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                 if sweeping {
                     ask_sweep(storage);
                     let _ = storage.expire_step(&mut WorkBudget::new(1 << 20));
+                }
+                if resting.is_some() {
+                    set_clock(storage, &[Some(now * 1_000), Some(now * 1_000 + 20_000)]);
                 }
                 let exit = duties.turn(owner, now);
                 let capture = duties.capture.as_mut().unwrap();
@@ -165,6 +171,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                             set_clock(storage, &[Some(DEADLINE_NS)]);
                             sweeping = true;
                         }
+                        Removals::Resting => resting = Some(now),
                         Removals::Budget => {
                             capture.budget = EngineBudget::new(0);
                             if let Pass::Walking { cut, .. } = &mut capture.pass {
@@ -197,6 +204,27 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                             Err(CaptureError::Poisoned),
                             "the capture mutex is poisoned ahead of the next visit"
                         );
+                    }
+                } else if let (Some(counter), Some(start)) = (walking, resting)
+                    && now == start + 2 * ROUND_US
+                {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let Pass::Walking { cut, .. } = &capture.pass else {
+                        panic!("the walk rests in place: {:?}", capture.pass);
+                    };
+                    let copied = cut.len();
+                    for n in 1..=RESIDENTS {
+                        let invalidated = owner.invalidate(&object_key(n), 4, &mut budget);
+                        removed += usize::from(invalidated.is_ok());
+                    }
+                    marked = storage.capture_side_overflowed(counter);
+                    if let Ok(held) = storage.capture_side_len(counter) {
+                        assert_eq!(
+                            held,
+                            usize::from(RESIDENTS) - copied,
+                            "the side list holds every member that the walk has yet to copy"
+                        );
+                        saved = held;
                     }
                 } else if judged.is_some() && idle {
                     let twice = matches!(
@@ -296,6 +324,45 @@ fn an_expiry_sweep_of_55_residents_publishes_at_a_side_list_of_two() {
     assert!(
         swept.named,
         "the shard record names the pass as its checkpoint"
+    );
+}
+
+#[test]
+fn invalidates_on_a_resting_turn_of_a_walk_are_saved_ahead_of_its_cursor_and_abandon_the_pass_at_a_side_list_of_two()
+ {
+    assert_eq!(
+        judged_under(2, Removals::Resting),
+        Judged {
+            removed: 55,
+            marked: Ok(true),
+            abandoned: 1,
+            published: 0,
+            side_list: true,
+            saved: 0,
+            left: 0,
+            named: false,
+        },
+        "the walk's first batch of 41 slots rests three turns: on the second, 14 residents or more lie ahead of \
+         its cursor, and the third of them overflows a side list of two"
+    );
+    let roomy = judged_under(1 << 12, Removals::Resting);
+    assert!(
+        (14..55).contains(&roomy.saved),
+        "41 slots hold at most 41 of the 55 residents: {} saved",
+        roomy.saved
+    );
+    assert_eq!(
+        roomy,
+        Judged {
+            removed: 55,
+            marked: Ok(false),
+            abandoned: 0,
+            published: 1,
+            side_list: false,
+            saved: roomy.saved,
+            left: 0,
+            named: true,
+        }
     );
 }
 

@@ -1086,6 +1086,61 @@ fn a_pressed_pass_writes_at_the_fast_interval_and_the_next_pass_starts_paced() {
     assert!(!p.unit_due(fast + 32 * 40_960 - 1, 65536));
 }
 #[test]
+fn a_graded_pass_pressed_half_writes_at_twice_the_fast_interval_and_pressed_at_the_fast_interval() {
+    let graded = CaptureConfig {
+        paced_unit_ns: 122_071,
+        fast_unit_ns: 30_518,
+        q_cap: 65536,
+        ..config()
+    };
+    assert_eq!(2 * 30_518, 61_036);
+    let mut p = CapturePolicy::new(graded, 0, &mut engine()).unwrap();
+    assert!(p.graded());
+    p.press_half(0);
+    assert_eq!(p.unit_price(), None, "no pass is in flight");
+    p.started(1_000).unwrap();
+    p.submitted_run(1_000, 64).unwrap();
+    let paced = 1_000 + 64 * 122_071;
+    assert!(!p.unit_due(paced - 1, 65536) && p.unit_due(paced, 65536));
+    p.submitted_run(paced, 64).unwrap();
+    let half = paced + 10;
+    assert!(!p.unit_due(half, 65536));
+    p.press_half(half);
+    assert_eq!(p.unit_price(), Some((61_036, 122_071)));
+    assert!(p.unit_due(half, 65536) && !p.pressed());
+    p.submitted_run(half, 64).unwrap();
+    let next = half + 64 * 61_036;
+    assert!(!p.unit_due(next - 1, 65536) && p.unit_due(next, 65536));
+    p.press(next);
+    assert_eq!(p.unit_price(), Some((30_518, 122_071)));
+    assert!(p.pressed());
+    p.submitted_run(next, 64).unwrap();
+    let fast = next + 64 * 30_518;
+    assert!(!p.unit_due(fast - 1, 65536) && p.unit_due(fast, 65536));
+    p.press_half(fast);
+    assert_eq!(
+        p.unit_price(),
+        Some((30_518, 122_071)),
+        "a half press behind the boost keeps the fast interval"
+    );
+    p.finished();
+    p.started(fast).unwrap();
+    assert_eq!(p.unit_price(), None, "the next pass starts paced");
+    let twofold = CaptureConfig {
+        paced_unit_ns: 40_960,
+        fast_unit_ns: 20_480,
+        q_cap: 65536,
+        ..config()
+    };
+    let mut p = CapturePolicy::new(twofold, 0, &mut engine()).unwrap();
+    p.started(0).unwrap();
+    p.press_half(0);
+    assert!(
+        !p.graded() && p.unit_price().is_none(),
+        "a policy whose fast interval is half its paced one has no interval between the two"
+    );
+}
+#[test]
 fn q_cap_rule_survives_paced_burst() {
     let cfg = config();
     let mut policy = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();

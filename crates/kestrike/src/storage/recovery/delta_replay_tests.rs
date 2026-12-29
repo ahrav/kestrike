@@ -3981,11 +3981,21 @@ fn one_command(session: u64, records: &[(u64, Record)]) -> Medium {
 }
 
 #[test]
-fn the_kinds_other_than_hdd_carry_one_suffix_block_a_command_and_hdd_64() {
+fn ebs_carries_one_suffix_block_a_command_nvme_16_with_no_wait_and_hdd_256_behind_its_wait() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     use crate::storage::device::AttachShape;
-    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, 64]);
-    assert_eq!(COMMAND_BLOCKS, 64);
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 16, 256]);
+    assert_eq!(
+        [Ebs, Nvme, Hdd].map(AttachShape::suffix_wait_ns),
+        [0, 0, 215_000_000]
+    );
+    assert_eq!(
+        [Ebs, Nvme, Hdd].map(AttachShape::suffix_gathered),
+        [1, 1, 256],
+        "the blocks a command waits to gather, which the plan's queue over a smaller region and its retired \
+         allowance count"
+    );
+    assert_eq!(COMMAND_BLOCKS, 256);
 }
 
 #[test]
@@ -4574,7 +4584,7 @@ fn an_unread_block_behind_a_tail_hole_inside_the_command_s_length_holds_the_load
     assert_eq!(unread.entries, vec![x, a]);
 }
 
-const COMMAND: u64 = COMMAND_BLOCKS;
+const COMMAND: u64 = 64;
 const LONG: u64 = COMMAND_BLOCKS_READ;
 
 struct Commands {
@@ -5340,4 +5350,105 @@ fn a_successor_reads_a_torn_command_of_256_blocks_as_its_tail_and_the_start_behi
         issued, expected,
         "the third start reads the first suffix below its certified end, ahead of the landed part"
     );
+}
+
+fn padded(lsn: u64, command: u64) -> Vec<Box<[u8; UNIT_LEN]>> {
+    use super::delta_tests::pad_unit;
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    vec![pad_unit(atomic, block(lsn), lsn - command, |_| {})]
+}
+
+#[test]
+fn a_pad_adds_no_record_and_the_records_on_both_sides_of_it_apply_and_an_empty_block_with_no_mark_is_damage()
+ {
+    use super::delta_tests::pad_unit;
+    let x = owner(9, &[(72, 1)]);
+    let [a, b, c] = [0, 1, 2].map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+    let base = [x.clone()];
+    let own = [suffix(0, 0, 70)];
+    let mut medium = Medium::default();
+    medium.write(0, packed_in(0, block(0), [(0, &Record::Insert(a.clone()))]));
+    medium.write(1, padded(1, 0));
+    medium.write(2, packed_in(2, block(2), [(1, &Record::Insert(b.clone()))]));
+    medium.write(3, padded(3, 2));
+    medium.write(4, padded(4, 2));
+    medium.write(5, packed_in(5, block(5), [(2, &Record::Insert(c.clone()))]));
+    let load = medium.replay_all(&base, &own, |_| true);
+    assert_eq!(
+        load.entries,
+        [x.clone(), a.clone(), b.clone(), c.clone()],
+        "the records of blocks 0, 2 and 5, in order, and none of a pad"
+    );
+    assert_eq!(lsns(&load.report.tails), [6]);
+    assert!(load.report.damage.is_empty() && load.installable());
+    assert!(load.report.excluded.is_empty() && load.report.dropped.is_empty());
+    assert!(load.report.behind.is_empty());
+
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let unmarked = pad_unit(atomic, block(1), 1, |payload| payload[..8].fill(0));
+    medium.write(1, vec![unmarked]);
+    let load = medium.replay_all(&base, &own, |_| true);
+    assert_eq!(
+        lsns(&load.report.damage),
+        [1],
+        "an empty block with no mark"
+    );
+    assert!(load.report.tails.is_empty() && !load.installable());
+    assert_eq!(load.entries, [x, a]);
+    assert_eq!(load.report.dropped, ids(&[b, c]));
+}
+
+#[test]
+fn a_pad_behind_a_hole_classes_it_as_any_checked_block_does_and_a_pad_inside_an_open_record_is_damage()
+ {
+    let x = owner(9, &[(72, 1)]);
+    let a = owner(0, &[(0, 1)]);
+    let base = [x.clone()];
+    let behind_a_hole = |command: u64| {
+        let mut medium = Medium::default();
+        medium.write(0, packed_in(0, block(0), [(0, &Record::Insert(a.clone()))]));
+        medium.write(2, padded(2, command));
+        medium
+    };
+    let later = behind_a_hole(2).replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert_eq!(
+        lsns(&later.report.damage),
+        [1],
+        "a pad that names a command above the hole shows a completed write of the hole's block"
+    );
+    assert!(later.report.tails.is_empty() && !later.installable());
+    for command in [1, 0] {
+        let own = behind_a_hole(command).replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+        assert_eq!(lsns(&own.report.tails), [1], "command {command}");
+        assert_eq!(own.report.behind, [(1, 1)], "command {command}");
+        assert!(
+            own.report.damage.is_empty() && own.installable(),
+            "{command}"
+        );
+        assert_eq!(own.entries, [x.clone(), a.clone()], "command {command}");
+        let certified = behind_a_hole(command).replay_all(&base, &[suffix(0, 3, 70)], |_| true);
+        assert_eq!(
+            lsns(&certified.report.damage),
+            [1],
+            "below the certified end a pad behind the hole leaves it damage, command {command}"
+        );
+        assert!(!certified.installable());
+    }
+
+    let long = Record::Insert(wide(1, 100, 600));
+    let spanning = packed_in(0, block(0), [(0, &long)]);
+    assert_eq!(spanning.len(), 2, "premise: the insert spans two blocks");
+    let mut medium = Medium::default();
+    medium.write(0, spanning);
+    let whole = medium.replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert!(whole.installable() && whole.entries.len() == 2);
+    medium.write(1, padded(1, 0));
+    let cut = medium.replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert_eq!(
+        lsns(&cut.report.damage),
+        [1],
+        "a pad in the place of a record's second block"
+    );
+    assert!(!cut.installable());
+    assert_eq!(cut.entries, [x]);
 }
