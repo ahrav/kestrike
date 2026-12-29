@@ -45,6 +45,12 @@
  * start. It then joins the stand-in's thread, stops the port and prints the
  * stop's result with the last two counts again.
  *
+ * The two words `start-stop-close` and `start-stop-reset-close` start the
+ * port, stop it and close it beside the running stand-in, the second with a
+ * reset through `spdk_sys_eth_register_write` ahead of the close. The
+ * program prints the addresses that the device holds behind the close and
+ * how many of them name no reserved zone.
+ *
  * The register offsets and the admin entries' layouts are the device's
  * interface. The exit status is 2 where the program could not start the
  * probe, with the reason on the error stream.
@@ -638,6 +644,8 @@ static const struct {
 	{"start-silent-sq", 0, 4, false},
 	{"start-refused", 3, 0, false},
 	{"start-refused-deletes", 3, 0, true},
+	{"start-stop-close", 0, 0, false},
+	{"start-stop-reset-close", 0, 0, false},
 };
 
 struct started {
@@ -715,6 +723,54 @@ static void report(const struct device *d, const struct started *started)
 	printf("stop: %d\n", rte_eth_dev_stop(started->port));
 	printf("zones-kept-behind-the-stop: %d\n", (int)(zones() - started->zones));
 	printf("buffers-out-behind-the-stop: %u\n", rte_mempool_in_use_count(started->pool));
+}
+
+int spdk_sys_eth_register_read(uint16_t port_id, uint64_t offset, uint32_t *value);
+int spdk_sys_eth_register_write(uint16_t port_id, uint64_t offset, uint32_t value);
+
+static int awaited(uint16_t port, uint32_t in_progress)
+{
+	uint32_t status;
+	unsigned i;
+
+	for (i = 0; i < 1000; i++) {
+		if (spdk_sys_eth_register_read(port, REG_DEV_STS, &status) != 0) {
+			return refused("the status did not read");
+		}
+		if ((status & DEV_STS_RESET_IN_PROGRESS) == in_progress) {
+			return 0;
+		}
+		usleep(1000);
+	}
+	return refused("the status did not change");
+}
+
+static int stopped(const struct device *d, const struct started *started, bool resets)
+{
+	unsigned freed, holding;
+	uint32_t low, high;
+
+	printf("start: %d\n", started->rc);
+	printf("stop: %d\n", rte_eth_dev_stop(started->port));
+	printf("rings-behind-the-stop: %u\n", io_rings(d, &freed));
+	if (resets) {
+		if (spdk_sys_eth_register_write(started->port, REG_DEV_CTL, DEV_CTL_RESET) != 0 ||
+		    awaited(started->port, DEV_STS_RESET_IN_PROGRESS) != 0 ||
+		    spdk_sys_eth_register_write(started->port, REG_DEV_CTL, 0) != 0 ||
+		    awaited(started->port, 0) != 0) {
+			return refused("the reset did not complete");
+		}
+	}
+	if (spdk_sys_eth_register_read(started->port, REG_AENQ_BASE, &low) != 0 ||
+	    spdk_sys_eth_register_read(started->port, REG_AENQ_BASE + 4, &high) != 0) {
+		return refused("the event queue's address did not read");
+	}
+	printf("event-queue-ahead-of-the-close: %d\n", low != 0 || high != 0);
+	printf("close: %d\n", rte_eth_dev_close(started->port));
+	holding = holds(d, &freed);
+	printf("held-behind-the-close: %u\n", holding);
+	printf("freed-behind-the-close: %u\n", freed);
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -840,6 +896,7 @@ int main(int argc, char **argv)
 	pci.mem_resource[0].len = PAGE;
 	pci.intr_handle = rte_intr_instance_alloc(RTE_INTR_INSTANCE_F_PRIVATE);
 	pci.driver = driver;
+	pci.kdrv = RTE_PCI_KDRV_UIO_GENERIC;
 	pci.device.driver = &driver->driver;
 	/* During start runs, the driver polls for admin command completions from the stand-in. */
 	pci.device.devargs = starts ? &polled : NULL;
@@ -867,6 +924,11 @@ int main(int argc, char **argv)
 	rc = driver->probe(driver, &pci);
 	if (starts && rc == 0 && start(pci.name, &started) != 0) {
 		return 2;
+	}
+	if (rc == 0 && strncmp(argv[1], "start-stop-", 11) == 0) {
+		rc = stopped(&device, &started, strcmp(argv[1], "start-stop-reset-close") == 0);
+		fflush(stdout);
+		_exit(rc);
 	}
 	atomic_store(&device.stop, true);
 	pthread_join(thread, NULL);
