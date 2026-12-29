@@ -1091,15 +1091,18 @@ impl<'e> Ahead<'e> {
         made
     }
 
-    /// Offers the last control frame of a request again that has heard nothing for its retry's wait, and ends one past its bound.
+    /// `retry` sends each INVALIDATE and each GET with `get.count == 0` only once. If a peer repeats a GET queued behind its own ended GET while the earlier read still drains, the owner returns `RequestPressure`. For other flights, `retry` resends the last control frame after the retry interval. INVALIDATE flights expire after `ONCE_NS`; GET and PUT flights expire after `WAIT_NS`.
     pub(super) fn retry(&mut self, now: u64) {
         for slot in 0..self.flights.len() {
             let Some(flight) = self.flights[slot].as_mut() else {
                 continue;
             };
             let slot = slot as u16;
-            let once = matches!(flight.work, Work::Invalidate);
-            let bound = if once { ONCE_NS } else { WAIT_NS };
+            let (once, bound) = match &flight.work {
+                Work::Invalidate => (true, ONCE_NS),
+                Work::Get(get) => (get.count == 0, WAIT_NS),
+                Work::Put(_) => (false, WAIT_NS),
+            };
             if now.saturating_sub(flight.begun) > bound {
                 self.end(slot, End::Unanswered, 0);
             } else if !once && now.saturating_sub(flight.moved) > RETRY_NS << flight.retries.min(3)

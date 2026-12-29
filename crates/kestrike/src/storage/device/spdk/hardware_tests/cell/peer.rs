@@ -798,7 +798,7 @@ fn run(
             principal,
             caps: Caps { slots, window },
             fetch: FetchConfig {
-                retry_us: FetchConfig::DEFAULT_RETRY_US,
+                retry_us: WAIT_US,
                 attempts: FetchConfig::DEFAULT_ATTEMPTS,
                 window,
                 boxes,
