@@ -214,6 +214,13 @@ pub(super) fn own_s(jobs: &[Job]) -> Option<Duration> {
 fn allowed(asked: &Asked, end: Instant, jobs: &[Job]) -> Result<(Duration, String), String> {
     going(asked, end)?;
     let left = end.saturating_duration_since(Instant::now());
+    if let Some(own) = own_s(jobs).filter(|own| left < *own) {
+        return Err(format!(
+            "the command's {} s leave no run of fio its {} s",
+            asked.limit.as_secs(),
+            own.as_secs()
+        ));
+    }
     let own = own_s(jobs).map(|own| own + SLACK);
     Ok(match own.filter(|own| *own < left) {
         Some(own) => (own, format!("a run of fio reached its {} s", own.as_secs())),
@@ -1281,7 +1288,8 @@ fn admitted<'c>(
         _fio: held,
     };
     if let Some(spdk) = &asked.spdk {
-        command.seats = Some(Seats::admitted(host, spdk, &command.drives, &INTERRUPT)?);
+        let seats = Seats::admitted(host, spdk, &command.drives, end, &INTERRUPT)?;
+        command.seats = Some(seats);
     }
     command.fits(word)?;
     command.queues = command.mapped()?;

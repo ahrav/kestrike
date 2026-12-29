@@ -12,7 +12,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::bounded::until;
+use super::super::bounded::{unfinished, until, within};
 use super::super::state;
 use super::asked::{MIB, Spdk};
 use super::boot_mark::{self, REBOOT, STATES};
@@ -445,6 +445,7 @@ impl<'c> Seats<'c> {
         host: &'c Host,
         asked: &'c Spdk,
         drives: &[Drive],
+        end: Instant,
         interrupt: &'c Interrupt,
     ) -> Result<Seats<'c>, String> {
         let boot = host.boot()?;
@@ -467,7 +468,11 @@ impl<'c> Seats<'c> {
         let unread = |error: io::Error| named(error.to_string());
         let plugin = input::open_regular(Path::new(&asked.plugin)).map_err(unread)?;
         let plugin_stamp = stamp(&plugin).map_err(unread)?;
-        let bytes = input::file(Path::new(&pinned(&plugin)), PLUGIN_MAX_BYTES).map_err(named)?;
+        let (read, held) = (host.read, plugin.try_clone().map_err(unread)?);
+        let read = move |_: &_| read(Path::new(&pinned(&held)), PLUGIN_MAX_BYTES);
+        let read = within(end, &|| interrupt.recorded().is_some(), None, read);
+        let read = read.unwrap_or_else(|cause| Err(unfinished("its read", cause)));
+        let bytes = read.map_err(named)?;
         if !String::from_utf8_lossy(&bytes).contains(ENGINE) {
             return Err(named(format!("it holds no text {ENGINE:?}")));
         }
@@ -675,8 +680,9 @@ impl<'c> Seats<'c> {
     }
 
     fn killed(&mut self, status: ExitStatus) -> Option<String> {
-        self.killed_by = status.signal();
-        self.killed_by
+        self.killed_by = self.killed_by.or(status.signal());
+        status
+            .signal()
             .map(|_| format!("fio ended with {status}, so its drives stay bound: {REBOOT}"))
     }
 
@@ -694,7 +700,7 @@ impl<'c> Seats<'c> {
         let cause = signal.map_or(reached, |signal| format!("signal {signal} arrived"));
         let cause = match ended {
             Ok(Some(status)) if cut && status.success() => {
-                return Err(format!("{cause} ahead of fio's end"));
+                return Err(format!("{cause} by the time that fio's end was read"));
             }
             Ok(Some(status)) => return self.killed(status).map_or(Ok(status), Err),
             Ok(None) => match interrupted(fio).and_then(|()| exited_within(fio, grace, None)) {
