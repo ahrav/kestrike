@@ -88,6 +88,9 @@ fn read(frame: &Frame<'_>) -> Fields {
         key,
         epoch,
         tag,
+        flags,
+        put_ahead,
+        cut_ahead,
     } = frame.header();
     Fields {
         kind: kind as u8,
@@ -111,6 +114,9 @@ fn read(frame: &Frame<'_>) -> Fields {
         key,
         epoch,
         tag,
+        flags,
+        put_ahead,
+        cut_ahead,
         body_crc: frame.body_crc(),
     }
 }

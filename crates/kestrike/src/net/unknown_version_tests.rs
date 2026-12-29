@@ -224,16 +224,18 @@ fn a_wrong_version_is_reported_before_an_unlisted_kind_and_every_later_fault() {
                 recast(&frame, version, |bytes| bytes[FLAGS_AT] = 0x80),
                 reported(FrameError::Flags { found: 0x80 }),
             ));
-            cases.push((
-                "reserved at 14",
-                recast(&frame, version, |bytes| bytes[RESERVED_AT] = 1),
-                reported(FrameError::Reserved),
-            ));
-            cases.push((
-                "reserved at 122",
-                recast(&frame, version, |bytes| bytes[STATUS_RESERVED_AT] = 1),
-                reported(FrameError::Reserved),
-            ));
+            if kind != Kind::Ready {
+                cases.push((
+                    "reserved at 14",
+                    recast(&frame, version, |bytes| bytes[RESERVED_AT] = 1),
+                    reported(FrameError::Reserved),
+                ));
+                cases.push((
+                    "reserved at 122",
+                    recast(&frame, version, |bytes| bytes[STATUS_RESERVED_AT] = 1),
+                    reported(FrameError::Reserved),
+                ));
+            }
             // One body byte the header does not declare.
             cases.push((
                 "datagram length",

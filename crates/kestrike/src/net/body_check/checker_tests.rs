@@ -42,6 +42,9 @@ pub(super) fn body(len: usize) -> Vec<u8> {
 
 pub(super) fn sealed(sender: &KeyRing, key_epoch: u32, body: &[u8]) -> Vec<u8> {
     let header = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::PutData,
         principal: CLIENT,
         key_epoch,

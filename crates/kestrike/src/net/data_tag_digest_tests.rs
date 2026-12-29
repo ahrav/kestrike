@@ -34,6 +34,9 @@ fn rings() -> (KeyRing, KeyRing) {
 /// A header of [`CLIENT`]'s session under key epoch 1; `kind` and the transfer fields are the caller's.
 fn session_header(kind: Kind) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind,
         principal: CLIENT,
         key_epoch: 1,

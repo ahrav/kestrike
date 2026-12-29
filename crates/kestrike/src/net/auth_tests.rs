@@ -102,6 +102,9 @@ pub(super) fn sessions(role: Role, nonce: [u8; 16], peers: u16) -> Sessions {
 /// The header of a bootstrap frame `step` from `principal` under key epoch 1.
 pub(super) fn bootstrap_header(step: &Bootstrap, principal: u32) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: step.kind,
         principal,
         key_epoch: 1,
@@ -198,6 +201,9 @@ pub(super) fn authenticate<'f, 'b>(
 /// A GET header in session `epoch` at `sequence`.
 pub(super) fn get(epoch: u64, sequence: u64, client_nonce: [u8; 16]) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::Get,
         principal: CLIENT,
         key_epoch: 1,

@@ -1282,6 +1282,9 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
 /// A header with every field set as a GET for key 12 carries it, for the oracle's controls.
 fn parse_get() -> &'static Header {
     const GET: Header = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::Get,
         principal: 1,
         key_epoch: 1,
@@ -1328,6 +1331,9 @@ fn forged_early_release_and_double_credit_create_no_capacity() {
         body_len: 5 * 8192,
     };
     let get = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::Get,
         principal: 1,
         key_epoch: 1,

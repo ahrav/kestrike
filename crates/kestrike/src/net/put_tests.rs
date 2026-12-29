@@ -3794,6 +3794,91 @@ fn a_changed_frame_among_three_is_refused_alone() {
     });
 }
 
+#[test]
+fn a_prepare_that_carries_the_flag_is_dropped_and_the_upload_s_own_prepare_is_answered() {
+    let declined = super::DropReason::Declined as usize;
+    scene(&PRINCIPALS, |mut scene| {
+        let len = 3 * FRAGMENT_LEN;
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 5);
+        let unnamed = scene.frame(1, Kind::PutPrepare, at, 5, |header| {
+            prepare(0, len, 60_000)(header);
+            header.flags = super::frame::PUT_AHEAD;
+            (header.grant, header.offset, header.count) = (2, 120, 4);
+        });
+        let before = scene.owner.report();
+        scene.inject(1, &unnamed);
+        scene.turns(4);
+        let after = scene.owner.report();
+        assert_eq!(
+            (
+                after.dropped - before.dropped,
+                after.dropped_by[declined] - before.dropped_by[declined]
+            ),
+            (1, 1)
+        );
+        assert_eq!(scene.replies(1), [], "no reply");
+        assert_eq!(scene.live(), 1, "the upload stands");
+        let named = scene.frame(1, Kind::PutPrepare, at, 5, prepare(serial, len, 60_000));
+        let ready = scene.one(1, &named);
+        assert_eq!(
+            (ready.kind, ready.flags, ready.count, ready.grant),
+            (Kind::PutReady, 0, 3, 3)
+        );
+    });
+}
+
+#[test]
+fn a_prepare_that_names_a_grant_and_a_cut_under_its_serial_is_answered_as_one_that_names_neither() {
+    scene(&PRINCIPALS, |mut scene| {
+        let len = 3 * FRAGMENT_LEN;
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 5);
+        let ahead = scene.frame(1, Kind::PutPrepare, at, 5, |header| {
+            prepare(serial, len, 60_000)(header);
+            (header.grant, header.offset, header.count) = (2, 120, 4);
+        });
+        let ready = scene.one(1, &ahead);
+        assert_eq!(
+            (ready.kind, ready.flags, ready.count, ready.grant),
+            (Kind::PutReady, 0, 3, 3)
+        );
+        assert_eq!(scene.live(), 1);
+    });
+}
+
+#[test]
+fn a_put_data_frame_that_carries_the_flag_is_dropped_and_the_fragment_s_own_frame_is_received() {
+    let declined = super::DropReason::Declined as usize;
+    scene(&PRINCIPALS, |mut scene| {
+        let object = payload(2 * FRAGMENT_LEN as usize, 37);
+        let (at, serial) = ready_upload(&mut scene, &object);
+        let (header, body) = scene.fragment(at, serial, &object, 0);
+        let unnamed = Header {
+            allocation: 0,
+            flags: super::frame::PUT_AHEAD,
+            ..header
+        };
+        let before = scene.owner.report();
+        scene.inject_edited(1, &unnamed, &body, |_| {});
+        scene.turns(4);
+        let after = scene.owner.report();
+        assert_eq!(
+            (
+                after.dropped - before.dropped,
+                after.dropped_by[declined] - before.dropped_by[declined]
+            ),
+            (1, 1)
+        );
+        assert_eq!(acks(&scene.replies(1)), [], "no fragment is received");
+        let (header, body) = scene.fragment(at, serial, &object, 0);
+        scene.inject_edited(1, &header, &body, |_| {});
+        scene.turns(4);
+        let base = acks(&scene.replies(1)).last().map(|ack| ack.0);
+        assert_eq!(base, Some(1), "fragment 0 is received");
+    });
+}
+
 /// Dropping an authentic version 3 PUT DATA frame at parse time leaves its replay position available for the version 5 copy at the same sequence number.
 #[test]
 fn a_put_data_of_another_version_is_dropped_alone_and_within_a_data_group() {

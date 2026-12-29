@@ -232,7 +232,8 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
             ("data empty", false),
             ("put data first", false),
             ("put data final", false),
-            ("put data exact", false)
+            ("put data exact", false),
+            ("put data unnamed", false)
         ],
         "a DATA header's input needs its session's data key"
     );

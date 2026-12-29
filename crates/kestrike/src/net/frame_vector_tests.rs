@@ -11,7 +11,9 @@ use super::auth::{AuthError, KeyEntry, KeyRing};
 use super::auth_tests::crc_preserving_flip;
 use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, PeerId};
 use super::frame::tests::vector as v5;
-use super::frame::{Direction, Field, FrameError, Header, Kind, Status, mac_input_for, parse};
+use super::frame::{
+    Direction, Field, FrameError, Header, Kind, PUT_AHEAD, Status, mac_input_for, parse,
+};
 use super::frame_tests::{Raw, bitwise_crc32c, crc, goldens, reseal};
 use crate::storage::EngineBudget;
 
@@ -52,7 +54,7 @@ const fn shaped(
     }
 }
 
-const INVENTORY: [Row; 43] = [
+const INVENTORY: [Row; 48] = [
     row("HELLO", 1, &["v5 v5-hello", "golden hello"]),
     row("CHALLENGE", 2, &["v5 v5-challenge", "golden challenge"]),
     row("CONFIRM", 3, &["v5 v5-confirm", "golden confirm"]),
@@ -224,6 +226,39 @@ const INVENTORY: [Row; 43] = [
     row("INVALIDATE", 27, &["v5 v5-invalidate"]),
     row("INVALIDATED", 28, &["v5 v5-invalidated"]),
     row("PARKED", 29, &["v5 v5-parked"]),
+    shaped(
+        "READY put ahead",
+        4,
+        |header| header.put_ahead == 4 && header.cut_ahead == 0,
+        &["v5 v5-ready-put-ahead", "golden ready put ahead"],
+    ),
+    shaped(
+        "READY cut ahead",
+        4,
+        |header| header.cut_ahead == 4 << 13 | 112 && header.put_ahead == 0,
+        &["v5 v5-ready-cut-ahead", "golden ready cut ahead"],
+    ),
+    shaped(
+        "PUT PREPARE ahead",
+        14,
+        |header| {
+            (header.flags, header.allocation) == (PUT_AHEAD, 0)
+                && (header.grant, header.offset) == (3, 120)
+        },
+        &["v5 v5-put-prepare-ahead", "golden put prepare ahead"],
+    ),
+    shaped(
+        "PUT READY ahead",
+        15,
+        |header| header.flags == PUT_AHEAD,
+        &["v5 v5-put-ready-ahead", "golden put ready ahead"],
+    ),
+    shaped(
+        "PUT DATA unnamed",
+        16,
+        |header| (header.flags, header.allocation) == (PUT_AHEAD, 0),
+        &["v5 v5-put-data-unnamed", "golden put data unnamed"],
+    ),
 ];
 
 fn empty_object(header: &Header) -> bool {
@@ -1152,8 +1187,8 @@ fn a_fixed_put_tag_covers_every_body_byte() {
     }
     assert_eq!(
         (empty, bodies),
-        (16, 2),
-        "every PUT kind, the versioned BEGIN, the PUT ERROR statuses and the two PUT DATA bodies"
+        (18, 3),
+        "every PUT kind, the versioned BEGIN, the PUT ERROR statuses, the two frames with the flag and an empty body, and the three PUT DATA bodies"
     );
 }
 
@@ -1376,6 +1411,58 @@ fn an_inventory_row_naming_a_vector_of_another_shape_fails_the_check() {
             check_inventory(&rows),
             Err(format!("{shape}: {} lacks the shape", wrong[0])),
             "{shape}"
+        );
+    }
+}
+
+#[test]
+fn each_bit_of_the_five_places_altered_is_refused_by_the_parse_or_by_the_tag() {
+    let primary = ring(&[(PRINCIPAL, &VECTOR_KEY)], KEY_EPOCH);
+    let rows: [(&str, std::ops::Range<usize>, (u32, u32)); 9] = [
+        ("v5-ready-put-ahead", 14..16, (0, 16)),
+        ("v5-ready-put-ahead", 122..124, (0, 16)),
+        ("v5-ready-cut-ahead", 14..16, (0, 16)),
+        ("v5-ready-cut-ahead", 122..124, (0, 16)),
+        ("v5-put-prepare-ahead", 11..12, (8, 0)),
+        ("v5-put-prepare-ahead", 104..112, (51, 13)),
+        ("v5-put-prepare-ahead", 116..120, (30, 2)),
+        ("v5-put-ready-ahead", 11..12, (7, 1)),
+        ("v5-put-data-unnamed", 11..12, (8, 0)),
+    ];
+    for (name, place, want) in rows {
+        let bytes = v5(name);
+        let frame = parse(crc(), &bytes, false).expect("canonical");
+        let direction = frame.header().kind.direction();
+        assert!(
+            primary
+                .authenticate(&frame, PeerId(0), ENDPOINT, direction)
+                .is_ok(),
+            "{name}"
+        );
+        let (mut unparsed, mut untagged) = (0, 0);
+        for at in place.clone() {
+            for bit in 0..8 {
+                let mut altered = bytes.clone();
+                altered[at] ^= 1 << bit;
+                reseal(&mut altered);
+                let Ok(frame) = parse(crc(), &altered, false) else {
+                    unparsed += 1;
+                    continue;
+                };
+                assert_eq!(
+                    primary
+                        .authenticate(&frame, PeerId(0), ENDPOINT, direction)
+                        .err(),
+                    Some(AuthError::Tag),
+                    "{name} byte {at} bit {bit}"
+                );
+                untagged += 1;
+            }
+        }
+        assert_eq!(
+            (unparsed, untagged),
+            want,
+            "{name} {place:?}: the bits the parse refuses and the bits the tag refuses"
         );
     }
 }

@@ -1817,6 +1817,9 @@ fn encoded(kind: Kind, index: u32, body: &[u8]) -> [u8; HEADER_LEN] {
     let total = u64::from(FRAGMENTS) * u64::from(FRAGMENT_LEN);
     let data = kind == Kind::Data;
     let header = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind,
         principal: 0,
         key_epoch: 0,

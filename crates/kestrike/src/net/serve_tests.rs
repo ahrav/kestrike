@@ -244,6 +244,9 @@ fn core() -> Core<Chunk> {
 /// A GET for slot `slot` at `generation` with an initial grant of `grant`.
 pub(super) fn get(slot: u16, generation: u64, grant: u32) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::Get,
         principal: 1,
         key_epoch: 1,

@@ -567,6 +567,23 @@ fn ready_and_frames_need_current_token() {
     });
 }
 
+#[test]
+fn the_owner_s_ready_holds_zero_in_both_words_of_the_fragments_ahead() {
+    scene(&PRINCIPALS, |mut scene| {
+        let ready = ready_for(&scene, tenure_of(token(&scene)));
+        assert!(scene.owner.reply(ready));
+        assert!(matches!(scene.owner.send_replies(0), ReplyRound::Left(..)));
+        scene.turns(2);
+        let sent = controls(&mut scene);
+        assert_eq!(sent.len(), 1, "premise: the READY alone left");
+        assert_eq!(
+            (sent[0][10], &sent[0][14..16], &sent[0][122..124]),
+            (4, &[0, 0][..], &[0, 0][..]),
+            "the kind byte and the two words"
+        );
+    });
+}
+
 fn in_flight(scene: &mut Scene<'_, '_>) -> (Header, Header) {
     let get = scene.get(0, request(0, 8), 44);
     scene.inject(0, &get);

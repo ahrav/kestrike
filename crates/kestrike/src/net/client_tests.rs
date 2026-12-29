@@ -16,7 +16,7 @@ use super::client_namespace::ClientRequests;
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
 use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
-use super::frame::{Direction, Header, Kind, Status, encode, parse, seal};
+use super::frame::{Direction, Header, Kind, PUT_AHEAD, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
@@ -141,6 +141,7 @@ struct Owner {
     refusal: Option<Status>,
     /// The owner takes no turn, as an owner that stopped answering.
     silent: bool,
+    ready_words: (u16, u16),
 }
 
 impl Owner {
@@ -171,6 +172,7 @@ impl Owner {
             objects,
             refusal: None,
             silent: false,
+            ready_words: (0, 0),
         }
     }
 
@@ -306,6 +308,10 @@ impl Owner {
 
     fn send_bootstrap<'a, D: Datagrams<'a>>(&mut self, end: &mut D, step: &Bootstrap) {
         let body = super::frame_tests::bootstrap_body(step);
+        let (cut_ahead, put_ahead) = match step.kind {
+            Kind::Ready => self.ready_words,
+            _ => (0, 0),
+        };
         let header = Header {
             principal: PRINCIPAL,
             key_epoch: 1,
@@ -314,6 +320,8 @@ impl Owner {
             sequence: step.sequence,
             epoch: step.epoch,
             datagram_len: body.len() as u32,
+            cut_ahead,
+            put_ahead,
             ..header(step.kind, 0, [0; 32])
         };
         sealed_send(self.crc, &self.ring, end, &header, [&body, &[]]);
@@ -1285,6 +1293,54 @@ fn a_foreign_shape_ready_before_ready_changes_nothing() {
     assert_eq!(
         (outcome, receipt.map(|(_, base, grant)| (base, grant))),
         (None, Some((0, 3)))
+    );
+}
+
+#[test]
+fn a_put_ready_that_carries_the_flag_readies_the_upload_as_one_that_carries_none() {
+    let (outcome, receipt, _) =
+        put_shape_member(PutPhase::Prepared, Kind::PutReady, SPLIT, |reply| {
+            reply.grant = 3;
+            reply.flags = PUT_AHEAD;
+        });
+    assert_eq!(
+        (outcome, receipt.map(|(_, base, grant)| (base, grant))),
+        (None, Some((0, 3))),
+        "the flag"
+    );
+}
+
+#[test]
+fn a_ready_that_names_a_cut_and_fragments_ahead_opens_the_session_as_one_that_names_neither() {
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8400, 11, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![]);
+    owner.ready_words = (4 << 13 | 112, 4);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let mut ready = None;
+    let mut turn = 0;
+    while client.state() != SessionState::Active && turn < 1_000 {
+        round(&mut [
+            Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(turn)),
+            Act::new(Actor::Client(0), &mut || {
+                let _ = client.poll(turn * 100);
+            }),
+            Act::new(Actor::Double(0), &mut || {
+                owner.turn(&mut owner_end, turn * 100);
+                net.borrow_mut().advance(turn + 1);
+                ready = net.borrow().peek(0).or(ready.take());
+            }),
+        ]);
+        turn += 1;
+    }
+    assert_eq!(client.state(), SessionState::Active);
+    let ready = ready.expect("the owner's READY was in flight");
+    assert_eq!(
+        (ready[10], &ready[14..16], &ready[122..124]),
+        (Kind::Ready as u8, &[0x80, 0x70][..], &[0, 4][..]),
+        "premise: the READY carried both words"
     );
 }
 

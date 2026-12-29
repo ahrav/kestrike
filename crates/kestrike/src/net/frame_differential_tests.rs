@@ -15,6 +15,9 @@ use crate::oracle::guard_tests::{FORBIDDEN_TOKENS, attribute_names_path, tokens}
 
 fn assembled(raw: &Raw) -> Fields {
     Fields {
+        flags: raw.flags,
+        put_ahead: raw.put_ahead,
+        cut_ahead: raw.cut_ahead,
         kind: raw.kind,
         principal: raw.principal,
         key_epoch: raw.key_epoch,
@@ -691,7 +694,7 @@ fn the_reference_decoder_imports_nothing_from_the_crate() {
 fn inputs() -> Vec<(String, Vec<u8>)> {
     let vectors = vectors();
     let goldens = goldens();
-    assert_eq!((vectors.len(), goldens.len()), (62, 32));
+    assert_eq!((vectors.len(), goldens.len()), (67, 37));
     vectors
         .into_iter()
         .map(|(name, bytes)| (name.to_string(), bytes))
@@ -943,6 +946,9 @@ fn control_a_difference_in_any_one_component_of_the_fields_makes_them_differ() {
         key,
         epoch,
         tag,
+        flags,
+        put_ahead,
+        cut_ahead,
         body_crc,
     } = fields;
     let plant = |change: &dyn Fn(&mut Fields)| {
@@ -984,6 +990,9 @@ fn control_a_difference_in_any_one_component_of_the_fields_makes_them_differ() {
         ("key", plant(&|f| f.key = flipped(key))),
         ("epoch", plant(&|f| f.epoch = epoch ^ 1)),
         ("tag", plant(&|f| f.tag = flipped(tag))),
+        ("flags", plant(&|f| f.flags = flags ^ 1)),
+        ("put ahead", plant(&|f| f.put_ahead = put_ahead ^ 1)),
+        ("cut ahead", plant(&|f| f.cut_ahead = cut_ahead ^ 1)),
         ("body crc", plant(&|f| f.body_crc = body_crc ^ 1)),
     ];
     for (component, planted) in plants {

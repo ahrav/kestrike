@@ -8,8 +8,8 @@
 //! 4. The header length, the `u16` at 12, is 192 (layout paragraph).
 //! 5. The version, the `u16` at 8, is [`VERSION`] (layout paragraph).
 //! 6. The kind, the byte at 10, is 1 to 5, 7, 8 or 10 to 29: version 5 lists no kind 6 and no kind 9 (sixth invariant's kind ranges).
-//! 7. The flags, the byte at 11, are 0 (layout paragraph).
-//! 8. The reserved `u16` fields at 14 and 122 are 0 (layout paragraph).
+//! 7. The flags, the byte at 11, are 0, or 1 for kinds 14, 15 and 16 (layout paragraph).
+//! 8. Kind 4 stores `cut_ahead` and `put_ahead` as `u16` values at byte offsets 14 and 122, respectively. All other kinds require both fields to be zero.
 //! 9. The datagram body length, the `u32` at 112, equals the byte count from offset 192 on, or for kind 16 from offset 208 plus the pad on (first invariant and layout paragraph). A kind 16 frame carries a pad when the low 48 bits of the `u64` at 104 are zero, the count, the `u32` at 100, is 2 or more and the high 16 bits of the `u64` at 104 are below 8192: the pad is as long as those 16 bits say.
 //! 10. A DATA frame, kind 7, and an ACK, kind 8, have a shape [`hit`] reads.
 //! 11. The header crc, the `u32` at 160, equals the crc32c of `[0, 176)` with `[160, 164)` read as zero (first invariant).
@@ -65,6 +65,9 @@ pub struct Fields {
     pub key: [u8; 32],
     pub epoch: u64,
     pub tag: [u8; 16],
+    pub flags: u8,
+    pub put_ahead: u16,
+    pub cut_ahead: u16,
     pub body_crc: u32,
 }
 
@@ -130,10 +133,11 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     if bytes[10] < 1 || bytes[10] > 29 || bytes[10] == 6 || bytes[10] == 9 {
         return Err(Refusal::Kind);
     }
-    if bytes[11] != 0 {
+    let flagged = bytes[10] == 14 || bytes[10] == 15 || bytes[10] == 16;
+    if bytes[11] > 1 || (bytes[11] == 1 && !flagged) {
         return Err(Refusal::Flags);
     }
-    if be(bytes, 14, 2) != 0 || be(bytes, 122, 2) != 0 {
+    if (be(bytes, 14, 2) != 0 || be(bytes, 122, 2) != 0) && bytes[10] != 4 {
         return Err(Refusal::Reserved);
     }
     if be(bytes, 112, 4) + (body_start(bytes) - BODY_START) as u64
@@ -163,6 +167,9 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
         key: array(bytes, 128),
         epoch: be(bytes, 168, 8),
         tag: array(bytes, 176),
+        flags: bytes[11],
+        put_ahead: be(bytes, 122, 2) as u16,
+        cut_ahead: be(bytes, 14, 2) as u16,
         body_crc: be(bytes, 164, 4) as u32,
     };
     if (fields.kind == 7 || fields.kind == 8) && hit(&fields).is_none() {

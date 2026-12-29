@@ -3597,6 +3597,9 @@ fn matches_manifest(header: &Header, manifest: &Manifest, key: &[u8; 32]) -> boo
 
 pub(super) fn header(kind: Kind, request: u64, key: [u8; 32]) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind,
         principal: 0,
         key_epoch: 0,

@@ -57,6 +57,9 @@ fn ring() -> KeyRing {
 /// A GET header at `sequence`.
 fn get(sequence: u64) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::Get,
         principal: PRINCIPAL,
         key_epoch: KEY_EPOCH,

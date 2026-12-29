@@ -392,6 +392,7 @@ pub enum DropReason {
     /// - INVALIDATE, after session admission: mutation is closed, its peer holds no permit, or the owner cannot
     ///   hold its interval.
     /// - PUT DATA, after session admission and the body crc check: the PUT core refuses the fragment.
+    /// - After session admission, PUT BEGIN, PUT PREPARE, and PUT CANCEL yield `Declined` when `header.flags != 0`.
     Declined,
 }
 
@@ -4243,6 +4244,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .sessions
                     .admit(&frame)
                     .map_err(|_| DropReason::Session)?;
+                if header.flags != 0 {
+                    return Err(DropReason::Declined);
+                }
                 let open = self.fill_open();
                 if header.kind == Kind::PutBegin {
                     let wire = RequestId::from_wire(header.request);
