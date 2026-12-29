@@ -865,9 +865,10 @@ a store names the checkpoint behind a death.
 Between `Crash` and `Recover` the model's `vol.index` is empty; the warm load
 publishes the restored bindings ahead of `begin_replay`, and `reserve` grants no
 lease on a restored slot until readiness reads `Live`. A binding is compared as a
-granted lease, the same behavior at the reader, which the record
-`warm-activation-commits-allocation-before-fills` holds by its case of a
-recovered entry that misses before `Live` and serves its exact bytes at `Live`.
+granted lease, and the comparison asks only whether a lease is granted. In the
+record `warm-activation-commits-allocation-before-fills`, a lookup of the
+restored key gives `Contended` before `Live`, and a read serves its exact bytes
+at `Live`.
 
 No lane makes the behaviors again. Each fixture under
 `crates/kestrike/src/storage/recovery_replay_fixtures/` holds what a TLC built

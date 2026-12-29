@@ -31,7 +31,8 @@
 //! extent that the first reservation named for it took. After each step, and at the initial state, each of these equals
 //! the model's value, read from the storage, the volume, the medium or the control half of the simulated device:
 //!
-//! - the binding of each label, as a granted lease and the identity it names (`vol.index`);
+//! - the binding of each label, as a granted lease, the identity it names and the extent that its slot names
+//!   (`vol.index`);
 //! - the open fills that are not ready (`vol.queue`), the applied feed position (`vol.replayed`) and the
 //!   reservations the recovered tenure holds (`vol.reused`);
 //! - the record header on each unit's extent (`per.media`), a unit that no reservation has named standing for an empty one;
@@ -390,6 +391,12 @@ impl World {
         named.find_map(|(record, (held, _))| (held == of).then_some(*record))
     }
 
+    /// The record of the identity `of` where `held` is the extent that its fill took.
+    fn record_on(&self, of: &RecordIdentity, held: Extent) -> Option<Record> {
+        let record = self.record(of)?;
+        (self.unit(held) == Some(self.records[&record].1)).then_some(record)
+    }
+
     /// The identity in the record header at the start of `unit`'s extent on the medium; `None` where no whole header
     /// stands there, or no reservation has named the unit.
     fn header(&self, format: &ValidRecordConfig, unit: u8) -> Option<RecordIdentity> {
@@ -404,12 +411,10 @@ impl World {
         let limits = load_limits(SLOTS);
         let entries = whole_entries(&layout(), named, limits, &self.medium.borrow())?;
         let record = |entry: CaptureEntry| {
-            let record = self.record(&identity_of(&entry))?;
             let [bits] = entry.extents[..] else {
                 return None;
             };
-            let held = self.unit(extent(ExtentLocator::from_bits(bits)));
-            (held == Some(self.records[&record].1)).then_some(record)
+            self.record_on(&identity_of(&entry), extent(ExtentLocator::from_bits(bits)))
         };
         entries.into_iter().map(record).collect()
     }
@@ -627,6 +632,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let logged = self.control.logged();
         let received = fill.receive(&mut self.volume, &bytes, &mut ample_io());
         let commands = writes_logged_from(&self.control, logged);
+        if commands.is_empty() {
+            return Err("fill submitted no device write".into());
+        }
         let progress = fill.progress(&self.volume);
         if received != Ok(bytes.len()) || progress.submitted_units != progress.len_units {
             return Err(format!("fill took {received:?}, {progress:?}"));
@@ -680,20 +688,22 @@ impl<'s, 'a> Tenure<'s, 'a> {
         }
     }
 
-    /// The identity that a volume's read under a lease on label `l`'s key asks for, where the storage grants one.
-    /// `restored` states whether the checkpoint that the tenure loaded holds an entry of the label.
-    fn binding(&self, l: u8, restored: bool) -> Result<Option<RecordIdentity>, String> {
+    /// The identity that a volume's read under a lease on label `l`'s key asks for and the extent that the leased slot
+    /// names, where the storage grants one. `restored` states whether the checkpoint that the tenure loaded holds an
+    /// entry of the label.
+    fn binding(&self, l: u8, restored: bool) -> Result<Option<(RecordIdentity, Extent)>, String> {
         let reader = self.storage.register();
         let mut reader = reader.map_err(|error| format!("registration {error:?}"))?;
         match lookup(&mut reader, &key(l), TRIES) {
             Ok(lease) => {
                 let (pool, slot) = (self.storage.pool(), lease.id().slot_index());
-                Ok(Some(RecordIdentity {
+                let identity = RecordIdentity {
                     key: *lease.key(),
                     allocation: lease.id().record_tag(),
                     session: pool.generations()[slot].load(Ordering::Relaxed),
                     version: pool.versions()[slot].load(Ordering::Relaxed),
-                }))
+                };
+                Ok(Some((identity, extent(pool.records()[slot].locator()))))
             }
             Err(LookupError::Missing) => Ok(None),
             // A restored slot grants no lease below live.
@@ -741,7 +751,8 @@ fn agree(
         let bound = tenure.map_or(Ok(None), |tenure| tenure.binding(l, restored(l)))?;
         granted |= bound.is_some();
         let named = (g != 0).then_some(Record { l, g });
-        if bound.map(|identity| world.record(&identity)) != named.map(Some) {
+        let bound = bound.map(|(identity, held)| world.record_on(&identity, held));
+        if bound != named.map(Some) {
             return Err(format!("binding of label {l}"));
         }
     }

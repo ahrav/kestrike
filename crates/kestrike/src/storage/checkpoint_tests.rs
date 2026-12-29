@@ -1074,7 +1074,7 @@ pub(crate) fn slot_reader(
 /// its session or the load's guard refuses them. The reader is [`slot_reader`]'s: session [`SESSION`] of [`shard`] over
 /// blocks written `Atomic`, so a whole checkpoint of a later session, another shard or sealed blocks gives `None` as
 /// well. `checkpoint_entries` of the warm load's simulation tests decodes the units with no slot reader, under a
-/// storage's geometry and as the capturing session, and panics where this gives `None`.
+/// storage's geometry and as the capturing session.
 pub(crate) fn whole_entries(
     layout: &Layout,
     named: NamedCheckpoint,
