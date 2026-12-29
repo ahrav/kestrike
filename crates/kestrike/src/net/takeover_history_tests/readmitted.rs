@@ -103,6 +103,7 @@ struct Row {
     /// With `owing` set, each turn of a tenure's duties owes a publication when `capture_due` returns
     /// `Some(true)`.
     owing: bool,
+    young: bool,
 }
 
 impl Row {
@@ -118,6 +119,7 @@ impl Row {
             moving: None,
             long_lived: false,
             owing: true,
+            young: false,
         }
     }
 }
@@ -256,11 +258,15 @@ fn duties_of<'w>(world: &World, serving: &Serving<'w>, host: Host) -> StageDutie
 }
 
 /// The serving duties a tenure of the stage runs.
-type StageDuties<'w> =
+pub(super) type StageDuties<'w> =
     crate::host::Duties<'w, Shared, crate::storage::store::sim::MemLog, TestPlatform>;
 
 /// Turns `host`'s serving duties until the record names a checkpoint of the tenure's session, and returns them.
-fn published<'w>(world: &mut World, serving: &mut Serving<'w>, host: Host) -> StageDuties<'w> {
+pub(super) fn published<'w>(
+    world: &mut World,
+    serving: &mut Serving<'w>,
+    host: Host,
+) -> StageDuties<'w> {
     let mut duties = duties_of(world, serving, host);
     let tenure = serving.tenure;
     let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
@@ -652,6 +658,7 @@ fn run(row: Row) -> Shown {
             assert!(c.fill(world, *n), "premise: C publishes fill {n}");
         }
         match &mut own {
+            Some(_) if row.young => {}
             Some(duties) => flushed(world, c, duties),
             None => {
                 c.capture_pass();
@@ -861,7 +868,7 @@ const UNDETACHED: &str =
     "the closed end leaves this loss where C's commands still land behind its mark";
 const UNSERVED: &str = "a retained entry outside every damage set was never served after host loss";
 /// The ownership monitor's rule for a command of a deposed tenure that the device completed with success.
-const DEPOSED: &str =
+pub(super) const DEPOSED: &str =
     "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
 /// The device commands of a restart or a takeover that stops behind its first Report.
 const REPORT_ONLY: &str = "start ready host report";
@@ -1387,7 +1394,7 @@ fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writ
             &shown.history
         ),
         (
-            "clocked: 118 turns, exit Some(Deposed)",
+            "clocked: 129 turns, exit Some(Deposed)",
             (0, 1, 1),
             (Vec::new(), Vec::new()),
             &vec![9],
@@ -1395,6 +1402,36 @@ fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writ
         ),
         "the start C's time ceiling asks waits for a record view, that view ends C, and the recovery loads D's \
 checkpoint and serves what D served: {name}"
+    );
+}
+
+fn young_owner() -> Row {
+    Row {
+        young: true,
+        ..idle_owner()
+    }
+}
+
+#[test]
+fn a_young_readmitted_owner_reads_its_deposition_ahead_of_its_second_pass_and_writes_no_slot_unit()
+{
+    let (name, shown) = seen(young_owner());
+    assert_eq!(
+        (shown.known, shown.named.map(|named| named.0)),
+        (Some(1), Some(0)),
+        "premise: C published once into slot 1, and D into slot 0, the lowest slot C's set holds free: {name}"
+    );
+    assert_eq!(
+        (
+            shown.acts[1].ends_with("exit Some(Deposed)"),
+            shown.changed,
+            moved(&name, &shown),
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        (true, (0, 1, 1), (Vec::new(), Vec::new()), &vec![9], &Ok(4)),
+        "the start C's first time ceiling behind its publication asks waits for a record view, that view ends \
+         C, and the recovery loads D's checkpoint and serves what D served: {name}"
     );
 }
 

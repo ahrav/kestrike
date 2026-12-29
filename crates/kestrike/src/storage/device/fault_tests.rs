@@ -227,6 +227,36 @@ fn a_misdirected_read_delivers_the_source_and_restores_the_intended_media() {
     assert!(arena.release().is_ok());
 }
 
+/// After `set_read_only()`, the device fails writes at execution with `DeviceStatus::Kernel(-5)` and preserves the target bytes, even for pending writes or writes tagged `Fault::CorruptSuccess`. Reads still succeed and return the stored bytes.
+#[test]
+fn a_read_only_device_fails_each_write_with_no_byte_moved_and_answers_each_read() {
+    let arena = arena();
+    let (mut disk, control) = modeled(4);
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let failed = |raw| Completion {
+        token: token(raw),
+        status: DeviceStatus::Kernel(-5),
+    };
+    control.write_device(at(0), &fill(OLD));
+    control.write_host(buffer.offset(), &fill(NEW));
+    submit(&mut disk, Operation::Write, 1, block(0), &buffer).unwrap();
+    control.set_read_only();
+    control.tick(1);
+    assert_eq!(pick(&mut disk, 8).0, [failed(1)]);
+    submit(&mut disk, Operation::Write, 2, block(0), &buffer).unwrap();
+    control.fault(token(2), Fault::CorruptSuccess);
+    control.tick(1);
+    assert_eq!(pick(&mut disk, 8).0, [failed(2)]);
+    assert_eq!(control.device(at(0), N), fill(OLD));
+    assert_eq!(control.host(buffer.offset(), N), fill(NEW));
+    submit(&mut disk, Operation::Read, 3, block(0), &buffer).unwrap();
+    control.tick(1);
+    assert_eq!(pick(&mut disk, 8).0, [success(3)]);
+    assert_eq!(control.host(buffer.offset(), N), fill(OLD));
+    drop(buffer);
+    assert!(arena.release().is_ok());
+}
+
 /// Misdirected write: the command reports success, the intended range keeps its preimage, no host byte moves, and the target holds the produced bytes under a damage record naming the command and the target's digest; the write attempt is recorded at the target, where its bytes lasted.
 #[test]
 fn a_misdirected_write_restores_the_preimage_and_attributes_the_target_damage() {
@@ -553,6 +583,11 @@ tagged_faults! {
         Fault::Status(DeviceStatus::Nvme(0x0004)),
     ];
     Short => [Read, Write], [Fault::Short { units: 1 }, WHOLE_SHORT];
+    LandedStatus => [Write], [
+        Fault::LandedStatus(DeviceStatus::Kernel(-libc::EIO)),
+        Fault::LandedStatus(DeviceStatus::Kernel(LEN as i32 / 4)),
+        Fault::LandedStatus(DeviceStatus::Nvme(0x0004)),
+    ];
     CorruptSuccess => [Read, Write], [Fault::CorruptSuccess];
     TornWrite => [Read, Write], [Fault::TornWrite { sectors: 3 }];
     PartialReadFailure => [Read, Write], [Fault::PartialReadFailure { sectors: 5 }];
@@ -603,6 +638,12 @@ fn observed_report(op: Operation, fault: Option<Fault>) -> (Option<DeviceStatus>
     };
     let faithful =
         control.host(0, TWO_MIB) == host && control.device(0, CAPACITY as usize) == media;
+    if let Some(Fault::LandedStatus(_)) = fault {
+        assert!(
+            faithful,
+            "{op:?} {fault:?}: a landed status leaves the bytes an ordinary execution leaves"
+        );
+    }
     stop(&mut disk, &control);
     drop(buffer);
     assert!(arena.release().is_ok());
@@ -669,6 +710,9 @@ fn every_fault_kind_reports_as_tagged() {
                     DeviceStatus::Nvme(_) => StatusForm::Nvme,
                 };
                 status_tags.push((form, observed));
+            }
+            if let Fault::LandedStatus(status) = fault {
+                assert_eq!(delivered, Some(status), "{op:?} {fault:?}");
             }
         }
     }

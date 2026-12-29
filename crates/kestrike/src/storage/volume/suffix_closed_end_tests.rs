@@ -40,9 +40,12 @@ use crate::failover::takeover::tests::{
     fence_owner, rewrite, stored_c, takeover_of,
 };
 use crate::host::renewal::Renewal;
-use crate::storage::checkpoint::tests::open_suffix_under_refused_bounds;
+use crate::storage::checkpoint::tests::{
+    open_loaded_under_refused_bounds, open_suffix_under_refused_bounds,
+};
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify, reserve_unbound,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, WriteRefused, certify,
+    reserve_unbound,
 };
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::device::{BlockWrite, DeviceStatus, Disk, Operation};
@@ -63,8 +66,8 @@ use crate::storage::warm_sim::{
     suffix_idle, tenure_replacing, tick,
 };
 use crate::storage::{
-    EngineBudget, IO_UNIT, LoadRefusal, MetadataOutcome, ReadStatus, Readiness, ServingAuthority,
-    Session, Storage,
+    EngineBudget, IO_UNIT, LoadRefusal, LoadedEnds, MetadataOutcome, ReadStatus, Readiness,
+    ServingAuthority, Session, Storage,
 };
 
 use super::Volume;
@@ -305,8 +308,7 @@ impl Stage {
         let (read, mut possible) = tenured(&self.records);
         let own = Target::of(read.value());
         let mut client = client(&self.records);
-        let end = (self.owner, END);
-        let certified = certify(&mut client, &mut possible, (&read, own), end);
+        let certified = certify(&mut client, &mut possible, (&read, own), END);
         certified.expect("premise: the owner certifies its suffix");
     }
 
@@ -526,13 +528,12 @@ impl Stage {
             tick(volume, control);
         }
         reads.rest(&self.media);
+        let certified = volume.certified();
         let mut shown = Shown {
             outcome: volume.metadata_outcome(),
             warm: volume.recovery_report().warm,
             droppable: volume.recovery.warm_droppable(),
-            ends: volume
-                .certified()
-                .map_or(Vec::new(), |ends| ends.as_slice().to_vec()),
+            ends: (certified.as_ref()).map_or(Vec::new(), |ends| ends.as_slice().to_vec()),
             issues: reads_of(control, END),
             above: (END..BLOCKS).map(|lsn| reads_of(control, lsn)).sum(),
             wrote: (
@@ -547,7 +548,8 @@ impl Stage {
         if shown.outcome == MetadataOutcome::Open {
             live(storage, volume);
             if then != Then::Answers {
-                self.records_suffix(storage, &shown.ends);
+                let ends = certified.expect("premise: an open volume holds its load's ends");
+                self.records_suffix(storage, &ends);
             }
             if then == Then::RecordsAndFills {
                 shown.filled = Some(filled(storage, volume, control));
@@ -559,22 +561,31 @@ impl Stage {
     }
 
     /// The tenure certifies `ends`, records a suffix of two blocks and opens its log.
-    fn records_suffix(&self, storage: &Storage<TestPlatform>, ends: &[(u64, u64)]) {
-        let (read, mut possible) = tenured(&self.records);
-        let own = Target::of(read.value());
+    fn records_suffix(&self, storage: &Storage<TestPlatform>, ends: &LoadedEnds) {
         let bounds = SuffixBounds {
             limits: SUFFIX_LIMITS,
             step: 2,
             margin: 1,
         };
+        let (read, mut possible) = tenured(&self.records);
+        let own = Target::of(read.value());
         let mut client = client(&self.records);
-        let opened = open_suffix_under_refused_bounds(
-            &mut client,
-            &mut possible,
-            (read, own),
-            (storage, ends),
-            bounds,
-        );
+        let mut loaded = |read| {
+            let log = (storage, ends);
+            open_loaded_under_refused_bounds(&mut client, &mut possible, (read, own), log, bounds)
+        };
+        let opened = match ends.of_warm_load() {
+            true => loaded(read),
+            false => {
+                let refused = loaded(read.clone());
+                assert!(
+                    matches!(refused, (Err(WriteRefused::Tenure), false)),
+                    "a cold start records no suffix behind an inherited one: {refused:?}"
+                );
+                let (held, log) = ((read, own), (storage, &[][..]));
+                open_suffix_under_refused_bounds(&mut client, &mut possible, held, log, bounds)
+            }
+        };
         assert!(
             matches!(opened, (Ok((_, true)), false)),
             "premise: the start records its suffix and opens its log: {opened:?}"

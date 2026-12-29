@@ -88,6 +88,20 @@ fn a_failed_rev_parse_names_its_code_and_its_error() {
     assert_eq!(error.to_string(), "git rev-parse HEAD exited -9: ");
 }
 
+#[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = Scratch::new("launch-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let environ = crate::measurement_frame::tracked_tree::environ();
+    let error = git_revision(&copy, &environ).expect_err("the copy has no commit");
+    assert!(
+        error
+            .to_string()
+            .starts_with("git rev-parse HEAD exited 128: "),
+        "{error}"
+    );
+}
+
 /// A byte outside UTF-8 on either stream refuses the revision even when git exits 0, and the same
 /// streams in UTF-8 give it.
 #[test]

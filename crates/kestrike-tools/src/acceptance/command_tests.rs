@@ -1075,7 +1075,8 @@ fn campaign_of(twin: &Twin, records: &Records) -> String {
     revision.insert("commit", Value::String(commit.clone()));
     revision.insert("patch_sha256", Value::String(patch.clone()));
     campaign.insert("revision", Value::Object(revision));
-    let id = campaign_id([&pins[0], &pins[1], &pins[2]], &commit, &patch, None).expect("an id");
+    let id =
+        campaign_id([&pins[0], &pins[1], &pins[2]], &commit, &patch, None, None).expect("an id");
     campaign.insert("campaign", Value::String(id));
     json::line(&Value::Object(campaign))
 }

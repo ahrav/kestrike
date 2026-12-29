@@ -6,7 +6,8 @@ use std::path::Path;
 
 use super::binder_tests::private_base;
 use super::fixture::{BDF, BOOT, ENI, ENI_BDF, Fixture, INSTANCE, VOLUME};
-use super::mappings::Mappings;
+use super::host::{INSTANCE_MARK, InstanceMark};
+use super::mappings::{Mappings, Marks};
 use super::mappings_tests::{eni, sample};
 use super::record_reads::{Asked, Sysfs, record_reads};
 
@@ -60,6 +61,10 @@ fn unread(_: Sysfs<'_>) -> io::Result<String> {
     panic!("the word read a device");
 }
 
+fn unstated(bdf: &str) -> String {
+    format!("{bdf} function: unstated: the record states no mark")
+}
+
 fn recorded(eni: Option<(&str, &str)>) -> String {
     let (id, bdf) = eni.unwrap_or(("none", "none"));
     format!(
@@ -81,7 +86,49 @@ fn a_record_of_this_boot_volume_and_address_gets_its_controller_read() {
             format!("boot now: {BOOT}"),
             format!("{BDF} driver: ../../drivers/nvme"),
             format!("{BDF} override: (null)"),
+            unstated(BDF),
         ]
+    );
+}
+
+#[test]
+fn a_device_s_function_line_states_what_the_record_s_mark_and_the_host_s_show() {
+    let mut record = sample(None);
+    record.eni = Some(eni(0));
+    record.marks = Marks {
+        nvme: Some(InstanceMark::of(41)),
+        eni: Some(InstanceMark::of(42)),
+    };
+    let fixture = planted(&record);
+    let whole = asked(&fixture, VOLUME, BDF, Some(ENI));
+    let shows = |bdf: &str, mark: &str| {
+        fs::write(fixture.host.pci(bdf).join(INSTANCE_MARK), mark).expect("the mark is written");
+    };
+    shows(BDF, "41\n");
+    shows(ENI_BDF, "7\n");
+    let read = lines(&fixture, &whole, tree);
+    assert_eq!(read.len(), 8, "{read:?}");
+    assert_eq!(
+        [&read[4], &read[7]],
+        [
+            &format!("{BDF} function: the one that the bind moved"),
+            &format!("{ENI_BDF} function: another one than the bind moved"),
+        ]
+    );
+    shows(BDF, "none\n");
+    assert_eq!(
+        lines(&fixture, &whole, tree)[4],
+        format!("{BDF} function: unread: the host shows no mark")
+    );
+    let record = fixture.state_dir().join("mappings");
+    let later = fs::read_to_string(&record).expect("the record is read");
+    let later = later.replace(BOOT, "6f2a9a1c-0000-4000-8000-000000000009");
+    fs::write(&record, later).expect("the record is written");
+    shows(BDF, "41\n");
+    let other_boot = lines(&fixture, &whole, unread);
+    assert_eq!(
+        other_boot[2..],
+        ["record: of another boot: no read of a device"]
     );
 }
 
@@ -95,6 +142,7 @@ fn a_recorded_eni_is_read_only_for_the_eni_given() {
         format!("boot now: {BOOT}"),
         format!("{BDF} driver: ../../drivers/nvme"),
         format!("{BDF} override: (null)"),
+        unstated(BDF),
     ];
     assert_eq!(
         lines(&fixture, &asked(&fixture, VOLUME, BDF, Some(ENI)), tree),
@@ -103,6 +151,7 @@ fn a_recorded_eni_is_read_only_for_the_eni_given() {
             &[
                 format!("{ENI_BDF} driver: ../../drivers/vfio-pci"),
                 format!("{ENI_BDF} override: vfio-pci"),
+                unstated(ENI_BDF),
             ]
         ]
         .concat()
@@ -270,8 +319,10 @@ fn a_device_read_past_its_bound_is_a_line_and_the_word_goes_on() {
             format!(
                 "{BDF} override: no answer inside the read's bound: tool 7 passed its deadline"
             ),
+            unstated(BDF),
             format!("{ENI_BDF} driver: unread: readlink: no such link"),
             format!("{ENI_BDF} override: vfio-pci"),
+            unstated(ENI_BDF),
         ]
     );
     assert_eq!(
@@ -304,23 +355,25 @@ fn a_device_entry_that_a_mount_covers_is_unread_and_its_reader_is_not_asked() {
         [
             format!("{BDF} driver: ../../drivers/nvme"),
             format!("{BDF} override: (null)"),
+            unstated(BDF),
             format!("{ENI_BDF} driver: ../../drivers/vfio-pci"),
             format!("{ENI_BDF} override: vfio-pci"),
+            unstated(ENI_BDF),
         ]
     );
     for (covered, at, reads) in [
         (format!("{BDF}/driver"), 2, 3),
         (format!("{BDF}/driver_override"), 3, 3),
-        (format!("{ENI_BDF}/driver"), 4, 3),
-        (format!("{ENI_BDF}/driver_override"), 5, 3),
-        (ENI_BDF.to_owned(), 4, 2),
+        (format!("{ENI_BDF}/driver"), 5, 3),
+        (format!("{ENI_BDF}/driver_override"), 6, 3),
+        (ENI_BDF.to_owned(), 5, 2),
     ] {
         fixture.mounts(&format!(
             "{STOCK}tmpfs /sys/bus/pci/devices/{covered} tmpfs rw 0 0\n"
         ));
         asked_of.borrow_mut().clear();
         let read = lines(&fixture, &whole, noted);
-        assert_eq!(read.len(), 6, "{read:?}");
+        assert_eq!(read.len(), 8, "{read:?}");
         assert!(
             read[at].ends_with(": unread: a mount covers the entry"),
             "{covered}: {read:?}"
@@ -364,7 +417,7 @@ fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refu
     let mut seen = Vec::new();
     for first in [
         "format=3\n",
-        "format=5\n",
+        "format=6\n",
         "",
         "format=0\n",
         "format=03\n",
@@ -377,8 +430,8 @@ fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refu
     assert_eq!(
         seen,
         [
-            vec!["record: unread: OtherVersion { record: 3, build: 4 }".to_owned()],
-            vec!["record: unread: OtherVersion { record: 5, build: 4 }".to_owned()],
+            vec!["record: unread: OtherVersion { record: 3, build: 5 }".to_owned()],
+            vec!["record: unread: OtherVersion { record: 6, build: 5 }".to_owned()],
             plain.to_vec(),
             plain.to_vec(),
             plain.to_vec(),
@@ -396,6 +449,7 @@ fn an_eni_given_for_a_record_that_names_none_is_a_line_of_its_own() {
         [
             format!("{BDF} driver: ../../drivers/nvme"),
             format!("{BDF} override: (null)"),
+            unstated(BDF),
             "record: names no ENI: no read of its device".to_owned(),
         ]
     );
@@ -420,13 +474,13 @@ fn a_value_with_a_blank_or_a_control_character_prints_quoted() {
     let text = fs::read_to_string(&record).expect("the record is read");
     let odd = text.replace(
         &format!("instance={INSTANCE}\n"),
-        "instance=i-01 boot=x\r\u{1b}[2K\n",
+        "instance=i-01 boot x\r\u{1b}[2K\n",
     );
     assert_ne!(odd, text, "premise: the record holds the instance line");
     fs::write(&record, odd).expect("the record is written");
     let read = lines(&fixture, &whole, unread);
     assert!(
-        read[0].starts_with("record: instance=\"i-01 boot=x\\r\\u{1b}[2K\" boot="),
+        read[0].starts_with("record: instance=\"i-01 boot x\\r\\u{1b}[2K\" boot="),
         "{read:?}"
     );
     assert_eq!(
@@ -440,6 +494,42 @@ fn name(path: &Path) -> String {
         .expect("the path names an entry")
         .to_string_lossy()
         .into_owned()
+}
+
+#[test]
+fn a_function_s_inode_is_its_own_directory_s_behind_the_link_and_none_where_covered_or_no_directory()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = planted(&sample(None));
+    fixture.mounts(STOCK);
+    let host = &fixture.host;
+    let own = fs::symlink_metadata(host.pci(BDF)).expect("the function's directory");
+    assert!(
+        own.is_dir(),
+        "premise: the fixture's entry is the directory"
+    );
+    assert_eq!(host.function_inode(BDF), Some(own.ino()));
+    let linked = "0000:00:1d.0";
+    symlink(BDF, host.pci(linked)).expect("an entry that links the function's directory");
+    let link = fs::symlink_metadata(host.pci(linked)).expect("the link");
+    assert_ne!(
+        link.ino(),
+        own.ino(),
+        "premise: the link has an inode of its own"
+    );
+    assert_eq!(host.function_inode(linked), Some(own.ino()));
+    assert_ne!(
+        host.function_inode(ENI_BDF),
+        Some(own.ino()),
+        "two functions"
+    );
+    assert_eq!(host.function_inode("0000:00:1c.0"), None, "no entry");
+    fs::write(host.pci("0000:00:1b.0"), "").expect("a file at an address");
+    assert_eq!(host.function_inode("0000:00:1b.0"), None, "no directory");
+    fixture.mounts(&format!(
+        "{STOCK}tmpfs /sys/bus/pci/devices/{BDF} tmpfs rw 0 0\n"
+    ));
+    assert_eq!(host.function_inode(BDF), None, "a covered entry");
 }
 
 #[test]

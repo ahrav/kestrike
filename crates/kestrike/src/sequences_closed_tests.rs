@@ -57,7 +57,7 @@ const fn entry(file: &'static str, owner: &'static str, name: &'static str, form
     }
 }
 
-const ENTRIES: [Entry; 10] = [
+const ENTRIES: [Entry; 11] = [
     entry("failover/fresh.rs", "Fresh", "run", Form::Sequence("fresh")),
     entry(
         "failover/restart.rs",
@@ -81,6 +81,12 @@ const ENTRIES: [Entry; 10] = [
         "failover/takeover.rs",
         "Takeover",
         "run",
+        Form::Sequence("takeover"),
+    ),
+    entry(
+        "failover/takeover.rs",
+        "Takeover",
+        "run_vetted",
         Form::Sequence("takeover"),
     ),
     entry(
@@ -409,7 +415,7 @@ fn no_source_compiled_outside_the_library_names_an_entry_point_of_an_owner_seque
             "no source under {kind}"
         );
     }
-    let restarted = &ENTRIES[7];
+    let restarted = &ENTRIES[8];
     let mut named = files.clone();
     named.insert(OUTSIDE[0].to_owned(), plants(restarted)[0].clone());
     assert_eq!(findings(&named), [finding(OUTSIDE[0], restarted)]);
@@ -436,7 +442,7 @@ fn a_source_that_names_an_entry_point_fails_the_name_rule_by_its_row() {
 
 #[test]
 fn a_sequence_row_named_through_a_renamed_module_fails_the_name_rule_by_its_type_and_name() {
-    let renamed: [(&str, &str, &[&str]); 7] = [
+    let renamed: [(&str, &str, &[&str]); 8] = [
         (
             "kestrike::failover::fresh",
             "Fresh::run",
@@ -460,6 +466,11 @@ fn a_sequence_row_named_through_a_renamed_module_fails_the_name_rule_by_its_type
         (
             "kestrike::failover::takeover",
             "Takeover::run",
+            &["failover/takeover.rs"],
+        ),
+        (
+            "kestrike::failover::takeover",
+            "Takeover::run_vetted",
             &["failover/takeover.rs"],
         ),
         (

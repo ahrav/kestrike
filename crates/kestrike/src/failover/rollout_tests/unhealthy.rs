@@ -6,9 +6,11 @@ fn rollback(color: Color, release: Release) -> Command {
         Command::Start {
             release,
             authorization,
+            order,
         } => Command::Rollback {
             release,
             authorization,
+            order,
         },
         other => other,
     }
@@ -83,7 +85,7 @@ fn the_wave_goes_on_behind_the_stalled_shard_s_takeover_once_the_host_reads_heal
     let takeover = (State::Halted, Some(Reason::Takeover));
     assert_eq!((halted.state, halted.reason), takeover);
     world.later(20);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(admitted_pairs(&resumed), [(1, 1)]);
 }
 

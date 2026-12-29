@@ -46,6 +46,18 @@ pub const CASES: &[(&str, fn())] = &[
         run_refuses_a_relative_state_as_a_usage_error,
     ),
     (
+        "a_refused_command_line_prints_its_cause_and_the_help_line_alone",
+        a_refused_command_line_prints_its_cause_and_the_help_line_alone,
+    ),
+    (
+        "help_as_the_only_word_prints_the_usage_on_standard_output",
+        help_as_the_only_word_prints_the_usage_on_standard_output,
+    ),
+    (
+        "help_exits_2_where_standard_output_does_not_take_the_usage",
+        streams::help_exits_2_where_standard_output_does_not_take_the_usage,
+    ),
+    (
         "a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal",
         a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal,
     ),
@@ -232,6 +244,14 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "status_exits_by_the_record_and_prints_the_hand_computed_share",
         status_exits_by_the_record_and_prints_the_hand_computed_share,
+    ),
+    (
+        "status_names_the_path_of_a_record_that_does_not_read",
+        status_names_the_path_of_a_record_that_does_not_read,
+    ),
+    (
+        "status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot",
+        status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot,
     ),
     (
         "check_reads_only_the_assignment",
@@ -1695,14 +1715,98 @@ fn run_refuses_a_relative_state_as_a_usage_error() {
     let (output, _) = exited(runner);
     assert_eq!(output.status.code(), Some(64), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        error.starts_with("sim-host: --state state must be an absolute path\nusage: sim-host run"),
-        "{error}"
+    assert_eq!(
+        error,
+        "sim-host: --state state must be an absolute path\n\
+         sim-host --help prints the commands and their options\n"
     );
     assert!(
         !case.dir.join("state").exists(),
         "the refusal precedes the state directory"
     );
+}
+
+/// The output of `sim-host` started with `words` alone. The cases give it
+/// words that the command line's reader answers by itself; the metadata
+/// address and the empty `PATH` keep a reader that let one through from
+/// the host's own metadata service and `aws`.
+fn answered(words: &[&str]) -> Output {
+    Command::new(SIM_HOST)
+        .args(words)
+        .env(sim_host::instance::METADATA, "127.0.0.1:1")
+        .env("PATH", "")
+        .stdin(Stdio::null())
+        .output()
+        .expect("sim-host starts")
+}
+
+/// A refused command line prints its cause and the help line and nothing
+/// else: the usage stands behind `--help` alone, so its lines push no
+/// cause off a terminal's screen. An empty value and one of the command's
+/// own flags in a value's place are refused at the same exit: a reader
+/// that took either would leave the line to its command, which answers
+/// at an exit of its own.
+fn a_refused_command_line_prints_its_cause_and_the_help_line_alone() {
+    let refusals: [(&[&str], &str); 9] = [
+        (&[], "no command"),
+        (&["sweep"], "unknown command \"sweep\""),
+        (&["status"], "status needs --state"),
+        (&["status", "--help"], "status takes no \"--help\""),
+        (
+            &["--help", "status"],
+            "--help stands alone, and \"status\" follows it",
+        ),
+        (
+            &["status", "--state", ""],
+            "--state needs a value, and the one given is empty",
+        ),
+        (
+            &["status", "--state", "--state"],
+            "--state needs a value, and --state follows it",
+        ),
+        (
+            &["check", "--bucket", "--system-cores"],
+            "--bucket needs a value, and --system-cores follows it",
+        ),
+        (
+            &["report", "--bucket", "--build"],
+            "--bucket needs a value, and --build follows it",
+        ),
+    ];
+    for (words, cause) in refusals {
+        let output = answered(words);
+        assert_eq!(output.status.code(), Some(64), "{words:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{words:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host: {cause}\nsim-host --help prints the commands and their options\n"),
+            "{words:?}"
+        );
+    }
+}
+
+fn help_as_the_only_word_prints_the_usage_on_standard_output() {
+    for word in ["--help", "-h"] {
+        let output = answered(&[word]);
+        assert_eq!(output.status.code(), Some(0), "{word}: {output:?}");
+        assert!(output.stderr.is_empty(), "{word}: {output:?}");
+        let usage = String::from_utf8(output.stdout).expect("the usage is text");
+        assert!(
+            usage.starts_with("usage: sim-host run --state DIR --bucket NAME "),
+            "{word}: {usage}"
+        );
+        for command in ["check", "status", "retire", "publish", "report", "watch"] {
+            assert!(
+                usage.contains(&format!("\n       sim-host {command} --")),
+                "{word} names {command}: {usage}"
+            );
+        }
+        assert!(
+            usage.contains("\n       sim-host --help\n"),
+            "{word}: {usage}"
+        );
+        assert!(usage.ends_with(".\n"), "{word}: the usage ends whole");
+    }
 }
 
 fn a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal() {
@@ -3483,6 +3587,108 @@ fn status_exits_by_the_record_and_prints_the_hand_computed_share() {
     assert_eq!(report["stale"], true);
     fs::write(state.join("health.json"), "{").expect("a damaged record");
     assert_eq!(case.status().0, Some(2));
+}
+
+/// Where no record reads, the report's `error` names the path `status`
+/// looked at. A `--state` at which nothing stands, as at a mistyped path,
+/// reads as a state directory that does not exist, and not as the
+/// directory of a runner that wrote no record.
+fn status_names_the_path_of_a_record_that_does_not_read() {
+    let case = Case::new("status-unread");
+    let state = case.state();
+    let record = state.join("health.json");
+    let (state_text, record_text) = (state.display(), record.display());
+    let unread = || {
+        let (code, report) = case.status();
+        assert_eq!(code, Some(2), "{report:#}");
+        assert_eq!(report["verdict"], "unknown", "{report:#}");
+        assert_eq!(
+            report.as_object().map(serde_json::Map::len),
+            Some(2),
+            "the report holds its error and its verdict alone: {report:#}"
+        );
+        report["error"].as_str().expect("an error text").to_owned()
+    };
+    assert_eq!(
+        unread(),
+        format!("no health record: the state directory {state_text} does not exist")
+    );
+    fs::create_dir_all(&state).expect("the state directory");
+    assert_eq!(
+        unread(),
+        format!("no health record: {record_text} does not exist")
+    );
+    fs::write(&record, "").expect("a record of no bytes");
+    assert_eq!(unread(), format!("{record_text} is not a JSON object"));
+    fs::write(&record, "{").expect("a record cut short");
+    let cut = unread();
+    assert!(
+        cut.starts_with(&format!("{record_text} does not parse: ")),
+        "{cut}"
+    );
+    fs::remove_file(&record).expect("the record leaves");
+    fs::create_dir(&record).expect("a directory at the record's name");
+    assert_eq!(unread(), format!("{record_text} is not a regular file"));
+    fs::remove_dir_all(&state).expect("the state directory leaves");
+    fs::write(&state, "").expect("a file at the state directory's name");
+    let through_a_file = unread();
+    assert!(
+        through_a_file.starts_with(&format!("{record_text}: "))
+            && through_a_file.ends_with("(os error 20)"),
+        "the kernel's refusal of a path through a file carries the path: {through_a_file}"
+    );
+}
+
+/// An empty `--state` names no directory: `status` started in a state
+/// directory refuses the line and prints no record, where a reader that
+/// takes the empty word judges the record of the directory it stands in.
+/// A directory whose name is the command's own flag is refused as a value
+/// by that name and read behind `./`, the form that passes such a path.
+fn status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot() {
+    let case = Case::new("status-empty-state");
+    let here = case.dir.join("here");
+    let named = here.join("--state");
+    fs::create_dir_all(&named).expect("a directory named as the flag");
+    for (dir, stint) in [(&here, 3), (&named, 7)] {
+        let record = json!({
+            "format": 1, "written": sim_host::host::now_s(), "stint_seconds": 3600,
+            "phase": "sweeping", "alarm": false, "confirmation": "idle", "stint": stint,
+            "stint_cpu_usec": 648_000_000_000u64, "stint_capacity_usec": 691_200_000_000u64,
+        });
+        fs::write(dir.join("health.json"), record.to_string()).expect("a health record");
+    }
+    let status = |state: &str| {
+        case.command(&["status", "--state", state])
+            .current_dir(&here)
+            .output()
+            .expect("status runs")
+    };
+    for (state, stint) in [(".", 3), ("./--state", 7)] {
+        let output = status(state);
+        assert_eq!(output.status.code(), Some(0), "--state {state}: {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("a report");
+        assert_eq!(report["stint"], stint, "--state {state}: {report:#}");
+    }
+    for (state, cause) in [
+        ("", "--state needs a value, and the one given is empty"),
+        ("--state", "--state needs a value, and --state follows it"),
+    ] {
+        let output = status(state);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "--state {state:?}: {output:?}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "--state {state:?} prints no record: {output:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host: {cause}\nsim-host --help prints the commands and their options\n"),
+            "--state {state:?}"
+        );
+    }
 }
 
 fn check_reads_only_the_assignment() {

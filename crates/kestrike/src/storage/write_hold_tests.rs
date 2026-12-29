@@ -128,6 +128,7 @@ fn each_write_terminal_holds_or_returns_its_fill_s_extent() {
             assert_eq!(free_units(&storage), free, "{name}");
             assert_eq!(reclaimed, extent.1 as usize * IO_UNIT, "{name}");
         }
+        assert_eq!(holds_refused(&storage), 0, "{name}: no hold was refused");
         let mut holdings = super::conservation::Holdings::default();
         storage.holdings_into(&mut holdings);
         assert_eq!(holdings.judge(&[]), Ok(()), "{name}");
@@ -157,6 +158,11 @@ fn sixty_five_failed_fills_hold_to_the_cap_and_return_the_rest() {
             "{units}: the first {cap} failed fills hold their extents"
         );
         assert_eq!(free_units(&storage), free - cap as u64, "{units}");
+        assert_eq!(
+            holds_refused(&storage),
+            65 - cap as u64,
+            "{units}: each failed fill past the cap is one refused hold"
+        );
         let mut holdings = super::conservation::Holdings::default();
         storage.holdings_into(&mut holdings);
         assert_eq!(holdings.judge(&[]), Ok(()), "{units}");
@@ -474,12 +480,26 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
         let unheld = (0..=64)
             .find(|&unit| !holds.contains(&(unit, 1)))
             .expect("64 entries leave one of 65 units");
+        let returned = {
+            let pool = storage.live_pool().expect("a live storage");
+            let mut access = pool.lock().expect("the pool gate");
+            let free = access.tables().extents().free_in(unheld, 1);
+            access.release();
+            free
+        };
+        assert_eq!(
+            returned, 1,
+            "{case}: the unit that no hold entry covers is free"
+        );
         let mut next = reserve(&storage, &key(200), 0, 100).expect("premise: the reservation");
         let taken = held_units(&storage, next.id());
+        // The volume joins writes, so it places in address order. The cursor stands behind the members' 65 units,
+        // and the return of unit 64, which ends at the cursor, moves the cursor to that unit.
+        let behind = if unheld == 64 { 64 } else { 65 };
         assert_eq!(
             taken,
-            (unheld, 1),
-            "{case}: the next fill takes the lowest unit that no hold entry covers"
+            (behind, 1),
+            "{case}: the next fill takes the first free unit at or behind the last placement, which no hold entry covers"
         );
         assert_eq!(
             next.receive(&mut dev.volume, &bytes(100, 200), &mut ample_io()),
@@ -522,6 +542,7 @@ fn a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_ex
         "premise: the caps admit the failed fill's extent"
     );
     assert_eq!(write_holds(&storage), (Vec::new(), 0));
+    assert_eq!(holds_refused(&storage), 1);
     let read = storage.domain_report().expect("a watched storage");
     assert!(
         read.placeable_units >= read.low_units,
@@ -607,4 +628,202 @@ fn failed_fills_of_one_extent_record_no_range_and_each_is_held_on_its_mark() {
     let mut holdings = super::conservation::Holdings::default();
     storage.holdings_into(&mut holdings);
     assert_eq!(holdings.judge(&[]), Ok(()));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    /// `ahead` counts the failed one-unit fills that precede the fill under test.
+    Entries {
+        ahead: u8,
+    },
+    FreeFloor,
+    PlaceableFloor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Whole,
+    FirstSector,
+    BehindFirstSector,
+    OverNeighbour,
+}
+
+const SECTOR: usize = 512;
+
+fn config_under(bound: Bound) -> super::StorageConfig {
+    let charge = largest_charge(&wide_config(8, 256)) as usize;
+    match bound {
+        Bound::Entries { .. } => wide_config(8, 2048),
+        Bound::FreeFloor => {
+            let mut config = wide_config(8, 256);
+            config.volume.reserve_units = 256 - charge as u64;
+            config
+        }
+        Bound::PlaceableFloor => wide_config(8, 2 * charge - 1),
+    }
+}
+
+fn holds_refused(storage: &Storage<TestPlatform>) -> u64 {
+    storage.pool_report().expect("a live storage").holds_refused
+}
+
+#[test]
+fn late_bytes_of_a_failed_fill_on_an_extent_a_refused_hold_returned_end_the_read_with_no_byte() {
+    use super::device::sim::Attempt;
+    use super::publish_tests::{TRIES, budget};
+    use super::record::HeaderMismatch;
+    use super::volume::ReadStatus;
+    use super::volume_fixture::{attach_sized, read_back};
+    const FAILED: u8 = 65;
+    const BODY: usize = 3000;
+    let full = Bound::Entries { ahead: 64 };
+    let rows = [
+        (Bound::Entries { ahead: 63 }, Late::Whole, false),
+        (full, Late::Whole, false),
+        (full, Late::Whole, true),
+        (Bound::FreeFloor, Late::Whole, false),
+        (Bound::FreeFloor, Late::Whole, true),
+        (Bound::FreeFloor, Late::FirstSector, false),
+        (Bound::FreeFloor, Late::BehindFirstSector, false),
+        (Bound::FreeFloor, Late::OverNeighbour, false),
+        (Bound::PlaceableFloor, Late::Whole, false),
+        (Bound::PlaceableFloor, Late::FirstSector, false),
+        (Bound::PlaceableFloor, Late::BehindFirstSector, false),
+        (Bound::PlaceableFloor, Late::OverNeighbour, false),
+    ];
+    for (bound, late, same_key) in rows {
+        let case = format!("{bound:?}, {late:?}, same key {same_key}");
+        let config = config_under(bound);
+        let storage = wide_from(3, &config);
+        let buffers = arena_with(4, 9);
+        let (volume, control) = attach_sized(&storage, &buffers, 8, BUFFER, 16 << 20)
+            .expect("premise: the device holds the volume");
+        let mut dev = Device { volume, control };
+        let mut before = None;
+        match bound {
+            Bound::Entries { ahead } => {
+                for n in 1..=ahead {
+                    ended_fill(&storage, &mut dev, n, 100, End::Fault(Fault::Status(EIO)));
+                }
+            }
+            Bound::FreeFloor => {}
+            Bound::PlaceableFloor => {
+                let len = largest_charge(&config) as usize - 1;
+                let body = (len - 1) * IO_UNIT + 100;
+                let fill = reserve(&storage, &key(7), 0, body).expect("premise: the reservation");
+                assert_eq!(
+                    held_units(&storage, fill.id()),
+                    (0, len as u32),
+                    "{case}: premise"
+                );
+                before = Some(fill);
+            }
+        }
+        let held = write_holds(&storage).1;
+        let units = if late == Late::OverNeighbour { 2 } else { 1 };
+        dev.control.record_attempts();
+        let end = End::Fault(Fault::LandedStatus(EIO));
+        let (failed, _) = ended_fill(
+            &storage,
+            &mut dev,
+            FAILED,
+            (units - 1) * IO_UNIT + BODY,
+            end,
+        );
+        let [stale] = &dev.control.attempts()[..] else {
+            panic!("{case}: premise: the failed command alone moved bytes");
+        };
+        assert_eq!(
+            (failed.1, stale.bytes.len()),
+            (units as u64, units * IO_UNIT),
+            "{case}: premise: one command wrote every unit of the failed fill's extent"
+        );
+        let returned = bound != Bound::Entries { ahead: 63 };
+        assert_eq!(
+            (write_holds(&storage).1, holds_refused(&storage)),
+            if returned { (held, 1) } else { (held + 1, 0) },
+            "{case}: the held units and the refused holds behind the failed fill"
+        );
+        let mut objects = Vec::new();
+        for (at, n) in [if same_key { FAILED } else { 99 }, 98]
+            .into_iter()
+            .take(units)
+            .enumerate()
+        {
+            let payload = bytes(BODY, 1_000 + at as u64);
+            let mut fill = reserve(&storage, &key(n), 0, BODY).expect("premise: the reservation");
+            let taken = held_units(&storage, fill.id()) == (failed.0 + at as u64, 1);
+            assert_eq!(
+                taken, returned,
+                "{case}: object {at} takes a unit of the failed fill's extent"
+            );
+            dev.fill(&mut fill, &payload);
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .expect("premise: the object is published");
+            objects.push((lease, payload));
+        }
+        assert!(!dev.control.stopped(), "{case}: the device was not stopped");
+        for (lease, payload) in &objects {
+            let own = read_back(&mut dev.volume, &dev.control, lease);
+            assert_eq!(
+                (own.status, &own.bytes),
+                (ReadStatus::Complete, payload),
+                "{case}"
+            );
+        }
+        let (start, bytes) = match late {
+            Late::Whole | Late::OverNeighbour => (stale.start, &stale.bytes[..]),
+            Late::FirstSector => (stale.start, &stale.bytes[..SECTOR]),
+            Late::BehindFirstSector => (stale.start + SECTOR as u64, &stale.bytes[SECTOR..]),
+        };
+        dev.control.land_attempt(&Attempt {
+            start,
+            bytes: bytes.to_vec(),
+        });
+        for (at, (lease, payload)) in objects.iter().enumerate() {
+            let read = read_back(&mut dev.volume, &dev.control, lease);
+            if !returned {
+                assert_eq!(
+                    (read.status, &read.bytes),
+                    (ReadStatus::Complete, payload),
+                    "{case}"
+                );
+                continue;
+            }
+            assert!(
+                read.bytes.is_empty(),
+                "{case}: the read of object {at} delivers no byte"
+            );
+            let ends = match (late, at, read.status) {
+                (
+                    Late::OverNeighbour,
+                    0,
+                    ReadStatus::HeaderMismatch(HeaderMismatch::Lengths { .. }),
+                )
+                | (
+                    Late::OverNeighbour,
+                    1,
+                    ReadStatus::HeaderMismatch(HeaderMismatch::Magic { .. }),
+                )
+                | (Late::BehindFirstSector, _, ReadStatus::ChunkMismatch { index: 0 }) => true,
+                (Late::Whole | Late::FirstSector, _, ReadStatus::HeaderMismatch(mismatch)) => {
+                    match mismatch {
+                        HeaderMismatch::Key => !same_key,
+                        HeaderMismatch::Allocation { .. } => same_key,
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            assert!(
+                ends,
+                "{case}: the read of object {at} ends {:?}",
+                read.status
+            );
+        }
+        if let Some(fill) = before {
+            fill.abort();
+        }
+    }
 }

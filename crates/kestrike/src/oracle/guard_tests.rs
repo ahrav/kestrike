@@ -302,7 +302,7 @@ pub(crate) fn string_value(source: &str, token: &str) -> Option<String> {
     }
 }
 
-fn decoded(literal: &str) -> Option<String> {
+pub(crate) fn decoded(literal: &str) -> Option<String> {
     if let Some(raw) = literal.strip_prefix('r') {
         let hashes = raw.len() - raw.trim_start_matches('#').len();
         if hashes > RAW_HASHES {
@@ -563,9 +563,7 @@ pub(crate) fn use_tree_violations(
     }
 }
 
-/// The bound of one source's length in bytes. The walk below holds each
-/// file under a source root to it, and the rule scan's reader holds each
-/// file it reads outside that root to the same bound.
+/// [`sources`] limits each file under its root to `SOURCE_MAX` bytes.
 pub(crate) const SOURCE_MAX: u64 = 4 << 20;
 
 /// Appends every `.rs` file under `dir`, recursively, to `found` as its

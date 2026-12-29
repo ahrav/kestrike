@@ -614,4 +614,20 @@ fn the_contract_comparison_credits_the_rows_this_judgment_admitted_and_no_row_of
         (vec![r#"contract-change: "moved""#.to_owned()], changes("")),
         "a row the judgment refused names no record"
     );
+
+    fs::remove_file(register.join("refused.json")).unwrap();
+    let gapped = r#"{"id": "gapped", "kind": "contract-change", "changed": "moved: reworded"}"#;
+    fs::write(register.join("gapped.json"), gapped).unwrap();
+    fs::write(register.join("valid.json"), row("valid")).unwrap();
+    let (refused, rows) = judge();
+    assert_eq!(
+        refused,
+        [r#""gapped": lacks property_action"#],
+        "premise: the judgment refuses the row named as its file for its gap, and the valid row for nothing"
+    );
+    assert_eq!(
+        compare(&rows),
+        (Vec::new(), changes(r#""valid""#)),
+        "a row refused for a gap names no record, and the valid row behind it names its record"
+    );
 }

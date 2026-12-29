@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -90,21 +91,39 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
        measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
        measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE
                              --receipt FILE
+       measure-judge fio-run --workload FILE --shape FILE --devices FILE --fio PATH --job FILE
+                             --output FILE --receipt FILE
        measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
-The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
+                               [--receipt FILE]
+       measure-judge --help
+--help prints this text on standard output and exits 0, or 3 where that write returns an error.
+A usage fault prints its cause and the usage lines of its subcommand on standard error.
+On the measurement road this tool stands behind measure-trace and ahead of measure-raw:
+docs/agents/tools.md, section The measurement road.
+The raw- figures are fio's, each on fio's own clock: fio 3.32 times a read or a write from before
+it submits the request until it reaps the completion. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
 which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket.
 raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
 windows in which a byte completed. Under raw_flush every write job runs at depth 1. Each job of
-write, the rated section, holds sync=dsync: fio opens DEVICE with O_DSYNC, so each write completes
-once the storage behind DEVICE has reported its data durable, and raw-write-p99 holds the write up
-to that completion. What that asks of a block device follows its write cache: a write marked
-forced unit access, a cache flush behind the write, or the write alone. fio's output holds no sync
-and no count of flushes for write: measure-judge fio holds the section to sync=dsync among the
-options that fio reports for it and to no sync, and reads no figure of a flush. write-rate, which
-holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync behind each write and reports it on
-the job's sync side, where its lat_ns counts from the submission of the write before it, and
+write, the rated section, holds sync=dsync: fio opens DEVICE with O_DSYNC, and raw-write-p99 holds
+the write from before its submission until fio reaps its O_DSYNC completion. That completion means
+the data is durable only where three parties honor O_DSYNC: the file system, where DEVICE is a
+regular file, the kernel's view of the device's write cache, and the storage behind the device;
+measure-judge checks none of them. What O_DSYNC asks of a block device follows what the
+kernel reads of the device's queue, its write cache and whether it takes forced unit access: a
+write marked forced unit access on a device with a volatile cache that takes the mark, a cache
+flush behind the write on one that takes no such mark, or the write alone on a device with no
+volatile cache. For write, measure-judge fio requires sync=dsync in the reported job options,
+sync.total_ios=0 and sync.lat_ns.N=0. These count explicit fio sync requests and their latency
+samples; the judge reads no other member of that side, and fio's output holds no count of device
+flushes. write-rate, which
+holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync behind each write and reports each
+periodic one on the job's sync side. With fio 3.32 and libaio at depth 1 such a sync's lat_ns
+counts from the issue stamp taken after the most recent write's io_submit returns until fio
+records the completion after fsync returns. An end_fsync behind a last write that the deadline
+left unsynced is neither counted nor timed there; its time stands in the write side's runtime, and
 raw-write-rate holds the write and its sync.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
@@ -126,11 +145,16 @@ and write-rate run with no cap, one job each, which draws its sizes by the split
 split of several sizes holds randseed=137, so a pass that begins again continues the draw of sizes
 where the pass before it ended.
 In a job that draws its sizes a block of L bytes starts only at an offset up to span - L; offsets
-past that take a smaller size of the split. fio holds a job of one size to the length of DEVICE
-alone, so fio-job and measure-judge fio refuse a split of several sizes in which the write job of a
-size that leaves a remainder of the span could move more than a pass's whole blocks in
+past that take a smaller size of the split. A timed write job of one size starts each block inside
+the span and begins its pass again at the span's end, but fio holds a block's end to the length of
+DEVICE alone. A size that divides the span ends each pass at the span's end; a size that leaves a
+remainder can end the block behind a pass's whole blocks past the span on a longer DEVICE. So
+fio-job and measure-judge fio refuse a split of several sizes in which the write job of a
+size that leaves a remainder of the span could move the block behind a pass's whole blocks in
 seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate plus 1 percent
-and two blocks; no write of such a job then ends past the span while fio paces the job. fio 3.32
+and two blocks. The job moves whole blocks, so a bound in bytes that ends inside that block is
+taken. The bound is an estimate from the job's pacing: no write of a taken job ends past the span
+while fio paces the job. fio 3.32
 handles SIGUSR1, its status signal, and runs on: the signal ends the sleep that paces a job, and
 fio issues the job's next request ahead of its due time, so SIGUSR1 sent again and again lets such
 a job write the block that ends past the span of a longer DEVICE. measure-judge fio-run starts fio
@@ -148,14 +172,23 @@ span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and 
 2,147,418,112 bytes. They refuse a split of three or more sizes whose table for the check of a byte
 total would hold more than 4,194,304 entries. The table holds (D - 1) * E + 1 entries, where D and
 E are the largest and the second largest distance of a size from the least size, counted in steps
-of the greatest common divisor of those distances. Every split of two sizes is taken.
+of the greatest common divisor of those distances. That rule takes every split of two sizes.
 The rules of measure-judge fio were measured on fio 3.32, and an output of another release is
 refused: its fio version reads exactly fio-3.32. For the rules below a section's run time is its
 job_runtime where the section is one job. For a section of one job a size, of K jobs, it is
 job_runtime - (K - 1) * (seconds * 1000 - 1) ms, the most one of the jobs ran where each other job
 ran its seconds less 1 ms. A section's window is its run time, counted up to its seconds plus 1 ms.
 One job's limit is seconds * 1000 + 1 ms with its driven side's longest request (lat_ns.max), for
-write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds.
+write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds. fio
+runs a final sync of end_fsync=1 where its last request was no sync: behind a last write that no
+sync followed, and behind a pass begun again whose first request the deadline cut off. That sync
+stands inside the job's job_runtime and its write side's runtime and in no total_ios and no
+lat_ns, so the output holds no time of its own for it. A count of syncs below the most the writes
+and passes give leaves room for such a sync and does not show one. For write-rate under raw_flush
+at such a count, one job's limit takes a further 1 percent of its seconds (seconds * 10 ms) as
+that sync's allowance; at that most every sync of the job is counted and the limit stands as
+stated. The allowance is a cutoff of the judge and no measure of a flush: a run whose run time
+passes the limit is refused, though fio completed it, and a refused run prints no line.
 measure-judge fio refuses, each by one rule:
 - a rated section that moved more than its rate plus 1 percent and its slack over its window, and
   one that moved less than its rate less 1 percent and its
@@ -169,12 +202,10 @@ measure-judge fio refuses, each by one rule:
   less 1 percent and its slack over its seconds. That slack is two requests for each size of a
   section of one job a size and one request for one size. The rule holds a section's total: no
   single second's requests and no single size's;
-- a section of one job a size, of K jobs, whose job_runtime is below K * (seconds * 1000 - 1) ms,
-  or above K * (one job's limit - 1 ms); one whose side's runtime is above its run time plus 1 ms,
-  or above one job's limit; and one whose job_runtime is above K times the sum of that runtime and
-  1 percent of its seconds;
-- a timed job that is its section's one job whose job_runtime is below its seconds less 1 ms, or
-  above one job's limit less 1 ms, or whose side's runtime is above one job's limit;
+- a timed section of K jobs, K being 1 for a section of one job, whose job_runtime is below
+  K * (seconds * 1000 - 1) ms, or above K * (one job's limit - 1 ms); one whose side's runtime is
+  0, above its run time plus 1 ms, or above one job's limit; and one whose job_runtime is above K
+  times the sum of that runtime and 1 percent of its seconds;
 - a timed job whose driven side, or the sync side of write-rate under raw_flush, reports a lat_ns
   whose min is above its max, whose mean is more than 1 ns below its min or more than 1 ns above
   its max, or whose max is above N times the mean less N - 1 times the min, plus 1 ns a sample for
@@ -183,9 +214,6 @@ measure-judge fio refuses, each by one rule:
   digits is refused. A latency maximum the judge uses as a grace is held to N times the mean less
   the minimum above the minimum, so on a side of many samples a runtime can be stretched inside
   that bound with three members of the summary changed; the check does not authenticate an output;
-- a timed side whose runtime is 0, and the side of a section's one job whose runtime is above its
-  job_runtime plus 1 ms, or below its job_runtime by
-  more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
   request or a latency sample, a sync or a sync latency sample where it holds no fsync among them;
 - a prefill whose requests do not give the span in 1 MiB blocks;
@@ -203,7 +231,9 @@ measure-judge fio refuses, each by one rule:
   one up to that count, or a count of sync latency samples other than its syncs. Where a pass of the
   writes can end short of the span's end (a size of the split is no multiple of its least size, or
   the span is no multiple of that size), fio counts one more sync at each pass that ends so, and
-  the judge admits up to writes + floor(bytes / (span - least + 1)) syncs.
+  the judge admits up to writes + floor(bytes / P) syncs. P is the bytes of a pass: the span's
+  whole least blocks where every size is a multiple of the least size, and otherwise
+  span - least + 1, the fewest a pass can hold.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 The fio output is the file that fio writes under --output in
   fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
@@ -224,8 +254,7 @@ truncates the file it is given under --output. Each job
 of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and fio
 reports it among a job's options and as its desc. measure-judge fio refuses an output that reports
 another digest or none in either place: an output is
-judged with the workload file its job file was printed from. Of a section of one job a size the
-output reports the digest of the first job, as desc, and of the last, among its options. DEVICE
+judged with the workload file its job file was printed from. DEVICE
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
@@ -408,20 +437,48 @@ workload, shape and devices files and prints raw-shape-read-rate and raw-shape-w
 sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and high the
 sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each job's
 least and greatest window, no measured bound of the sum. Standard error holds one note for each
-device of each rate section with its word and rate. JOBFILE of the command below is the path of the
-file that holds the fio-shape-job text, with ./ ahead of it or as an absolute path, so that fio
-reads no option and no standard input in it. fio truncates the file it is given under
---output before it reads the job file, so the operator names a new regular file in a directory the
-operator controls, and no path that resolves to a device, to the workload, shape or devices file, or
-to a file to keep. The output is the file fio writes under --output, with no --filename: each job
-names its own device. That run overwrites every device the devices file names: the prefill writes
-each device's whole span and the write rate writes over it. Each name is a disposable device with
-nothing else using it, and a word whose device fio-shape leaves unchecked; fio opens a name that is
-no absolute path from the directory it starts in. Before fio runs, the operator verifies on its host
-each device's identity, that nothing else uses it and that no two share a block, and then runs
+device of each rate section with its word and rate. One program starts that job: measure-judge
+fio-run with --shape and --devices in the place of --device. That run overwrites every device the
+devices file names: the prefill writes each device's whole span and the write rate writes over it.
+Each name is a disposable device with nothing else using it, and a word of fio that names one path:
+fio-run takes out the backslash ahead of each colon. In the order of its steps for --device,
+fio-run reads and fits the workload, shape and devices files; holds each device's path to its
+mount check; opens each device once, in the devices file's order and by the rules stated for
+--device, a block device with O_EXCL; refuses a block device below the span, and two names of one
+device, by device number and inode or by the device number of two block devices; holds each
+descriptor open until its last read below; opens its own descriptor directory, /proc/self/fd, and
+writes --job with the fio-shape-job text in which /proc/self/fd/0/N stands as each job's filename
+in the place of the device's name, N the number of the descriptor fio-run holds of that device;
+reads each name's identity again directly ahead of fio's start and refuses the run there, ahead of
+any write and with both identities, where a name names another file than the one it holds; and
+starts
   fio --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
-Each name stays bound to the same verified disposable device, with nothing else using it, until fio
-exits. Of an output, fio-shape alone refuses a filename among the global options and a job whose
+with that directory as fio's standard input. /proc/self/fd/0/N then names, in fio and in each of
+its jobs, the file that fio-run's descriptor N holds: the kernel binds an open descriptor directory
+to its process and not to that process's number, so the name opens the held device while fio-run
+lives and opens no file once fio-run has exited. Two facts of fio carry that, and both were read
+with fio 3.32: it keeps standard input as inherited, by processes and by threads, and it opens a
+job's filename with open(2). A name that is pointed at another file behind
+fio-run's open so leaves fio's writes on the device fio-run admitted. Behind fio's exit fio-run reads each name's identity once more and publishes no
+receipt, again with both identities, where a name then names another file. JOBFILE and FILE are
+--job and --output, made and read as stated for --device. The receipt is one JSON object of form 2
+with the members form (2), job_sha256 (the SHA-256 of the job text fio read), devices and
+output_sha256 (the output's SHA-256). devices holds one object for each name, in the devices
+file's order: name (the devices file's line), word (the job's filename), and dev, ino, rdev,
+type and length as form 1 states them for its device. An identity is the device number and inode
+of the file, a block device's own number and the file's type; fio-run reads no serial of a device.
+fio-shape takes --receipt FILE, read up to 1 MiB, the receipt of the run that wrote the output.
+With a receipt it refuses, each by its own reason and in this order, a receipt that is malformed
+or of another form than 2, one whose devices are not the devices file's names in their order, one
+whose words do not each read /proc/self/fd/0/N or name one descriptor twice, and one of another
+job text than the workload file, the shape file and the receipt's words derive, all four ahead of
+a read of the output, and one of another output than the bytes read under --output; then it judges
+the output against that job text, and its notes name each device by the devices file's name. With
+no receipt it judges the output against the job text that measure-tape fio-shape-job prints, and
+standard error calls its lines diagnostic: the judge then checks the names alone and nothing of
+the run that wrote the output. The receipt states no cell, and fio-shape compares no
+identity of a
+device. Of an output, fio-shape alone refuses a filename among the global options and a job whose
 groupid is not its section's. It reads past no notice line ahead of the JSON, where measure-judge
 fio reads past those of an unaligned split, since no shape job holds bs_unaligned, and it shares
 its other refusals of an output with measure-judge fio, these among them: another release than
@@ -454,7 +511,7 @@ two writers apart, and the judge reads such a file as it did, with those GETs un
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports
-no length.
+no length, and a file that yields fewer, as one cut between its status and its read.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard output
 empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64, ahead of
 the arguments, with standard output empty. Exit 3 where a write of the lines or the duplication of
@@ -469,8 +526,14 @@ and standard error says so.";
 
 enum Word {
     Samples,
-    Fio { receipt: Option<PathBuf> },
-    FioShape { shape: PathBuf, devices: PathBuf },
+    Fio {
+        receipt: Option<PathBuf>,
+    },
+    FioShape {
+        shape: PathBuf,
+        devices: PathBuf,
+        receipt: Option<PathBuf>,
+    },
 }
 
 struct Paths {
@@ -481,9 +544,14 @@ struct Paths {
     gets: bool,
 }
 
+pub enum Target {
+    Device(PathBuf),
+    Shape { shape: PathBuf, devices: PathBuf },
+}
+
 pub struct FioRun {
     pub workload: PathBuf,
-    pub device: PathBuf,
+    pub target: Target,
     pub fio: PathBuf,
     pub job: PathBuf,
     pub output: PathBuf,
@@ -525,8 +593,17 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
                 }
             };
         }
+        Err(_) if input::helps(std::env::consts::OS, std::env::consts::ARCH, args) => {
+            return match writeln!(io::stdout(), "{USAGE}") {
+                Ok(()) => 0,
+                Err(error) => {
+                    let _ = writeln!(err, "{NAME}: the usage text is not written whole: {error}");
+                    3
+                }
+            };
+        }
         Err(reason) => {
-            let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
+            let _ = write!(err, "{}", input::fault(NAME, USAGE, args, &reason));
             return 2;
         }
     };
@@ -537,7 +614,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             return 1;
         }
     };
-    if let Word::Fio { receipt: None } = paths.word {
+    if let Word::Fio { receipt: None } | Word::FioShape { receipt: None, .. } = paths.word {
         let diagnostic = "the output has no receipt, so its lines are diagnostic";
         let _ = writeln!(err, "{NAME}: {:?}: {diagnostic}", paths.input);
     }
@@ -588,7 +665,12 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
             let samples =
                 Samples::read(&bytes).map_err(|refusal| named_input(refusal.to_string()))?;
             drop(bytes);
-            judge::judge(&workload, &samples).map_err(|refusal| named_input(refusal.to_string()))?
+            let verdict = judge::judge(&workload, &samples)
+                .map_err(|refusal| named_input(refusal.to_string()))?;
+            samples
+                .taped(&workload)
+                .map_err(|departure| named_input(departure.to_string()))?;
+            verdict
         }
         Word::Fio { receipt } => {
             let record = match receipt {
@@ -605,15 +687,36 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
             }
             fio::judge(&workload, &bytes).map_err(|refusal| named_input(refusal.to_string()))?
         }
-        Word::FioShape { shape, devices } => {
+        Word::FioShape {
+            shape,
+            devices,
+            receipt,
+        } => {
             let record = Shape::read(&read(shape, FILE_MAX_BYTES)?)
                 .map_err(|refusal| at_path(shape, refusal.to_string()))?;
             let names = Devices::read(&read(devices, FILE_MAX_BYTES)?)
                 .map_err(|refusal| at_path(devices, refusal.to_string()))?;
             fio::shape_fit(&workload, &record)
                 .map_err(|refusal| format!("{:?} with {shape:?}: {refusal}", paths.workload))?;
+            let bound = match receipt {
+                Some(path) => {
+                    let receipt = ShapeReceipt::read(&read(path, FILE_MAX_BYTES)?);
+                    let opened = receipt.and_then(|receipt| {
+                        let opened = shape_bound(&workload, &record, &names, &receipt)?;
+                        Ok((path, receipt.output, opened))
+                    });
+                    Some(opened.map_err(|reason| at_path(path, reason))?)
+                }
+                None => None,
+            };
             let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
-            fio::shape_judge(&workload, &record, &names, &bytes)
+            if let Some((path, output, _)) = &bound
+                && *output != sha256::hex(&bytes)
+            {
+                return Err(at_path(path, "the receipt is of another output".to_owned()));
+            }
+            let opened = bound.as_ref().map(|(_, _, opened)| opened);
+            fio::shape_judge(&workload, &record, &names, opened, &bytes)
                 .map_err(|refusal| named_input(refusal.to_string()))?
         }
     };
@@ -641,15 +744,32 @@ fn arguments(args: &[OsString]) -> Result<Invoked, String> {
             let names = [
                 "--workload",
                 "--device",
+                "--shape",
+                "--devices",
                 "--fio",
                 "--job",
                 "--output",
                 "--receipt",
             ];
-            let [workload, device, fio, job, output, receipt] = input::flags(rest, names)?;
+            let [workload, device, shape, devices, fio, job, output, receipt] =
+                input::flags(rest, names)?;
+            let workload = required(workload, "--workload")?;
+            let target = match (device, shape, devices) {
+                (Some(device), None, None) => Target::Device(PathBuf::from(device)),
+                (None, Some(shape), Some(devices)) => Target::Shape {
+                    shape: PathBuf::from(shape),
+                    devices: PathBuf::from(devices),
+                },
+                (Some(_), _, _) => {
+                    return Err("--device stands with neither --shape nor --devices".to_owned());
+                }
+                (None, Some(_), None) => return Err("--devices is missing".to_owned()),
+                (None, None, Some(_)) => return Err("--shape is missing".to_owned()),
+                (None, None, None) => return Err("--device is missing".to_owned()),
+            };
             return Ok(Invoked::Collect(FioRun {
-                workload: required(workload, "--workload")?,
-                device: required(device, "--device")?,
+                workload,
+                target,
                 fio: required(fio, "--fio")?,
                 job: required(job, "--job")?,
                 output: required(output, "--output")?,
@@ -670,12 +790,19 @@ fn arguments(args: &[OsString]) -> Result<Invoked, String> {
             }
         }
         Some("fio-shape") => {
-            let names = ["--workload", "--shape", "--devices", "--output"];
-            let [workload, shape, devices, output] = input::flags(rest, names)?;
+            let names = [
+                "--workload",
+                "--shape",
+                "--devices",
+                "--output",
+                "--receipt",
+            ];
+            let [workload, shape, devices, output, receipt] = input::flags(rest, names)?;
             Paths {
                 word: Word::FioShape {
                     shape: required(shape, "--shape")?,
                     devices: required(devices, "--devices")?,
+                    receipt: receipt.map(PathBuf::from),
                 },
                 workload: required(workload, "--workload")?,
                 input: required(output, "--output")?,
@@ -794,16 +921,7 @@ impl RunReceipt {
     fn read(bytes: &[u8]) -> Result<RunReceipt, String> {
         let value =
             reader::parse(bytes).map_err(|fault| format!("the receipt is unreadable: {fault}"))?;
-        let Value::Object(members) = &value else {
-            return Err("the receipt is no JSON object".to_owned());
-        };
-        match members.iter().find(|(key, _)| key == "form") {
-            Some((_, Value::Integer(FORM))) => {}
-            Some((_, Value::Integer(form))) => {
-                return Err(format!("the receipt is of form {form}, not {FORM}"));
-            }
-            _ => return Err("the receipt holds no integer form".to_owned()),
-        }
+        formed(&value, FORM)?;
         let [_, workload, job, arguments, device, output, status] =
             exactly(&value, RECEIPT_KEYS, "the receipt")?;
         let [path, word, dev, ino, rdev, kind, length] =
@@ -818,11 +936,7 @@ impl RunReceipt {
             .iter()
             .map(|word| text(word, "an argument"))
             .collect::<Result<Vec<String>, String>>()?;
-        let kind = match text(kind, "device.type")?.as_str() {
-            "block" => DeviceFileType::Block,
-            "regular" => DeviceFileType::Regular,
-            _ => return Err("the receipt's device.type is neither block nor regular".to_owned()),
-        };
+        let kind = file_type(kind, "device.type")?;
         let (path, word) = (text(path, "device.path")?, text(word, "device.word")?);
         if fio::device_word(&path).as_ref() != Some(&word) {
             return Err("the receipt's device.word is not the word of its device.path".to_owned());
@@ -842,6 +956,161 @@ impl RunReceipt {
             length: number(length, "device.length")?,
             output: digest(output, "output_sha256")?,
         })
+    }
+}
+
+const SHAPE_FORM: u64 = 2;
+
+#[derive(Debug)]
+struct HeldDevice {
+    name: String,
+    word: String,
+    identity: DeviceIdentity,
+    length: u64,
+}
+
+#[derive(Debug)]
+struct ShapeReceipt {
+    job: String,
+    devices: Vec<HeldDevice>,
+    output: String,
+}
+
+impl ShapeReceipt {
+    fn text(&self) -> String {
+        let device = |held: &HeldDevice| {
+            let DeviceIdentity {
+                dev,
+                ino,
+                rdev,
+                kind,
+            } = held.identity;
+            format!(
+                "{{\"name\": {}, \"word\": {}, \"dev\": {dev}, \"ino\": {ino}, \"rdev\": {rdev}, \
+                 \"type\": {}, \"length\": {}}}",
+                quoted(&held.name),
+                quoted(&held.word),
+                quoted(kind.word()),
+                held.length,
+            )
+        };
+        let devices: Vec<String> = self.devices.iter().map(device).collect();
+        format!(
+            "{{\"form\": {SHAPE_FORM}, \"job_sha256\": {}, \"devices\": [{}], \
+             \"output_sha256\": {}}}\n",
+            quoted(&self.job),
+            devices.join(", "),
+            quoted(&self.output),
+        )
+    }
+}
+
+fn formed(value: &Value, form: u64) -> Result<(), String> {
+    let Value::Object(members) = value else {
+        return Err("the receipt is no JSON object".to_owned());
+    };
+    match members.iter().find(|(key, _)| key == "form") {
+        Some((_, Value::Integer(found))) if *found == form => Ok(()),
+        Some((_, Value::Integer(found))) => {
+            Err(format!("the receipt is of form {found}, not {form}"))
+        }
+        _ => Err("the receipt holds no integer form".to_owned()),
+    }
+}
+
+fn file_type(value: &Value, at: &str) -> Result<DeviceFileType, String> {
+    match text(value, at)?.as_str() {
+        "block" => Ok(DeviceFileType::Block),
+        "regular" => Ok(DeviceFileType::Regular),
+        _ => Err(format!("the receipt's {at} is neither block nor regular")),
+    }
+}
+
+const SHAPE_RECEIPT_KEYS: [&str; 4] = ["form", "job_sha256", "devices", "output_sha256"];
+const HELD_KEYS: [&str; 7] = ["name", "word", "dev", "ino", "rdev", "type", "length"];
+
+impl ShapeReceipt {
+    fn read(bytes: &[u8]) -> Result<ShapeReceipt, String> {
+        let value =
+            reader::parse(bytes).map_err(|fault| format!("the receipt is unreadable: {fault}"))?;
+        formed(&value, SHAPE_FORM)?;
+        let [_, job, devices, output] = exactly(&value, SHAPE_RECEIPT_KEYS, "the receipt")?;
+        let Value::Array(devices) = devices else {
+            return Err("the receipt's devices are no array".to_owned());
+        };
+        let held = |(at, device): (usize, &Value)| -> Result<HeldDevice, String> {
+            let place = format!("the receipt's devices[{at}]");
+            let [name, word, dev, ino, rdev, kind, length] = exactly(device, HELD_KEYS, &place)?;
+            let member = |key: &str| format!("devices[{at}].{key}");
+            let word = text(word, &member("word"))?;
+            if held_number(&word).is_none() {
+                return Err(format!(
+                    "the receipt's devices[{at}].word {word:?} is no {TABLE}/0/N of a descriptor \
+                     number N"
+                ));
+            }
+            Ok(HeldDevice {
+                name: text(name, &member("name"))?,
+                word,
+                identity: DeviceIdentity {
+                    dev: number(dev, &member("dev"))?,
+                    ino: number(ino, &member("ino"))?,
+                    rdev: number(rdev, &member("rdev"))?,
+                    kind: file_type(kind, &member("type"))?,
+                },
+                length: number(length, &member("length"))?,
+            })
+        };
+        Ok(ShapeReceipt {
+            job: digest(job, "job_sha256")?,
+            devices: (devices.iter().enumerate())
+                .map(held)
+                .collect::<Result<Vec<HeldDevice>, String>>()?,
+            output: digest(output, "output_sha256")?,
+        })
+    }
+}
+
+fn held_number(word: &str) -> Option<u32> {
+    let digits = word.strip_prefix(TABLE)?.strip_prefix("/0/")?;
+    let canonical = digits == "0" || digits.bytes().next().is_some_and(|byte| byte != b'0');
+    match canonical && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        true => digits.parse().ok(),
+        false => None,
+    }
+}
+
+fn shape_bound(
+    workload: &Workload,
+    shape: &Shape,
+    names: &Devices,
+    receipt: &ShapeReceipt,
+) -> Result<Devices, String> {
+    let (held, named) = (receipt.devices.len(), names.names().len());
+    if held != named {
+        return Err(format!(
+            "the receipt is of other devices: it holds {held}, and the devices file names {named}"
+        ));
+    }
+    let pairs = receipt.devices.iter().zip(names.names());
+    if let Some((at, (device, name))) =
+        (pairs.enumerate()).find(|(_, (held, name))| held.name != **name)
+    {
+        return Err(format!(
+            "the receipt is of other devices: its devices[{at}] is {:?}, and line {} of the \
+             devices file names {name:?}",
+            device.name,
+            at + 1
+        ));
+    }
+    let words: Vec<String> = (receipt.devices.iter())
+        .map(|device| device.word.clone())
+        .collect();
+    let opened = worded(&words)?;
+    let job = fio::shape_job_file(workload, shape, &opened).map_err(|why| why.to_string())?;
+    match receipt.job == sha256::hex(job.as_bytes()) {
+        true => Ok(opened),
+        false => Err("the receipt is of another fio-shape-job text".to_owned()),
     }
 }
 
@@ -892,15 +1161,18 @@ fn span(workload: &Workload) -> u128 {
     u128::from(workload.volume_gib()) << 30
 }
 
-fn invocation(fio: &str, word: &str, span: u128, output: &str, job: &str) -> Vec<String> {
-    vec![
-        fio.to_owned(),
-        format!("--filename={word}"),
+fn invocation(fio: &str, word: Option<&str>, span: u128, output: &str, job: &str) -> Vec<String> {
+    let named = word.map(|word| format!("--filename={word}"));
+    let rest = [
         format!("--size={span}"),
         "--output-format=json".to_owned(),
         format!("--output={output}"),
         job.to_owned(),
-    ]
+    ];
+    std::iter::once(fio.to_owned())
+        .chain(named)
+        .chain(rest)
+        .collect()
 }
 
 fn anchored(path: &str) -> bool {
@@ -997,7 +1269,8 @@ fn prescribed(arguments: &[String], word: &str, span: u128) -> bool {
     let Some(output) = output.strip_prefix("--output=") else {
         return false;
     };
-    anchored_invocation(fio, output, job) && invocation(fio, word, span, output, job) == arguments
+    anchored_invocation(fio, output, job)
+        && invocation(fio, Some(word), span, output, job) == arguments
 }
 
 fn run_bound(workload: &Workload, receipt: &RunReceipt) -> Result<(), String> {
@@ -1039,7 +1312,8 @@ pub fn collected<L: Read, K: Read, T: Read>(
     mut descriptor: impl FnMut(&Path, &File, u64) -> Result<T, String>,
 ) -> Result<Option<String>, String> {
     let fitted = fitted(run)?;
-    guarded(run, mounts, release, &mut lookup, &mut descriptor)?;
+    let devices = &fitted.devices;
+    guarded(run, devices, mounts, release, &mut lookup, &mut descriptor)?;
     let (claim, stage) = created(run, &fitted)?;
     let ran = measured(run, &fitted, claim);
     receipted(run, stage, ran)
@@ -1049,40 +1323,70 @@ struct Fitted<'r> {
     program: &'r str,
     job: &'r str,
     output: &'r str,
-    device: &'r str,
     workload: Workload,
-    text: String,
+    devices: Vec<PathBuf>,
+    plan: FioPlan<'r>,
+}
+
+enum FioPlan<'r> {
+    Device { device: &'r str, text: String },
+    Shape { shape: Shape, names: Devices },
 }
 
 fn fitted(run: &FioRun) -> Result<Fitted<'_>, String> {
     let program = utf8(&run.fio, "--fio")?;
     let (job, output) = (utf8(&run.job, "--job")?, utf8(&run.output, "--output")?);
-    let device = utf8(&run.device, "--device")?;
-    if !anchored_invocation(program, output, job) {
-        return Err(
-            "--fio stands as an absolute path, and --job and --output with ./ ahead of them or \
-             as absolute paths"
-                .to_owned(),
-        );
+    if let Target::Device(device) = &run.target {
+        utf8(device, "--device")?;
     }
-    let bytes = input::file(&run.workload, FILE_MAX_BYTES)
-        .map_err(|reason| at_path(&run.workload, reason))?;
-    let workload =
-        Workload::read(&bytes).map_err(|refusal| at_path(&run.workload, refusal.to_string()))?;
-    let text =
-        fio::job_file(&workload).map_err(|refusal| at_path(&run.workload, refusal.to_string()))?;
+    if !program.starts_with('/') {
+        return Err(format!("--fio {program:?} stands as no absolute path"));
+    }
+    for (flag, path) in [("--job", job), ("--output", output)] {
+        if !anchored(path) {
+            return Err(format!(
+                "{flag} {path:?} stands with no ./ ahead of it and as no absolute path"
+            ));
+        }
+    }
+    let read =
+        |path: &Path| input::file(path, FILE_MAX_BYTES).map_err(|reason| at_path(path, reason));
+    let refused = |path: &Path, refusal: &dyn fmt::Display| at_path(path, refusal.to_string());
+    let workload = Workload::read(&read(&run.workload)?)
+        .map_err(|refusal| refused(&run.workload, &refusal))?;
+    let (devices, plan) = match &run.target {
+        Target::Device(path) => {
+            let text = fio::job_file(&workload).map_err(|why| refused(&run.workload, &why))?;
+            let device = utf8(path, "--device")?;
+            (vec![path.clone()], FioPlan::Device { device, text })
+        }
+        Target::Shape { shape, devices } => {
+            let record = Shape::read(&read(shape)?).map_err(|why| refused(shape, &why))?;
+            let names = Devices::read(&read(devices)?).map_err(|why| refused(devices, &why))?;
+            fio::shape_fit(&workload, &record)
+                .map_err(|refusal| format!("{:?} with {shape:?}: {refusal}", run.workload))?;
+            let paths = names.names().iter().map(|name| fio::device_path(name));
+            let paths: Vec<PathBuf> = paths.map(PathBuf::from).collect();
+            let plan = FioPlan::Shape {
+                shape: record,
+                names,
+            };
+            (paths, plan)
+        }
+    };
     Ok(Fitted {
         program,
         job,
         output,
-        device,
         workload,
-        text,
+        devices,
+        plan,
     })
 }
 
 fn guarded<L: Read, K: Read, T: Read>(
     run: &FioRun,
+    devices: &[PathBuf],
     mounts: impl FnMut() -> io::Result<(L, u64)>,
     release: impl FnOnce() -> io::Result<(K, u64)>,
     mut lookup: impl FnMut() -> io::Result<(File, PathBuf, File)>,
@@ -1095,13 +1399,14 @@ fn guarded<L: Read, K: Read, T: Read>(
     exit_readable(Path::new(STATUS), proc)?;
     let in_fio = "where a name can name another file in fio";
     let at_a_later_step = "where a name can name another file at a later step of fio-run";
-    for (name, reason) in [
-        (&run.device, in_fio),
+    let files = [
         (&run.fio, in_fio),
         (&run.job, in_fio),
         (&run.output, in_fio),
         (&run.receipt, at_a_later_step),
-    ] {
+    ];
+    let devices = devices.iter().map(|device| (device, in_fio));
+    for (name, reason) in devices.chain(files) {
         let through = through_texts(name, &mounts, &mut lookup, |held| {
             descriptor(name, held, proc)
         })?;
@@ -1118,12 +1423,47 @@ fn guarded<L: Read, K: Read, T: Read>(
 /// from reuse, and a block device's O_EXCL claim refuses a mount or another exclusive opener while
 /// fio runs. fio opens DEVICE by name while fio-run holds the first descriptor.
 struct Claim {
-    before: DeviceIdentity,
-    first: File,
-    word: String,
+    held: Vec<DeviceHold>,
+    words: Vec<String>,
+    text: String,
     arguments: Vec<String>,
     started: Command,
     reserved: File,
+}
+
+pub struct DeviceHold {
+    path: PathBuf,
+    before: DeviceIdentity,
+    first: File,
+}
+
+pub fn admitted(path: &Path) -> Result<(DeviceHold, u64), String> {
+    let (before, length, first) = identity(path, true)?;
+    let path = path.to_owned();
+    let held = DeviceHold {
+        path,
+        before,
+        first,
+    };
+    Ok((held, length))
+}
+
+impl DeviceHold {
+    pub fn read_again(&self, when: &str, [first, second]: [&str; 2]) -> Result<u64, String> {
+        let (path, before) = (&self.path, self.before);
+        let (now, length, _) = identity(path, false)?;
+        match now == before {
+            true => Ok(length),
+            false => Err(format!(
+                "{path:?} names another file {when}: {before:?} {first}, {now:?} {second}"
+            )),
+        }
+    }
+}
+
+fn one_device(one: &DeviceIdentity, other: &DeviceIdentity) -> bool {
+    let blocks = one.kind == DeviceFileType::Block && other.kind == DeviceFileType::Block;
+    (one.dev, one.ino) == (other.dev, other.ino) || (blocks && one.rdev == other.rdev)
 }
 
 struct Stage {
@@ -1132,22 +1472,40 @@ struct Stage {
 }
 
 fn created(run: &FioRun, fitted: &Fitted<'_>) -> Result<(Claim, Stage), String> {
-    let (before, length, first) = identity(&run.device, true)?;
-    let block = before.kind == DeviceFileType::Block;
-    spanned(block, length, span(&fitted.workload))
-        .map_err(|reason| at_path(&run.device, reason))?;
-    let path = fitted.device;
-    let word = fio::device_word(path).ok_or(format!(
-        "--device {path:?} gives fio no word that names one device"
-    ))?;
-    let arguments = invocation(
-        fitted.program,
-        &word,
-        span(&fitted.workload),
-        fitted.output,
-        fitted.job,
-    );
-    let started = launch(fitted.program, &arguments[1..])?;
+    let span = span(&fitted.workload);
+    let mut held: Vec<DeviceHold> = Vec::with_capacity(fitted.devices.len());
+    for path in &fitted.devices {
+        let (device, length) = admitted(path)?;
+        let block = device.before.kind == DeviceFileType::Block;
+        spanned(block, length, span).map_err(|reason| at_path(path, reason))?;
+        let same = |other: &&DeviceHold| one_device(&other.before, &device.before);
+        if let Some(other) = held.iter().find(same) {
+            let other = &other.path;
+            return Err(format!("{other:?} and {path:?} name one device"));
+        }
+        held.push(device);
+    }
+    let (program, output, job) = (fitted.program, fitted.output, fitted.job);
+    let (words, text, arguments) = match &fitted.plan {
+        FioPlan::Device { device, text } => {
+            let word = fio::device_word(device).ok_or(format!(
+                "--device {device:?} gives fio no word that names one device"
+            ))?;
+            let arguments = invocation(program, Some(&word), span, output, job);
+            (vec![word], text.clone(), arguments)
+        }
+        FioPlan::Shape { shape, .. } => {
+            let words: Vec<String> = held.iter().map(|held| held_word(&held.first)).collect();
+            let opened = worded(&words)?;
+            let text = fio::shape_job_file(&fitted.workload, shape, &opened)
+                .map_err(|refusal| at_path(&run.workload, refusal.to_string()))?;
+            (words, text, invocation(program, None, span, output, job))
+        }
+    };
+    let mut started = launch(program, &arguments[1..])?;
+    if let FioPlan::Shape { .. } = &fitted.plan {
+        started.stdin(Stdio::from(descriptor_table()?));
+    }
     kernel_form(&run.fio)?;
     let mut part = run.receipt.as_os_str().to_owned();
     part.push(".part");
@@ -1175,14 +1533,14 @@ fn created(run: &FioRun, fitted: &Fitted<'_>) -> Result<(Claim, Stage), String> 
         fresh(path, read).map_err(|error| at_path(path, error.to_string()))
     };
     create(&run.job, false)?
-        .write_all(fitted.text.as_bytes())
+        .write_all(text.as_bytes())
         .map_err(|error| at_path(&run.job, error.to_string()))?;
     let reserved = create(&run.output, true)?;
     let staged = create(&part, false)?;
     let claim = Claim {
-        before,
-        first,
-        word,
+        held,
+        words,
+        text,
         arguments,
         started,
         reserved,
@@ -1190,11 +1548,35 @@ fn created(run: &FioRun, fitted: &Fitted<'_>) -> Result<(Claim, Stage), String> 
     Ok((claim, Stage { part, staged }))
 }
 
-fn measured(run: &FioRun, fitted: &Fitted<'_>, claim: Claim) -> Result<RunReceipt, String> {
+const TABLE: &str = "/proc/self/fd";
+
+fn descriptor_table() -> Result<File, String> {
+    let unread = |error: io::Error| format!("{TABLE}: {error}");
+    let table = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOCTTY)
+        .open(TABLE)
+        .map_err(unread)?;
+    match table.metadata().map_err(unread)?.is_dir() {
+        true => Ok(table),
+        false => Err(format!("{TABLE} is no directory")),
+    }
+}
+
+fn held_word(held: &File) -> String {
+    format!("{TABLE}/0/{}", held.as_raw_fd())
+}
+
+fn worded(words: &[String]) -> Result<Devices, String> {
+    let lines: String = words.iter().map(|word| format!("{word}\n")).collect();
+    Devices::read(lines.as_bytes()).map_err(|refusal| format!("the job's file names: {refusal}"))
+}
+
+fn measured(run: &FioRun, fitted: &Fitted<'_>, claim: Claim) -> Result<String, String> {
     let Claim {
-        before,
-        first,
-        word,
+        held,
+        words,
+        text,
         arguments,
         mut started,
         reserved,
@@ -1204,6 +1586,11 @@ fn measured(run: &FioRun, fitted: &Fitted<'_>, claim: Claim) -> Result<RunReceip
     // through different paths. Publication creates the receipt entry, so this check covers it
     // before fio starts.
     absent(&run.receipt)?;
+    if let FioPlan::Shape { .. } = &fitted.plan {
+        for held in &held {
+            held.read_again("ahead of fio's start", ["at its first read", "at this one"])?;
+        }
+    }
     let mut child = started.spawn().map_err(|error| {
         format!("{ENV} does not start, so fio {program:?} is not started: {error}")
     })?;
@@ -1213,44 +1600,59 @@ fn measured(run: &FioRun, fitted: &Fitted<'_>, claim: Claim) -> Result<RunReceip
     if status.code() != Some(0) {
         return Err(format!("fio ended with {status}"));
     }
-    let (after, length, _) = identity(&run.device, false)?;
-    drop(first);
-    if after != before {
-        return Err(format!(
-            "{:?} names another file behind fio's exit: {before:?} ahead of it, {after:?} \
-             behind it",
-            run.device
-        ));
-    }
+    let lengths = held
+        .iter()
+        .map(|held| held.read_again("behind fio's exit", ["ahead of it", "behind it"]))
+        .collect::<Result<Vec<u64>, String>>()?;
+    let identities: Vec<DeviceIdentity> = held.iter().map(|held| held.before).collect();
+    drop(held);
     let bytes = settled(&run.output, reserved, File::sync_all)
         .map_err(|reason| at_path(&run.output, reason))?;
-    Ok(RunReceipt {
-        workload: fitted.workload.sha256().to_owned(),
-        job: sha256::hex(fitted.text.as_bytes()),
-        arguments,
-        path: fitted.device.to_owned(),
-        word,
-        identity: before,
-        length,
-        output: sha256::hex(&bytes),
+    let (job, output) = (sha256::hex(text.as_bytes()), sha256::hex(&bytes));
+    let read = words.into_iter().zip(identities).zip(lengths);
+    Ok(match &fitted.plan {
+        FioPlan::Device { device, .. } => {
+            let mut read = read;
+            let ((word, identity), length) = read.next().expect("a device run holds its device");
+            let receipt = RunReceipt {
+                workload: fitted.workload.sha256().to_owned(),
+                job,
+                arguments,
+                path: (*device).to_owned(),
+                word,
+                identity,
+                length,
+                output,
+            };
+            receipt.text()
+        }
+        FioPlan::Shape { names, .. } => {
+            let devices = names.names().iter().zip(read);
+            let devices = devices.map(|(name, ((word, identity), length))| HeldDevice {
+                name: name.clone(),
+                word,
+                identity,
+                length,
+            });
+            let receipt = ShapeReceipt {
+                job,
+                devices: devices.collect(),
+                output,
+            };
+            receipt.text()
+        }
     })
 }
 
 fn receipted(
     run: &FioRun,
     stage: Stage,
-    ran: Result<RunReceipt, String>,
+    ran: Result<String, String>,
 ) -> Result<Option<String>, String> {
     let Stage { part, staged } = stage;
     let calls = Publication::SYSTEM;
     match ran {
-        Ok(receipt) => published(
-            &run.receipt,
-            &part,
-            staged,
-            receipt.text().as_bytes(),
-            calls,
-        ),
+        Ok(receipt) => published(&run.receipt, &part, staged, receipt.as_bytes(), calls),
         Err(reason) => Err(unstaged(&part, &staged, reason, calls.unlink)),
     }
 }

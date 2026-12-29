@@ -326,7 +326,7 @@ fn unpublished(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let _ = world.scene.clients[0].abandon(id);
     let _ = world.scene.clients[0].retire(id);
     if published || outcome == Some(UploadOutcome::Published) {
-        return fail(world, Obligation::History, SUCCESSOR_PUBLISHED);
+        return fail(world, Obligation::History, rule!(SUCCESSOR_PUBLISHED));
     }
     mark(world, REFUSED)
 }
@@ -348,7 +348,7 @@ fn key_served(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// nothing and delivers no byte.
 fn judge_read(world: &mut Mixed<'_, '_, '_>, outcome: Option<Outcome>, bytes: &[u8]) -> u64 {
     if outcome == Some(Outcome::Complete) || !bytes.is_empty() {
-        return fail(world, Obligation::History, SUCCESSOR_PUBLISHED);
+        return fail(world, Obligation::History, rule!(SUCCESSOR_PUBLISHED));
     }
     mark(world, "fresh GET missed")
 }
@@ -386,7 +386,7 @@ fn key_unbound(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     };
     mark(world, PROBED);
     if bound {
-        return fail(world, Obligation::History, TENURE_BOUND);
+        return fail(world, Obligation::History, rule!(TENURE_BOUND));
     }
     mark(world, UNBOUND)
 }
@@ -417,7 +417,7 @@ fn key_served_bound(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// `Missing` proves no absence and leaves the miss unformed.
 fn judge_unserved(world: &mut Mixed<'_, '_, '_>, outcome: Option<Outcome>, bytes: &[u8]) -> u64 {
     if outcome == Some(Outcome::Complete) || !bytes.is_empty() {
-        return fail(world, Obligation::History, TENURE_BOUND);
+        return fail(world, Obligation::History, rule!(TENURE_BOUND));
     }
     premised(world, outcome == Some(Outcome::Missing), "fresh GET missed")
 }
@@ -531,7 +531,7 @@ fn version_served(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// absent.
 fn judge_version(world: &mut Mixed<'_, '_, '_>, outcome: Option<Outcome>, bytes: &[u8]) -> u64 {
     if outcome == Some(Outcome::Complete) || !bytes.is_empty() {
-        return fail(world, Obligation::History, COVERED_HIT);
+        return fail(world, Obligation::History, rule!(COVERED_HIT));
     }
     premised(world, outcome == Some(Outcome::Missing), "fresh GET missed")
 }

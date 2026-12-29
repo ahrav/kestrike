@@ -945,7 +945,7 @@ impl Bound {
 /// approve.
 fn release_refused_before_restore() {
     let bound = Bound::new();
-    let held = OwnerLock::acquire(&bound.fixture.state_dir()).unwrap();
+    let held = super::fixture::acquired_once_free(&bound.fixture.state_dir()).unwrap();
     assert!(matches!(bound.binder.release(&[]), Err(BindError::Lock(_))));
     bound.unchanged();
     drop(held);
@@ -1346,7 +1346,7 @@ fn exclusion_live_owner() {
     drop(held);
 
     let bound = Bound::new();
-    let held = OwnerLock::acquire(&bound.fixture.state_dir()).unwrap();
+    let held = super::fixture::acquired_once_free(&bound.fixture.state_dir()).unwrap();
     assert!(matches!(bound.binder.release(&[]), Err(BindError::Lock(_))));
     bound.unchanged();
     assert!(bound.binder.kernel.group_opens.borrow().is_empty());

@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use super::report::FailedReads;
 use super::{AttachError, GateRefusal};
 use crate::bind::IdentityError;
 use crate::failover::single_reach::SingleReachCheck;
@@ -15,6 +16,7 @@ use crate::storage::device::{
     AtomicsRefusal, DeriveRefusal, ProfileRefusal, SpdkAttachError, SupplyRefusal,
 };
 use crate::storage::portable::ClockReason;
+use crate::storage::recovery::checkpoint::ReadEnd;
 use crate::storage::recovery::{AreaRefusal, LoadCause, LoadRefusal, MetadataOutcome, TileRefusal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,18 +37,23 @@ pub enum OpenReason {
     SingleReach(SingleReachCheck),
     /// `Caused` formats a warm load's refusal code followed by ` cause={cause:?}`.
     Caused(LoadRefusal, LoadCause),
-    /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`.
-    Clocked(LoadRefusal, ClockReason, Option<Unread>),
+    /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`, then the fields of an
+    /// [`Unread`] it holds.
+    Clocked(LoadRefusal, ClockReason, Option<Box<Unread>>),
     Unfit,
     /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
-    /// of [`Unread`].
-    Unread(LoadRefusal, Option<LoadCause>, Unread),
+    /// of [`Unread`]. The account stands behind a box in both variants that hold one, so its fields add nothing
+    /// to the size of an open reason or of a cause that carries one.
+    Unread(LoadRefusal, Option<LoadCause>, Box<Unread>),
+    Stopped(MetadataOutcome, FailedReads),
     OpenedWarm,
     OpenedCold,
     OpenedFresh,
 }
 
-/// `Unread` summarizes unread slot units and suffix blocks for a refused warm load.
+/// `Unread` summarizes unread slot units and suffix blocks for a refused warm load. `unit_read` and `lsn_read`
+/// state what left `first_unit` and `first_lsn` unread; each is `None` where nothing is unread and where two
+/// completed reads of the place returned other bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unread {
     pub units: u32,
@@ -56,11 +63,15 @@ pub struct Unread {
     pub disputed_units: u32,
     pub disputed_blocks: u64,
     pub second_reads: u32,
+    pub unit_read: Option<ReadEnd>,
+    pub lsn_read: Option<ReadEnd>,
+    pub failed_reads: FailedReads,
 }
 
 impl Unread {
     pub(super) fn of(warm: &super::report::WarmReport) -> Option<Self> {
-        (warm.unread_units > 0 || warm.suffix_missed > 0).then_some(Self {
+        let unread = warm.unread_units > 0 || warm.suffix_missed > 0;
+        (unread || warm.failed_reads.count() > 0).then_some(Self {
             units: warm.unread_units,
             first_unit: warm.first_unread_unit,
             blocks: warm.suffix_missed,
@@ -68,25 +79,35 @@ impl Unread {
             disputed_units: warm.disputed_units,
             disputed_blocks: warm.disputed_blocks,
             second_reads: warm.second_reads,
+            unit_read: warm.first_unit_read,
+            lsn_read: warm.first_lsn_read,
+            failed_reads: warm.failed_reads,
         })
     }
 }
 
 impl fmt::Display for Unread {
+    /// Each `Option` prints `-` for `None`. `first_unit_read` and `first_lsn_read` print `unit_read` and
+    /// `lsn_read` as [`ReadEnd`] formats them.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let first = |first: Option<u64>| first.map_or_else(|| "-".to_owned(), |at| at.to_string());
+        let ended =
+            |read: Option<ReadEnd>| read.map_or_else(|| "-".to_owned(), |end| end.to_string());
         write!(
             f,
             "unread_units={} first_unread_unit={} unread_blocks={} first_unread_lsn={} disputed_units={} \
-             disputed_blocks={} second_reads={}",
+             disputed_blocks={} second_reads={} first_unit_read={} first_lsn_read={}",
             self.units,
             first(self.first_unit.map(u64::from)),
             self.blocks,
             first(self.first_lsn),
             self.disputed_units,
             self.disputed_blocks,
-            self.second_reads
-        )
+            self.second_reads,
+            ended(self.unit_read),
+            ended(self.lsn_read)
+        )?;
+        self.failed_reads.named(f)
     }
 }
 
@@ -230,7 +251,7 @@ coded!(AtomicsRefusal:
     StripeNotPowerOfTwo { stripe }, NoQualifyingRange
 );
 coded!(DeriveRefusal: ; wraps Ineligible, Atomics);
-coded!(SupplyRefusal: NoMechanism, SharedNamespace; wraps Derive);
+coded!(SupplyRefusal: NoMechanism, SharedNamespace, BelowRootSpan { capacity, least }; wraps Derive);
 coded!(GateRefusal:
     Unsupported, CommandFailed(step), AuthorityLost, ReportUnreadable, ReservationType, ForeignHolder,
     ForeignRegistrant, DuplicateOwnRecord, NotHolder
@@ -242,7 +263,7 @@ coded!(MetadataOutcome:
     wraps Unfenced, Unloadable
 );
 coded!(SingleReachCheck:
-    Records(error), Deposed, Reach(reach), PastLimit(past: fields), Fresh, Restart, Volume(trigger), AttachPending,
+    Records(error), Deposed, Reach(reach), PastLimit(past: fields), Window(window_us), Fresh, Restart, Volume(trigger), AttachPending,
     Exhausted(refusal),
     SuffixOnly, Origin, Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver),
     Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Reread(error), Superseded, Named,
@@ -258,7 +279,7 @@ coded!(restart::Check = "restart::Check":
     PastLimit(past: fields), Volume(trigger),
     Exhausted(refusal), SuffixOnly, Named, Local(local), Driver(driver), Ready(failed), HostId(failed),
     FirstReport(failed), NotHolding(refusal), Unobserved, Bump(error), Preempt(failed), SecondReport(failed),
-    NotSole(refusal), Coverage(refused)
+    NotSole(refusal), Coverage(refused), Confirm(error)
 );
 coded!(fresh::Check = "fresh::Check":
     Records(error), Unobserved, Deposed, Restart, Reach(reach), PastLimit(past: fields), Volume(trigger), Origin,
@@ -273,7 +294,7 @@ coded!(takeover::Check = "takeover::Check":
     Unfenced, Local(local),
     TakeOver(error), Driver(driver), Ready(failed), HostId(failed), FirstReport(failed), Unparsed(refusal),
     Holder(refusal), Register(failed), Preempt(failed), SecondReport(failed), NotSole(refusal),
-    SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named
+    SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named, Unvetted(reason: fields)
 );
 
 impl OpenReason {
@@ -296,7 +317,7 @@ impl OpenReason {
         reason: Option<ClockReason>,
         unread: Option<Unread>,
     ) -> Self {
-        match (cause, reason, unread) {
+        match (cause, reason, unread.map(Box::new)) {
             (Some(LoadCause::Clock), Some(reason), unread) => {
                 Self::Clocked(refusal, reason, unread)
             }
@@ -332,7 +353,7 @@ impl fmt::Display for OpenReason {
             Self::Clocked(refusal, reason, unread) => {
                 refusal.write_code(f)?;
                 write!(f, " cause={:?} {reason}", LoadCause::Clock)?;
-                unread.map_or(Ok(()), |unread| write!(f, " {unread}"))
+                (unread.as_ref()).map_or(Ok(()), |unread| write!(f, " {unread}"))
             }
             Self::Unfit => f.write_str(
                 "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
@@ -343,6 +364,10 @@ impl fmt::Display for OpenReason {
                     write!(f, " cause={cause:?}")?;
                 }
                 write!(f, " {unread}")
+            }
+            Self::Stopped(outcome, failed_reads) => {
+                outcome.write_code(f)?;
+                failed_reads.named(f)
             }
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),

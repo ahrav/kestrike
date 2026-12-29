@@ -3,7 +3,8 @@
  * SPDK's log callback and DPDK's log stream share one hold. During a hold, both libraries' lines go to
  * a buffer in memory, so logging proceeds while standard error stalls.
  *
- * Outside a hold, SPDK's callback writes its line to standard error. DPDK calls wrote_dpdk with its
+ * Outside a hold, SPDK's callback writes its line to the stream a caller gave DPDK's log, and to
+ * standard error where DPDK logs to the shim's own stream or to none. DPDK calls wrote_dpdk with its
  * stream's lock held, so wrote_dpdk queues the line and returns, and the shim's writer thread writes
  * the queue to standard error. If a hold begins while the writer thread stalls, the hold buffers DPDK
  * lines that arrive during the hold.
@@ -17,11 +18,14 @@
  * Queued lines keep their order among themselves. Other output can reach standard error ahead of an
  * earlier queued line: SPDK's lines, and the held lines that a caller writes after a hold. A queued
  * line goes to the file that descriptor 2 names when the writer thread writes it, so a caller must see
- * its earlier lines arrive before it repoints descriptor 2.
+ * its earlier lines arrive before it repoints descriptor 2. A failed write loses the rest of its line, and the
+ * writer thread goes on with the next line.
  *
  * The destructor drained runs on exit and on a return from main, after the atexit handlers. It flushes
- * DPDK's stream, then waits until the queue is written or DRAIN_SECONDS pass. Lines logged after
- * drained can stay unwritten, as can queued lines after _exit, abort or a fatal signal.
+ * DPDK's stream, then waits until the queue is written or DRAIN_SECONDS pass. If no writer thread runs
+ * and drained cannot start one, drained returns without waiting and the queued lines stay unwritten.
+ * Lines logged after drained can stay unwritten, as can queued lines after _exit, abort or a fatal
+ * signal.
  */
 
 #define _GNU_SOURCE
@@ -150,8 +154,12 @@ static bool closed(bool *hold)
 	return refused;
 }
 
-/* The caller must hold print_lock. Writing to STDERR_FILENO keeps printed independent of the stderr stream lock. */
-static void printed(const char *text, size_t len)
+/*
+ * The caller must hold print_lock. Writing to STDERR_FILENO keeps printed independent of the stderr
+ * stream lock. printed returns true after writing all len bytes. It retries EINTR and returns false
+ * if write returns zero or fails with another error.
+ */
+static bool printed(const char *text, size_t len)
 {
 	while (len > 0) {
 		ssize_t wrote = write(STDERR_FILENO, text, len < PIPE_BUF ? len : PIPE_BUF);
@@ -160,17 +168,32 @@ static void printed(const char *text, size_t len)
 			text += wrote;
 			len -= (size_t)wrote;
 		} else if (wrote == 0 || errno != EINTR) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* The caller must hold the lock of out, a stream that a caller gave DPDK's log. */
+static void streamed(FILE *out, const char *text, size_t len)
+{
+	while (len > 0) {
+		size_t part = len < PIPE_BUF ? len : PIPE_BUF;
+
+		if (fwrite(text, 1, part, out) != part) {
 			return;
 		}
+		text += part;
+		len -= part;
 	}
 }
 
+/* rendered clears errno before vasprintf so only a fresh ENOMEM triggers a second formatting pass. logged restores errno. */
 static size_t rendered(char *text, size_t prefix, bool *cut, char **whole, size_t *size,
 		       const char *format, va_list args)
 {
 	va_list again;
 	size_t kept = prefix;
-	int entered = errno;
 	int wrote;
 
 	va_copy(again, args);
@@ -192,18 +215,18 @@ static size_t rendered(char *text, size_t prefix, bool *cut, char **whole, size_
 		}
 	}
 	va_end(again);
-	errno = entered;
 	return kept;
 }
 
-static void logged(int level, const char *file, const int line, const char *func,
-		   const char *format, va_list args)
+static void emitted(int level, const char *file, const int line, const char *func,
+		    const char *format, va_list args)
 {
 	char text[LINE_BYTES];
 	char *whole = NULL;
 	size_t prefix, kept, size = 0;
 	bool cut = false;
 	bool hold;
+	FILE *own;
 
 	if (level < SPDK_LOG_ERROR || level > SPDK_LOG_DEBUG || level > spdk_log_get_print_level()) {
 		return;
@@ -219,6 +242,7 @@ static void logged(int level, const char *file, const int line, const char *func
 	}
 	pthread_mutex_lock(&held_lock);
 	hold = holding;
+	own = dpdk_stream;
 	if (hold) {
 		if (cut) {
 			text[kept - 1] = '\n';
@@ -227,17 +251,44 @@ static void logged(int level, const char *file, const int line, const char *func
 	}
 	pthread_mutex_unlock(&held_lock);
 	if (!hold) {
+		/*
+		 * An unheld line goes to the stream a caller gave DPDK's log, under that
+		 * stream's lock. Where DPDK logs to the shim's own stream or to none, it
+		 * goes to standard error.
+		 */
+		FILE *out = rte_log_get_stream();
+
 		if (cut && whole == NULL) {
 			text[kept - 1] = '\n';
 		}
-		pthread_mutex_lock(&print_lock);
-		printed(text, kept);
-		if (whole != NULL) {
-			printed(whole + (kept - prefix), size - (kept - prefix));
+		if (out == own || out == stderr) {
+			pthread_mutex_lock(&print_lock);
+			/* emitted writes the remainder only after printed finishes the part containing the line's stamp. */
+			if (printed(text, kept) && whole != NULL) {
+				printed(whole + (kept - prefix), size - (kept - prefix));
+			}
+			pthread_mutex_unlock(&print_lock);
+		} else {
+			flockfile(out);
+			streamed(out, text, kept);
+			if (whole != NULL) {
+				streamed(out, whole + (kept - prefix), size - (kept - prefix));
+			}
+			fflush(out);
+			funlockfile(out);
 		}
-		pthread_mutex_unlock(&print_lock);
 	}
 	free(whole);
+}
+
+/* logged is SPDK's log callback. It preserves the SPDK caller's errno across emitted's clock read, formatting, and writes. */
+static void logged(int level, const char *file, const int line, const char *func,
+		   const char *format, va_list args)
+{
+	int entered = errno;
+
+	emitted(level, file, line, func, format, args);
+	errno = entered;
 }
 
 static size_t line_len(const char *text, size_t len)
@@ -339,9 +390,11 @@ static void started(void)
 	pthread_sigmask(SIG_SETMASK, &entered, NULL);
 }
 
+/* DPDK's log-stream write callback preserves the caller's errno. */
 static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 {
 	size_t at = 0;
+	int entered = errno;
 
 	(void)cookie;
 	pthread_mutex_lock(&held_lock);
@@ -360,6 +413,7 @@ static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 		at += len;
 	}
 	pthread_mutex_unlock(&held_lock);
+	errno = entered;
 	return (ssize_t)size;
 }
 

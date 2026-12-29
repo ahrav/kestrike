@@ -525,14 +525,15 @@ fn a_foreign_name_takes_the_place_of_a_cause_that_keeps_a_standby_out_and_of_no_
         Blocker::ReplacementExhausted,
         Blocker::RestartHeld,
     ];
-    const OUTSIDE_BOTH_REASONS: [(Blocker, bool); 7] = [
+    const OUTSIDE_BOTH_REASONS: [(Blocker, bool); 8] = [
         (Blocker::StandbySilent, true),
         (Blocker::ControlPlaneUnavailable, false),
         (Blocker::StoreUnavailable, false),
         (Blocker::LossUnconfirmed, false),
         (Blocker::SelfSuspect, false),
         (Blocker::QuorumUnreachable, false),
-        (Blocker::StandbyStalled, false),
+        (Blocker::StandbyStalled, true),
+        (Blocker::MoveBound, false),
     ];
     let mut rows: Vec<(Option<Blocker>, bool)> = vec![(None, true)];
     rows.extend(WHY_NO_STANDBY_ENROLLS.map(|blocker| (Some(blocker), true)));

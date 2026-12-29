@@ -76,6 +76,10 @@ pub enum Access {
 
 /// The calling thread's effective user, the owner of `/proc/thread-self`.
 pub(crate) fn user() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some(user) = tests::AS_USER.get() {
+        return Ok(user);
+    }
     Ok(std::fs::metadata("/proc/thread-self")?.uid())
 }
 

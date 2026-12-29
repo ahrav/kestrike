@@ -57,7 +57,7 @@
 //!   [`PortableExpiry::ABSENT`] of a binding published live-only, whose deadline no load can honor, a
 //!   `(key, version)` the tenure's fenced coverage covers, or a record of version 0 whose key the coverage
 //!   touches, since FILL admission admits version 0 only while no interval of its key is held and an INVALIDATE of
-//!   any interval removes every version of its key. The omission applies alike to a checkpoint entry and to a
+//!   any interval removes an object of version 0 of its key. The omission applies alike to a checkpoint entry and to a
 //!   certified suffix's insert. The conversion identifies the absent pair from the stored pair alone.
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
@@ -105,6 +105,7 @@
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
 //!   [`SPARES`](super::super::recovery::checkpoint::SPARES) emptied read buffers for the owner's copies, counted in
 //!   its estimate.
+//!   On a single-place volume, a warm load links members in extent order.
 
 use std::sync::Arc;
 
@@ -133,7 +134,9 @@ use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
-use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
+use super::super::recovery::checkpoint::{
+    Chunk, Damage, Loaded, ReadEnd, SlotLoad, mark as mark_units,
+};
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
@@ -146,7 +149,7 @@ use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
 
 /// What a tenure's acknowledged shard record names for its warm bootstrap. Its expiry pairs convert under the shard's
-/// configured clock contract, which the writer must have shared: no record carries the writer's scale, and attach
+/// configured clock contract. A RESET root carries its writer's clock contract. For a checkpoint, attach
 /// checks the clock against the local configuration alone (ONE-CONTRACT). The source names the checkpoint, its cut and the ancestry's
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
@@ -161,8 +164,9 @@ pub struct WarmSource {
     ancestry: Ancestry,
     layout: Layout,
     reader: u64,
-    coverage: Coverage,
-    captures: bool,
+    coverage: Arc<Coverage>,
+    /// `captures_until` is `Some` when the tenure runs capture passes and holds the deadline passed to `SlotReader::reading_units`.
+    captures_until: Option<u64>,
 }
 
 impl WarmSource {
@@ -174,7 +178,7 @@ impl WarmSource {
         record: &ShardRecord,
         layout: Layout,
         session: &Session,
-        coverage: &Coverage,
+        coverage: &Arc<Coverage>,
     ) -> Option<Self> {
         Some(Self {
             shard: record.shard,
@@ -183,13 +187,13 @@ impl WarmSource {
             ancestry: record.ancestry,
             layout,
             reader: session.get(),
-            coverage: coverage.clone(),
-            captures: false,
+            coverage: Arc::clone(coverage),
+            captures_until: None,
         })
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
-        self.captures = captures;
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
+        self.captures_until = until;
     }
 
     /// The records layout the source reads.
@@ -202,18 +206,22 @@ impl WarmSource {
         self.named
     }
 
+    #[cfg(test)]
+    pub(crate) fn shares(&self, coverage: &Arc<Coverage>) -> bool {
+        Arc::ptr_eq(&self.coverage, coverage)
+    }
+
     pub(super) fn sourced(&self) -> Sourced<'_> {
         Sourced {
             layout: &self.layout,
             named: self.named,
             cut: self.cut,
             ancestry: self.ancestry.as_slice(),
-            coverage_bytes: self.coverage.heap_bytes(),
         }
     }
 
     pub(super) fn uncovered(mut self) -> Self {
-        self.coverage = self.coverage.emptied();
+        self.coverage = Arc::new(self.coverage.emptied());
         self
     }
 }
@@ -225,8 +233,6 @@ pub(crate) struct Sourced<'v> {
     pub(crate) named: NamedCheckpoint,
     pub(crate) cut: u64,
     pub(crate) ancestry: &'v [crate::failover::records::Suffix],
-    /// `coverage_bytes` counts the source's coverage heap allocation toward the shared-memory estimate.
-    pub(crate) coverage_bytes: usize,
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
@@ -288,8 +294,7 @@ impl Planned {
         );
         let shared = composed
             .index
-            .map_or(0, |index| index.inventory().geometry_bytes)
-            .checked_add(source.coverage_bytes)?;
+            .map_or(0, |index| index.inventory().geometry_bytes);
         let warm = warm_estimate(load, payload_units, (lanes, groups, shared))?;
         let window = Charge::decode(read_len as usize);
         let charged = held.checked_mul(window.input.checked_add(window.output)?)?;
@@ -359,10 +364,13 @@ pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     1 << room.ilog2()
 }
 
+/// How a warm bootstrap's read of slot units or suffix blocks ended: with its bytes, or without them by the
+/// `ReadEnd` that its terminal or its final submit refusal gave. `Unreadable` carries the end where it is the status
+/// Unrecovered Read Error.
 pub(super) enum SlotEnd<'b> {
     Read(&'b [u8]),
-    Failed,
-    Unreadable,
+    Failed(ReadEnd),
+    Unreadable(ReadEnd),
 }
 
 /// [`convert`] calls `payload_of` only when `units <= job.max_units`.
@@ -378,17 +386,15 @@ pub(super) fn clock_verdict(
     Recovery::new(&contract.encode(), contract, reading, *sample).verdict()
 }
 
-/// `destinations` returns the count of enabled shards a warm load installs into.
-///
 /// # Errors
 ///
 /// `destinations` returns `MetadataFailed` when the storage has no index and `Unloadable(Limits)` when the index
 /// has zero enabled shards.
-pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<usize, MetadataOutcome> {
+pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<(), MetadataOutcome> {
     match index.map(|index| index.enabled().len()) {
         None => Err(MetadataOutcome::MetadataFailed),
         Some(0) => Err(MetadataOutcome::Unloadable(LoadRefusal::Limits)),
-        Some(count) => Ok(count),
+        Some(_) => Ok(()),
     }
 }
 
@@ -505,7 +511,8 @@ impl Placed {
             },
             expires_at_s: self.expires_at_s,
             locator: self.locator,
-            tail: entry.tail,
+            tail: entry.tail(),
+            visited: entry.visited(),
         }
     }
 }
@@ -538,9 +545,18 @@ pub(super) struct Converted {
 }
 
 impl Converted {
-    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
-        self.refusal = Some(MetadataOutcome::Unloadable(refusal));
-        self.cause = cause;
+    /// If `cause` is `Some(c)` and `c.droppable()` is true, `refuse` stores the refusal and cause only in an empty refusal slot and returns `false`. Otherwise, `refuse` stores both unconditionally and returns `true`.
+    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) -> bool {
+        let holds = !cause.is_some_and(LoadCause::droppable);
+        if holds || self.refusal.is_none() {
+            self.refusal = Some(MetadataOutcome::Unloadable(refusal));
+            self.cause = cause;
+        }
+        holds
+    }
+
+    fn held(&self) -> bool {
+        self.refusal.is_some() && !self.cause.is_some_and(LoadCause::droppable)
     }
 }
 
@@ -567,6 +583,9 @@ thread_local! {
     /// [`PortableExpiry::ABSENT`] as a member that never expires, though its units may hold a later fill's record.
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static KEPT_PAIRS_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This thread's negative control makes `Unrestorable` for a withheld entry take precedence over
+    /// `OtherEncoding` in `stage_warm`.
+    pub(crate) static WITHHELD_AHEAD_OF_ENCODING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A whole withdrawal runs just before a stage's pool-gate try-lock.
     pub(super) static WITHDRAW_BEFORE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A withdrawal's compare-and-swap lands inside the commit's hold, after its admission read.
@@ -584,14 +603,14 @@ thread_local! {
 /// restores. A job stops at its first refusal and drops its remaining chunks on the helper. The restored entries leave as one run ascending by
 /// slot and the late entries by lane, which the installs merge; each carries its fingerprint, which the destination's
 /// collision check at the marks groups its pairs by.
-pub(super) fn convert(job: Convert) -> Converted {
+pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
     let ((root, local), (before, reading)) = (job.contracts, job.sample);
     let recovery = Recovery::new(&root, &local, &reading, before);
     let split = job.split;
     let entries = job.chunks.iter().map(Chunk::len).sum();
     let mut out = Converted {
         destination: job.destination,
-        placed: Vec::with_capacity(entries),
+        placed: Vec::with_capacity(if BEHIND { 0 } else { entries }),
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
@@ -603,7 +622,8 @@ pub(super) fn convert(job: Convert) -> Converted {
         reason: None,
         chunks: Vec::with_capacity(job.chunks.len()),
     };
-    for chunk in job.chunks {
+    let mut chunks = job.chunks.into_iter();
+    while let Some(chunk) = chunks.next() {
         let index = out.chunks.len();
         for (at, entry, extents) in chunk.placed() {
             let named = entry.identity;
@@ -613,7 +633,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                     && locator.start_unit() + u64::from(locator.len_units()) <= split.payload_units
             };
             if !extents.iter().all(geometry)
-                || usize::from(entry.tail) >= IO_UNIT
+                || usize::from(entry.tail()) >= IO_UNIT
                 || slot_of(entry) >= split.slots
                 || at.max(index) > u32::MAX as usize
             {
@@ -645,26 +665,30 @@ pub(super) fn convert(job: Convert) -> Converted {
                 out.expired += 1;
                 continue;
             }
-            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
-                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
-                break;
-            }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
                 let cause = match deadline {
                     Err(Withheld::Malformed) => LoadCause::Saved,
-                    _ if extents.len() != 1 => LoadCause::Limit,
-                    _ => LoadCause::Clock,
+                    Err(_) => LoadCause::Clock,
+                    Ok(_) => LoadCause::Limit,
                 };
                 if let (LoadCause::Clock, Err(withheld)) = (cause, deadline) {
                     out.reason = ClockReason::of(withheld, &reading);
                 }
-                out.refuse(LoadRefusal::Unrestorable, Some(cause));
-                break;
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                    break;
+                }
+                continue;
             };
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                if out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved)) || !BEHIND {
+                    break;
+                }
+                continue;
+            }
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
-            let len = record_len(units, entry.tail);
+            let len = record_len(units, entry.tail());
             let payload = fits_largest(units, job.max_units)
                 .then(|| job.record.payload_of(len))
                 .flatten();
@@ -674,9 +698,14 @@ pub(super) fn convert(job: Convert) -> Converted {
                     false => LoadCause::Saved,
                     true => LoadCause::Limit,
                 };
-                out.refuse(LoadRefusal::Unrestorable, Some(cause));
-                break;
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                    break;
+                }
+                continue;
             };
+            if BEHIND {
+                continue;
+            }
             let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
             out.extents[band].push(bits);
             (out.units, out.payload) = (out.units + units as usize, out.payload + payload as usize);
@@ -705,7 +734,15 @@ pub(super) fn convert(job: Convert) -> Converted {
         }
         out.chunks.push(chunk);
         if out.refusal.is_some() {
-            return out;
+            if out.held() {
+                return out;
+            }
+            if !BEHIND {
+                let consumed = std::mem::take(&mut out.chunks);
+                drop(out);
+                let chunks = consumed.into_iter().chain(chunks).collect();
+                return convert::<true>(Convert { chunks, ..job });
+            }
         }
     }
     // A lane holds a range of slots, so ordering the late entries by lane, then by their place in the load, leaves
@@ -728,80 +765,166 @@ fn live_only(pair: (u64, u32)) -> bool {
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
 pub(super) type Pairs = Vec<Pair>;
 
-/// The publication pairs of `destination`, `(fingerprint, allocation)` for each restored entry of its pieces in
-/// `converted`, ordered by publication group under `routing` and `groups`, the order its publication writes them in;
-/// and whether two of them share a fingerprint. One pass over the entries' places sizes the groups by their
-/// fingerprints; a second writes each pair once, at the next place of its group, reading its allocation tag from its
-/// chunk. Equal fingerprints share a group, so [`repeated`] checks each group alone.
-fn destination_pairs(
-    converted: &[Converted],
-    (routing, groups): (&(KeyHasher, ValidatedIndex), &(Vec<usize>, usize)),
+/// `skip` counts restored entries across all matching pieces in `converted` order.
+fn places<'c>(
+    converted: &'c [Converted],
     destination: usize,
-) -> (Pairs, bool) {
+    (mut skip, mut run): (usize, usize),
+    mut each: impl FnMut(&'c Placed, &'c [Chunk]),
+) {
     let pieces = (converted.iter()).filter(|piece| piece.destination == destination);
-    let places = pieces.flat_map(|piece| {
-        let places = (piece.placed.iter()).chain(&piece.late);
-        places.map(move |placed| (placed, &piece.chunks[..]))
-    });
-    let group = |placed: &Placed| group_of(routing, &groups.0, placed.print);
-    let mut starts = vec![0; groups.1 + 1];
-    for (placed, _) in places.clone() {
-        starts[group(placed) + 1] += 1;
+    for piece in pieces {
+        for places in [&piece.placed[..], &piece.late[..]] {
+            let passed = skip.min(places.len());
+            let taken = run.min(places.len() - passed);
+            (skip, run) = (skip - passed, run - taken);
+            for placed in &places[passed..passed + taken] {
+                each(placed, &piece.chunks);
+            }
+        }
     }
-    for group in 1..starts.len() {
-        starts[group] += starts[group - 1];
-    }
-    let mut next = starts[..groups.1].to_vec();
-    let free = Pair {
-        fingerprint: 0,
-        tag: 0,
-    };
-    let mut pairs = vec![free; starts[groups.1]];
-    for (placed, chunks) in places {
-        let at = &mut next[group(placed)];
-        pairs[*at] = Pair {
-            fingerprint: placed.print,
-            tag: placed.entry(chunks).identity.allocation,
-        };
-        *at += 1;
-    }
-    let mut table = Vec::new();
-    let prints = |group: &[usize]| {
-        pairs[group[0]..group[1]]
-            .iter()
-            .map(|pair| pair.fingerprint)
-    };
-    let collided = (starts.windows(2)).any(|group| repeated(prints(group), &mut table));
-    (pairs, collided)
 }
 
-/// `repeated` reports whether two of `words` are equal.
-///
-/// Each call clears `table` and resizes it to two entries for no words, otherwise to [`table_len`] of the word count,
-/// at least twice and fewer than four times the count, within the four words per entry [`warm_estimate`] charges. The
-/// table entry 0 marks a free entry, so a separate flag records the word 0.
-fn repeated(words: impl ExactSizeIterator<Item = u64>, table: &mut Vec<u64>) -> bool {
-    const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
-    let size = table_len(words.len()).max(2);
-    table.clear();
-    table.resize(size, 0);
-    let index = u64::BITS - size.trailing_zeros();
-    let mut zero = false;
-    for word in words {
-        if word == 0 {
-            if zero {
+/// `Pass` tracks the collision-check stage for a lane's current destination.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    #[default]
+    Count,
+    Place,
+    Check,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Marks {
+    grouped: usize,
+    pass: Pass,
+    at: usize,
+    starts: Vec<usize>,
+    next: Vec<usize>,
+    seen: Seen,
+    marked: usize,
+}
+
+impl Marks {
+    fn group(
+        &mut self,
+        converted: &[Converted],
+        (routing, groups): (&(KeyHasher, ValidatedIndex), &(Vec<usize>, usize)),
+        (destination, pairs): (usize, &mut Pairs),
+    ) -> bool {
+        let pieces = (converted.iter()).filter(|piece| piece.destination == destination);
+        let entries: usize = pieces
+            .map(|piece| piece.placed.len() + piece.late.len())
+            .sum();
+        let group = |placed: &Placed| group_of(routing, &groups.0, placed.print);
+        let run = |at: usize| (entries - at).min(INSTALL_RUN);
+        let free = Pair {
+            fingerprint: 0,
+            tag: 0,
+        };
+        if self.pass == Pass::Count {
+            if self.at == 0 {
+                self.starts.clear();
+                self.starts.resize(groups.1 + 1, 0);
+                *pairs = Vec::with_capacity(entries);
+            }
+            let run = run(self.at);
+            let starts = &mut self.starts[..];
+            places(converted, destination, (self.at, run), |placed, _| {
+                starts[group(placed) + 1] += 1;
+            });
+            // `Count` spreads initialization of `pairs` across ticks, touching each page before `Place` begins.
+            self.at += run;
+            pairs.resize(self.at, free);
+            if self.at < entries {
+                return false;
+            }
+            for group in 1..self.starts.len() {
+                self.starts[group] += self.starts[group - 1];
+            }
+            self.next.clear();
+            self.next.extend_from_slice(&self.starts[..groups.1]);
+            (self.pass, self.at) = (Pass::Place, 0);
+        }
+        if self.pass == Pass::Place {
+            let run = run(self.at);
+            let (next, placed) = (&mut self.next[..], &mut pairs[..]);
+            places(converted, destination, (self.at, run), |place, chunks| {
+                let at = &mut next[group(place)];
+                placed[*at] = Pair {
+                    fingerprint: place.print,
+                    tag: place.entry(chunks).identity.allocation,
+                };
+                *at += 1;
+            });
+            self.at += run;
+            if self.at < entries {
+                return false;
+            }
+            (self.pass, self.at) = (Pass::Check, 0);
+        }
+        let end = self.at + run(self.at);
+        while self.at < end {
+            let above = self.starts.partition_point(|&start| start <= self.at);
+            let (first, bound) = (self.starts[above - 1], self.starts[above]);
+            if self.at == first {
+                self.seen.begin(bound - first);
+            }
+            let run = bound.min(end);
+            let mut prints = pairs[self.at..run].iter().map(|pair| pair.fingerprint);
+            if prints.any(|print| self.seen.repeats(print)) {
                 return true;
             }
-            zero = true;
-            continue;
+            self.at = run;
         }
+        if self.at == entries {
+            (self.grouped, self.pass, self.at) = (self.grouped + 1, Pass::Count, 0);
+        }
+        false
+    }
+
+    fn unmarked<'c>(
+        &self,
+        converted: &'c [Converted],
+        lane: usize,
+    ) -> impl Iterator<Item = &'c u64> {
+        let mut skip = self.marked;
+        converted.iter().flat_map(move |piece| {
+            let passed = skip.min(piece.extents[lane].len());
+            skip -= passed;
+            &piece.extents[lane][passed..]
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Seen {
+    table: Vec<u64>,
+    zero: bool,
+}
+
+impl Seen {
+    pub(super) fn begin(&mut self, count: usize) {
+        self.table.clear();
+        self.table.resize(table_len(count).max(2), 0);
+        self.zero = false;
+    }
+
+    pub(super) fn repeats(&mut self, word: u64) -> bool {
+        const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+        if word == 0 {
+            return std::mem::replace(&mut self.zero, true);
+        }
+        let index = u64::BITS - self.table.len().trailing_zeros();
         let hash = (word.wrapping_mul(SPREAD) >> index) as usize;
-        match probe(table, hash, |held| held == 0, |held| held == word) {
-            Ok(_) => return true,
-            Err(at) => table[at] = word,
+        match probe(&self.table, hash, |held| held == 0, |held| held == word) {
+            Ok(_) => true,
+            Err(at) => {
+                self.table[at] = word;
+                false
+            }
         }
     }
-    false
 }
 
 /// The conversion pieces of `shards`, each destination's chunks split into about `2 * lanes / destinations` runs, so
@@ -902,12 +1025,11 @@ pub(super) fn warm_bytes(
     load: &SlotLoad,
     payload_units: u64,
     (lanes, index): (usize, &ValidatedIndex),
-    coverage: &Coverage,
 ) -> Option<usize> {
     let groups = groups_of(index).1;
     let chunks: usize = load.shards.iter().map(Vec::len).sum();
     let entries: usize = load.shards.iter().flatten().map(Chunk::len).sum();
-    let shared = (index.inventory().geometry_bytes).checked_add(coverage.heap_bytes())?;
+    let shared = index.inventory().geometry_bytes;
     warm_estimate(
         (entries, chunks, load.shards.len()),
         payload_units,
@@ -926,8 +1048,8 @@ pub(super) fn warm_bytes(
 /// lane the two run cursors, both copies of the two run slices and the two run counts of an install tick; the
 /// consumed-chunk lists and the pieces' split lists; and the attempt's fixed state, its `Warm` record and per lane a
 /// merge, a tick's fold and the tick's three run lists, its run list, reservation, work, result, refusal and counts;
-/// each piece's chunks slice and the copy the free jobs split off; and the coverage and routing `Arc` blocks,
-/// including `shared_bytes`, the heap bytes of the coverage copy's tables and the routing copy's geometry
+/// each piece's chunks slice and the copy the free jobs split off; and the routing `Arc` block,
+/// including `shared_bytes`, the heap bytes of the routing copy's geometry
 /// tables. Scoped workers' spawn state is allocated beside this estimate.
 fn warm_estimate(
     (entries, chunks, destinations): (usize, usize, usize),
@@ -939,10 +1061,9 @@ fn warm_estimate(
     let emptied = (entries / 64)
         .checked_add(4 * lanes + 1)?
         .checked_mul(3 * size_of::<usize>())?;
-    // Each `Arc` block holds two counts beside its value.
-    let shared =
-        (4 * size_of::<usize>() + size_of::<Coverage>() + size_of::<(KeyHasher, ValidatedIndex)>())
-            .checked_add(shared_bytes)?;
+    // The `Arc` block holds two counts beside its value.
+    let shared = (2 * size_of::<usize>() + size_of::<(KeyHasher, ValidatedIndex)>())
+        .checked_add(shared_bytes)?;
     let tick = size_of::<Vec<&[Placed]>>()
         + size_of::<u64>()
         + size_of::<((Lane<'static>, Vec<&[Placed]>), usize)>()
@@ -1258,6 +1379,8 @@ pub(super) struct Warm {
     destinations: usize,
     split: Split,
     held: Vec<u64>,
+    marks: Vec<Marks>,
+    overlap: bool,
     coverage: Option<Arc<Coverage>>,
     /// The storage's hasher and index geometry, which the collision check and the publication route by.
     routing: (KeyHasher, ValidatedIndex),
@@ -1265,6 +1388,8 @@ pub(super) struct Warm {
     sample: (Option<u64>, Reading),
     /// Conversions dispatched and not yet landed.
     converting: usize,
+    /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
+    deferred: Option<(LoadRefusal, Option<LoadCause>)>,
     units: usize,
     payload: usize,
     omitted: u64,
@@ -1296,6 +1421,22 @@ impl Warm {
             Stage::Mark | Stage::Hold | Stage::Install | Stage::Publish | Stage::Commit => true,
             Stage::Done => false,
         }
+    }
+
+    fn lapsing(&self, local: &ClockContract) -> u64 {
+        let (before, reading) = self.sample;
+        let recovery = Recovery::new(&self.contracts, local, &reading, before);
+        let units = |piece: &Converted| {
+            let lapsing = |placed: &&Placed| {
+                let entry = placed.entry(&piece.chunks);
+                recovery.deadline((entry.deadline_ns, entry.lifetime_ms)) == Err(Withheld::Expired)
+            };
+            let restored = piece.placed.iter().chain(&piece.late).filter(lapsing);
+            restored
+                .map(|placed| u64::from(placed.locator.len_units()))
+                .sum::<u64>()
+        };
+        self.converted.iter().map(units).sum()
     }
 }
 
@@ -1363,9 +1504,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn stage_warm(
         &mut self,
         load: SlotLoad,
-        coverage: Coverage,
+        coverage: impl Into<Arc<Coverage>>,
         certified: Vec<(u64, u64)>,
     ) {
+        let coverage = coverage.into();
         let contracts = self.storage.clock.encode();
         debug_assert!(
             self.metadata.fenced.is_some(),
@@ -1405,18 +1547,28 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ok(()) => None,
         };
+        #[cfg(test)]
+        let refused = match refused {
+            Some((LoadRefusal::OtherEncoding, _))
+                if WITHHELD_AHEAD_OF_ENCODING.with(std::cell::Cell::get)
+                    && (load.slot_withheld > 0 || !suffix.withheld.is_empty()) =>
+            {
+                Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
+            }
+            refused => refused,
+        };
         let slots = self.descriptor.slot_count;
         let lanes = (self.storage.recovery.helpers as usize).max(1);
         let payload_units = self.descriptor.geometry.payload_units();
         let groups = groups_of(&index.geometry);
-        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry), &coverage)
+        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry))
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
         let clock = clock_verdict(&self.storage.clock, &sample);
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
-        // may hold a present pair: in an entry the replay kept or dropped, or on a damaged unit.
+        // may hold a present pair: in an entry the replay kept or dropped, or on a failed or lost data unit.
         let judges = || {
             let paired = || load.shards.iter().flatten().any(Chunk::paired);
             #[cfg(test)]
@@ -1470,13 +1622,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             converted: Vec::with_capacity(queued.len()),
             destinations,
             held: Vec::new(),
-            coverage: (!queued.is_empty()).then(|| Arc::new(coverage)),
+            marks: Vec::new(),
+            overlap: false,
+            coverage: (!queued.is_empty()).then_some(coverage),
             queued,
             split,
             routing,
             contracts,
             sample,
             converting: 0,
+            deferred: None,
             units: 0,
             payload: 0,
             omitted: 0,
@@ -1518,7 +1673,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Once the attach passed its gate and submitted a probe.
     #[cfg(test)]
-    pub(crate) fn assume_warm(&mut self, load: SlotLoad, coverage: Coverage) -> Result<(), ()> {
+    pub(crate) fn assume_warm(
+        &mut self,
+        load: SlotLoad,
+        coverage: Arc<Coverage>,
+    ) -> Result<(), ()> {
         let gate = super::fence::Fenced::assumed();
         match &self.metadata.phase {
             Phase::Gate { .. } => self.authority.pending_fence = Some(gate),
@@ -1531,7 +1690,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             _ => return Err(()),
         }
         self.budget = EngineBudget::unlimited();
-        self.metadata.assumed = Some(Box::new(super::metadata::Assumed { load, coverage }));
+        self.metadata.assumed = Some(Box::new(super::metadata::Assumed {
+            load,
+            coverage: Arc::unwrap_or_clone(coverage),
+        }));
         Ok(())
     }
 
@@ -1544,7 +1706,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
         let index = self.storage.index();
         let index = match (index, destinations(index.map(|index| &index.geometry))) {
-            (Some(index), Ok(_)) => index,
+            (Some(index), Ok(())) => index,
             (_, Err(MetadataOutcome::Unloadable(refusal))) => {
                 return self.refuse(refusal, None, None);
             }
@@ -1565,9 +1727,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
-        let reader = match source.captures {
-            true => reader.reading_units(self.metadata.retries),
-            false => reader,
+        let reader = match source.captures_until {
+            Some(until) => reader.reading_units(self.metadata.retries, until),
+            None => reader,
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1612,6 +1774,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             helpers.dispatch(guard, Job::Slot(work));
         }
         let window = reading.window;
+        reading.reader.expire(self.recovery.now());
         resume_windows(&mut reading.reader, helpers, window);
         for cell in self
             .metadata
@@ -1659,10 +1822,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
+        reading.reader.expire(self.recovery.now());
         let bytes = match &end {
             SlotEnd::Read(bytes) => Some(*bytes),
-            SlotEnd::Unreadable | SlotEnd::Failed => None,
+            SlotEnd::Unreadable(_) | SlotEnd::Failed(_) => None,
         };
+        let failed = bytes.is_none();
         let stated = bytes.and_then(|bytes| reading.reader.stated_in(range, bytes));
         match stated.map(|pair| self.storage.rekey_index(pair)) {
             None | Some(Rekey::Installed) => {}
@@ -1677,9 +1842,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let work = match end {
             SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
-            SlotEnd::Unreadable => reading.reader.unreadable(range),
-            SlotEnd::Failed => reading.reader.failed(range),
+            SlotEnd::Unreadable(end) => reading.reader.unreadable(range, end),
+            SlotEnd::Failed(end) => reading.reader.failed(range, end),
         };
+        let failed = failed && !matches!(work, Taken::Replay);
         match work {
             Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
             Taken::Parked | Taken::Split | Taken::Replay => {
@@ -1687,6 +1853,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         resume_windows(&mut reading.reader, helpers, reading.window);
+        let alone = reading.reader.read_alone();
+        self.recovery.warm_failed_reads(failed, alone);
     }
 
     /// `poll_helpers` adopts this attempt's terminals, at most the adoption bound a tick: a slot job's terminal lands in
@@ -1737,10 +1905,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The predecessor suffix ends this attach certified, `Some` exactly while the volume is open. The value holds
-    /// zero ends after a cold attach and after a warm load that raised none.
+    /// zero ends after a cold attach and after a warm load that raised none, and says which of the two made it.
     pub fn certified(&self) -> Option<LoadedEnds> {
         let warm = self.metadata.warm.as_ref();
-        let raised = || warm.map_or(Vec::new(), |warm| warm.certified.clone());
+        let raised = || warm.map(|warm| warm.certified.clone());
         (self.metadata.is_open()).then(|| LoadedEnds::of(self.authority.session(), raised()))
     }
 
@@ -1750,9 +1918,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.warm_layout
     }
 
-    /// The warm bootstrap's step: adopts the helpers' terminals, then runs the read, dispatches the conversions the
-    /// pool reserves, or runs the marks, the hold, one install or publication tick, or the commit; then folds the pool's
-    /// high-water into the report's helper peaks.
     pub(super) fn warm_step(&mut self) {
         self.warm_stage_step();
         self.record_helper_peaks();
@@ -1851,93 +2016,124 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             {
                 helpers.dispatch(Charge::default(), Job::Free(vec![converted], Vec::new()));
             }
-            return match refusal {
-                MetadataOutcome::Unloadable(refusal) => self.refuse(refusal, cause, reason),
-                outcome => self.end(outcome),
+            let MetadataOutcome::Unloadable(refusal) = refusal else {
+                return self.end(refusal);
             };
+            if !cause.is_some_and(LoadCause::droppable) {
+                return self.refuse(refusal, cause, reason);
+            }
+            let Some(warm) = self.metadata.warm.as_mut() else {
+                return;
+            };
+            warm.converting -= 1;
+            warm.deferred.get_or_insert((refusal, cause));
+        } else {
+            let Some(warm) = self.metadata.warm.as_mut() else {
+                return;
+            };
+            warm.converting -= 1;
+            (warm.units, warm.payload) = (
+                warm.units + converted.units,
+                warm.payload + converted.payload,
+            );
+            warm.omitted += converted.omitted;
+            warm.expired += converted.expired;
+            warm.converted.push(converted);
         }
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
-        warm.converting -= 1;
-        (warm.units, warm.payload) = (
-            warm.units + converted.units,
-            warm.payload + converted.payload,
-        );
-        warm.omitted += converted.omitted;
-        warm.expired += converted.expired;
-        warm.converted.push(converted);
-        if warm.queued.is_empty() && warm.converting == 0 {
-            warm.stage = Stage::Mark;
-            self.recovery.warm_converted(warm.omitted, warm.expired);
+        if !warm.queued.is_empty() || warm.converting != 0 {
+            return;
         }
+        if let Some((refusal, cause)) = warm.deferred.take() {
+            return self.refuse(refusal, cause, None);
+        }
+        warm.stage = Stage::Mark;
+        self.recovery.warm_converted(warm.omitted, warm.expired);
     }
 
-    /// Refuses `Limits` when a destination's restored entries outnumber its index shard's visible limit, then runs the
-    /// collision check and the marks in one [`spread`] of a share per lane: share `k` groups the pairs of destinations
-    /// `k`, `k + lanes` and so on ([`destination_pairs`]) and marks the restored extents of band `k` in the held
-    /// bitmap, writing only its band's words and spilling the bits an extent sets past them, which the holder then
-    /// marks ([`overlapped`]). A lane with a destination or an extent gets a scoped worker, and the owner runs every
-    /// other lane's share. The attempt ends with the first of these that holds: `MetadataFailed` when a share panicked
-    /// or the OS refused to start its worker, `Collided` when two restored keys of one destination share a fingerprint,
-    /// and `Overlap` when two extents share a unit, each before any table write. Otherwise the stage hands the marked
-    /// bitmap to the allocator's hold and keeps each destination's grouped pairs for the
-    /// publication. The bitmap is the attempt's own, so no gate is held.
+    /// `mark` checks for collisions and marks up to `INSTALL_RUN` extents per lane per tick. After all lanes finish
+    /// successfully, `warm.overlap` selects between refusal with `LoadRefusal::Overlap` and advancement to
+    /// `Stage::Hold`.
     fn mark(&mut self) {
-        let cpus = self.storage.recovery.cpus;
+        let (cpus, local) = (self.storage.recovery.cpus, self.storage.clock);
         let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
-        if warm.units as u64 > warm.split.payload_units.saturating_sub(reserve) {
-            return self.refuse(LoadRefusal::Units, Some(LoadCause::Limit), None);
-        }
-        let mut routed = vec![0; warm.destinations];
-        for piece in &warm.converted {
-            routed[piece.destination] += piece.placed.len() + piece.late.len();
-        }
-        // Destination `d` is the `d`th enabled shard, as the attach's plan sets the reader's destinations.
-        let index = &warm.routing.1;
-        let visible = (index.enabled().iter()).map(|on| index.shards()[on.shard.0].visible);
-        if visible.zip(routed).any(|(visible, count)| count > visible) {
-            return self.refuse(LoadRefusal::Limits, None, None);
-        }
         let (destinations, lanes, band) = (warm.destinations, warm.split.lanes, warm.split.band);
-        let mut held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
+        if warm.marks.is_empty() {
+            let capacity = warm.split.payload_units.saturating_sub(reserve);
+            if warm.units as u64 > capacity {
+                let lasting = (warm.units as u64).saturating_sub(warm.lapsing(&local)) > capacity;
+                let cause = lasting.then_some(LoadCause::Limit);
+                return self.refuse(LoadRefusal::Units, cause, None);
+            }
+            let mut routed = vec![0; destinations];
+            for piece in &warm.converted {
+                routed[piece.destination] += piece.placed.len() + piece.late.len();
+            }
+            // Destination `d` is the `d`th enabled shard, as the attach's plan sets the reader's destinations.
+            let index = &warm.routing.1;
+            let visible = (index.enabled().iter()).map(|on| index.shards()[on.shard.0].visible);
+            if visible.zip(routed).any(|(visible, count)| count > visible) {
+                return self.refuse(LoadRefusal::Limits, None, None);
+            }
+            warm.held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
+            warm.pairs = vec![Vec::new(); destinations];
+            warm.marks.resize_with(lanes, Marks::default);
+        }
         let (converted, checked) = (&warm.converted, (&warm.routing, &warm.groups));
-        let extents = |lane| (converted.iter()).flat_map(move |piece| &piece.extents[lane]);
-        let mut bands: Vec<&mut [u64]> = held.chunks_mut(band).collect();
+        let extents = |lane: usize| {
+            let bands = converted.iter().map(|piece| piece.extents[lane].len());
+            bands.sum::<usize>()
+        };
+        let pending = |(lane, marks): (usize, &Marks)| {
+            lane + marks.grouped * lanes < destinations || marks.marked < extents(lane)
+        };
+        let busy: Vec<bool> = warm.marks.iter().enumerate().map(pending).collect();
+        let mut dealt: Vec<Option<(usize, &mut Pairs)>> = (0..lanes).map(|_| None).collect();
+        for (destination, pairs) in warm.pairs.iter_mut().enumerate() {
+            let lane = destination % lanes;
+            if destination / lanes == warm.marks[lane].grouped {
+                dealt[lane] = Some((destination, pairs));
+            }
+        }
+        let mut bands: Vec<&mut [u64]> = warm.held.chunks_mut(band).collect();
         bands.resize_with(lanes, || &mut []);
-        let busy = |lane| lane < destinations || extents(lane).next().is_some();
-        let results = spread(bands, busy, &cpus, |lane, words| {
-            let dealt = (lane..destinations).step_by(lanes);
-            let pairs = dealt.map(|destination| destination_pairs(converted, checked, destination));
-            (
-                pairs.collect::<Vec<_>>(),
-                mark(words, lane * band, extents(lane)),
-            )
-        });
+        let shares = warm.marks.iter_mut().zip(bands).zip(dealt);
+        let results = spread(
+            shares.collect(),
+            |lane| busy[lane],
+            &cpus,
+            |lane, ((marks, words), dealt)| {
+                let collided = dealt.is_some_and(|dealt| marks.group(converted, checked, dealt));
+                let run = (extents(lane) - marks.marked).min(INSTALL_RUN);
+                let extents = marks.unmarked(converted, lane).take(run);
+                let marked = mark(words, lane * band, extents);
+                marks.marked += run;
+                (collided, marked)
+            },
+        );
         let Some(results) = results.into_iter().collect::<Option<Vec<_>>>() else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
-        let (mut pairs, mut collided) = (vec![Vec::new(); destinations], false);
-        let mut marks = Vec::with_capacity(lanes);
-        for (lane, (dealt, marked)) in results.into_iter().enumerate() {
-            for (k, (found, repeats)) in dealt.into_iter().enumerate() {
-                (pairs[lane + k * lanes], collided) = (found, collided | repeats);
-            }
-            marks.push(marked);
-        }
+        let (collided, marked): (Vec<bool>, Vec<_>) = results.into_iter().unzip();
+        let collided = collided.contains(&true);
         #[cfg(test)]
         let collided = collided || COLLIDED.with(std::cell::Cell::get);
         if collided {
             return self.end(MetadataOutcome::Collided);
         }
-        if overlapped(&mut held, marks) {
+        warm.overlap |= overlapped(&mut warm.held, marked);
+        if warm.marks.iter().enumerate().any(pending) {
+            return;
+        }
+        if warm.overlap {
             return self.refuse(LoadRefusal::Overlap, Some(LoadCause::Saved), None);
         }
-        warm.pairs = pairs;
-        warm.held = held;
+        warm.marks = Vec::new();
         warm.stage = Stage::Hold;
     }
 
@@ -2090,7 +2286,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
-        let folded = tables.fold_lanes(pool, walk.0, folds);
+        let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
         walk.returned();
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
@@ -2207,6 +2403,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let committed = storage.readiness.apply(Event::LoadComplete) == Ok(State::Loaded);
         if committed {
             pool.commit_warm();
+            pool.list_places();
+            let clock = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            storage.sweep_behind_load(clock);
         }
         access.release();
         if !committed {
@@ -2258,3 +2457,6 @@ mod suffix_sim_tests;
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "two_ranges_sim_tests.rs"]
+mod two_ranges_sim_tests;

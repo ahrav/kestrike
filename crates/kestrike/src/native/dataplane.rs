@@ -45,7 +45,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::burst::{Port, Unproven};
+use super::burst::Unproven;
 use super::dma::DmaReport;
 use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport, identified};
 use super::env::{Environment, PciAddress};
@@ -263,6 +263,18 @@ pub(crate) fn current_eni<'m>(
     mappings.eni.as_ref().ok_or(DataplaneError::NoEni)
 }
 
+pub fn marked_eni(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
+    let Some(binding) = mappings.eni.as_ref() else {
+        return Ok(());
+    };
+    match mappings.marks.eni {
+        Some(recorded) if host.instance_mark(&binding.eni.bdf) != Some(recorded) => {
+            Err(DataplaneError::Inventory("function"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The recorded network function as a hosted start claims it ahead of its environment's native initialization: its address, the MAC the inventory records for it, and the checked access to its command register.
 ///
 /// A claim is no control of the function. It shows that the inventory is this host's, from this boot, that the function stood on `vfio-pci` when its driver link was read and showed an ENA's PCI id, and that its `config` opened: enough to refuse a start over a record that no completed bind left, ahead of any native step, and to hold the access a later [`stop`](Self::stop) needs. Control is shown by a port of the start's own environment at this address, which `stop` is told.
@@ -296,6 +308,7 @@ pub(crate) fn claim(
     {
         return Err(DataplaneError::Inventory("device"));
     }
+    marked_eni(host, mappings)?;
     let command = open(host, &eni.bdf)
         .map_err(|refused| DataplaneError::Port(PortError::Pci(refused.kind())))?;
     Ok(Claimed {
@@ -411,14 +424,17 @@ pub fn start_port(
 
 /// Proves the port's DMA off and returns the stop proof, which releases
 /// the packet mempools and then retires the port's lease from the
-/// registration.
+/// registration. A port whose stop is already proven is not stopped again:
+/// the call makes no access to its function and gives the proof the port
+/// still holds, since a second write of the command register that failed,
+/// or whose read-back failed, would lose the proven stop.
 ///
 /// # Errors
 ///
 /// [`Unproven`] when the stop is unproven, with the lease kept and the
 /// supervisor asked to contain, or when this port's proof was already taken.
 pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
-    port.stop()?;
+    port.stop_once()?;
     port.stop_proof().ok_or(Unproven)
 }
 

@@ -15,7 +15,7 @@ use super::ids::{Incarnation, KeyId, Label, Ordinal, ResourceId, ResourceKind, S
 use super::obligation::Obligation;
 use super::outcome::{Outcome, VisibilityCause};
 use super::row::{ReportKind, ReportState, Row};
-use super::verdict::{Activations, Violation};
+use super::verdict::{Activations, RuleText, Violation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Custodian {
@@ -62,7 +62,7 @@ pub(crate) enum Checkpoint {
     Healthy { turns: u32, bound: u32 },
 }
 
-const fn fail(obligation: Obligation, row: &Row, rule: &'static str) -> Violation {
+const fn fail(obligation: Obligation, row: &Row, rule: RuleText) -> Violation {
     Violation {
         obligation,
         op: row.op,
@@ -129,7 +129,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Custody,
                 row,
-                "a visibility end returned no held custody",
+                rule!("a visibility end returned no held custody"),
             ));
         }
         *self.mismatched.entry(resource.kind).or_default() += 1;
@@ -150,7 +150,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Custody,
                 row,
-                "a write quota was taken without its command",
+                rule!("a write quota was taken without its command"),
             ));
         }
         if let Some(held) = self.held.get(&resource) {
@@ -158,28 +158,28 @@ impl Custody {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "a counted resource was taken while held",
+                    rule!("a counted resource was taken while held"),
                 ));
             }
             if held.incarnation != incarnation {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "a resource was reused while a custodian held an earlier incarnation",
+                    rule!("a resource was reused while a custodian held an earlier incarnation"),
                 ));
             }
             if custodian.exclusive() && held.custodians.contains(&custodian) {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "an exclusive custodian took a resource it already held",
+                    rule!("an exclusive custodian took a resource it already held"),
                 ));
             }
             if custodian.exclusive() && held.custodians.iter().any(|c| c.exclusive()) {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "two exclusive custodians held one incarnation",
+                    rule!("two exclusive custodians held one incarnation"),
                 ));
             }
             if let (Some(held_span), Some(span)) = (held.span, row.span)
@@ -188,7 +188,7 @@ impl Custody {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "a held extent was taken under different geometry",
+                    rule!("a held extent was taken under different geometry"),
                 ));
             }
         } else {
@@ -196,7 +196,7 @@ impl Custody {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "a span-measured resource was taken without geometry",
+                    rule!("a span-measured resource was taken without geometry"),
                 ));
             }
             if self
@@ -207,7 +207,7 @@ impl Custody {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "a resource was retaken under an earlier incarnation",
+                    rule!("a resource was retaken under an earlier incarnation"),
                 ));
             }
             if custodian.holder()
@@ -217,14 +217,14 @@ impl Custody {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "a holder took a completed incarnation",
+                    rule!("a holder took a completed incarnation"),
                 ));
             }
             if self.open_publication(resource, Some(incarnation)) {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "a slot was reused before its publication's visibility ended",
+                    rule!("a slot was reused before its publication's visibility ended"),
                 ));
             }
         }
@@ -235,7 +235,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Custody,
                 row,
-                "an exclusive custodian retook an incarnation it had returned",
+                rule!("an exclusive custodian retook an incarnation it had returned"),
             ));
         }
         if let (Some(owner), Some(label)) = (row.owner, row.label)
@@ -248,7 +248,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Custody,
                 row,
-                "a slot was taken under another publication",
+                rule!("a slot was taken under another publication"),
             ));
         }
         if let Some((start, len)) = row.span
@@ -264,7 +264,7 @@ impl Custody {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "writable extents overlapped",
+                    rule!("writable extents overlapped"),
                 ));
             }
         }
@@ -292,7 +292,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Custody,
                 row,
-                "a write quota returned before its command's terminal",
+                rule!("a write quota returned before its command's terminal"),
             ));
         }
         let retained = self.retained.get(&resource).copied();
@@ -311,7 +311,7 @@ impl Custody {
                 return Err(fail(
                     Obligation::Custody,
                     row,
-                    "a visibility end named a publication its slot did not hold",
+                    rule!("a visibility end named a publication its slot did not hold"),
                 ));
             }
             self.ended.insert((resource, incarnation));
@@ -321,14 +321,14 @@ impl Custody {
                 return Err(fail(
                     Obligation::Isolation,
                     row,
-                    "a failed owner returned custody its unproven stop retained",
+                    rule!("a failed owner returned custody its unproven stop retained"),
                 ));
             }
             Some(Stop::Unproven) => {
                 return Err(fail(
                     Obligation::Resources,
                     row,
-                    "an unproven stop returned retained custody",
+                    rule!("an unproven stop returned retained custody"),
                 ));
             }
             None => {}
@@ -357,7 +357,7 @@ impl Custody {
                 return Err(fail(
                     Obligation::Resources,
                     row,
-                    "a production report disagreed with the independent count",
+                    rule!("a production report disagreed with the independent count"),
                 ));
             }
             activations.activate(Obligation::Resources);
@@ -393,7 +393,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Resources,
                 row,
-                "a released checkpoint kept capacity its obligations no longer justify",
+                rule!("a released checkpoint kept capacity its obligations no longer justify"),
             ));
         }
         let slots: HashSet<ResourceId> = self
@@ -409,7 +409,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Resources,
                 row,
-                "a released checkpoint left a publication's visibility open",
+                rule!("a released checkpoint left a publication's visibility open"),
             ));
         }
         activations.activate(Obligation::Resources);
@@ -429,7 +429,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Isolation,
                 row,
-                "an isolated stop retained custody no custodian held",
+                rule!("an isolated stop retained custody no custodian held"),
             ));
         }
         self.retained.insert(resource, Stop::Isolated);
@@ -456,21 +456,21 @@ impl Custody {
             return Err(fail(
                 Obligation::Isolation,
                 row,
-                "a healthy checkpoint began with holders outstanding",
+                rule!("a healthy checkpoint began with holders outstanding"),
             ));
         }
         if turns > bound {
             return Err(fail(
                 Obligation::Isolation,
                 row,
-                "a healthy owner starved past its fixture bound",
+                rule!("a healthy owner starved past its fixture bound"),
             ));
         }
         if !exact_hit(interval) {
             return Err(fail(
                 Obligation::Isolation,
                 row,
-                "a healthy owner served no exact bytes",
+                rule!("a healthy owner served no exact bytes"),
             ));
         }
         activations.activate(Obligation::Isolation);
@@ -488,14 +488,14 @@ impl Custody {
             return Err(fail(
                 Obligation::Progress,
                 row,
-                "a qualified checkpoint began with holders outstanding",
+                rule!("a qualified checkpoint began with holders outstanding"),
             ));
         }
         if funded > limit {
             return Err(fail(
                 Obligation::Progress,
                 row,
-                "funded recovery exceeded its action bound",
+                rule!("funded recovery exceeded its action bound"),
             ));
         }
         if !published_exact_hit(interval, row.responded) {
@@ -508,7 +508,7 @@ impl Custody {
             return Err(fail(
                 Obligation::Progress,
                 attempt,
-                "a qualified funded interval produced no exact hit",
+                rule!("a qualified funded interval produced no exact hit"),
             ));
         }
         activations.activate(Obligation::Progress);
@@ -647,7 +647,7 @@ pub(crate) fn judge_custody(
                         return Err(fail(
                             Obligation::Progress,
                             row,
-                            "a qualified checkpoint began with a lease outstanding",
+                            rule!("a qualified checkpoint began with a lease outstanding"),
                         ));
                     }
                     custody.qualified(row, (funded, limit), interval(&ordered, at), activations)?;
