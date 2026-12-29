@@ -865,7 +865,7 @@ mod positions;
 
 const FIRST: FormatId = FormatId([0x44; 16]);
 
-fn opened_under(
+pub(crate) fn opened_under(
     store: &super::super::device::sim::Media,
     label: Labeled,
     head: Option<Head>,
@@ -877,7 +877,7 @@ fn opened_under(
     (outcome, writes)
 }
 
-fn arbitrary_root_area() -> super::super::device::sim::Media {
+pub(crate) fn arbitrary_root_area() -> super::super::device::sim::Media {
     let store = media(MEDIA);
     let mut words = crate::storage::seeded::SplitMix64::new(0x0B1A_4C0D_E5EE_D003);
     for word in store.borrow_mut()[..16_384].as_chunks_mut::<8>().0 {

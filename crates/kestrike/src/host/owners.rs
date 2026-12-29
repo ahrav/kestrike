@@ -15,6 +15,8 @@
 //!   [`RESTART_GRACE_US`] old, and closes the drive [`DRAIN_BOUND_US`] later while that thread still runs.
 //! - FIRST-IN-ORDER: owner `k` receives its first tick once every owner below `k` called [`Pulse::seated`]
 //!   or ended one incarnation.
+//! - HEAD-WAIT: while [`Holding::waits`] returns `true` for an owner's range and the first owner's core is
+//!   active, the loop withholds that owner's ticks, preventing its incarnation starts and ends.
 
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,7 +30,7 @@ use super::time_namespace::{Refused, Source};
 use crate::failover::report::Ended;
 use crate::native::{ArenaRegistration, DeviceStopped, Retained, Unregistered, Watchdog};
 use crate::storage::device::Native;
-use crate::storage::{CloseOut, DRAIN_BOUND_US, Drive, HeadSlots, Platform, Seat, Storage, Turn};
+use crate::storage::{CloseOut, DRAIN_BOUND_US, Drive, Platform, Seat, Storage, Turn};
 
 pub trait Holding {
     type Seat: Send;
@@ -36,6 +38,10 @@ pub trait Holding {
     /// The holder lends `range` for one tenure. It returns `None` while a tenure holds `range` or the drive
     /// closes.
     fn lend(&mut self, range: usize) -> Option<Self::Seat>;
+
+    fn waits(&self, _range: usize) -> bool {
+        false
+    }
 
     fn turn(&mut self, now_us: u64) -> Turn;
 
@@ -262,6 +268,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
             below.ends > 0 || pulse.seated.load(Ordering::Acquire)
         };
         let first = self.owners[..at].iter().zip(self.pulses).all(seated);
+        let waits = !self.owners[0].exited && self.holder.waits(at);
         let (owner, pulse) = (&mut self.owners[at], &self.pulses[at]);
         let count = pulse.statuses.load(Ordering::Acquire);
         if let Some(running) = owner.running.as_ref().filter(|_| count != owner.seen.0) {
@@ -311,7 +318,8 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     State::Idle => first,
                     _ => owner.wake.is_some_and(|at_us| now >= at_us),
                 };
-                due.then(|| owner.wake.take())
+                (due && !waits)
+                    .then(|| owner.wake.take())
                     .and_then(|_| owner.core.step(Event::Tick { now_us: now }))
             }
         };
@@ -427,24 +435,27 @@ pub fn clean_up<'a, P: Platform>(
     }
 }
 
-impl<N: Native, R: FnMut() -> HeadSlots> Holding for (Drive<'_, N>, R) {
+impl<N: Native> Holding for Drive<'_, N> {
     type Seat = Seat<N>;
 
     fn lend(&mut self, range: usize) -> Option<Seat<N>> {
-        let head = (self.1)();
-        self.0.lend(range, head).ok()
+        Drive::lend(self, range).ok()
+    }
+
+    fn waits(&self, range: usize) -> bool {
+        Drive::waits(self, range)
     }
 
     fn turn(&mut self, now_us: u64) -> Turn {
-        self.0.turn(now_us)
+        Drive::turn(self, now_us)
     }
 
     fn close(&mut self, now_us: u64) {
-        self.0.close(now_us);
+        Drive::close(self, now_us);
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
-        self.0.ended_proof(range)
+        Drive::ended_proof(self, range)
     }
 }
 

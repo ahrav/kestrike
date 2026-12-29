@@ -153,7 +153,7 @@ fn seated(
     drive: &mut Lender,
     range: usize,
 ) -> (Planted, Box<[u8]>, &'static mut ArenaRegistration<'static>) {
-    let seat = drive.lend(range, HeadSlots::Zeros).unwrap();
+    let seat = drive.lend(range).unwrap();
     let Seat {
         holder,
         ctrlr,

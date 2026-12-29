@@ -136,4 +136,4 @@ pub fn inputs<P: Platform, S: Store, L: WatermarkLog>(
 
 #[cfg(test)]
 #[path = "ranges_tests.rs"]
-mod tests;
+pub(crate) mod tests;
