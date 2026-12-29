@@ -142,6 +142,9 @@ impl Lines {
         if let Some(waits) = tally.record_waits {
             line[super::turn::RECORD_WAITS] = waits.into();
         }
+        if let Some(misses) = tally.unmeant_misses {
+            line[super::turn::UNMEANT_MISSES] = misses.into();
+        }
         if let Some(bytes) = phased.fill_bytes {
             line["fill_bytes"] = bytes.into();
         }

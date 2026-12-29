@@ -13,7 +13,7 @@ use super::cell::tape::Tape;
 use super::cell::tools::sha256_of;
 use super::input::{Composed, Fills, Member};
 use super::rig::made;
-use super::run::{Given, Ran, five_phases};
+use super::run::{Given, Laid, Ran, five_phases};
 use super::tape::Taped;
 use crate::storage::AttachFacts;
 use crate::storage::seeded::SplitMix64;
@@ -74,6 +74,11 @@ fn a_run_with_no_member_equals_the_cell_s_five_phases_reading_for_reading() {
         assert_eq!(cell.cut.as_ref().map(|cut| cut.what.as_str()), ends);
         assert_eq!(mine.cell.cut, cell.cut);
         assert_eq!(mine.cell.samples.text(), cell.samples.text());
+        assert_eq!(mine.cell.samples.rooms(), cell.samples.rooms());
+        assert!(
+            !cell.samples.rooms().is_empty(),
+            "each phase begins behind its room"
+        );
         assert_eq!(mine.cell.opens, cell.opens);
         assert_eq!(mine.cell.peaks, cell.peaks);
         assert_eq!(mine.cell.drained, cell.drained);
@@ -88,6 +93,18 @@ fn a_run_with_no_member_equals_the_cell_s_five_phases_reading_for_reading() {
             assert!(cell.samples.whole() && cell.samples.text().lines().count() > 40);
         }
     }
+}
+
+/// The record's rule for the order of `fills-back` is strict: the keys that no later row names have to be more than the evictions behind the phase. At equal counts the record's word is that the order could not hold.
+#[test]
+fn the_order_of_fills_back_holds_only_where_its_unnamed_keys_are_more_than_the_evictions_behind_it()
+{
+    let holds = |unnamed: u64, evicted: u64| Laid { unnamed, evicted }.holds();
+    let words = [holds(6, 5), holds(5, 5), holds(4, 5), holds(0, 0)];
+    assert_eq!(
+        words,
+        ["held", "could not hold", "could not hold", "could not hold"]
+    );
 }
 
 pub(super) const FULL_SEED: u64 = 7;
@@ -206,7 +223,7 @@ super::cell::binding::head_form! {
         use super::cell::shape::Record;
         use crate::storage::portable::scripted::ScriptedClock;
         // The plan of the kind admits no more fills at once than its PUTs.
-        let puts = super::cell::binding::puts(kind).unwrap();
+        let puts = super::cell::binding::puts(kind, None).unwrap().unwrap();
         let (retired_units, concurrency) = (531, puts.min(8));
         let population = ruled(retired_units, concurrency) * 3 / 4;
         let text = full_workload(population, retired_units, concurrency);
@@ -218,7 +235,7 @@ super::cell::binding::head_form! {
         };
         composed.spared(fills, concurrency).unwrap();
         plan.shape.record = Some(Record::journaled(
-            Record::selected(kind).unwrap(),
+            Record::selected(kind, None).unwrap(),
             concurrency,
             kind,
         ));

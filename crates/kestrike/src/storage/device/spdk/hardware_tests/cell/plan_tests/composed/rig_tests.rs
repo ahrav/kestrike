@@ -186,7 +186,7 @@ fn with_no_shape_named_the_composed_attach_runs_the_product_s_shape_of_each_kind
     }
     let compared = |word: &str, composed: bool| {
         let mut shape = shape();
-        shape.record = Record::selected(word).unwrap();
+        shape.record = Record::selected(word, None).unwrap();
         assert!(shape.record.is_some(), "{word}");
         let arena = shape.cell_arena(TestPlatform::heap(4096));
         let storage = shape.storage(false).unwrap();

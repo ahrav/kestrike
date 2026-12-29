@@ -4513,7 +4513,7 @@ fn each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_
         }
         assert_eq!(stated.get("composition"), None, "{file}");
         let (pattern, puts) = carried.unwrap_or_else(|why| panic!("{file}: {why}"));
-        let planned = kind.and_then(|_| super::super::cell::binding::puts(&word));
+        let planned = kind.and_then(|_| super::super::cell::binding::puts(&word, None).unwrap());
         assert_eq!(kind.is_some(), planned.is_some(), "{file}: the plan's PUTs");
         let held = planned.map_or(width.max(least), |planned| width.clamp(least, planned));
         assert_eq!(puts, held, "{file}: the PUTs in flight");

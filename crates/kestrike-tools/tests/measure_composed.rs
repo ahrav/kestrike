@@ -276,9 +276,17 @@ fn both_words_exit_3_with_one_line_where_standard_output_takes_no_byte() {
         "--record",
         named(&record),
     ];
-    let said = format!("measure-composed: the text is not written whole: {unwritten}\n");
-    assert_eq!(unwritable(&record), (Some(3), said));
+    let said = format!("{UNTURNED}measure-composed: the text is not written whole: {unwritten}\n");
+    assert_eq!(
+        unwritable(&record),
+        (Some(3), said),
+        "the record's note stands ahead of the line on the write"
+    );
 }
+
+/// What `record` writes to standard error for a record that states no `turn`.
+const UNTURNED: &str =
+    "measure-composed: the record states no turn: it is read as a run under the cell's own turn\n";
 
 #[test]
 fn record_prints_the_run_s_line_and_prints_nothing_for_a_void_run_or_a_record_it_refuses() {
@@ -302,7 +310,20 @@ fn record_prints_the_run_s_line_and_prints_nothing_for_a_void_run_or_a_record_it
     };
     assert_eq!(
         record(&filled, &held),
-        (Some(0), fixture("recorded.json"), String::new())
+        (Some(0), fixture("recorded.json"), UNTURNED.to_owned()),
+        "a record with no turn gives its line and is noted as read under the cell's turn"
+    );
+    let turned = scratch.0.join("turned.json");
+    let cell = fixture("record.json").replacen(
+        "{\"form\":1,",
+        "{\"turn\":{\"word\":\"cell\"},\"form\":1,",
+        1,
+    );
+    fs::write(&turned, cell).expect("the record is written");
+    assert_eq!(
+        record(&filled, &turned),
+        (Some(0), fixture("recorded.json"), String::new()),
+        "a record of the cell's turn gives the same line with no note"
     );
     let void = "measure-composed: the run is void and gives no figure: load, steady and saturation evicted nothing\n";
     let unevicting = golden("composed-sealed.jsonl");

@@ -78,7 +78,7 @@ pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
     let Some(kind) = selected() else {
         return Ok(shape);
     };
-    let record = Record::selected(&kind.to_string())?;
+    let record = Record::selected(&kind.to_string(), None)?;
     Ok(Shape { record, ..shape })
 }
 
@@ -202,10 +202,13 @@ pub(crate) fn put_cap(shape: &Wide<'_>) -> u32 {
 ///
 /// A host plan below the standard test owner's PUT cap causes an error.
 pub(crate) fn puts_in_flight(width: u32) -> Result<u32, String> {
-    let planned = selected().and_then(|kind| {
-        let word = kind.to_string();
-        super::super::cell::binding::puts(&word).map(|puts| (word, puts))
-    });
+    let planned = match selected() {
+        Some(kind) => {
+            let word = kind.to_string();
+            super::super::cell::binding::puts(&word, None)?.map(|puts| (word, puts))
+        }
+        None => None,
+    };
     let planned = planned.as_ref().map(|(kind, puts)| (kind.as_str(), *puts));
     planned_puts(width, planned)
 }

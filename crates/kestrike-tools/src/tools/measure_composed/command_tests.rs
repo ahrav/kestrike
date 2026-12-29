@@ -1341,25 +1341,359 @@ fn a_short_run_of_three_phases_gives_a_record_and_one_with_mismatched_gets_is_re
     );
 }
 
-/// A reader that takes a line of today's members alone refuses the run, and one that counts a wait as a refusal or a restart refuses its phase's counts.
-#[test]
-fn a_run_under_the_planned_turn_gives_the_record_of_the_same_run_with_no_wait_stated() {
+const MARKS: &str = "{\"low_units\":900,\"min_free_slots\":97,\"retired_units\":2048,\"apart_units\":64,\"read_units\":64,\"spare_rights\":32}";
+const WAITED: &str = "\"waits\":61,\"record_waits\":2,\"writes_failed\":";
+
+/// The members of a planned turn as a record states them, with `selected` under `shape_selected`.
+fn turn(selected: &str) -> String {
+    format!(
+        "{{\"word\":\"plan\",\"maintain\":1,\"rest_us\":1000,\"puts\":32,\"run_waiters\":32,\"run_wait_us\":60000,\"requests\":160,\"watermarks\":{MARKS},\"shape_selected\":{selected}}}"
+    )
+}
+
+/// The fixture's record with `turn` as its first member.
+fn turned(turn: &str) -> String {
+    changed(
+        RECORD,
+        "{\"form\":1,",
+        &format!("{{\"turn\":{turn},\"form\":1,"),
+    )
+}
+
+/// The files of five phases and two phases of fills whose seven phase lines state 61 waits and 2 record waits.
+fn waited() -> Files {
     let both = with_both();
-    let plain = both.recorded(RECORD).unwrap();
-    let lines = both.composed.matches("\"writes_failed\":").count();
-    assert_eq!(lines, 7, "five phases and two phases of fills");
-    let waited = Files {
-        composed: (both.composed).replace("\"writes_failed\":", "\"waits\":61,\"writes_failed\":"),
+    assert_eq!(both.composed.matches("\"writes_failed\":").count(), 7);
+    Files {
+        composed: both.composed.replace("\"writes_failed\":", WAITED),
+        ..files()
+    }
+}
+
+/// The record of a run under the planned turn is the line of the same run under the cell's turn with the turn's members ahead of `phases` and each phase's `waits` and `record_waits` behind its `elapsed_us`. A reader that strips the waits prints the cell's line, and one that takes today's members alone refuses the file.
+#[test]
+fn the_record_of_a_run_under_the_planned_turn_prints_the_turn_and_each_phase_s_waits() {
+    let plain = with_both().recorded(RECORD).unwrap();
+    let stated = turn("true");
+    let line = waited().recorded(&turned(&stated)).unwrap();
+    let printed = format!("\"turn\":{stated},\"phases\":[");
+    assert_eq!(line.matches(&printed).count(), 1, "{line}");
+    let counts = ",\"waits\":61,\"record_waits\":2}";
+    assert_eq!(line.matches(counts).count(), 7, "{line}");
+    let stripped = line.replace(&printed, "\"phases\":[").replace(counts, "}");
+    assert_eq!(stripped, plain);
+
+    let old = (waited().composed).replace(WAITED, "\"waits\":61,\"writes_failed\":");
+    let old = Files {
+        composed: old,
         ..files()
     };
-    assert_eq!(waited.recorded(RECORD), Ok(plain));
+    let line = old.recorded(&turned(&stated)).unwrap();
+    assert_eq!(line.matches(",\"waits\":61}").count(), 7, "{line}");
+    assert_eq!(line.matches("record_waits").count(), 0, "{line}");
+
+    let budget = "\"attach_budget_bytes\":268435456}";
+    let applied = format!("\"attach_budget_bytes\":268435456,\"applied\":{MARKS}}}");
+    let record = changed(&turned(&stated), budget, &applied);
+    let line = waited().recorded(&record).unwrap();
+    assert_eq!(line.matches(&applied).count(), 1, "{line}");
     let other = Files {
-        composed: (both.composed).replace("\"writes_failed\":", "\"waited\":61,\"writes_failed\":"),
+        composed: (with_both().composed)
+            .replace("\"writes_failed\":", "\"waited\":61,\"writes_failed\":"),
         ..files()
     };
     assert_eq!(
         other.recorded(RECORD),
         Err("the composed file: line 2".to_owned())
+    );
+}
+
+/// A record that states no `turn`, and one whose `turn` is the word `cell` alone, give the bytes of the line written by hand. The first is noted on standard error as read under the cell's turn. A reader that printed a turn for either changes those bytes.
+#[test]
+fn a_record_with_no_turn_and_one_of_the_cell_s_turn_give_the_line_written_by_hand() {
+    let read = |record: &str| {
+        let both = with_both();
+        let mut samples = both.samples.clone().into_bytes();
+        let composed = sealed(&both.composed, &both.samples);
+        let (workload, composed) = (both.workload.as_bytes(), composed.as_bytes());
+        super::recorded_noted(workload, &mut samples, composed, record.as_bytes())
+    };
+    assert_eq!(
+        read(RECORD),
+        Ok((RECORDED.to_owned(), vec![super::UNTURNED]))
+    );
+    let cell = turned("{\"word\":\"cell\"}");
+    assert_eq!(read(&cell), Ok((RECORDED.to_owned(), Vec::new())));
+}
+
+/// Each form of `turn` that the reader does not take is refused by the member's name: a word in the object's place, a word other than the two, a member beside `cell`, a count of another type, watermarks of another form and an unknown member. A reader that reads the word alone takes each of them.
+#[test]
+fn a_turn_of_another_form_is_refused_by_the_member_s_name() {
+    let stated = turn("true");
+    let refused = |turn: &str| waited().recorded(&turned(turn)).unwrap_err();
+    let named = "the record: the member turn ";
+    let rows = [
+        ("\"plan\"".to_owned(), "is no object"),
+        (
+            "{\"word\":\"owner\"}".to_owned(),
+            "states the word \"owner\": cell or plan",
+        ),
+        ("{\"puts\":4}".to_owned(), "states no word"),
+        (
+            changed(&stated, "\"puts\":32", "\"puts\":\"32\""),
+            "states no whole number under puts",
+        ),
+        (
+            changed(&stated, "\"rest_us\":1000,", ""),
+            "states no whole number under rest_us",
+        ),
+        (
+            changed(&stated, "\"read_units\":64,", ""),
+            "states its watermarks otherwise than as the whole numbers",
+        ),
+        (
+            changed(
+                &stated,
+                "\"word\":\"plan\",",
+                "\"word\":\"plan\",\"claims\":1,",
+            ),
+            "states the unknown member claims",
+        ),
+    ];
+    for (turn, why) in rows {
+        let refusal = refused(&turn);
+        assert!(
+            refusal.starts_with(&format!("{named}{why}")),
+            "{turn}: {refusal}"
+        );
+    }
+    let beside = with_both().recorded(&turned("{\"word\":\"cell\",\"puts\":4}"));
+    assert_eq!(
+        beside,
+        Err(format!("{named}states a member beside the word cell"))
+    );
+}
+
+/// The planned turn is the plan's that the attach took, so a record under `plan` whose attach was not `shape_selected` is no counted form and is refused: false or null in the turn, and for a turn that states none, in the record. A reader that prints such a run hands on a turn the attach did not hold.
+#[test]
+fn a_planned_turn_beside_an_attach_that_was_not_shape_selected_is_refused_as_no_counted_form() {
+    let uncounted = "the record: the member turn states the planned turn beside an attach that was not shape_selected";
+    for selected in ["false", "null"] {
+        let refusal = waited().recorded(&turned(&turn(selected))).unwrap_err();
+        assert!(refusal.starts_with(uncounted), "{selected}: {refusal}");
+    }
+    let unstated = changed(&turn("true"), ",\"shape_selected\":true", "");
+    let own = |selected: &str| {
+        let record = turned(&unstated);
+        changed(&record, "\"shape_selected\":false,", selected)
+    };
+    assert!(waited().recorded(&own("\"shape_selected\":true,")).is_ok());
+    let refusal = waited()
+        .recorded(&own("\"shape_selected\":false,"))
+        .unwrap_err();
+    assert!(refusal.starts_with(uncounted), "{refusal}");
+    let refusal = waited().recorded(&own("")).unwrap_err();
+    let absent = "the record: the member turn states the planned turn and no shape_selected";
+    assert!(refusal.starts_with(absent), "{refusal}");
+}
+
+/// A file holds the phase lines of one turn, and a record's turn is the file's: waits beside a line with none, waits under the cell's turn, no waits under the planned turn, a record wait with no wait, and applied marks under the cell's turn are each refused by name. A reader that strips the waits takes each of them.
+#[test]
+fn phase_lines_of_two_forms_and_waits_that_the_record_s_turn_does_not_state_are_refused() {
+    let both = with_both();
+    let planned = turned(&turn("true"));
+    let mixed = Files {
+        composed: both.composed.replacen("\"writes_failed\":", WAITED, 1),
+        ..files()
+    };
+    let refusal = mixed.recorded(&planned).unwrap_err();
+    let two = ": the phase line states waits, record_waits or unmeant_misses where a phase line ahead of it states none, or none where one does";
+    assert!(
+        refusal.starts_with("the composed file: line ") && refusal.contains(two),
+        "{refusal}"
+    );
+    assert_eq!(
+        waited().recorded(RECORD),
+        Err(
+            "the composed file's phase lines state waits under the cell's turn of the record"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        both.recorded(&planned),
+        Err(
+            "the composed file's phase lines state no waits under the planned turn of the record"
+                .to_owned()
+        )
+    );
+    let unwaited = Files {
+        composed: (both.composed).replace(
+            "\"writes_failed\":",
+            "\"record_waits\":2,\"writes_failed\":",
+        ),
+        ..files()
+    };
+    assert_eq!(
+        unwaited.recorded(&planned),
+        Err("the composed file: line 2".to_owned())
+    );
+    let budget = "\"attach_budget_bytes\":268435456}";
+    let applied = format!("\"attach_budget_bytes\":268435456,\"applied\":{MARKS}}}");
+    let refusal = both
+        .recorded(&changed(RECORD, budget, &applied))
+        .unwrap_err();
+    assert!(
+        refusal.starts_with("the record's full.settings state applied marks under the cell's turn"),
+        "{refusal}"
+    );
+}
+
+/// The files of [`waited`] whose seven phase lines state `unmeant_misses` as well: `misses` on the line of `phase` and 0 on each other.
+fn unmeant(phase: &str, misses: u64) -> Files {
+    let named = format!("\"phase\":\"{phase}\"");
+    let lines = waited().composed;
+    assert_eq!(lines.matches(&named).count(), 1, "{phase}");
+    let stated = |line: &str| {
+        let misses = if line.contains(&named) { misses } else { 0 };
+        line.replace(WAITED, &format!("\"unmeant_misses\":{misses},{WAITED}"))
+    };
+    Files {
+        composed: lines.split_inclusive('\n').map(stated).collect(),
+        ..files()
+    }
+}
+
+/// The record's `full.population` of the run of [`unmeant`] with `misses` in the saturation, `keys` keys that no later row names and 40 evictions behind `fills-back`, under the word `holds`.
+fn population(misses: u64, keys: u64, holds: &str) -> String {
+    format!(
+        concat!(
+            "{{\"objects\":8,\"load_evicted\":3,\"unmeant_misses\":{{\"fills-load\":0,\"fills-reads\":0,\"load\":0,",
+            "\"refill\":0,\"restart\":0,\"saturation\":{misses},\"steady\":0}},\"fills_back\":{{\"order\":",
+            "\"by the tape's last use\",\"keys_no_later_row_names\":{keys},\"evicted_behind\":40,\"holds\":\"{holds}\"}}}}"
+        ),
+        misses = misses,
+        keys = keys,
+        holds = holds,
+    )
+}
+
+/// The planned record of [`turned`] whose `full` states `population` behind its commands.
+fn populated(population: &str) -> String {
+    let record = turned(&turn("true"));
+    let at = record.rfind("}}").expect("the end of the member full");
+    format!(
+        "{},\"population\":{population}{}",
+        &record[..at],
+        &record[at..]
+    )
+}
+
+/// A run under the planned turn states on each phase line the gets that missed a key the tape means held, and `record` prints the count behind the phase's waits. The golden saturation holds 212 gets and one miss: one unmeant miss there is under one in a hundred and is printed. One unmeant miss among steady's 5 gets is over it and is refused by the phase's name, so no record calls such misses the tape's. A count above the line's missed gets, and one on a line with no waits, are no phase line. A reader that sums the unmeant misses into the meant ones prints the line of the run with none.
+#[test]
+fn a_planned_run_s_unmeant_misses_are_printed_by_phase_and_refused_above_one_in_a_hundred_gets() {
+    let planned = turned(&turn("true"));
+    let none = unmeant("saturation", 0).recorded(&planned).unwrap();
+    let counts = ",\"waits\":61,\"record_waits\":2,\"unmeant_misses\":0}";
+    assert_eq!(none.matches(counts).count(), 7, "{none}");
+    let one = unmeant("saturation", 1).recorded(&planned).unwrap();
+    assert_eq!(one.matches(counts).count(), 6, "{one}");
+    let stated = "\"phase\":\"saturation\"";
+    let entry = one.split("},{").find(|entry| entry.contains(stated));
+    let entry = entry.expect("the saturation's entry");
+    assert!(
+        entry.ends_with(",\"waits\":61,\"record_waits\":2,\"unmeant_misses\":1"),
+        "{entry}"
+    );
+    assert_eq!(
+        unmeant("steady", 1).recorded(&planned),
+        Err("phase steady states 1 unmeant misses, more than one in a hundred of its 5 gets: the run's own evictions took keys that the tape still reads, and the phase's misses are not the ones the tape means".to_owned())
+    );
+    let refusal = unmeant("saturation", 2).recorded(&planned).unwrap_err();
+    assert!(refusal.starts_with("the composed file: line "), "{refusal}");
+    let unwaited = Files {
+        composed: (with_both().composed).replace(
+            "\"writes_failed\":",
+            "\"unmeant_misses\":0,\"writes_failed\":",
+        ),
+        ..files()
+    };
+    assert_eq!(
+        unwaited.recorded(&planned),
+        Err("the composed file: line 2".to_owned())
+    );
+}
+
+/// A planned run's record states under `full.population` the population, the load's evictions, each phase's unmeant misses and the order that `fills-back` laid, with the keys that no later row names, the evictions behind the phase and whether the order held. `record` prints the member ahead of `turn`. It refuses a population whose unmeant misses are not the phase lines', one under the cell's turn, an order of another word, and a `holds` that the two counts do not give.
+#[test]
+fn the_record_s_population_is_printed_and_held_to_the_phase_lines_and_to_its_own_counts() {
+    let files = unmeant("saturation", 1);
+    let held = population(1, 41, "held");
+    let line = files.recorded(&populated(&held)).unwrap();
+    let printed = format!("\"population\":{held},\"turn\":");
+    assert_eq!(line.matches(&printed).count(), 1, "{line}");
+    let short = population(1, 40, "could not hold");
+    let line = files.recorded(&populated(&short)).unwrap();
+    assert_eq!(
+        line.matches(&format!("\"population\":{short},")).count(),
+        1,
+        "{line}"
+    );
+    let other = "the record's full.population states other unmeant misses than the composed file's phase lines";
+    assert_eq!(
+        files.recorded(&populated(&population(0, 41, "held"))),
+        Err(other.to_owned())
+    );
+    let form = Err("the record: the member full is missing or of another form".to_owned());
+    for unheld in [
+        population(1, 40, "held"),
+        population(1, 41, "could not hold"),
+        population(1, 41, "holds"),
+        held.replace("by the tape's last use", "by the load's order"),
+    ] {
+        assert_eq!(files.recorded(&populated(&unheld)), form, "{unheld}");
+    }
+    let at = RECORD.rfind("}}").expect("the end of the member full");
+    let celled = format!("{},\"population\":{held}{}", &RECORD[..at], &RECORD[at..]);
+    let refusal = with_both().recorded(&celled).unwrap_err();
+    assert!(
+        refusal.starts_with("the record's full states a population under the cell's turn"),
+        "{refusal}"
+    );
+}
+
+/// A sampled phase that names a cause the reader does not know is refused by the cause's name, as a phase of fills is, by judge and by record. A reader that checks the phases of fills alone reads the steady phase's counts and refuses them, or takes the line.
+#[test]
+fn a_cause_that_the_reader_does_not_know_is_refused_in_a_sampled_phase_by_its_name() {
+    let steady = "\"phase\":\"steady\",\"refused\":{}";
+    let unknown = Files {
+        composed: changed(
+            &files().composed,
+            steady,
+            "\"phase\":\"steady\",\"refused\":{\"weather\":1}",
+        ),
+        ..files()
+    };
+    let named = "the composed file names the cause \"weather\" in phase steady, and a phase counts these causes alone: read, invalidate, publication, revoked, unrepeated, staged, admission, class, run wait, puts, lookup Missing";
+    assert!(
+        unknown.refusal().starts_with(named),
+        "{}",
+        unknown.refusal()
+    );
+    let record = changed(RECORD, ASKED_BOTH, ASKED_NONE);
+    let refusal = unknown.recorded(&record).unwrap_err();
+    assert!(refusal.starts_with(named), "{refusal}");
+    let known = Files {
+        composed: changed(
+            &files().composed,
+            steady,
+            "\"phase\":\"steady\",\"refused\":{\"puts\":1}",
+        ),
+        ..files()
+    };
+    assert!(
+        !known.refusal().contains("names the cause"),
+        "{}",
+        known.refusal()
     );
 }
 

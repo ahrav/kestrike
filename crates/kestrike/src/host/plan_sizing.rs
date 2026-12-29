@@ -69,13 +69,16 @@ fn rest(storage: &ValidatedConfig) -> Option<u64> {
     Some(u64::try_from(slots).map_or(charges, |slots| slots.min(charges)))
 }
 
+/// The Report deadline of the sizing's configuration, in microseconds: the one the shipped configuration states.
+pub(crate) const REPORT_DEADLINE_US: u64 = 100_000;
+
 fn configured(
     volume_bytes: u64,
     keys_max: u64,
     object_bytes: u64,
     engine_bytes: u64,
 ) -> Result<Config, String> {
-    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, REPORT_DEADLINE_US, 200_000)
         .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000)
         .map_err(|refusal| format!("bounds: {refusal:?}"))?;
@@ -108,14 +111,34 @@ fn configured(
     })
 }
 
-/// The plan of a start over `mapped` with no rate stated. Its attach shape, storage poll and storage buffers
-/// follow the device's entry and the host's grant alone, so one volume of 1 GiB stands for every size.
+/// A constructor of the plan: [`Plan::starting`], which an owner's start plans by, or [`Plan::of`], which plans
+/// the table of a stated rate as well.
 #[cfg(any(test, feature = "measure"))]
-pub(crate) fn unrated(mapped: &crate::bind::NvmeBinding) -> Result<Plan, Refused> {
+pub(crate) type Planner =
+    fn(&Config, CpuSet, Option<&crate::bind::NvmeBinding>) -> Result<Plan, Refused>;
+
+/// The plan that `plan` gives a start over `mapped` whose volume states the two rates `operations` and `bytes`
+/// of a second, `None` for none. Its attach shape, storage poll and storage buffers follow the device's entry,
+/// the host's grant, the rates and the reservation limits alone, so one volume of 1 GiB stands for every size.
+/// `limits` stand in the place of the configuration's reservation limits, whose commands and Report deadline
+/// a shard of shared reach is planned under.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn rated(
+    mapped: &crate::bind::NvmeBinding,
+    (operations, bytes): (Option<u64>, Option<u64>),
+    limits: Option<ReservationLimits>,
+    plan: Planner,
+) -> Result<Plan, Refused> {
     let unkeyed = |refusal: String| Refused { keys: &[], refusal };
     let engine_bytes = crate::host::config::ENGINE_BYTES;
     let config = configured(1 << 30, 1024, 253_888, engine_bytes).map_err(unkeyed)?;
-    Plan::starting(&config, CpuSet::empty(), Some(mapped))
+    let config = Config {
+        volume_iops: operations,
+        volume_bytes_per_sec: bytes,
+        limits: limits.unwrap_or(config.limits),
+        ..config
+    };
+    plan(&config, CpuSet::empty(), Some(mapped))
 }
 
 #[cfg(any(test, feature = "measure"))]

@@ -84,6 +84,44 @@ pub(super) struct Tally {
     pub(super) waits: Option<u64>,
     /// Under the planned turn, `record_waits` counts the starts that found every fill record held and left their fill in flight for the next turn (RECORD). It is `None` under the cell's turn.
     pub(super) record_waits: Option<u64>,
+    /// Under the planned turn, `unmeant_misses` counts the gets that ended `miss` on a key that [`Kept`] holds: the tape means such a get to hit, and the key is gone by an eviction of the run's own fills. It is `None` under the cell's turn.
+    pub(super) unmeant_misses: Option<u64>,
+}
+
+/// `Kept` holds one bit for each key of a zeroed device's run: set where a fill or a replace of the key was acknowledged and no invalidation of it was accepted since, which is where the tape means a get of the key to hit. The keys of a run are dense from 0: the tape's keys below its population, its new keys in their order and the keys of the phases of fills behind the plan's. A key whose bit finds no memory stays unset, so a miss of it counts as meant.
+#[derive(Debug, Default)]
+pub(super) struct Kept {
+    bits: Vec<u64>,
+}
+
+impl Kept {
+    fn place(key: u64) -> Option<(usize, u64)> {
+        Some((usize::try_from(key / 64).ok()?, 1 << (key % 64)))
+    }
+
+    fn set(&mut self, key: u64, held: bool) {
+        let Some((word, bit)) = Self::place(key) else {
+            return;
+        };
+        if held && word >= self.bits.len() {
+            let more = word + 1 - self.bits.len();
+            if self.bits.try_reserve(more).is_err() {
+                return;
+            }
+            self.bits.resize(word + 1, 0);
+        }
+        match (self.bits.get_mut(word), held) {
+            (Some(bits), true) => *bits |= bit,
+            (Some(bits), false) => *bits &= !bit,
+            (None, _) => {}
+        }
+    }
+
+    pub(super) fn holds(&self, key: u64) -> bool {
+        let held =
+            |(word, bit): (usize, u64)| self.bits.get(word).is_some_and(|bits| bits & bit != 0);
+        Self::place(key).is_some_and(held)
+    }
 }
 
 pub(super) trait Reporting: Ops {
@@ -214,11 +252,15 @@ pub(super) struct Counted<'c, 's, O> {
     versions: Vec<(u64, u64)>,
     replaced: BTreeMap<u64, u64>,
     turn: Option<Shipped>,
+    /// The keys the tape means held, which the planned turn's loop keeps across the phases of one zeroed device.
+    kept: Option<&'c mut Kept>,
     /// `met` holds the cause of a refusal that the planned turn found at the fill's own start. `unstarted` takes it in place of a second ask.
     met: Option<String>,
     until_us: Option<u64>,
     free_units: u64,
     reads: u64,
+    /// Since the timed loop last asked, a maintenance call evicted, expired or made a device operation.
+    maintained: bool,
     pub(super) fill_bytes: u64,
     pub(super) tally: Tally,
 }
@@ -239,9 +281,11 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             versions: ops.hit_versions(),
             replaced: BTreeMap::new(),
             turn: None,
+            kept: None,
             met: None,
             until_us: None,
             free_units: 0,
+            maintained: false,
             fill_bytes: 0,
             ops,
             storage,
@@ -276,6 +320,19 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             (self.tally.waits, self.tally.record_waits) = (Some(0), Some(0));
         }
         self
+    }
+
+    /// `keeping` makes the loop count its unmeant misses against `kept`, the keys that the device's earlier phases left meant held, and keep `kept` current for the later ones.
+    pub(super) fn keeping(mut self, kept: &'c mut Kept) -> Self {
+        self.tally.unmeant_misses = Some(0);
+        self.kept = Some(kept);
+        self
+    }
+
+    fn keep(&mut self, key: u64, held: bool) {
+        if let Some(kept) = self.kept.as_deref_mut() {
+            kept.set(key, held);
+        }
     }
 
     fn changed(&mut self) {
@@ -341,6 +398,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         };
         let result = self.storage.maintain(&mut work);
         let to = (self.clock)();
+        if let Ok(Maintained::Open(report)) = &result {
+            self.maintained |= report.evicted > 0 || report.expired > 0 || report.operations > 0;
+        }
         if let (Some(turn), Ok(Maintained::Open(report))) = (&mut self.turn, &result)
             && !report.more_work
         {
@@ -578,10 +638,22 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             _ => outcome,
         };
         match (word, outcome) {
+            (Word::Get, Outcome::Miss) => {
+                let held = self
+                    .kept
+                    .as_deref()
+                    .is_some_and(|kept| kept.holds(request.key));
+                let unmeant = self.tally.unmeant_misses.filter(|_| held);
+                if let Some(unmeant) = unmeant {
+                    self.tally.unmeant_misses = Some(unmeant.saturating_add(1));
+                }
+            }
             (Word::Replace, Outcome::Acked) => {
                 self.replaced.insert(request.key, request.version);
+                self.keep(request.key, true);
             }
             (Word::Fill, Outcome::Acked) => {
+                self.keep(request.key, true);
                 self.replaced.remove(&request.key);
                 let body = self
                     .classes
@@ -732,6 +804,7 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         let started = self.begun(id, request, word);
         if word == Word::Invalidate && matches!(started, None | Some(Outcome::Acked)) {
             self.changed();
+            self.keep(request.key, false);
             let of_the_key = |held: &&mut Flight| held.request.key == request.key;
             for held in self.flights.iter_mut().filter(of_the_key) {
                 held.invalidated = true;
@@ -771,6 +844,11 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
 
     fn found(&self) -> bool {
         self.ops.found()
+    }
+
+    fn worked(&mut self) -> [bool; 2] {
+        let [get, fill] = self.ops.worked();
+        [get, fill || std::mem::take(&mut self.maintained)]
     }
 
     fn failed(&self) -> Option<String> {
