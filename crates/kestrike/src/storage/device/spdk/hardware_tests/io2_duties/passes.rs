@@ -14,8 +14,8 @@
 //!   start to its adoption ahead of its naming, and none ran between two of them, since the captures follow one another
 //!   and each start that ended otherwise moves a count. So the span holds time with no pass only between the adoption of
 //!   one of these `n + 2` captures and the next start, and behind the last one at most up to its naming.
-//! - GAP-BOUNDED: no such gap outlasts [`GAP_US`] while each store call of the lane ends inside its deadline and each turn
-//!   inside [`TURN_US`]. The adoption of a Publish finds the lane idle, and sends it a record view that is due by then or a
+//! - GAP-BOUNDED: while the span's requests move no suffix log, no such gap outlasts [`GAP_US`] as long as each store
+//!   call of the lane ends inside its deadline and each turn inside [`TURN_US`]. The adoption of a Publish finds the lane idle, and sends it a record view that is due by then or a
 //!   suffix step. Two routes end the gap:
 //!   - The policy's ceiling, at the start commit: it counts from the start of the pass that ended, so ahead of the gap, and
 //!     a start that it makes due waits for that step alone.
@@ -33,17 +33,19 @@
 //!   inside the span was adopted inside it.
 //! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes nothing
 //!   runs one pass behind the other. A pass owed at another turn could be held a view period behind the last one's end.
-//! - WITNESSED: the bound rests on the lane's deadline, so a second reader stands beside it ([`Witness`]). It can keep a row
-//!   back and can print none.
+//! - WITNESSED: the bound rests on the lane's deadline, so the storage's own word stands beside it ([`Witness`]). A span
+//!   whose bound and whose time seen in flight both read the share or more stands. Where it holds a stretch with no pass
+//!   seen that is longer than [`GAP_US`], the bound's premise did not hold on it, and its line says so.
 
 use super::super::io2::tenure::SHARE_PERCENT;
 use super::sizing::TIME_CEILING_NS;
 use super::tenure::{STORE_DEADLINE_US, Turn, VIEW_US};
-use super::witness::Witness;
+use super::witness::{Shown, Witness};
 
 /// A serving turn's allowance in [`GAP_US`]. What a turn takes past it counts as time with no pass in flight.
 pub(super) const TURN_US: u64 = 5_000;
-/// The longest gap between two passes.
+/// The longest gap between two passes of a tenure whose requests move no suffix log, as GAP-BOUNDED proves it. Fills
+/// move the log, whose steps by need and due publications can stand inside a gap: a span with fills asks its own proof.
 pub(super) const GAP_US: u64 = {
     let ceiling = TIME_CEILING_NS / 1_000;
     let owed = VIEW_US + 4 * STORE_DEADLINE_US + 5 * TURN_US;
@@ -59,12 +61,11 @@ pub(super) struct Flight {
     pub(super) adopted: u64,
     /// The time that the span's turns took past [`TURN_US`] each.
     pub(super) late_us: u64,
-    /// The duties' counts at the span's end, of the whole tenure. Neither moved while the span stood open.
+    /// The duties' counts at the last reading, of the whole tenure. Neither moved while the span stood open.
     pub(super) refused: u64,
     pub(super) abandoned: u64,
-    /// The span's time for which the storage showed a pass in flight, and the turns at which it gave no answer.
-    pub(super) shown_us: u64,
-    pub(super) contended: u64,
+    /// What the storage's answers showed of the span, and none where the span asked no question ([`Requests`]).
+    pub(super) shown: Option<Shown>,
 }
 
 impl Flight {
@@ -79,22 +80,48 @@ impl Flight {
         self.length_us.saturating_sub(idle)
     }
 
-    /// Whether a pass stood in flight for [`SHARE_PERCENT`] of the span or more.
-    pub(super) fn held(&self) -> bool {
-        let share = u128::from(self.in_flight_us()) * 100;
+    /// Whether `part` of the span comes to [`SHARE_PERCENT`] of it or more. A span of no length holds no share.
+    fn shares(&self, part_us: u64) -> bool {
+        let share = u128::from(part_us) * 100;
         self.length_us > 0 && share >= u128::from(self.length_us) * u128::from(SHARE_PERCENT)
     }
 
-    /// Whether the storage showed a pass in flight for as long as the bound says, or longer.
-    pub(super) fn witnessed(&self) -> bool {
-        self.shown_us >= self.in_flight_us()
-    }
-
-    /// The bound in percent of the span, rounded down to two decimals.
-    pub(super) fn percent(&self) -> String {
-        let share = u128::from(self.in_flight_us()) * 10_000 / u128::from(self.length_us.max(1));
+    /// `part_us` in percent of the span, rounded down to two decimals.
+    fn percent(&self, part_us: u64) -> String {
+        let share = u128::from(part_us) * 10_000 / u128::from(self.length_us.max(1));
         format!("{}.{:02}", share / 100, share % 100)
     }
+
+    /// Whether the bound reads the share or more.
+    pub(super) fn held(&self) -> bool {
+        self.shares(self.in_flight_us())
+    }
+
+    /// Whether the storage's answers show the share or more. A span that asked no question stands on its bound alone.
+    pub(super) fn witnessed(&self) -> bool {
+        (self.shown).is_none_or(|shown| self.shares(shown.flown_us))
+    }
+
+    /// Whether no stretch without a pass seen in flight is longer than the bound takes for a gap.
+    pub(super) fn gaps_kept(&self) -> Option<bool> {
+        self.shown.map(|shown| shown.unseen_us <= GAP_US)
+    }
+
+    /// The bound and the time seen in flight, each in percent of the span.
+    pub(super) fn percents(&self) -> (String, Option<String>) {
+        let seen = self.shown.map(|shown| self.percent(shown.flown_us));
+        (self.percent(self.in_flight_us()), seen)
+    }
+}
+
+/// What a span's requests are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Requests {
+    /// Gets of loaded keys, which move no suffix log.
+    Hits,
+    /// Fills among them. The witness asks nothing in such a span: a suffix step that lost its try to the question can leave
+    /// an end of the log where a fill meets it and is refused.
+    Fills,
 }
 
 struct Open {
@@ -102,8 +129,9 @@ struct Open {
     end_us: Option<u64>,
     adopted: u64,
     late_us: u64,
-    /// The witness's time and its contended turns, from the close on.
-    shown: (u64, u64),
+    witness: Option<Witness>,
+    /// What the witness showed, from the close on.
+    shown: Option<Shown>,
     /// Whether a naming stands behind the close.
     named: bool,
     /// The first reading that no bound holds over.
@@ -123,7 +151,6 @@ pub(super) struct Passes {
     /// Whether the last reading was a naming.
     naming: bool,
     span: Option<Open>,
-    witness: Witness,
 }
 
 impl Passes {
@@ -133,7 +160,13 @@ impl Passes {
         let own = (turn.checkpoint()).filter(|named| named.session == turn.session);
         let counts = turn.captures.refused.zip(turn.captures.abandoned);
         let named = own.map(|named| named.capture);
-        self.witness.turn(at_us, turn.storage, named);
+        if let Some(span) = self.span.as_mut().filter(|span| span.end_us.is_none())
+            && let Some(witness) = &mut span.witness
+            && let Err(refused) = witness.turn(at_us, turn.storage, named.unwrap_or(0))
+        {
+            let why = format!("the storage's captures ended, {refused:?}");
+            span.broken.get_or_insert(why);
+        }
         if self.read(at_us, named, counts) {
             turn.owed.set(true);
         }
@@ -183,6 +216,11 @@ impl Passes {
         self.naming || moved
     }
 
+    /// The capture that the report named last, and 0 ahead of the first naming.
+    pub(super) fn named(&self) -> u32 {
+        self.named.unwrap_or(0)
+    }
+
     /// Whether a span can open at the last reading, as BEHIND-A-PASS asks.
     ///
     /// # Errors
@@ -195,15 +233,16 @@ impl Passes {
         }
     }
 
-    /// Opens a span at the last reading, in the place of the one before, and returns that instant. The caller asks [`opens`](Self::opens) first.
-    pub(super) fn open(&mut self) -> u64 {
-        self.witness.begin(self.at_us);
+    /// Opens a span of `requests` at the last reading, in the place of the one before, and returns that instant. The
+    /// caller asks [`opens`](Self::opens) first.
+    pub(super) fn open(&mut self, requests: Requests) -> u64 {
         self.span = Some(Open {
             begin_us: self.at_us,
             end_us: None,
             adopted: 0,
             late_us: 0,
-            shown: (0, 0),
+            witness: (requests == Requests::Hits).then(|| Witness::begun(self.at_us)),
+            shown: None,
             named: false,
             broken: None,
         });
@@ -215,7 +254,7 @@ impl Passes {
     pub(super) fn close(&mut self) -> u64 {
         if let Some(span) = self.span.as_mut().filter(|span| span.end_us.is_none()) {
             span.end_us = Some(self.at_us);
-            span.shown = self.witness.shown();
+            span.shown = (span.witness.as_ref()).map(|witness| witness.shown(self.at_us));
         }
         self.at_us
     }
@@ -229,8 +268,8 @@ impl Passes {
     ///
     /// # Errors
     ///
-    /// The text says why the reads bound no share: no span opened or closed, a count moved, a capture was not named, or
-    /// none was named behind the close.
+    /// The text says why the reads bound no share: no span opened or closed, a count moved, a capture was not named, none
+    /// was named behind the close, or the storage's captures ended.
     pub(super) fn flight(&self) -> Result<Flight, String> {
         self.opens()?;
         let span = (self.span.as_ref()).ok_or("no span opened behind a named pass")?;
@@ -247,8 +286,7 @@ impl Passes {
                 late_us: span.late_us,
                 refused,
                 abandoned,
-                shown_us: span.shown.0,
-                contended: span.shown.1,
+                shown: span.shown,
             }),
         }
     }

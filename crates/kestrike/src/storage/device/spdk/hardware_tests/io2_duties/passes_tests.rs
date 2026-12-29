@@ -1,7 +1,7 @@
 //! The bound of a span's share: against passes whose starts and ends the case knows, at its edges, and over reads that
 //! bound nothing.
 
-use super::passes::{Flight, GAP_US, Passes, TURN_US};
+use super::passes::{Flight, GAP_US, Passes, Requests, TURN_US};
 
 const MS: u64 = 1_000;
 
@@ -39,7 +39,7 @@ fn read(line: &[Ran], length_us: u64) -> (Result<Flight, String>, (u64, u64)) {
         let named = line.iter().rposition(|ran| ran.named_us <= at_us);
         passes.read(at_us, named.map(|nth| nth as u32 + 1), Some((0, 0)));
         if span.is_none() && passes.opens().unwrap() {
-            span = Some(passes.open());
+            span = Some(passes.open(Requests::Hits));
         }
         if end_us == u64::MAX && span.is_some_and(|begin_us| at_us >= begin_us + length_us) {
             end_us = passes.close();
@@ -124,8 +124,7 @@ fn flown(length_us: u64, adopted: u64, late_us: u64) -> Flight {
         late_us,
         refused: 0,
         abandoned: 0,
-        shown_us: 0,
-        contended: 0,
+        shown: None,
     }
 }
 
@@ -144,8 +143,9 @@ fn a_span_is_held_from_ninety_five_percent_on() {
         (flown(150_000, 0, 0), 0, "0.00", false),
         (flown(0, 0, 0), 0, "0.00", false),
     ] {
-        let read = (flight.in_flight_us(), flight.percent(), flight.held());
-        assert_eq!(read, (in_flight_us, percent.to_owned(), held), "{flight:?}");
+        let read = (flight.in_flight_us(), flight.percents(), flight.held());
+        let percents = (percent.to_owned(), None);
+        assert_eq!(read, (in_flight_us, percents, held), "{flight:?}");
     }
 }
 
@@ -159,7 +159,7 @@ fn over(readings: &[Reading], close_ms: u64) -> (Passes, Vec<bool>) {
         let owes = passes.read(at_ms * MS, named, counts);
         if !open && passes.opens() == Ok(true) {
             open = true;
-            passes.open();
+            passes.open(Requests::Hits);
         } else if open && !closed && at_ms >= close_ms {
             closed = true;
             passes.close();
@@ -281,7 +281,8 @@ fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
 }
 
 /// What a turn inside the span takes past [`TURN_US`] counts as time with no pass, up to the naming behind the close. A
-/// turn ahead of the opening counts for nothing.
+/// turn ahead of the opening counts for nothing. The span's requests decide whether a witness stands over it: a span of
+/// hits states what the storage showed, and one of fills states nothing.
 #[test]
 fn a_late_turn_s_excess_is_taken_off_the_share() {
     let none = Some((0, 0));
@@ -295,7 +296,14 @@ fn a_late_turn_s_excess_is_taken_off_the_share() {
         (901 + 5 * turn, Some(4), none),
         (999_999, Some(4), none),
     ];
-    let (passes, _) = over(&readings, 900 + 4 * turn);
-    let late_us = passes.flight().map(|flight| flight.late_us);
-    assert_eq!(late_us, Ok(TURN_US + MS));
+    let (mut passes, _) = over(&readings, 900 + 4 * turn);
+    let flight = passes.flight().unwrap();
+    assert_eq!(flight.late_us, TURN_US + MS);
+    assert!(flight.shown.is_some());
+    passes.read(1_000_005 * MS, Some(5), none);
+    passes.open(Requests::Fills);
+    passes.close();
+    passes.read(1_000_010 * MS, Some(6), none);
+    let shown = passes.flight().map(|flight| flight.shown);
+    assert_eq!(shown, Ok(None));
 }

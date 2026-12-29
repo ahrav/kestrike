@@ -19,6 +19,9 @@ use super::super::io2::tenure::Counted;
 use super::passes::{Flight, GAP_US};
 use super::rows::{SUFFIX, id};
 
+/// The phase of a span's samples file that holds the span, from which the judge reads its percentiles.
+pub(super) const PHASE: &str = "steady";
+
 /// The steady rows of a tape: the first of its open section, `open`, that a rate of `rate` requests a second takes over
 /// `steady_s` seconds. `None` where the section holds fewer.
 pub(super) fn steady(open: &[Row], (rate, steady_s): (u64, u64)) -> Option<&[Row]> {
@@ -55,7 +58,7 @@ pub(super) struct Spanned {
 
 impl Spanned {
     /// The word of why the span prints no line whatever the judge says: it was cut, one of its requests was refused or
-    /// failed, its reads bound no share, they bound one under the share, or the storage showed less time than the bound says.
+    /// failed, its reads bound no share, or the bound or the time that the storage showed in flight falls under the share.
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let counts = &self.counts;
         let ends = [
@@ -88,10 +91,14 @@ impl Spanned {
         let (Some(line), true) = (lines.pop(), lines.is_empty()) else {
             return Err("judge");
         };
+        let null = || "null".to_owned();
+        let (bound, seen) = flight.percents();
+        let kept = flight.gaps_kept().map(|kept| kept.to_string());
         let beside = format!(
-            "SPAN {{\"target\": \"{}\", \"in_flight_percent\": {}, \"adopted\": {}, \"captures_refused\": {}, \"captures_abandoned\": {}, \"requests_refused\": {}, \"requests_failed\": {}}}",
+            "SPAN {{\"target\": \"{}\", \"in_flight_percent\": {bound}, \"seen_percent\": {}, \"gaps_kept\": {}, \"adopted\": {}, \"captures_refused\": {}, \"captures_abandoned\": {}, \"requests_refused\": {}, \"requests_failed\": {}}}",
             id(kind, self.row),
-            flight.percent(),
+            seen.unwrap_or_else(null),
+            kept.unwrap_or_else(null),
             flight.adopted,
             flight.refused,
             flight.abandoned,
@@ -102,34 +109,52 @@ impl Spanned {
     }
 
     /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, its samples
-    /// file's digest, its share with what bounds it, and its requests by their ends. `printed` is the word that
-    /// [`lines`](Self::lines) gave, where the judge ran. The counts stand here whatever kept the row back.
+    /// file's digest with the phase that holds the span, the judge's line of the row as printed and as relayed, its share
+    /// with what bounds it, and its requests by their ends. `judged` is what the judge's run gave, its lines or the text
+    /// of its refusal, where it ran. The counts stand here whatever kept the row back.
     pub(super) fn json(
         &self,
         kind: &str,
         samples_sha256: Option<&str>,
-        printed: Result<(), &'static str>,
+        judged: Option<&Result<Vec<String>, String>>,
     ) -> Value {
-        let withheld = self.withheld().or(printed.err());
-        let why = (self.cut.as_ref().map(|cut| &cut.what)).or(self.flight.as_ref().err());
+        let (lines, refusal) = match judged {
+            Some(Ok(lines)) => (lines.as_slice(), None),
+            Some(Err(refusal)) => (&[][..], Some(refusal)),
+            None => (&[][..], None),
+        };
+        let printed = self.lines(kind, lines);
+        let own = renamed(lines, kind, (&[self.row], ""));
+        let why = (self.cut.as_ref().map(|cut| &cut.what))
+            .or(self.flight.as_ref().err())
+            .or(refusal);
         let flight = self.flight.as_ref().ok();
+        // A text of two decimals reads as the double whose shortest form it is.
+        let number = |percent: &str| percent.parse::<f64>().ok();
         json!({
             "target": id(kind, self.row),
-            "printed": withheld.is_none(),
-            "withheld": withheld,
+            "printed": printed.is_ok(),
+            "withheld": printed.as_ref().err(),
             "why": why.map(|why| clipped(why)),
             "samples_sha256": samples_sha256,
+            "phase": PHASE,
+            "judged": own.first(),
+            "relayed": printed.as_ref().ok().map(|[line, _]| line),
             "flight": flight.map(|flight| json!({
                 "length_us": flight.length_us,
                 "in_flight_us": flight.in_flight_us(),
+                "in_flight_percent": number(&flight.percents().0),
                 "gaps": flight.gaps(),
                 "gap_us": GAP_US,
                 "late_us": flight.late_us,
                 "adopted": flight.adopted,
                 "captures_refused": flight.refused,
                 "captures_abandoned": flight.abandoned,
-                "shown_us": flight.shown_us,
-                "contended_turns": flight.contended,
+                "seen_us": flight.shown.map(|shown| shown.flown_us),
+                "seen_percent": flight.percents().1.as_deref().and_then(number),
+                "longest_unseen_us": flight.shown.map(|shown| shown.unseen_us),
+                "asked": flight.shown.map(|shown| shown.asked),
+                "asked_held": flight.shown.map(|shown| shown.held),
             })),
             "completed": self.counts.completed,
             "hits": self.counts.hits,

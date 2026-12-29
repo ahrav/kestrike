@@ -3,72 +3,114 @@
 //!
 //! The bound rests on a deadline of the lane's store calls that the file store does not enforce, and no naming shows a
 //! call that outlasts it. The storage tells for one capture whether its pass is in flight, by
-//! [`Storage::capture_side_len`], which both trees hold with one signature. The witness asks it once a turn.
+//! [`Storage::capture_side_len`], which both trees hold with one signature. The witness asks it once in each turn of an
+//! open span.
 //!
 //! Invariants:
 //!
-//! - SHOWN-AT-BOTH-ENDS: the witness counts the time between two of its readings only where both show one capture in
-//!   flight. A capture has one pass, so that pass stood in flight for all of that time. The storage ends a pass at the
-//!   owner's turn behind the adoption of its Publish, so the count holds up to that turn for each pass.
-//! - NO-GUESS: the question is one try of the capture mutex. A try that finds the mutex held says nothing of the pass: it
-//!   is no reading, the next one stands in its place, and the count of such turns is kept apart.
-//! - WITHHOLDS-ALONE: a span whose witness shows less time than its bound prints no row, and no span prints one on the
+//! - ONE-STRETCH: the time from the first answer that shows a capture in flight to the question ahead of the last such
+//!   answer is seen in flight, and no other time is. A start gives its pass a new counter, a pass that ended or was
+//!   abandoned never flies again, and so a capture is in flight in one stretch. The storage ends a pass at the owner's
+//!   turn behind the adoption of its Publish, so the last answer can stand behind the pass, and the question ahead of
+//!   it cannot.
+//! - NO-GUESS: the question is one try of the capture mutex. A try that finds the mutex held shows nothing. It is counted
+//!   apart, and what it costs shows in the time seen.
+//! - WITHHOLDS-ALONE: a span whose time seen in flight falls under the share prints no row, and no span prints one on the
 //!   witness's word.
+//! - ASKED-IN-SPAN: the witness asks in no other turn. A thread that tries the capture mutex and finds it held by the
+//!   question gives up its try. Beside the owner's thread, which asks, the lane alone tries it, in the job that opens the
+//!   log and in a suffix step. The log stands open ahead of a span, and a step that loses its try leaves its work to the
+//!   next step. A span whose requests move no log loses nothing by that.
 
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{CaptureError, Storage};
 
+/// What a witness's answers showed over a span.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Shown {
+    /// The time seen in flight.
+    pub(super) flown_us: u64,
+    /// The longest stretch in which no pass was seen in flight.
+    pub(super) unseen_us: u64,
+    /// The questions asked, and those of them whose try found the capture mutex held.
+    pub(super) asked: u64,
+    pub(super) held: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Witness {
     /// The capture that the next question names: the one behind the last that ended.
-    asked: u32,
-    /// The last reading that showed a pass in flight, with its capture.
-    flying: Option<(u64, u32)>,
-    /// The time that the readings showed since [`begin`](Self::begin).
-    shown_us: u64,
-    /// The turns since then whose try found the capture mutex held.
-    contended: u64,
+    capture: u32,
+    /// The capture that was last seen in flight.
+    flying: Option<u32>,
+    /// The instant up to which a pass was seen in flight last, or the span's begin.
+    seen_us: u64,
+    /// The instant of the last question, whatever its answer.
+    asked_us: u64,
+    shown: Shown,
 }
 
 impl Witness {
-    /// Asks `storage` at `at_us` for the pass behind the last one that ended. `named` is the capture that the owner's
-    /// report names, whose pass has ended.
-    pub(super) fn turn(&mut self, at_us: u64, storage: &Storage<TestPlatform>, named: Option<u32>) {
-        self.asked = self.asked.max(named.unwrap_or(0).saturating_add(1));
-        self.read(at_us, storage.capture_side_len(self.asked).map(drop));
-    }
-
-    /// One answer of the storage for the capture asked: `Ok` where its pass is in flight.
-    pub(super) fn read(&mut self, at_us: u64, answer: Result<(), CaptureError>) {
-        match answer {
-            Ok(()) => {
-                if let Some((since_us, capture)) = self.flying
-                    && capture == self.asked
-                {
-                    self.shown_us += at_us.saturating_sub(since_us);
-                }
-                self.flying = Some((at_us, self.asked));
-            }
-            Err(CaptureError::Unavailable) => self.contended += 1,
-            Err(refused) => {
-                self.flying = None;
-                // The capture asked was the last to start, and its pass ended. Any other refusal is of one yet to start.
-                if refused == CaptureError::Idle {
-                    self.asked = self.asked.saturating_add(1);
-                }
-            }
+    /// Starts a span at `at_us`.
+    pub(super) fn begun(at_us: u64) -> Self {
+        Self {
+            seen_us: at_us,
+            asked_us: at_us,
+            ..Self::default()
         }
     }
 
-    /// Counts from `at_us` on, the instant of the last reading.
-    pub(super) fn begin(&mut self, at_us: u64) {
-        (self.shown_us, self.contended) = (0, 0);
-        // A last reading that gave no answer leaves an earlier one standing.
-        self.flying = self.flying.map(|(_, capture)| (at_us, capture));
+    /// Asks `storage` at `at_us` for the pass behind the last one that ended. `named` is the capture that the owner's
+    /// report names, whose pass has ended.
+    ///
+    /// # Errors
+    ///
+    /// The storage's answer where it is the last that the storage gives: its captures are closed or poisoned.
+    pub(super) fn turn(
+        &mut self,
+        at_us: u64,
+        storage: &Storage<TestPlatform>,
+        named: u32,
+    ) -> Result<(), CaptureError> {
+        // An ended pass whose own answer a held mutex hid is behind the capture asked once the report names it.
+        self.capture = self.capture.max(named.saturating_add(1));
+        self.read(at_us, storage.capture_side_len(self.capture).map(drop))
     }
 
-    /// The time that the readings showed a pass in flight for, and the turns that gave none.
-    pub(super) fn shown(&self) -> (u64, u64) {
-        (self.shown_us, self.contended)
+    /// One answer of the storage for the capture asked: `Ok` where its pass is in flight.
+    pub(super) fn read(
+        &mut self,
+        at_us: u64,
+        answer: Result<(), CaptureError>,
+    ) -> Result<(), CaptureError> {
+        self.shown.asked += 1;
+        let ahead_us = std::mem::replace(&mut self.asked_us, at_us);
+        match answer {
+            Ok(()) if self.flying == Some(self.capture) => {
+                self.shown.flown_us += ahead_us.saturating_sub(self.seen_us);
+                self.seen_us = ahead_us;
+            }
+            Ok(()) => {
+                let unseen_us = at_us.saturating_sub(self.seen_us);
+                self.shown.unseen_us = self.shown.unseen_us.max(unseen_us);
+                (self.flying, self.seen_us) = (Some(self.capture), at_us);
+            }
+            Err(CaptureError::Unavailable) => self.shown.held += 1,
+            // The capture asked was the last to start, and its pass ended.
+            Err(CaptureError::Idle) => self.capture = self.capture.saturating_add(1),
+            Err(CaptureError::Poisoned | CaptureError::Closed) => return answer,
+            // The capture asked is yet to start, or its pass was abandoned.
+            Err(_) => {}
+        }
+        Ok(())
+    }
+
+    /// What the answers showed of a span that ends at `at_us`.
+    pub(super) fn shown(&self, at_us: u64) -> Shown {
+        let last_us = at_us.saturating_sub(self.seen_us);
+        Shown {
+            unseen_us: self.shown.unseen_us.max(last_us),
+            ..self.shown
+        }
     }
 }
