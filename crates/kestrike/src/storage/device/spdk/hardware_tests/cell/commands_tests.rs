@@ -21601,6 +21601,7 @@ fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound()
     let scratch = Scratch::new();
     let taking = scratch.path().join("taking");
     let sink = std::fs::File::create(&taking).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
     let began = Instant::now();
     let whole = written_until(sink.as_raw_fd(), &lines, ROOMY);
     let met = super::said::MET.get();
@@ -21834,18 +21835,19 @@ fn an_unwinding_scope_s_write_whose_flagged_write_fails_for_memory_or_space_land
         let held = std::fs::read_to_string(&taking).unwrap();
         assert!(held == text, "error {number}: each line stands once");
     }
-    // A flagged write that would block still waits out the call's bound and takes no second way.
+    // A flagged write that would block still waits out the call's bound and takes no second way. The stream is a pipe: a regular file takes plain writes from its first line on.
     const WAIT: Duration = Duration::from_millis(50);
-    let scratch = Scratch::new();
-    let taking = scratch.path().join("taking");
-    let sink = std::fs::File::create(&taking).unwrap();
+    let (mut far, near) = std::io::pipe().unwrap();
     REFUSED.set(Some(libc::EAGAIN));
     let began = Instant::now();
-    let taken = written_until(sink.as_raw_fd(), &lines, WAIT);
+    let taken = written_until(near.as_raw_fd(), &lines, WAIT);
     REFUSED.set(None);
     assert_eq!((taken, MET.get()), (0, Some((-1, Some(libc::EAGAIN)))));
     assert!(began.elapsed() >= WAIT, "{:?}", began.elapsed());
-    assert_eq!(std::fs::read_to_string(&taking).unwrap(), "");
+    drop(near);
+    let mut held = String::new();
+    std::io::Read::read_to_string(&mut far, &mut held).unwrap();
+    assert_eq!(held, "");
 }
 
 #[test]

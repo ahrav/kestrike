@@ -82,7 +82,7 @@ struct Flight {
     request: Request,
 }
 
-/// `Turns` counts the turns of one [`counted`] loop. A turn runs from the loop's clock reading ahead of one `Ops::poll` to its reading ahead of the next, or to the loop's last reading. A turn is busy where [`Ops::found`] answers `true` behind that poll, and idle otherwise.
+/// `Turns` counts the turns of one [`counted`] loop. Each turn runs from the loop's clock reading ahead of one `Ops::poll` to its reading ahead of the next, or to the loop's last reading. A turn is busy where [`Ops::found`] answers `true` behind that poll. With `Bounds::filling`, a turn is also busy where its settle ends an operation or [`Ops::work`] differs across its poll and settle. All other turns are idle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Turns {
     /// `busy_us` sums the busy turns' lengths in the clock's unit and saturates at `u64::MAX`.
@@ -91,6 +91,10 @@ pub(crate) struct Turns {
     pub(crate) idle: u64,
     /// `hits` counts the gets handed to `take` with `Outcome::Hit`.
     pub(crate) hits: u64,
+    /// `fills` counts the fills handed to `take` with `Outcome::Acked`.
+    pub(crate) fills: u64,
+    /// `made_us` is the part of `busy_us` between the loop's two readings around the `Ops::prepare` of each fill.
+    pub(crate) made_us: u64,
     /// `apart` holds the [`Places`] of each kind for a loop under the two bounds of [`placed`]: `[GETS]` for gets and `[FILLS]` for fills and invalidations.
     pub(crate) apart: Option<[Places; 2]>,
 }
@@ -180,8 +184,8 @@ impl Open {
         }
     }
 
-    fn polled(&mut self, at: u64, found: bool, turns: &mut Turns) {
-        let count = match found {
+    fn polled(&mut self, at: u64, busy: bool, turns: &mut Turns) {
+        let count = match busy {
             true => {
                 self.0 = Some(at);
                 &mut turns.busy
@@ -189,6 +193,12 @@ impl Open {
             false => &mut turns.idle,
         };
         *count = count.saturating_add(1);
+    }
+
+    fn made(&self, from: u64, to: u64, turns: &mut Turns) {
+        if self.0.is_some() {
+            turns.made_us = turns.made_us.saturating_add(to.saturating_sub(from));
+        }
     }
 }
 
@@ -305,8 +315,12 @@ pub(crate) fn placed(
     let mut waits = [Waits([0; Waits::STEPS]), Waits([0; Waits::STEPS])];
     let mut flights: Vec<Flight> = Vec::with_capacity(slots);
     let mut ended = Vec::with_capacity(slots);
-    let (mut turns, mut open, mut hits) = (Turns::default(), Open::default(), 0u64);
-    let mut finish = |flight: Flight, outcome: Outcome, end_us: u64, answers: &mut VecDeque<_>| {
+    let (mut turns, mut open) = (Turns::default(), Open::default());
+    let mut finish = |flight: Flight,
+                      outcome: Outcome,
+                      end_us: u64,
+                      answers: &mut VecDeque<_>,
+                      turns: &mut Turns| {
         let Request { op, key, .. } = flight.request;
         take(Sample {
             intended_us: flight.intended_us,
@@ -317,8 +331,10 @@ pub(crate) fn placed(
             bytes: body(&flight.request),
             outcome,
         })?;
-        if (op, outcome) == (Op::Get, Outcome::Hit) {
-            hits = hits.saturating_add(1);
+        match (op, outcome) {
+            (Op::Get, Outcome::Hit) => turns.hits = turns.hits.saturating_add(1),
+            (Op::Fill, Outcome::Acked) => turns.fills = turns.fills.saturating_add(1),
+            _ => {}
         }
         if (op, outcome) == (Op::Get, Outcome::Miss) {
             let fill = Request {
@@ -386,12 +402,11 @@ pub(crate) fn placed(
             (None, _) => Ok(end_us),
         }
     };
-    let closing = |turns: Turns, hits: u64, mut places: [Places; 2], waits: &[Waits; 2]| {
+    let closing = |turns: Turns, mut places: [Places; 2], waits: &[Waits; 2]| {
         for (places, waits) in places.iter_mut().zip(waits) {
             places.wait_p99_us = waits.p99();
         }
         Turns {
-            hits,
             apart: limits.map(|_| places),
             ..turns
         }
@@ -464,6 +479,9 @@ pub(crate) fn placed(
             };
             ops.prepare(request);
             let (id, start_us) = (ids, unspent(timely(now()?)?, barren)?);
+            if request.op == Op::Fill {
+                open.made(at, start_us, &mut turns);
+            }
             at = start_us;
             if until_us.is_some_and(|until| start_us >= until) {
                 break;
@@ -500,7 +518,7 @@ pub(crate) fn placed(
                 Some(outcome) => {
                     at = now()?;
                     let served = matches!(outcome, Outcome::Hit | Outcome::Acked);
-                    let unfilled = finish(flight, outcome, at, &mut answers)?;
+                    let unfilled = finish(flight, outcome, at, &mut answers, &mut turns)?;
                     last = last.max(Some(at));
                     ranked(at, unfilled)?;
                     accepted |= served;
@@ -530,22 +548,25 @@ pub(crate) fn placed(
         if drained(at, next, (&answers, &parked), &flights) {
             open.end(at, &mut turns);
             let end_us = closed(at, last, (ids, next, &parked), accepted)?;
-            return Ok((end_us, closing(turns, hits, places, &waits)));
+            return Ok((end_us, closing(turns, places, &waits)));
         }
         at = unspent(timely(now()?)?, barren)?;
         open.end(at, &mut turns);
         if drained(at, next, (&answers, &parked), &flights) {
             let end_us = closed(at, last, (ids, next, &parked), accepted)?;
-            return Ok((end_us, closing(turns, hits, places, &waits)));
+            return Ok((end_us, closing(turns, places, &waits)));
         }
+        let ahead = bounds.filling.then(|| ops.work());
         ops.turn(at);
         ops.poll();
-        open.polled(at, ops.found(), &mut turns);
+        let found = ops.found();
         if let Some(failure) = ops.failed() {
             return Err(Cut::new(format!("read-step {failure}")));
         }
         let polled_us = timely(now()?)?;
         ops.settle(&mut ended);
+        let filled = ahead.is_some_and(|ahead| !ended.is_empty() || ops.work() != ahead);
+        open.polled(at, found || filled, &mut turns);
         let behind = bounds.ends == Ends::BehindSettle;
         let settled = match (behind || writes > 0) && !ended.is_empty() {
             true => now(),
@@ -565,7 +586,7 @@ pub(crate) fn placed(
                 (_, Ok(end_us)) => *end_us,
                 (_, Err(_)) => continue,
             };
-            let cut = finish(flight, outcome, ended_us, &mut answers)?;
+            let cut = finish(flight, outcome, ended_us, &mut answers, &mut turns)?;
             last = last.max(Some(ended_us));
             unfilled = unfilled.or(cut);
         }

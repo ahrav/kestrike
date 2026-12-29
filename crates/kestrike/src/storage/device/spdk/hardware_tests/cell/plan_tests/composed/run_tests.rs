@@ -206,7 +206,7 @@ super::cell::binding::head_form! {
         use super::cell::shape::Record;
         use crate::storage::portable::scripted::ScriptedClock;
         // The plan of the kind admits no more fills at once than its PUTs.
-        let puts = super::cell::binding::puts(kind).unwrap();
+        let puts = super::cell::binding::puts(kind, None).unwrap().unwrap();
         let (retired_units, concurrency) = (531, puts.min(8));
         let population = ruled(retired_units, concurrency) * 3 / 4;
         let text = full_workload(population, retired_units, concurrency);
@@ -218,7 +218,7 @@ super::cell::binding::head_form! {
         };
         composed.spared(fills, concurrency).unwrap();
         plan.shape.record = Some(Record::journaled(
-            Record::selected(kind).unwrap(),
+            Record::selected(kind, None).unwrap(),
             concurrency,
             kind,
         ));

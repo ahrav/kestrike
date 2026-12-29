@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 
 use super::cell::binding::{OwnerTurn, membership};
 use super::cell::ops::{
-    Claimed, Class, Local, Op, Ops, Outcome, Request, TRIES, Unbegun, budget, key_bytes, unreserved,
+    Claimed, Class, Local, Op, Ops, Outcome, Request, TRIES, Unbegun, Work, budget, key_bytes,
+    unreserved,
 };
 use super::cell::owner::variant;
 use super::turn::{self, Shipped};
@@ -720,6 +721,10 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
 
     fn found(&self) -> bool {
         self.ops.found()
+    }
+
+    fn work(&self) -> Work {
+        self.ops.work()
     }
 
     fn failed(&self) -> Option<String> {

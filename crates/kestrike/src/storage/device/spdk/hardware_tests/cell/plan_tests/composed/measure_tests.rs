@@ -110,6 +110,24 @@ fn the_input_check_takes_a_composed_file_and_a_step_gate_and_refuses_a_plain_fil
 }
 
 #[test]
+fn the_input_check_refuses_a_stated_rate_by_both_names_ahead_of_the_state_directory() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let rates = [
+        ("VOLUME_IOPS", "256000"),
+        ("VOLUME_BYTES_PER_SEC", "4194304000"),
+    ];
+    let named = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the composed measure \
+                 takes no rate of its volume: its attach derives no shape from one";
+    assert_eq!(refusal(&whole, &rates), named);
+    let upward = scratch.path().join("state/../state");
+    let upward = ("STATE", upward.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[upward]), "KESTRIKE_CELL_STATE");
+    assert_eq!(refusal(&whole, &[rates[0], rates[1], upward]), named);
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
 fn the_input_check_reads_the_phases_of_fills_the_end_and_the_compare_and_refuses_each_beside_a_sealed_class()
  {
     use super::cell::measure::{SEALED_FIVE, SEALED_WHOLE};
@@ -337,7 +355,7 @@ fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_k
     assert_eq!(unset == Provider::Segment, head);
     for word in ["ebs", "nvme", "hdd"] {
         let read = check(word, &[]).unwrap_or_else(|why| panic!("{word}: {why}"));
-        let product = Record::selected(word).unwrap();
+        let product = Record::selected(word, None).unwrap();
         assert_eq!(product.is_some(), head, "{word}");
         assert_eq!(values(read.plan.shape.record), values(product), "{word}");
         assert_eq!(read.clock, unset, "{word}: the unset word");
@@ -456,7 +474,10 @@ fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refu
         on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
     };
     let puts = binding::owner_turn("nvme").expect("the plan's turn").puts;
-    let buffers = binding::buffers("nvme").expect("the plan's buffers").1;
+    let buffers = binding::buffers("nvme", None)
+        .unwrap()
+        .expect("the plan's buffers")
+        .1;
     assert!(
         puts < buffers && buffers <= 72,
         "{puts} PUTs, {buffers} buffers"
@@ -504,7 +525,7 @@ super::cell::binding::head_form! {
         }
         for word in ["ebs", "nvme", "hdd"] {
             let turn = binding::owner_turn(word).unwrap();
-            let product = Record::selected(word).unwrap().unwrap().values();
+            let product = Record::selected(word, None).unwrap().unwrap().values();
             let (gets, puts) = (product.read_ops, turn.puts);
             if word == "ebs" {
                 assert_eq!((gets, puts, product.write_buffers), (8, 4, Some(8)));
@@ -1059,6 +1080,8 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
         ("closing(", 0),
         ("published(", 1),
         ("uncut", 2),
+        ("composed_busy_relayed(", 1),
+        (" busy_relayed(", 0),
     ] {
         assert_eq!(command.matches(word).count(), count, "{word}");
     }
@@ -1326,7 +1349,7 @@ super::cell::binding::head_form! {
         use super::cell::shape::Record;
         let scratch = Scratch::new();
         let whole = composed_inputs(&scratch);
-        let gets = Record::selected("ebs").unwrap().unwrap().values().read_ops;
+        let gets = Record::selected("ebs", None).unwrap().unwrap().values().read_ops;
         let changes = [
             (
                 "\"kind\": \"made-composed\"",

@@ -18,6 +18,9 @@ pub(super) struct Pace {
     from: Option<(u64, u64)>,
     spanned: Option<(u64, u64)>,
     rates: [(u64, u64); 2],
+    /// The head at the last reading, and the time of the last reading that found it above the reading before.
+    head: Option<u64>,
+    risen: Option<u64>,
     lets: u64,
     began: Option<u64>,
     turns: u64,
@@ -26,7 +29,13 @@ pub(super) struct Pace {
 }
 
 impl Pace {
-    fn seen(&mut self, now_us: u64, head: u64) -> [(u64, u64); 3] {
+    /// The three windows a projection reads, and whether the head rose at a reading within the last view period, as the owner's duties sample both.
+    fn seen(&mut self, now_us: u64, head: u64) -> ([(u64, u64); 3], bool) {
+        if self.head.replace(head).is_some_and(|last| head > last) {
+            self.risen = Some(now_us);
+        }
+        let risen = |risen: u64| now_us.saturating_sub(risen) <= VIEW_US;
+        let moving = self.risen.is_some_and(risen);
         // A pass takes no reading of the log, so its span and its blocks make both rates, and the turns count anew
         // behind it.
         if let Some((since_us, since_head)) = self.spanned.take() {
@@ -51,7 +60,7 @@ impl Pace {
             self.from = Some((now_us, head));
             (self.turn_us, self.turns) = (spent_us / self.turns.max(1), 0);
         }
-        [running, self.rates[0], self.rates[1]]
+        ([running, self.rates[0], self.rates[1]], moving)
     }
 
     fn begins(&mut self, now: u64) {
@@ -124,7 +133,7 @@ impl Journal {
             return Ok(None);
         };
         let current = behind.is_some_and(|blocks| blocks <= self.policy.defer_blocks());
-        let seen = self.pace.seen(now / 1_000, log.head);
+        let (seen, moving) = self.pace.seen(now / 1_000, log.head);
         let fastest = (seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
             let faster = u128::from(window.0) * u128::from(fastest.1)
                 > u128::from(fastest.0) * u128::from(window.1);
@@ -146,7 +155,7 @@ impl Journal {
         let Store { possible, .. } = &self.store;
         let record = (true, cut);
         let ahead = possible.spare_slot()
-            && publish_ahead_due(&log, record, self.bounds.margin, pass_us, seen);
+            && publish_ahead_due(&log, record, self.bounds.margin, pass_us, seen, moving);
         let asked = self.pace.due || ahead;
         let ceiling = self.policy.due(now, false, false);
         if ceiling && current && !asked {
@@ -200,7 +209,11 @@ mod pace_tests {
         );
         pace.begins(11_000_000);
         pace.pass_us = 6_000_000;
-        let seen = pace.seen(6_011_000, 112);
+        let (seen, moving) = pace.seen(6_011_000, 112);
+        assert!(
+            moving,
+            "the head rose over the pass, and this reading is the one that found it"
+        );
         assert_eq!(seen[0].0, 0, "the reading's own window holds no block");
         assert_eq!(
             seen[1..],
@@ -219,8 +232,33 @@ mod pace_tests {
         };
         let pass_us = u128::from((64 * pace.turn_us).max(pace.pass_us));
         assert!(
-            !publish_ahead_due(&log, (true, Some(0)), 128, pass_us, seen),
+            !publish_ahead_due(&log, (true, Some(0)), 128, pass_us, seen, moving),
             "12 blocks and the margin of 128 fit the room of 300, so the reading asks for no pass"
         );
+    }
+
+    /// The log moves while a reading within the last view period, 50 ms, found its head above the reading before. A `Pace` that answered `true` at every reading would give a pass over a still log the margin's lead alone, and one that answered `false` would keep the full lead under a flood.
+    #[test]
+    fn the_log_moves_while_a_reading_of_the_last_view_period_found_its_head_risen() {
+        let mut pace = Pace::default();
+        let moving = |pace: &mut Pace, at_us, head| pace.seen(at_us, head).1;
+        assert!(
+            !moving(&mut pace, 1_000, 100),
+            "a first reading compares no head"
+        );
+        assert!(!moving(&mut pace, 2_000, 100), "the head stands");
+        assert!(
+            moving(&mut pace, 3_000, 101),
+            "the head rose at this reading"
+        );
+        assert!(
+            moving(&mut pace, 53_000, 101),
+            "the rise lies one view period back"
+        );
+        assert!(
+            !moving(&mut pace, 53_001, 101),
+            "the rise lies more than a view period back"
+        );
+        assert!(moving(&mut pace, 60_000, 164), "it rose again");
     }
 }
