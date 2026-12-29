@@ -1394,6 +1394,10 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
         &identity,
         "Self::Namespaces(count) => write!(f, \"namespaces count={count}\"),",
     );
+    holds(
+        &identity,
+        "field.truncate(field.trim_end_matches(' ').len());",
+    );
     let keys = |text: &str, ahead: &str| -> Vec<String> {
         let keys = text.split(ahead).skip(1);
         let keys = keys.filter_map(|key| key.split_once(['=', '"']));

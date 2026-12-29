@@ -254,13 +254,20 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 27] = [
+    let cases: [(Edit, &str); 28] = [
         (
             |cell| {
                 cell.fact(0, "device/serial", "OTHER\n");
                 cell.write("sys/class/nvme/nvme0/serial", "OTHER\n");
             },
             "the drive of serial \"OTHER\"",
+        ),
+        (
+            |cell| {
+                cell.fact(0, "device/serial", "SERIAL0\t   \n");
+                cell.write("sys/class/nvme/nvme0/serial", "SERIAL0\t   \n");
+            },
+            "the drive of serial \"SERIAL0\\t\", and --drive names \"SERIAL0\"",
         ),
         (
             |cell| cell.fact(0, "device/serial", " \n"),
