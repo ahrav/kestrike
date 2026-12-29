@@ -832,10 +832,10 @@ Pull requests and pushes to `main` run, in dependency order:
    `RUSTFLAGS` of `--cfg kestrike_lab -D warnings`,
    `CARGO_TERM_COLOR=never`, `CARGO_TERM_PROGRESS_WHEN=never` and
    `CARGO_TARGET_DIR` and
-   `CARGO_BUILD_BUILD_DIR` set to the workspace target directory with
-   `-lab` appended, so Cargo's intermediate units and its build lock
-   stand in the step's directory whatever build directory the
-   environment or a configuration file names. On aarch64 the
+   `CARGO_BUILD_BUILD_DIR` set to a directory of the run's own,
+   `target/lab.XXXXXX` of the checkout, so Cargo's intermediate units and
+   its build lock stand in the step's directory whatever build directory
+   the environment or a configuration file names. On aarch64 the
    flags end with `-C target-feature=+lse`: a set `RUSTFLAGS` replaces
    the flags of `.cargo/config.toml`, and the lab cfg is no exemption
    of the kernel crate's LSE guard. `kestrike_lab` is the build cfg
@@ -8145,6 +8145,10 @@ pull request that cites a mutation report, follow
   lane's lab step on the host of the failure, which builds the
   executable again and sets the cfg and the marker in its own commands.
   No command typed by hand sets either.
+  `bash scripts/rust-lane.sh workspace` is the one command that reaches
+  the step, and it runs the whole lane ahead of it, the builds and the
+  suite among them; where a step ahead of the lab step fails, the lane
+  ends there and the lab step does not run.
   Cite in the PR the command, the count
   of runs, each exit status and the case's result line of each run in
   place of an `artifact.json`; a run that prints no result line for the
