@@ -64,7 +64,7 @@ fn served(at: u64, thread_ns: Option<u64>, steady: Option<(Span, Vec<Sample>)>) 
     texts.push(("saturation", saturation.0, saturation.1));
     Served {
         range: Range {
-            name: format!("vol-0123456789abcde2{at}"),
+            name: format!("vol-0123456789abcd2{at}"),
             base: at * GIB,
             length: GIB,
         },
@@ -105,8 +105,8 @@ fn a_record_holds_each_owner_s_part_over_the_shared_window_and_their_sum() {
         "journal": "closed",
         "network": "none",
         "owners": [
-            { "range": "vol-0123456789abcde20", "base": 0, "length": GIB, "processor": 2 },
-            { "range": "vol-0123456789abcde21", "base": GIB, "length": GIB, "processor": 3 },
+            { "range": "vol-0123456789abcd20", "base": 0, "length": GIB, "processor": 2 },
+            { "range": "vol-0123456789abcd21", "base": GIB, "length": GIB, "processor": 3 },
         ],
     });
     for (name, value) in stated.as_object().unwrap() {
@@ -159,7 +159,7 @@ fn missing(as_zero: bool) -> Result<Value, Void> {
 fn unserved() -> Void {
     Void::Owner {
         owner: 1,
-        range: "vol-0123456789abcde21".to_owned(),
+        range: "vol-0123456789abcd21".to_owned(),
         what: "holds no steady phase".to_owned(),
         unproven: false,
     }

@@ -18,9 +18,9 @@ use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, seed_shard};
 use crate::storage::{FormatId, Head, HeadSlots, Labeled};
 
-const DRIVE: &str = "vol-0123456789abcde";
-const FIRST: &str = "vol-0123456789abcde20";
-const LAST: &str = "vol-0123456789abcde21";
+const DRIVE: &str = "vol-0123456789abcd";
+const FIRST: &str = "vol-0123456789abcd20";
+const LAST: &str = "vol-0123456789abcd21";
 const ID: FormatId = FormatId([0x44; 16]);
 
 fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
@@ -90,7 +90,7 @@ fn a_range_names_its_drive_and_the_ranges_of_the_six_other_counts_and_a_whole_dr
     let whole_drive = other_layouts(&whole(DeviceKind::Nvme, DRIVE), DRIVE);
     assert_eq!((whole_drive.len(), &whole_drive), (35, &ranges("9")));
     let none: [&str; 0] = [];
-    for name in ["vol-0a", "vol-0123456789abcde99", "vol-0123456789abcdef"] {
+    for name in ["vol-0a", "vol-0123456789abcd99", "vol-0123456789abcdef"] {
         assert_eq!(
             other_layouts(&whole(DeviceKind::Nvme, name), name),
             none,
@@ -149,7 +149,7 @@ fn a_whole_drive_s_start_over_a_live_range_is_refused_with_the_other_range_never
     let own = volume(DRIVE, VolumeState::Active);
     let store = stored(&[own.clone(), volume(LAST, VolumeState::Active)]);
     let refused = one_layout(&plan, &mut client(&store), first_start(), &own);
-    let words = "the drive is live under another layout: the volume record of vol-0123456789abcde21 is Active";
+    let words = "the drive is live under another layout: the volume record of vol-0123456789abcd21 is Active";
     assert_eq!(refused, Err(words.to_owned()));
     let free = stored(&[own.clone(), volume(LAST, VolumeState::Retired)]);
     let before = asked(&free);
@@ -170,7 +170,7 @@ fn a_failed_read_refuses_the_start_and_the_next_start_reads_again() {
     let refused = one_layout(&plan, &mut reader, first_start(), &own).unwrap_err();
     assert_eq!(
         refused,
-        "the read of the volume record of vol-0123456789abcde failed: Unavailable"
+        "the read of the volume record of vol-0123456789abcd failed: Unavailable"
     );
     let before = asked(&store);
     assert_eq!(one_layout(&plan, &mut reader, first_start(), &own), Ok(()));
@@ -206,7 +206,7 @@ pub(crate) fn drive_root(case: &str, records: &[(&str, Option<&str>)]) -> PathBu
 
 #[test]
 fn a_restart_reads_the_other_layouts_only_where_its_drive_s_root_shows_another_or_does_not_read() {
-    const THIRD: &str = "vol-0123456789abcde32";
+    const THIRD: &str = "vol-0123456789abcd32";
     let both = [("owner.0", Some(FIRST)), ("owner.1", Some(LAST))];
     let beside = |more| [&both[..], &[more]].concat();
     let (own, whole_own) = (LAST, DRIVE);
@@ -300,7 +300,7 @@ fn a_start_of_another_kind_or_under_a_name_that_no_range_takes_makes_no_read() {
             "{kind:?}"
         );
     }
-    for name in ["vol-0a", "vol-0123456789abcde99", "vol-0123456789abcdef"] {
+    for name in ["vol-0a", "vol-0123456789abcd99", "vol-0123456789abcdef"] {
         let kept = volume(name, VolumeState::Active);
         let plan = whole(DeviceKind::Nvme, name);
         assert_eq!(
@@ -374,7 +374,7 @@ fn a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_t
         handed(Labeled::Committed(ID))
     );
     assert_eq!(read(&live(None)), unrecorded, "no label");
-    let elsewhere = first_shard("vol-0123456789abcde30", named(LabelState::Committed));
+    let elsewhere = first_shard("vol-0123456789abcd30", named(LabelState::Committed));
     assert_eq!(
         read(&naming(VolumeState::Active, Some(elsewhere))),
         Ok(None),
@@ -437,7 +437,7 @@ fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_la
         Ok(()),
         "premise: the plan's own records admit a whole drive over a live range"
     );
-    let words = "the drive is live under another layout: the volume record of vol-0123456789abcde21 is Active";
+    let words = "the drive is live under another layout: the volume record of vol-0123456789abcd21 is Active";
     assert_eq!(
         vet(&plan, &mut client(&store), first_start(), &own, &shard),
         Err(words.to_owned())

@@ -289,7 +289,7 @@ fn a_name_longer_than_the_field_is_refused_at_every_length_up_to_300() {
     );
 }
 
-const DRIVE: &str = "vol-0123456789abcde";
+const DRIVE: &str = "vol-0123456789abcd";
 
 #[test]
 fn a_range_s_name_and_place_are_the_literals_of_the_stored_rule() {
@@ -298,15 +298,15 @@ fn a_range_s_name_and_place_are_the_literals_of_the_stored_rule() {
     let three = 1_874_753_224_704;
     let four = 1_405_528_047_616;
     let table: [(&str, u8, u8, u64, u64); 9] = [
-        ("vol-0123456789abcde20", 2, 0, 0, two),
-        ("vol-0123456789abcde21", 2, 1, 2_812_129_837_056, two),
-        ("vol-0123456789abcde30", 3, 0, 0, three),
-        ("vol-0123456789abcde31", 3, 1, 1_874_753_224_704, three),
-        ("vol-0123456789abcde32", 3, 2, 3_749_506_449_408, three),
-        ("vol-0123456789abcde40", 4, 0, 0, four),
-        ("vol-0123456789abcde41", 4, 1, 1_405_528_047_616, four),
-        ("vol-0123456789abcde42", 4, 2, 2_811_056_095_232, four),
-        ("vol-0123456789abcde43", 4, 3, 4_216_584_142_848, four),
+        ("vol-0123456789abcd20", 2, 0, 0, two),
+        ("vol-0123456789abcd21", 2, 1, 2_812_129_837_056, two),
+        ("vol-0123456789abcd30", 3, 0, 0, three),
+        ("vol-0123456789abcd31", 3, 1, 1_874_753_224_704, three),
+        ("vol-0123456789abcd32", 3, 2, 3_749_506_449_408, three),
+        ("vol-0123456789abcd40", 4, 0, 0, four),
+        ("vol-0123456789abcd41", 4, 1, 1_405_528_047_616, four),
+        ("vol-0123456789abcd42", 4, 2, 2_811_056_095_232, four),
+        ("vol-0123456789abcd43", 4, 3, 4_216_584_142_848, four),
     ];
     for (name, count, index, base, length) in table {
         let (drive, split) = Split::of(name).unwrap_or_else(|| panic!("{name} is a range"));
@@ -327,32 +327,33 @@ fn a_range_s_name_and_place_are_the_literals_of_the_stored_rule() {
 fn every_string_but_a_drive_s_name_a_count_and_an_index_below_it_is_no_range() {
     let none = [
         DRIVE,
-        "vol-0123456789abcd20",
+        "vol-0123456789abc20",
+        "vol-0123456789abcde20",
         "vol-0123456789abcdef20",
-        "vol-0123456789abcde2",
-        "vol-0123456789abcde200",
-        "vol-0123456789abcde00",
-        "vol-0123456789abcde10",
-        "vol-0123456789abcde88",
-        "vol-0123456789abcde90",
-        "vol-0123456789abcde90",
-        "vol-0123456789abcde22",
-        "vol-0123456789abcde23",
-        "vol-0123456789abcde33",
-        "vol-0123456789abcde39",
-        "vol-0123456789abcde44",
-        "vol-0123456789abcde2a",
-        "vol-0123456789abcde2f",
-        "vol-0123456789abcdea0",
-        "vol-0123456789ABCDE20",
-        "vol-0123456789abcdg20",
-        "vol_0123456789abcde20",
-        "xol-0123456789abcde20",
-        "0123456789abcde20vol-",
-        " vol-0123456789abcde2",
-        "vol-0123456789abcde2 ",
-        "vol-0123456789abcd\n20",
-        "vol-0123456789abc\u{e9}20",
+        "vol-0123456789abcd2",
+        "vol-0123456789abcd200",
+        "vol-0123456789abcd00",
+        "vol-0123456789abcd10",
+        "vol-0123456789abcd88",
+        "vol-0123456789abcd90",
+        "vol-0123456789abcd90",
+        "vol-0123456789abcd22",
+        "vol-0123456789abcd23",
+        "vol-0123456789abcd33",
+        "vol-0123456789abcd39",
+        "vol-0123456789abcd44",
+        "vol-0123456789abcd2a",
+        "vol-0123456789abcd2f",
+        "vol-0123456789abcda0",
+        "vol-0123456789ABCD20",
+        "vol-0123456789abcg20",
+        "vol_0123456789abcd20",
+        "xol-0123456789abcd20",
+        "0123456789abcd20vol-",
+        " vol-0123456789abcd2",
+        "vol-0123456789abcd2 ",
+        "vol-0123456789abc\n20",
+        "vol-0123456789ab\u{e9}20",
         "vol-20",
         "vol-",
         "",
@@ -382,9 +383,9 @@ fn every_string_but_a_drive_s_name_a_count_and_an_index_below_it_is_no_range() {
 fn a_range_s_name_gives_one_drive_count_and_index_also_where_the_drive_s_name_ends_in_both() {
     let drives = [
         DRIVE,
-        "vol-000000000000021",
-        "vol-fffffffffffff43",
-        "vol-202020202020202",
+        "vol-00000000000021",
+        "vol-ffffffffffff43",
+        "vol-20202020202020",
     ];
     let mut seen = std::collections::BTreeMap::new();
     for drive in drives {
@@ -394,7 +395,7 @@ fn a_range_s_name_gives_one_drive_count_and_index_also_where_the_drive_s_name_en
         {
             let split = Split::new(count, index).unwrap();
             let name = split.name(drive).unwrap();
-            assert_eq!(name.len(), MAX_VOLUME_LEN, "{name}");
+            assert_eq!(name.len(), 20, "{name}");
             assert!(is_volume(&name), "{name}");
             assert_eq!(Split::of(&name), Some((drive, split)), "{name}");
             let earlier = seen.insert(name.clone(), (drive, count, index));
@@ -405,11 +406,46 @@ fn a_range_s_name_gives_one_drive_count_and_index_also_where_the_drive_s_name_en
     let first = Split::new(2, 0).unwrap();
     for drive in [
         "vol-0",
-        "vol-0123456789abcd",
+        "vol-0123456789abc",
         "vol-0123456789abcdef",
-        "vol-0123456789abcde20",
+        "vol-0123456789abcd20",
     ] {
         assert_eq!(first.name(drive), None, "{drive}");
+    }
+}
+
+/// EC2 names a volume by 8 or 17 hexadecimal digits. Each length is drawn a thousand times over all sixteen digits and a
+/// thousand times over 0 to 9 alone, of which 35 in 100 end in a count and an index below it.
+#[test]
+fn no_name_of_the_length_that_ec2_gives_reads_as_a_range() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut drawn = |digits: &[u8]| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        char::from(digits[(state >> 32) as usize % digits.len()])
+    };
+    for length in [8, 17] {
+        for digits in ["0123456789abcdef", "0123456789"] {
+            let named = |_| {
+                format!(
+                    "vol-{}",
+                    (0..length)
+                        .map(|_| drawn(digits.as_bytes()))
+                        .collect::<String>()
+                )
+            };
+            let names: Vec<String> = (0..1_000).map(named).collect();
+            assert!(
+                names.iter().all(|name| is_volume(name)),
+                "{length} {digits}"
+            );
+            let ranges: Vec<_> = names
+                .iter()
+                .filter(|name| Split::of(name).is_some())
+                .collect();
+            assert!(ranges.is_empty(), "{} of 1,000: {ranges:?}", ranges.len());
+        }
     }
 }
 

@@ -7,7 +7,7 @@ use crate::bind::{DEVICE_LOCKS, DeviceLock};
 use crate::native::{Environment, registration_tests};
 use crate::storage::test_platform::TestPlatform;
 
-pub(crate) const DRIVE: &str = "vol-0123456789abcde";
+pub(crate) const DRIVE: &str = "vol-0123456789abcd";
 pub(crate) const OWNERS: u8 = 2;
 const EBS: usize = 0;
 pub(crate) const NVME: usize = 1;

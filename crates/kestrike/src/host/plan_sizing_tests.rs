@@ -1814,7 +1814,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let processors = 2 + crate::storage::AttachShape::body_checkers(DeviceKind::Nvme, None) as u64;
     let drive = NvmeBinding {
-        volume: "vol-0123456789abcde".to_owned(),
+        volume: "vol-0123456789abcd".to_owned(),
         capacity: 5_625_000_000_000,
         ..entry
     };

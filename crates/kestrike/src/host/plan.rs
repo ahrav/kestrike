@@ -182,7 +182,7 @@ use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
 use crate::bind::{NvmeBinding, identity_reach, share};
 use crate::failover::bounds::Bounds;
-use crate::failover::identity::Split;
+use crate::failover::identity::{DRIVE_DIGITS, Split};
 use crate::failover::planned::Deadline;
 use crate::failover::poll::Holder;
 use crate::failover::records::{
@@ -1218,7 +1218,7 @@ impl Plan {
         let Some(range) = range else {
             return Err(refused(&OWNERS)(format!(
                 "the mapped entry names no drive that splits into {owners} ranges: a drive of several owners \
-                 is named `vol-` and 15 digits, and its count is 2 to {}",
+                 is named `vol-` and {DRIVE_DIGITS} digits, and its count is 2 to {}",
                 Split::MOST
             )));
         };
@@ -1671,7 +1671,7 @@ impl Plan {
         let Some((_, split)) = named else {
             return Err(refused(&[])(format!(
                 "the mapped entry of kind {:?} under the name {} is no range of an `nvme` drive: a \
-                 range's name is `vol-`, 15 digits, the count and the index",
+                 range's name is `vol-`, {DRIVE_DIGITS} digits, the count and the index",
                 mapped.kind, mapped.volume
             )));
         };

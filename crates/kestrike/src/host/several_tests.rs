@@ -24,7 +24,7 @@ use crate::native::{ArenaRegistration, DeviceLease, Environment, Watchdog, regis
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, EngineBudget, HostShare, Slice, Storage};
 
-const DRIVE: &str = "vol-0123456789abcde";
+const DRIVE: &str = "vol-0123456789abcd";
 const CAPACITY: u64 = 5_625_000_000_000;
 const HUGEPAGE: u64 = 2 << 20;
 

@@ -32,8 +32,8 @@ const DEPTH: u32 = 8;
 const BDF: &str = "0000:00:1e.0";
 /// Half of the scripted drive's 4 GiB, which is one of its two ranges.
 const SLICE: u64 = 1 << 31;
-const DRIVE: &str = "vol-0123456789abcde";
-const NAMES: [&str; 2] = ["vol-0123456789abcde20", "vol-0123456789abcde21"];
+const DRIVE: &str = "vol-0123456789abcd";
+const NAMES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: DEPTH,
     queue_pairs: 4,

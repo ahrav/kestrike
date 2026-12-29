@@ -1330,7 +1330,7 @@ tree take for each owner of one `nvme` drive:
   in equal parts, and a drive that grants fewer than one an owner is refused.
 - **Reads of the store at a start.** A first start reads the volume record of
   every other layout of the drive, one behind the other: 34 for a range of two,
-  28 for a range of eight and 35 for a whole drive whose name has 15 digits. A
+  28 for a range of eight and 35 for a whole drive whose name has 14 digits. A
   restart makes those reads only where the local records in the drive's root
   directory and in each `owner.<k>` below it do not show its own layout alone.
   It does not see an owner of another layout that kept its state under another
