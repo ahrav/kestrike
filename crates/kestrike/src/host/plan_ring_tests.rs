@@ -6,10 +6,11 @@ use std::sync::atomic::Ordering;
 
 use super::{
     DeviceKind, LAB, Plan, Round, Stepping, Volume, configured, created, first_generation,
-    fresh_tests, media, nvme_facts, opened, planned_on, shared_table, single, single_reach_served,
-    single_reach_serving, volume_record,
+    fresh_tests, media, nvme_facts, opened, planned, planned_on, shared_table, single,
+    single_reach_served, single_reach_serving, tenure_under, volume_record,
 };
 use crate::failover::records::{Namespace, Reach, Record, ShardRecord, VolumeRecord, delta_blocks};
+use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
 use crate::host::duties::{StrayedRoll, roll_tests};
 use crate::host::lane::Lane;
@@ -196,6 +197,147 @@ fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capaci
     );
 }
 
+fn shared_reach(keys: u64, standby: bool) -> (Config, Plan, Volume) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: keys,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    if standby {
+        designate(&volume.store, Some(d_host()));
+    }
+    assert_eq!(volume.shard().reach, Reach::Shared, "premise");
+    (config, plan, volume)
+}
+
+/// One tenure over `volume`, at 200 changes a second until `changes` are taken. With `strays_at`, the storage's
+/// stray word is set once that many changes are taken, as a write of the metadata area that ends otherwise than
+/// written sets it, and the tenure runs on to its own exit; without it the first refusal stops the tenure.
+fn turned_shared(
+    (config, plan, volume): &(Config, Plan, Volume),
+    role: Role,
+    (changes, strays_at): (u64, Option<u64>),
+) -> Turned {
+    roll_tests::reset();
+    let (mut taken, mut refused, mut closed) = (0_u64, None, 0_u64);
+    let (mut rounds, mut open) = (0_u64, false);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !rounds.is_multiple_of(50) {
+            return;
+        }
+        open = open || opened(volume);
+        if !open {
+            return;
+        }
+        if strays_at == Some(taken) {
+            round.storage.stray();
+        }
+        match round.storage.probe_append(round.now * 1_000) {
+            Some(Ok(_)) => taken += 1,
+            Some(Err(SuffixRefusal::Closed)) if taken == 0 => closed += 1,
+            verdict => refused = refused.or(Some(verdict)),
+        }
+        if taken == changes || (refused.is_some() && strays_at.is_none()) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let held = (role, volume);
+    let (exit, _) = tenure_under(plan, config.volume_bytes, held, (1, Some(LAB)), script);
+    let record = volume.shard();
+    Turned {
+        exit,
+        taken,
+        refused,
+        closed,
+        rolls: roll_tests::starts(),
+        region: delta_blocks(&plan.layout()),
+        cut: record.cut,
+        capture: record.checkpoint.map_or(0, |named| named.capture),
+        session: record.checkpoint.map_or(0, |named| named.session),
+        suffixes: (record.ancestry.as_slice().iter())
+            .map(|suffix| (suffix.start, suffix.end))
+            .collect(),
+    }
+}
+
+fn a_tenure_of_shared_reach_turns(standby: bool) {
+    a_tenure_of_shared_reach_takes(standby, 64, (259, 8 * 259));
+}
+
+fn a_tenure_of_shared_reach_takes(standby: bool, keys: u64, (region, changes): (u64, u64)) {
+    let shared = shared_reach(keys, standby);
+    let slots = shared.1.layout().slots;
+    let left = turned_shared(&shared, Role::Fresh, (changes, None));
+    assert_eq!(left.region, region, "premise: the region of {keys} keys");
+    assert_eq!(
+        (left.taken, &left.refused, left.rolls, &left.exit),
+        (changes, &None, 0, &Exit::Stopped),
+        "{left:?}"
+    );
+    assert!(
+        changes - left.cut <= region && (changes < 4 * region || left.capture > slots),
+        "the last cut stands within one region of the head, and four regions take more publications than the \
+         {slots} slots: {left:?}"
+    );
+    assert_eq!(shared.2.shard().standby.is_some(), standby);
+    let again = turned_shared(&shared, Role::Restart, (100, None));
+    assert_eq!(
+        (again.taken, &again.refused, &again.exit),
+        (100, &None, &Exit::Stopped),
+        "the restart opens over the turned region and takes changes: {again:?}"
+    );
+}
+
+#[test]
+fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_through_three_regions_of_256_keys()
+ {
+    a_tenure_of_shared_reach_takes(false, 256, (1_027, 3 * 1_027));
+}
+
+#[test]
+fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_past_one_region_of_1_024_keys()
+ {
+    a_tenure_of_shared_reach_takes(false, 1_024, (4_099, 4_099 + 2_000));
+}
+
+#[test]
+fn a_tenure_of_shared_reach_with_a_standby_named_takes_200_changes_a_second_through_eight_regions()
+{
+    a_tenure_of_shared_reach_turns(true);
+}
+
+#[test]
+fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_through_eight_regions()
+{
+    a_tenure_of_shared_reach_turns(false);
+}
+
+#[test]
+fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_stops_its_grants_and_it_rolls_a_margin_ahead_of_its_room()
+ {
+    let shared = shared_reach(64, true);
+    let left = turned_shared(&shared, Role::Fresh, (8 * 259, Some(2 * 259 + 100)));
+    assert_eq!(
+        (left.rolls, &left.exit),
+        (1, &Exit::Rerun(Rerun::Planned)),
+        "{left:?}"
+    );
+    assert!(
+        left.taken == 2 * (259 - 33) + 259 - 32 && (2 * 259 + 100..=left.taken).contains(&left.cut),
+        "the second pass cut at 452, so the stray finds the tenure with room to block 711: it takes changes to \
+         32 blocks ahead of that and rolls, and the roll's cut lies behind the stray: {left:?}"
+    );
+    let again = turned_shared(&shared, Role::Restart, (100, None));
+    assert_eq!(
+        (again.taken, &again.refused, &again.exit),
+        (100, &None, &Exit::Stopped),
+        "{again:?}"
+    );
+}
+
 #[test]
 fn a_turning_tenure_of_64_keys_refuses_no_change_at_1_000_to_2_000_a_second_under_a_store_of_3_and_5_ms()
  {
@@ -346,13 +488,16 @@ enum End {
     /// The tenure stops in the round in which its client reads `Published` for the third version of a key. The
     /// log's flush interval is the nanoseconds the variant carries.
     Replace(u64),
-    /// `Unanswered` follows `Replace` with a 250-microsecond flush interval. Device commands remain pending from
-    /// the stop round onward. The variant carries the teardown's patience in microseconds.
-    Unanswered(u64),
+    /// `Unanswered` follows `Replace`. Device commands remain pending from the stop round onward. The variant
+    /// carries the teardown's patience in microseconds and the log's flush interval in nanoseconds.
+    Unanswered(u64, u64),
+    Away(u64),
+    Refused(u64),
+    Closing(u64),
     /// With a 215-millisecond flush interval, the script raises the attempts of the stored shard record on the
     /// first `Published` outcome that brings `sent` above `2 * KEYS`.
     Deposed,
-    Evicted,
+    Evicted(u64),
     Busy,
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
@@ -383,7 +528,16 @@ struct Restarted {
     kept: bool,
     members: Option<u64>,
     evicted: u64,
+    written: Vec<(u64, u64)>,
+    /// The journal writes that [`end_second_use`] faulted behind the stop round.
+    refused: u64,
 }
+
+/// The rounds from the store's last answer to the stop of `End::Away`.
+const AWAY_ROUNDS_TO_THE_STOP: u64 = 3_000;
+/// The window of `configured().bounds`, 10 s, in rounds of 100 microseconds.
+const WINDOW_ROUNDS: u64 = 100_000;
+const UNANSWERED_ROUNDS: u64 = WINDOW_ROUNDS + 10_000;
 
 fn ring_key(n: u64) -> [u8; 32] {
     let mut key = [0x4B_u8; 32];
@@ -404,9 +558,12 @@ fn ring_object(n: u64, version: u64) -> Vec<u8> {
 fn restarted(end: End) -> Restarted {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{get, put, single_reach_served};
+    use super::{end_second_use, get, journal_units, put, single_reach_over, single_reach_served};
     use crate::host::recover::Role;
     use crate::net::UploadOutcome;
+    use crate::storage::IO_UNIT;
+    use crate::storage::device::Operation;
+    use crate::storage::device::sim::Captured;
 
     const KEYS: u64 = 8;
     roll_tests::reset();
@@ -420,15 +577,20 @@ fn restarted(end: End) -> Restarted {
         end,
         End::Put(_)
             | End::Replace(_)
-            | End::Unanswered(_)
+            | End::Unanswered(..)
+            | End::Away(_)
+            | End::Refused(_)
+            | End::Closing(_)
             | End::Deposed
-            | End::Evicted
+            | End::Evicted(_)
             | End::Busy
     );
     let flush_ns = match end {
         End::Put(flush_ns) | End::Replace(flush_ns) => Some(flush_ns),
-        End::Unanswered(_) => Some(250_000),
-        End::Deposed | End::Evicted | End::Busy => Some(215_000_000),
+        End::Unanswered(_, flush_ns) | End::Evicted(flush_ns) => Some(flush_ns),
+        End::Deposed | End::Busy | End::Away(_) | End::Refused(_) | End::Closing(_) => {
+            Some(215_000_000)
+        }
         _ => None,
     };
     if let Some(flush_ns) = flush_ns {
@@ -441,9 +603,17 @@ fn restarted(end: End) -> Restarted {
             ..super::SUFFIX_SMALL
         });
     }
-    if let End::Unanswered(patience_us) = end {
+    if let End::Unanswered(patience_us, _)
+    | End::Away(patience_us)
+    | End::Refused(patience_us)
+    | End::Closing(patience_us) = end
+    {
         super::PATIENCE.set(Some(patience_us));
     }
+    let watched = matches!(end, End::Away(_) | End::Refused(_) | End::Closing(_));
+    let down = Rc::new(Cell::new(false));
+    let mut away = None::<u64>;
+    let (mut written, mut refused) = (Vec::new(), 0_u64);
     let (mut pending, mut after, mut ends) = (false, 0_u64, [None; 2]);
     let region = delta_blocks(&plan.layout());
     let mut versions = BTreeMap::new();
@@ -465,11 +635,43 @@ fn restarted(end: End) -> Restarted {
             if end == End::Busy && after == 1 {
                 crate::storage::SUFFIX_BUSY.set(1);
             }
+            if watched {
+                let journal = journal_units(&round.layout);
+                let taken = (round.control.capture().events.iter())
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            Captured::Submitted { operation: Operation::Write, device, .. }
+                                if journal.contains(&(device.start() / (IO_UNIT as u64)))
+                        )
+                    })
+                    .count() as u64;
+                round.control.clear_capture();
+                if taken > 0 {
+                    written.push((after, taken));
+                }
+                if matches!(end, End::Refused(_)) {
+                    refused += u64::from(end_second_use(round.control, &journal));
+                }
+                if matches!(end, End::Closing(_)) && after == UNANSWERED_ROUNDS {
+                    round.pace.set(1);
+                }
+            }
         }
         if cut.is_some() || rested {
             return;
         }
-        if end == End::Evicted && round.storage.maintain_totals().evicted > 0 {
+        if let Some(waited) = away.as_mut() {
+            *waited += 1;
+            if *waited == AWAY_ROUNDS_TO_THE_STOP {
+                let rests = round.storage.with_suffix(|log| !log.idle());
+                (rested, pending) = (true, rests == Ok(true));
+                round.control.clear_capture();
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if matches!(end, End::Evicted(_)) && round.storage.maintain_totals().evicted > 0 {
             evicted = round.storage.maintain_totals().evicted;
             let rests = round.storage.with_suffix(|log| !log.idle());
             (rested, pending) = (true, rests == Ok(true));
@@ -528,9 +730,18 @@ fn restarted(end: End) -> Restarted {
                 return;
             }
         }
+        if watched
+            && sent == 2 * KEYS
+            && upload.is_none()
+            && round.storage.with_suffix(|log| log.idle()) != Ok(true)
+        {
+            return;
+        }
         let (n, version) = match end {
-            End::Put(_) if sent >= 2 * KEYS => (KEYS, 1),
-            End::Evicted if sent >= 2 * KEYS => (sent - KEYS, 1),
+            End::Put(_) | End::Away(_) | End::Refused(_) | End::Closing(_) if sent >= 2 * KEYS => {
+                (KEYS, 1)
+            }
+            End::Evicted(_) if sent >= 2 * KEYS => (sent - KEYS, 1),
             _ => (sent % KEYS, 1 + sent / KEYS),
         };
         if removed.contains(&n) {
@@ -556,10 +767,16 @@ fn restarted(end: End) -> Restarted {
                     rested = true;
                     round.stop.store(true, Ordering::Relaxed);
                 }
-                if acknowledged && sent > 2 * KEYS && end != End::Evicted {
+                if acknowledged && sent > 2 * KEYS && !matches!(end, End::Evicted(_)) {
+                    if matches!(end, End::Away(_)) {
+                        (away, pending) = (Some(0), rests == Ok(true));
+                        down.set(true);
+                        return;
+                    }
                     (rested, pending) = (true, rests == Ok(true));
                     let read = round.storage.with_suffix(|log| (log.head(), log.durable()));
                     ends[0] = read.ok();
+                    round.control.clear_capture();
                     match end {
                         End::Deposed => {
                             crate::failover::takeover::tests::rewrite(&volume.store, |record| {
@@ -569,7 +786,7 @@ fn restarted(end: End) -> Restarted {
                                 }
                             });
                         }
-                        End::Unanswered(_) => {
+                        End::Unanswered(..) | End::Closing(_) => {
                             round.pace.set(u64::MAX);
                             round.stop.store(true, Ordering::Relaxed);
                         }
@@ -584,7 +801,24 @@ fn restarted(end: End) -> Restarted {
     let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
     let (bytes, serving) = (config.volume_bytes, (1, Some(stepping)));
     let fresh = (Role::Fresh, &volume);
-    let first = single_reach_served(device, &plan, bytes, fresh, serving, script);
+    let first = match end {
+        End::Away(_) => {
+            let held = (bytes, fresh);
+            single_reach_over(device, &plan, held, serving, script, |_, _, storage| {
+                let store = Away {
+                    inner: volume.store.clone(),
+                    armed: Rc::default(),
+                    down: Rc::clone(&down),
+                    commit: false,
+                };
+                Lane::inline(
+                    StoreClient::open(store, MemLog::default()).unwrap(),
+                    storage,
+                )
+            })
+        }
+        _ => single_reach_served(device, &plan, bytes, fresh, serving, script),
+    };
     super::PATIENCE.set(None);
     let kept = super::OWNER_KEPT.replace(false);
     let rolls = roll_tests::starts();
@@ -613,7 +847,7 @@ fn restarted(end: End) -> Restarted {
     let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
     let restart = (Role::Restart, &left);
     let second = match end {
-        End::Deposed | End::Unanswered(_) => first.clone(),
+        End::Deposed | End::Unanswered(..) => first.clone(),
         _ => single_reach_served(device, &plan, bytes, restart, serving, script),
     };
     Restarted {
@@ -631,6 +865,8 @@ fn restarted(end: End) -> Restarted {
         kept,
         members,
         evicted,
+        written,
+        refused,
     }
 }
 
@@ -685,7 +921,7 @@ fn a_stop_behind_a_put_whose_record_rests_in_the_open_block_leaves_that_version_
 
 #[test]
 fn a_put_acknowledged_in_the_turn_of_a_stop_is_served_by_the_next_start_at_each_flush_interval() {
-    for flush_ns in [1, 250_000, 70_000_000, 215_000_000] {
+    for flush_ns in [1, 250_000, 2_000_000, 70_000_000, 215_000_000] {
         for end in [End::Put(flush_ns), End::Replace(flush_ns)] {
             let left = restarted(end);
             assert_eq!(
@@ -716,15 +952,130 @@ fn a_put_acknowledged_in_the_turn_of_a_stop_is_served_by_the_next_start_at_each_
 
 #[test]
 fn a_stop_beside_a_block_write_that_never_answers_ends_at_its_patience_with_the_owner_kept() {
-    let left = restarted(End::Unanswered(40_000));
-    assert_eq!(left.exits.0, Exit::Stopped, "{left:?}");
-    assert!(left.pending, "premise: {left:?}");
+    for flush_ns in [250_000, 2_000_000] {
+        let left = restarted(End::Unanswered(40_000, flush_ns));
+        assert_eq!(left.exits.0, Exit::Stopped, "{flush_ns}: {left:?}");
+        assert!(left.pending, "premise: {flush_ns}: {left:?}");
+        assert_eq!(
+            (left.after, left.kept),
+            (402, true),
+            "{flush_ns}: a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, \
+             200 rounds of the seal and the read that passes its half, then 199 polls of the drain and the read \
+             that passes what is left; the device holds the block's write, so the owner comes back with it: \
+             {left:?}"
+        );
+    }
+}
+
+fn served_without_the_ninth_key(left: &Restarted) -> bool {
+    let second: Vec<(u64, Option<u64>)> = (0..8).map(|n| (n, Some(2))).collect();
+    left.wanted.len() == 9
+        && left.wanted[..8] == second
+        && left.wanted[8] == (8, Some(1))
+        && left.installed == 8
+        && left.read.len() == 9
+        && left.read[..8] == served_as_wanted(&second)
+        && left.read[8] == (crate::net::Outcome::Missing, Vec::new())
+}
+
+#[test]
+fn a_stop_behind_a_window_that_a_store_outage_closed_ends_at_once_and_writes_no_block() {
+    let left = restarted(End::Away(40_000));
+    assert_eq!(
+        (left.rolls, &left.exits),
+        (0, &(Exit::Stopped, Exit::Stopped)),
+        "{left:?}"
+    );
+    assert!(
+        left.pending,
+        "premise: the PUT's record stands in a block that is not durable where the store goes away"
+    );
+    assert_eq!(
+        left.written,
+        [],
+        "outside its window the tenure writes no block of its journal, in the stop as ahead of it"
+    );
     assert_eq!(
         (left.after, left.kept),
-        (402, true),
-        "a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, 200 rounds of \
-         the seal and the read that passes its half, then 199 polls of the drain and the read that passes \
-         what is left; the device holds the block's write, so the owner comes back with it: {left:?}"
+        (1, false),
+        "the wrong form is a stop that waits for a block its closed window holds: under a patience of 40 ms \
+         it reads its clock 202 times, through the half its seal may take, where the stop reads its clock \
+         once, closes and ends"
+    );
+    assert!(
+        served_without_the_ninth_key(&left),
+        "the restart loads warm and serves what the journal held at the window's close"
+    );
+}
+
+#[test]
+fn a_stop_whose_last_block_the_device_answers_with_an_error_ends_inside_its_time_without_that_block()
+ {
+    let left = restarted(End::Refused(1_000_000));
+    assert_eq!(
+        (left.rolls, &left.exits),
+        (0, &(Exit::Stopped, Exit::Stopped)),
+        "{left:?}"
+    );
+    assert!(
+        left.pending,
+        "premise: the PUT's record stands in the open block"
+    );
+    assert_eq!(
+        left.refused, 5,
+        "the device answers the block's write and each of its four retries with an error"
+    );
+    assert_eq!(
+        left.written,
+        [(2, 1), (3, 1), (4, 1), (5, 1), (6, 1)],
+        "the block's write and its four retries go out a round apart"
+    );
+    assert_eq!(
+        (left.after, left.kept),
+        (7, false),
+        "the stop ends inside half its patience of 1 s, 5,000 rounds, with the owner released: the \
+         teardown's first clock read, a round for each of the five writes and the read that finds the \
+         metadata failed"
+    );
+    assert!(
+        served_without_the_ninth_key(&left),
+        "the restart loads warm and serves what the journal held ahead of the failed block"
+    );
+}
+
+#[test]
+fn a_window_that_ends_inside_a_stop_beside_a_block_write_in_flight_ends_the_seal_and_no_write_follows()
+ {
+    let left = restarted(End::Closing(30_000_000));
+    assert_eq!(
+        (left.rolls, &left.exits),
+        (0, &(Exit::Stopped, Exit::Stopped)),
+        "{left:?}"
+    );
+    assert!(
+        left.pending,
+        "premise: the PUT's record stands in the open block"
+    );
+    assert_eq!(
+        left.written,
+        [(2, 1)],
+        "the seal's one write goes out inside the window and none follows it"
+    );
+    assert_eq!(
+        (left.after, left.kept),
+        (UNANSWERED_ROUNDS, false),
+        "the wrong form is a stop that waits out half its patience of 30 s, 150,002 clock reads, for a block \
+         its ended window holds: the seal ends with the window, 100,000 rounds behind the last view, and \
+         the drain on the answer of the write in flight"
+    );
+    assert_eq!(left.wanted.len(), 9);
+    assert_eq!(
+        left.installed, 9,
+        "the block landed, so the restart loads its record"
+    );
+    assert!(
+        left.read == served_as_wanted(&left.wanted),
+        "a published version is not served"
     );
 }
 
@@ -753,7 +1104,12 @@ fn a_stop_whose_seal_finds_the_capture_mutex_held_tries_again_and_keeps_the_put(
 
 #[test]
 fn a_stop_in_the_round_of_an_eviction_leaves_the_evicted_key_out_at_the_next_start() {
-    let left = restarted(End::Evicted);
+    for flush_ns in [2_000_000, 215_000_000] {
+        the_evicted_key_stays_out(restarted(End::Evicted(flush_ns)));
+    }
+}
+
+fn the_evicted_key_stays_out(left: Restarted) {
     assert_eq!(
         (left.rolls, &left.exits),
         (0, &(Exit::Stopped, Exit::Stopped)),
@@ -1930,10 +2286,8 @@ fn a_tenure_of_a_record_that_names_a_standby_rolls_at_its_bound_behind_a_failed_
     );
 }
 
-/// A turned tenure older than 50 s rolls inside a second of its failed write by its own age, whatever its
-/// start's bit.
 #[test]
-fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followed_by_its_roll_inside_a_second()
+fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followed_by_its_roll_once_its_room_is_taken()
  {
     let (config, plan, volume) = single_reach(64);
     let held = (&config, &plan, &volume);
@@ -1949,9 +2303,18 @@ fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followe
         (1, &Exit::Rerun(Rerun::Planned)),
         "{left:?}"
     );
+    // The 53rd pass cuts at block 11,978. The region ends at block 12,237, but the roll's 32-block margin leaves
+    // room for 205 changes after the failed write.
+    let room = 53 * (259 - 33) + 259 - 32 - 12_000;
+    assert_eq!(
+        (left.taken, left.refused),
+        (12_000 + room, 0),
+        "the tenure takes the 205 changes its room holds ahead of the roll's margin and refuses none: {left:?}"
+    );
     assert!(
-        left.ended_at - failed_at <= SECOND,
-        "the roll withdraws the tenure inside one second of the failed write: {left:?}"
+        left.ended_at - failed_at <= SECOND + room * 50,
+        "the roll withdraws the tenure inside one second of the last change its room takes, one each 50 \
+         rounds: {left:?}"
     );
 }
 /// The store of a tenure's lane over [`Shared`]. Once `armed`, the next Publish takes a timeout, which the store

@@ -101,7 +101,7 @@ mod uncompletable;
 #[path = "incarnation_target_tests.rs"]
 mod target;
 #[path = "incarnation_unheld_park_tests.rs"]
-mod unheld_park;
+pub(crate) mod unheld_park;
 
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;
@@ -112,8 +112,13 @@ pub(crate) mod single_reach;
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
 
+#[path = "incarnation_close_tests.rs"]
+mod close;
 #[path = "incarnation_refused_starts_tests.rs"]
 mod refused_starts;
+
+#[path = "incarnation_owners_tests.rs"]
+mod owners;
 
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
@@ -446,6 +451,8 @@ struct Drive<'d> {
     /// Makes the caller's stop prove the stop of a fencer's table that still owns a command, where it refuses
     /// such a table otherwise.
     stops_table: bool,
+    /// When `word` is `Some`, the harness uses it as the incarnation's stop word.
+    word: Option<&'d AtomicBool>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -529,6 +536,7 @@ impl Drive<'_> {
             unlocked: None,
             unready: None,
             stops_table: false,
+            word: None,
         }
     }
 }
@@ -758,6 +766,16 @@ fn built_then_locked(arena: &BufferArena<TestPlatform>) -> bool {
 }
 
 fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
+    let volume = (drive.storage)();
+    incarnation_over(world, link, drive, &volume)
+}
+
+fn incarnation_over(
+    world: &World,
+    link: &Link,
+    drive: Drive<'_>,
+    volume: &Storage<TestPlatform>,
+) -> Ran {
     let Drive {
         exit,
         halted,
@@ -807,12 +825,13 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut witness_us,
         window_us,
         mut persist,
-        storage: stored,
+        storage: _,
         keyed,
         mut attached,
         unlocked,
         unready,
         stops_table,
+        word,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -852,7 +871,6 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     if let Some(pair) = recorded.filter(|_| !owned) {
         status.settle(pair, crate::failover::report::Barrier::Settled);
     }
-    let volume = stored();
     if closed {
         volume.close();
     }
@@ -880,7 +898,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let (asked, fetched, client_end) = (Cell::new(None), RefCell::new(Vec::new()), Cell::new(None));
     let mut budget = EngineBudget::new(budget);
-    let stop = AtomicBool::new(false);
+    let own = AtomicBool::new(false);
+    let stop = word.unwrap_or(&own);
     let events = Rc::new(RefCell::new(Vec::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
     let (mut record, mut sink) = (Traced::new("record", &order), Traced::new("sink", &order));
@@ -909,7 +928,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         }
         resolves.then(|| instance_of(host))
     };
-    let halting = &stop;
+    let halting = stop;
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
@@ -948,12 +967,12 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         recovery: &mut status,
         attachment: Attachment {
             clock: physical,
-            ..attachment(&volume)
+            ..attachment(volume)
         },
         endpoint,
         budget: &mut budget,
         serving,
-        stop: &stop,
+        stop,
         witness_us: &mut *witness_us,
         window_us,
         persist: &mut *persist,
@@ -1020,7 +1039,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         opening.borrow_mut().push("start");
         order.borrow_mut().push("start");
         started();
-        let mut inline = || Lane::inline(client.take().expect("the client"), &volume);
+        let mut inline = || Lane::inline(client.take().expect("the client"), volume);
         match start {
             Start::Starts => Ok(inline()),
             Start::Fails => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
@@ -1165,7 +1184,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 locked_early.set(locks());
             }
             order.borrow_mut().push("clock");
-            reading(readings, &control, &stop);
+            reading(readings, &control, stop);
             if over.take() {
                 closing();
             }
@@ -9495,4 +9514,116 @@ fn an_incarnation_whose_time_namespace_is_unread_ends_the_same_way() {
     assert_eq!(ended, Some((Exit::Rerun(Rerun::TimeNamespace), cause)));
     assert_eq!((seen, reads), (Vec::new(), 0));
     assert_eq!(link.status.take(), None);
+}
+
+#[test]
+fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect()
+ {
+    use crate::bind::DeviceKind;
+    use crate::host::plan::Plan;
+    use crate::host::plan::tests::{configured, cpus};
+    use crate::host::ranges::first_start;
+    use crate::host::recover_reach_tests::mapped;
+    use crate::storage::device::connect::Connected;
+    const DRIVE: &str = "vol-0123456789abcde";
+    const LAST: &str = "vol-0123456789abcde21";
+    let entry = |name: &str| crate::bind::NvmeBinding {
+        volume: name.to_owned(),
+        capacity: 5_625_000_000_000,
+        ..mapped(DeviceKind::Nvme)
+    };
+    let whole = Plan::of(&configured(), cpus(), Some(&entry(DRIVE))).unwrap();
+    let ranged = Plan::of_range(&configured(), cpus(), &entry(LAST)).unwrap();
+    for (plan, own, other) in [(&whole, DRIVE, LAST), (&ranged, LAST, DRIVE)] {
+        let named = |name: &str| VolumeRecord {
+            volume: VolumeId::new(name).unwrap(),
+            ..fresh_tests::volume_record()
+        };
+        let shard = ShardRecord {
+            active: VolumeId::new(own).unwrap(),
+            ..fresh_tests::shard_record(0)
+        };
+        let store = fresh_tests::store(shard, named(own));
+        let live = VolumeRecord {
+            shard: None,
+            ..named(other)
+        };
+        let mut seed = Client::open(store.clone(), MemLog::default()).unwrap();
+        seed.create(Key::Volume(live.volume), live).unwrap();
+        let recorder = Recorder::new(&store);
+        let log = fresh_tests::Log::default();
+        let mut local = fresh_tests::records(&log);
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let mut plane = fresh_tests::plane();
+        let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+        let link = Link::default();
+        let announce = Announce {
+            link: &link,
+            run: run(2),
+            ended: None,
+            unsettled: false,
+            tries: NonZeroU32::MIN,
+            taken_us: 0,
+        };
+        let fixed = inputs();
+        let holder = Holder {
+            volume: VolumeId::new(own).unwrap(),
+            ..*fixed.holder()
+        };
+        let given = Inputs::new(fixed.shard(), holder, fixed.bounds(), fixed.limits(), 4).unwrap();
+        let unbound = |_| None;
+        let connects = Cell::new(0_u32);
+        let connect = || -> Connected<Reserving> {
+            connects.set(connects.get() + 1);
+            Err(ConnectError::Attach(SpdkAttachError::Connect))
+        };
+        let vet = |client: &mut Client<Recorder, MemLog>,
+                   role: Role,
+                   volume: &VolumeRecord,
+                   _: &ShardRecord| first_start(plan, client, role, volume);
+        let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+        let begun = begin(
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
+            &announce,
+            (&given, &unbound, Execution::new([0; EXECUTION]), vet),
+            Sources {
+                client: &mut client,
+                local: &mut local,
+                plane: &mut plane,
+                refusals: &mut refusals,
+            },
+            Device {
+                connect,
+                arena: &arena,
+                clock: &steps,
+                single: None,
+            },
+            Box::new(ZeroClock),
+            (&mut status, || 0),
+            unwaited(),
+        );
+        let Begun::Ended(ended) = begun else {
+            panic!("{own}: the incarnation acquired a tenure");
+        };
+        let fault = format!(
+            "{UNVETTED}: the drive is live under another layout: the volume record of {other} is Active"
+        );
+        assert_eq!(ended.exit, Exit::Fault(fault), "{own}");
+        assert_eq!(ended.role, Some(Role::Fresh), "{own}");
+        assert!(
+            matches!(ended.device, crate::host::fencer::Release::Unconnected),
+            "{own}"
+        );
+        assert_eq!(connects.get(), 0, "{own}");
+        let requests = recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{own}: {requests:?}");
+        assert!(log.borrow().is_empty(), "{own}: {:?}", log.borrow());
+    }
 }

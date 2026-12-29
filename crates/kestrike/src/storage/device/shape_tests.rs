@@ -147,6 +147,7 @@ fn host(operations: Option<u64>, bytes: Option<u64>) -> HostGrant {
         clients: 2,
         extents: 1,
         open_writes: None,
+        free_slots: None,
     }
 }
 
@@ -340,6 +341,7 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_commands_a_second_hold_45_c
         write_buffers: 96,
         gets: 128,
         puts: 32,
+        small_puts: 0,
         open_writes: 32,
         maintain: 1,
     };
@@ -509,6 +511,24 @@ fn a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_e
         (23, 256, 96),
         "23 PUTs of one command each hold 23 writes open, and the buffers follow the byte grants"
     );
+    let placed = |free| {
+        let host = HostGrant {
+            free_slots: Some(free),
+            ..host(Some(16_000), None)
+        };
+        ebs(192, &host).map(|shaped| (row(&shaped), shaped.open_writes, shaped.small_puts))
+    };
+    assert_eq!(
+        placed(1_000),
+        Ok(([96, 70, 23, 0, 70, 23], 23, 233)),
+        "the small PUTs take the places that 23 PUTs leave of 256, 233, under the 468 that 1,000 free \
+         slots hold beside the 64 of 32 PUTs; the table, the reads and the open writes stay the need's"
+    );
+    assert_eq!(
+        placed(100),
+        Ok(([96, 70, 23, 0, 70, 23], 23, 18)),
+        "100 free slots hold 18 small places beside those 64"
+    );
     assert_eq!(
         by(Some(3_000), Some(131_072_000)),
         Ok([18, 10, 5, 0, 10, 5]),
@@ -644,6 +664,7 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
                     write_buffers: 8,
                     gets: 8,
                     puts: 4,
+                    small_puts: 0,
                     open_writes: write_commands + 1 + lent,
                     maintain: match kind {
                         Some(DeviceKind::Nvme) => 4,
@@ -785,6 +806,7 @@ fn a_smaller_queue_lowers_the_counts_and_keeps_the_buffers_and_the_read_ahead() 
             clients: stream.below(8) as u16,
             extents: 1 + stream.below(3) as u32,
             open_writes: None,
+            free_slots: None,
         };
         let (large, small) = (stream.below(1_100) as u32, stream.below(1_100) as u32);
         let (large, small) = (large.max(small), large.min(small));
@@ -855,6 +877,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             clients: stream.below(40) as u16,
             extents: stream.below(5) as u32,
             open_writes: (stream.below(4) == 0).then(|| stream.below(300) as u32),
+            free_slots: None,
         };
         let today =
             AttachShape::derive(Some(kind), &driver, CHUNK, &HostGrant::UNSTATED).expect("today");
@@ -1023,6 +1046,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         write_buffers: 96,
         gets: 8,
         puts: 32,
+        small_puts: 0,
         open_writes: 32,
         maintain: 1,
     };
@@ -1062,6 +1086,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
             write_buffers: 8,
             gets: 8,
             puts: 4,
+            small_puts: 0,
             open_writes: 8,
             maintain: 1,
         };
@@ -1075,6 +1100,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         write_buffers: 8,
         gets: 8,
         puts: 4,
+        small_puts: 0,
         open_writes: 6,
         maintain: 1,
     };

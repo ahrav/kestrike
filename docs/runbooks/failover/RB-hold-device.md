@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 89 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -937,6 +937,8 @@ A start on a host of the no-IOMMU list keeps its memory in files of a directory 
 it is refused, with the pool's path in its line, where the group or other users can write the pool's directory
 while its sticky bit is clear, because another user could then rename the directory that holds a killed
 owner's pages: give the pool's directory mode 0700, or set its sticky bit, and start again.
+It is refused as well where a user other than root and the owner's own owns the pool's directory, since the
+sticky bit leaves a directory's owner the right to rename each entry: give the directory to root or to the owner's user.
 
 On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its proof takes the mark of
 the instance that the entry's bind bound from the mappings record that it holds to the boot: a bind writes
@@ -955,6 +957,9 @@ On a host that its configuration lists as one that may run with no IOMMU, an own
 devices reach, the arena and the native libraries' own, from named files in the pool of huge pages. They stand in
 `kestrike-held-<device>-<inode>` under the pool's directory (`hugepages` of its configuration), which is named by the
 numbers of the owner's state directory and holds one numbered directory for each start.
+A start that keeps no memory in such files, as a hosted client's, is refused ahead of the native library's start, with `<directory>: ... name the mount of the hugepage pool` in its line, where its
+hugepage directory resolves to a `kestrike-held-` directory or to one below it, through a link as well, or does not resolve, since the library's
+start would unlink the files a killed owner left there: give it the pool's mount.
 A start that ends with no device left in reach of memory removes its own. An owner whose process ended in any
 other way leaves its files, whether a start follows it or not: by SIGKILL, by the unit's stop timeout, by the kernel
 for want of memory, or by a crash. The kernel gives the pages of a standing file to no other process, and the
@@ -1009,18 +1014,27 @@ Three things follow for a person.
   and the kernel's boot id, and neither tells a kexec from a reset, so the request has to say it. Say with
   the request that a stop and start
   of the instance, its termination and its replacement are other acts, and that each of them loses the bytes of
-  a disk that leaves with its instance, as the disk of a shard of reach `Reach::Instance` does. The reboot's
+  a disk that leaves with its instance, as the disk of a shard of reach `Reach::Instance` does. Ask with the
+  request who binds the host's devices behind the reboot, the unit `kestrike-bind.service` or an operator by
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot): the reboot returns each bound device to its kernel
+  driver, and the owner's start passes only behind a bind of the new boot. The reboot's
   command and its approver: `TBD - BLOCKS EXECUTION`, since no owner ruling names either, and the reboot takes
   every owner of that host down for its length.
 - **Expected invariant:** every refused run leaves the mark with its bytes and takes no memory of the
   dataplane. A run whose proof removed the mark leaves none and takes no memory of the dataplane either.
-  The first start under another boot id reads the mark as stale, removes it and goes on.
+  The first start under another boot id reads the mark as stale, removes it and goes on to the mappings,
+  which it holds to the host's instance and the running boot. The record that the reboot kept names the
+  boot that ended, so until a bind of the new boot has written its record each start ends with status 1 and
+  the line `kestrike-owner: run: the mappings are not this host's from this boot: Boot`.
 - **Timeout:** none for the read. A shard of single reach serves nothing while the starts are refused.
 - **Deviation:** a run ends with status 10 and the line of a lifted mark, and the run behind it goes on to
   its bring-up: a start's proof lifted the mark; record both runs and stop. The line names step 6 or step 7
   of the proof on each start: the controller does not read as stopped, or the function keeps a request
-  pending; ask for the reboot and name the step. The runs end with another status than 10: this
-  section does not apply; read the status in the owner binary's usage text.
+  pending; ask for the reboot and name the step. The runs behind the reboot end with status 1 and the line
+  of the mappings that the Expected invariant gives: no bind of the new boot stands; read the state of the
+  unit `kestrike-bind.service` where the host has it, and take the bind to
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot). The runs end with another status than 10 and
+  another line than that one: this section does not apply; read the status in the owner binary's usage text.
 - **Retry or reconcile:** the supervisor repeats the start; the operator repeats the read behind the reboot.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the lines, the supervisor record's newest start and end, the shard record's reach and standby,

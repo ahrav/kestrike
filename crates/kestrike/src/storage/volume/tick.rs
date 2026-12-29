@@ -25,8 +25,8 @@ use std::mem;
 use std::ops::Range;
 
 use super::super::device::{
-    Admission, CommandTable, CommandToken, Disk, Failure, Operation, PoolKind, Refusal,
-    RefusalReason, SubmitRefusal, Terminal, slot_of,
+    Admission, CommandTable, CommandToken, ControllerEvent, Disk, Failure, Operation, PoolKind,
+    Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
 };
 use super::super::geometry::extent_count;
 use super::super::os::Platform;
@@ -34,7 +34,7 @@ use super::super::prefetch::{LINE, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::read::{
-    ChunkFold, ChunkTables, Place, Plain, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage,
+    ChunkFold, ChunkTables, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage,
     VerifiedReadInfo, Verifying,
 };
 use super::write::Ending;
@@ -482,7 +482,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         window_crcs: &mut self.window_crcs,
                         windows: self.read_windows as usize,
                     };
-                    verify(
+                    let noted = verify(
                         record,
                         &mut tables,
                         (&self.record, self.crc),
@@ -491,6 +491,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         out,
                         fold,
                     );
+                    if let Some(failed) = noted {
+                        self.seconds.note(slot, failed, true);
+                    }
                 }
                 _ => {}
             }
@@ -567,12 +570,25 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         }
                         _ => {}
                     }
-                    if outstanding {
-                        record.ahead.keep_outstanding();
-                        record.stage = Stage::Ended;
-                        self.place(slot, Place::Outside);
-                    } else {
-                        self.free_read(slot);
+                    if !self.seconds.any() {
+                        if outstanding {
+                            record.ahead.keep_outstanding();
+                            record.stage = Stage::Ended;
+                            self.place(slot, Place::Outside);
+                        } else {
+                            self.free_read(slot);
+                        }
+                        continue;
+                    }
+                    record.stage = Stage::Ended;
+                    self.second_read(slot, status);
+                    let reading = self.seconds.reading(slot);
+                    match self.reads.slot_mut(slot) {
+                        Some((_, record)) if reading || record.outstanding() => {
+                            record.ahead.keep_outstanding();
+                            self.place(slot, Place::Outside);
+                        }
+                        _ => self.free_read(slot),
                     }
                     continue;
                 }
@@ -759,6 +775,45 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         };
         let token = terminal.token();
+        let own = matches!(
+            &terminal,
+            Terminal::Failed {
+                failure: Failure::Device | Failure::Short { .. },
+                status,
+                ..
+            } if ControllerEvent::of_status(*status).is_none()
+        );
+        if self.seconds.any()
+            && let Some(noted) = self.seconds.ended(slot, token)
+        {
+            let authority = record.authority;
+            let ended = matches!(record.stage, Stage::Ended) && !record.outstanding();
+            debug_assert!(
+                self.read_free < self.read_commands,
+                "a read terminal applies to a command the share counts"
+            );
+            self.read_free += 1;
+            let arrived = matches!(terminal, Terminal::Read { .. });
+            self.report.reads_done += u64::from(arrived);
+            self.report.reads_failed += u64::from(!arrived);
+            let same = match (&terminal, noted.failed.crc) {
+                (Terminal::Read { done, .. }, Some(crc)) => self.crc.checksum(done.bytes()) == crc,
+                _ => own,
+            };
+            let serving = crate::failover::serving::Operation::Read;
+            if let Some((_, object, span)) = noted.reading
+                && same
+                && !self.lost
+                && !self.closed
+                && self.admit_authority(serving, authority).is_ok()
+            {
+                self.storage.pool().failed_writes.record_read(span, object);
+            }
+            if ended {
+                self.free_read(slot);
+            }
+            return;
+        }
         if record.ahead.tokens().any(|ahead| ahead == token) {
             debug_assert!(
                 self.read_free < self.read_commands,
@@ -781,6 +836,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         return;
                     };
                     ahead.token = None;
+                    let command = ahead.command;
                     ahead.arrived = Some(match terminal {
                         Terminal::Read { done, .. } => Ok(done),
                         Terminal::Failed {
@@ -793,6 +849,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         Terminal::Failed { .. } => Err(ReadStatus::DeviceError),
                         _ => Err(ReadStatus::Quiesced),
                     });
+                    if own {
+                        self.seconds.note(slot, Failed::of(&command, None), false);
+                    }
                 }
             }
             return;
@@ -832,6 +891,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 for line in 0..ARRIVAL_HINTS {
                     hint_read(start.wrapping_add(line * LINE));
                 }
+                // The read's last terminal subtracts its right from its object's slot word; the write hint requests that word's line ahead of the verification.
+                if let Some(id) = record.right {
+                    self.storage.pool().prefetch_record(id.slot().0);
+                }
                 record.stage = Stage::Verifying(Verifying {
                     done,
                     cursor: record.command.first,
@@ -842,6 +905,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             // A failed read's buffer returns uninspected, whatever prefix it holds.
             (Stage::Reading, failed) => {
+                if own {
+                    self.seconds
+                        .note(slot, Failed::of(&record.command, None), true);
+                }
                 record.stage = Stage::Ending(match failed {
                     Terminal::Failed {
                         failure: Failure::Short { .. },
@@ -1019,7 +1086,7 @@ fn verify<'a>(
     op: ReadOp,
     out: &mut Vec<ReadEvent<'a>>,
     folds: &mut dyn ChunkFold,
-) {
+) -> Option<Failed> {
     let follows = record.extent_follows();
     let extents = record
         .sequence
@@ -1035,7 +1102,7 @@ fn verify<'a>(
         ..
     } = &mut *record;
     let Stage::Verifying(verifying) = stage else {
-        return;
+        return None;
     };
     let Verifying {
         done,
@@ -1131,11 +1198,13 @@ fn verify<'a>(
         }
         Verdict::Verified
     };
+    let noted = matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
+        .then(|| Failed::of(command, Some(crc.checksum(bytes))));
     let (upto, failed) = match verdict {
-        Verdict::Suspended => return,
+        Verdict::Suspended => return None,
         Verdict::Header(mismatch) => {
             *stage = Stage::Ending(ReadStatus::HeaderMismatch(mismatch));
-            return;
+            return noted;
         }
         Verdict::Mismatch { index } => (index, Some(ReadStatus::ChunkMismatch { index })),
         Verdict::Verified => (command.end, None),
@@ -1163,6 +1232,7 @@ fn verify<'a>(
     if failed.is_none() && last && follows {
         record.advance(&verified);
     }
+    noted
 }
 
 /// Cancels `token`'s command in `table`, which quarantines its buffer until its terminal, and counts the quarantine in `report`.

@@ -18,7 +18,7 @@ use super::publish::PublishError;
 use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, TRIES, index_config, storage_config, storage_from};
 use super::reserve::Restored;
-use super::tables::{SlotIndex, Turn};
+use super::tables::SlotIndex;
 use super::test_platform::TestPlatform;
 use super::word::{self, SlotState};
 use super::{AllocationId, FillFailure, ReturnOutcome};
@@ -185,11 +185,7 @@ fn warm_load(
         lane.install(binding, WRITER).expect("premise: the install");
     }
     let folds = vec![lane.done()];
-    let turn = Turn {
-        writer: WRITER,
-        hand: None,
-    };
-    if tables.fold_lanes(live, &capture, folds, Some(turn)) {
+    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     drop(capture);

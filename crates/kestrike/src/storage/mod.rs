@@ -639,6 +639,10 @@ mod claimable_units_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clean_reserve_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod close_out;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod close_out_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod closing;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod closing_tests;
@@ -688,6 +692,8 @@ mod extent_census_tests;
 mod extent_payload_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod extent_return_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod failed_read_leaves_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod failed_tries_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1129,7 +1135,7 @@ pub use budget::{
 };
 pub use config::{ConfigError, StorageConfig, ValidatedConfig};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use config::{PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX};
+pub(crate) use config::{PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX, SMALL_UNITS};
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 pub use fill::SERIAL_MAX;
 pub use layout::{AllocationLayout, LayoutError};
@@ -1154,6 +1160,8 @@ pub use builder::{Builder, PromiseError};
 pub use cache::{Cache, CacheError};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use capture::SUFFIX_BUSY;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use close_out::{CLOSE_PASSES, CLOSE_STEP, CloseOut, CloseRefusal};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use closing::{CloseBlockers, CloseError, CloseStage, ClosingReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1198,16 +1206,18 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    AttachShape, DriverGrant, HostGrant, PUTS_MAX, RATE_NEED_US, REPORT_SERVICE_US, ReportShare,
-    ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US,
+    REPORT_SERVICE_US, ReportShare, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use device::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, SeatPhase, Turn};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
     LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError,
-    ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, SpdkAttachError,
-    SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt,
-    check_own_record, parse_extended_report, report_exhid,
+    ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, Slice,
+    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
+    StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
@@ -1319,6 +1329,8 @@ pub(crate) use recovery::checkpoint::{
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint_tests::{later_unit_0, unit_0_parts};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::compact_unit_tests::logical as checkpoint_unit_payload;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta::room as delta_room;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::BOUNDS_CHARGED as SUFFIX_BOUNDS_CHARGED;
@@ -1351,6 +1363,8 @@ pub use recovery::{
     MetadataOutcome, Session, SessionRefusal, SideList, SideMark, Slot, TileRefusal, Unvisited,
     guarded_load, load_guard,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use recovery::{Head, HeadSlots};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
