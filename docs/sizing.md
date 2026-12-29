@@ -891,6 +891,12 @@ reads and 15 writes, 8 gets and 15 puts. Where it keeps 16, the table is 16:
 8 reads and 7 writes, 8 gets and 7 puts. A driver that keeps fewer than 16 is
 refused at the start.
 
+On a simulated rotating disk that bounds an owner's rate, objects of one
+lifetime under the table's turn keep the rate of long-lived ones. Lifetimes
+that alternate between 2 s and a day keep 0.31 of it. A cursor for each span
+of deadlines would keep 0.56, and 0.66 with a join that holds a run a span,
+since two streams share a write command's bytes. One run each; no device ran.
+
 ## The delta region of a local volume
 
 A new volume on a device of the kind `nvme` or `hdd` lays out four delta
