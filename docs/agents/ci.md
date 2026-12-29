@@ -874,13 +874,32 @@ Pull requests and pushes to `main` run, in dependency order:
    case's line that is absent, that stands twice or that states
    another outcome, a line of a case the list lacks, a script that
    declares no `LAB_CASES` and a list that names a case twice are
-   each a `missing-result`. The lane unlinks an earlier run's
-   `lab-test.txt` at its start, among the records it clears there,
-   so a lane cut ahead of the lab step leaves none to bind.
+   each a `missing-result`. Behind `lab-refused-empty`, the last
+   probe of the lane case behind the step and the last of the lane's
+   lab commands, the lane appends one line to `lab-test.txt`,
+   `lab commands ended: every command returned 0`. Each lab command
+   fails the lane where it returns another status, so the line
+   stands only where each of them returned 0, and the lane writes it
+   through no link at the log's name. Credit requires the line once
+   and as the log's last, behind the cases' lines: a log that lacks
+   it, that holds it twice, that holds a line of its opening which
+   says another thing or that holds a line behind it is a
+   `missing-result` in a sentence of its own. A lane that was lost
+   among its lab commands therefore leaves no log that credits,
+   though the test command prints each passing line ahead of its
+   return. A start that completed its cleanup unlinked an earlier
+   run's `lab-test.txt`, among the records the lane clears there, so
+   a lane that such a start opened and that was cut ahead of the lab
+   step leaves none to bind. The unlink stands behind the lane's
+   guard on the evidence directory, and a start that the guard
+   refuses keeps every earlier record.
    A credited receipt therefore binds a log that holds the one passing line
-   of each listed lab case; a log of another run that holds the same
-   lines passes this rule. The outputs of the step's other commands and
-   of the lane case behind it stay outside the receipt. No
+   of each listed lab case and, as its last line, the lane's word that
+   each lab command returned 0; a log of another run of the same
+   revision that holds the same lines passes this rule, since a
+   digest dates no bytes. The outputs of the step's other commands and
+   of the lane case behind it stay outside the receipt, which binds
+   nothing of the lab commands but this log with its last line. No
    obligation record cites a lab case, and the receipt credits a
    record by the names of the suite's run alone, which hold no case
    behind the lab cfg: a record that comes to cite one finds no
