@@ -12,6 +12,7 @@ use crate::failover::report::{
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::Inbound;
 use crate::host::recover::{fresh_rerun_status, setup_fault_status, unsupported_status};
+use crate::net::ownership::Shard;
 use crate::storage::page_coverage::Withdraw;
 use crate::storage::{MetadataOutcome, Slot};
 
@@ -841,6 +842,41 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     }
     let retiring = build(&Exit::Retire(at), State::Recovering, unsupported);
     assert_eq!(retiring, None, "a request to retire");
+}
+
+/// The final status of a fresh first acquisition whose step 1 failed its read of the records and reruns, as
+/// that end's own builder makes it (`recover::fresh_rerun_status`) for the run `key` names: from the recovery
+/// status that one refused attempt of kind `fresh` leaves, read at `now_us`. Its entry reads kind `fresh`,
+/// outcome `refused` and the next step `stop`. The cases of a supervised host's sealed reports, which stand
+/// outside the host module, lay it out as a frame of a stub child.
+pub(crate) fn fresh_refusal_final(key: (&Holder, Shard, Run), now_us: u64) -> Status {
+    let refusal = fresh::Refused {
+        check: fresh::Check::Records(StoreError::Unavailable),
+        flip: None,
+    };
+    let recovery = refused(RecoveryKind::Fresh, RecoveryRefusal::from(&refusal));
+    let exit = Exit::Rerun(Rerun::Records);
+    fresh_rerun_status(key, &exit, &recovery, now_us).expect("a fresh refusal's final status")
+}
+
+/// The final status of a bring-up that held short of `Live` under the authority state `state` over a root
+/// that read `metadata`, as that end's own builder makes it (`recover::unsupported_status`) for the run `key`
+/// names: behind a restart's sequence that completed, read at `now_us`, with the tenure of the holder's own
+/// host as its target. `None` where the builder builds no status, as over a root that reads open. For the
+/// cases of a supervised host's sealed reports, as [`fresh_refusal_final`] is.
+pub(crate) fn short_rise_final(
+    key: (&Holder, Shard, Run),
+    (state, metadata): (State, MetadataOutcome),
+    now_us: u64,
+) -> Option<Status> {
+    let acquired = Target {
+        owner: key.0.host,
+        ..Target::of(&fresh_tests::shard_record(1))
+    };
+    let held = Exit::Held { recovery: acquired };
+    let mut completed = running(RecoveryKind::Restart);
+    completed.complete();
+    unsupported_status(key, &held, (state, metadata), completed, now_us)
 }
 
 #[path = "incarnation_held_back_status_tests.rs"]

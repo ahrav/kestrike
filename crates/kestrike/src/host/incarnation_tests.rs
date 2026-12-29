@@ -93,7 +93,7 @@ mod standby;
 mod envelope;
 
 #[path = "incarnation_early_end_tests.rs"]
-mod early_end;
+pub(crate) mod early_end;
 
 #[path = "incarnation_uncompletable_tests.rs"]
 mod uncompletable;
