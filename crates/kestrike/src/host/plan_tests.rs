@@ -11596,7 +11596,7 @@ fn a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_
 }
 
 /// `seed` selects the key set for the same pool and fill workload.
-fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, Vec<bool>) {
+fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, Vec<bool>, u64) {
     let seeded = |index: u32| {
         let mut key = turning_key(index);
         key[8..16].copy_from_slice(&seed.to_le_bytes());
@@ -11620,6 +11620,7 @@ fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, 
     let (mut pool, mut taken, mut refusals) = (0, Vec::new(), 0_u32);
     let (mut loaded, mut next) = (false, 0_u32);
     let (mut found, mut fetch) = (Vec::new(), None);
+    let mut shortest = 0_u64;
     for turn in 0.. {
         let filling = loaded;
         let before = last_suffix(&volume);
@@ -11709,6 +11710,9 @@ fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, 
                     settled = Some(rounds);
                     return;
                 }
+                let counted = (domain.free_units).saturating_sub(domain.escrow_units);
+                let short = (domain.low_units).saturating_sub(counted + domain.in_flight_units);
+                shortest = shortest.max(short);
                 taken.push(evicted);
             }
             let key = (seeded(1 << 20 | taken.len() as u32), 0);
@@ -11734,12 +11738,12 @@ fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, 
         }
     }
     let each = taken.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    (pool, each, refusals, found)
+    (pool, each, refusals, found, shortest)
 }
 
 #[test]
 fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents_at_the_most() {
-    let (pool, each, refusals, _) = fills_behind_the_pool(&[LARGEST; 22], 0);
+    let (pool, each, refusals, ..) = fills_behind_the_pool(&[LARGEST; 22], 0);
     assert!(
         each.iter().all(|taken| *taken <= 126),
         "each fill takes at the most the 63 residents that bring the free units back to the mark and the 63 \
@@ -12175,12 +12179,34 @@ fn a_volume_at_its_most_keys_plans_with_its_lists_by_place_outside_the_engine_bu
     assert!(storage.init_peak() <= 1 << 28);
 }
 
+const AT_ONCE: u64 = 3 * 5;
+
+#[test]
+fn five_hundred_small_fills_behind_a_full_pool_leave_the_low_unit_mark_met_while_the_journal_gathers()
+ {
+    let mut bodies = vec![LARGEST; 17];
+    bodies.extend([16_384; 500]);
+    let (pool, _, refusals, found, shortest) = fills_behind_the_pool(&bodies, 0);
+    assert!(
+        pool >= 7_176 && found.len() == 517 && refusals == 0,
+        "premise: seventeen fills at the cap and 500 of five units over a pool of {pool} one-unit objects: \
+         {} read back, {refusals} refusals",
+        found.len()
+    );
+    assert!(
+        shortest <= 5,
+        "the free units and those on their way stand {shortest} under the low mark at the begin of a fill, where \
+         one fill's five are the most. A Headroom stage that waits with its window for the run's return serves no \
+         mark in that time, and 500 fills leave it some 300 short"
+    );
+}
+
 #[test]
 fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_found_behind_the_run_s_repair()
  {
     let mut bodies = vec![LARGEST; 17];
     bodies.extend([16_384; 100]);
-    let (pool, each, refusals, found) = fills_behind_the_pool(&bodies, 0);
+    let (pool, each, refusals, found, _) = fills_behind_the_pool(&bodies, 0);
     assert!(
         pool >= 7_176 && found.len() == 117,
         "premise: seventeen fills at the cap, which take the free run beside the mark, and 100 of five units in a \
@@ -12188,21 +12214,13 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
         found.len()
     );
     let gone = found[17..].iter().filter(|found| !**found).count();
-    let ahead = |fill: usize| {
-        if fill == 0 {
-            0
-        } else {
-            5_u64.saturating_sub(each[16 + fill])
-        }
-    };
-    let dearer = (each[17..].iter().enumerate()).filter(|(fill, cost)| **cost > 5 + ahead(*fill));
-    let dearer = dearer.count();
+    let dearer = each[17..].iter().filter(|cost| **cost > AT_ONCE).count();
     assert_eq!(
         (gone, dearer),
         (0, 0),
-        "the fills of five units gone of 100, and those that cost more than their own five residents and what \
-         the fill ahead of them left of its five, on the keys of \
-         the two older cases. The warm load's members are old to the window by the load's clock, so each \
+        "the fills of five units gone of 100, and those that cost more than three fills' five residents, on the \
+         keys of the two older cases. The units of the fills of one journal block return together: a block \
+         gathers for 2 ms and is written in 0.4, and a fill takes some 0.8. The warm load's members are old to the window by the load's clock, so each \
          fill's run is made from the five one-unit residents beside the free units and each of the 100 fills \
          is found at the end: {:?}, {refusals} refusals",
         &each[17..]
@@ -12224,7 +12242,7 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
             .collect()
     });
     let mut costs = Vec::new();
-    for (seed, (pool, each, refusals, found)) in (1..=10_u64).zip(runs) {
+    for (seed, (pool, each, refusals, found, _)) in (1..=10_u64).zip(runs) {
         assert!(
             pool >= 7_176 && found.len() == 117,
             "premise, set {seed}: seventeen fills at the cap and 100 of five units in a warm tenure over a pool \
@@ -12232,15 +12250,10 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
             found.len()
         );
         let gone = found[17..].iter().filter(|found| !**found).count();
-        let (mut ahead, mut spent, mut dearer) = (0_i64, 0_i64, 0_usize);
-        for (fill, pair) in each[16..].windows(2).enumerate() {
-            let left = if fill == 0 {
-                0
-            } else {
-                5_u64.saturating_sub(pair[0])
-            };
-            dearer += usize::from(pair[1] > 5 + left);
-            spent += pair[1] as i64 - 5;
+        let dearer = each[17..].iter().filter(|cost| **cost > AT_ONCE).count();
+        let (mut ahead, mut spent) = (0_i64, 0_i64);
+        for cost in &each[17..] {
+            spent += *cost as i64 - 5;
             ahead = ahead.max(spent);
         }
         assert!(
@@ -12254,8 +12267,8 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
     let apart = costs.iter().filter(|dearer| **dearer).count();
     assert!(
         apart <= 1,
-        "{costs:?}: the sets of keys on which a fill of five units cost more than its own five residents and what \
-         the fill ahead of it left of its five. A member that the warm load restored is old to the window, so a \
+        "{costs:?}: the sets of keys on which a fill of five units cost more than three fills' five residents, whose \
+         units one journal block returns. A member that the warm load restored is old to the window, so a \
          fill's run is made from the five one-unit residents beside the free units, and those the window finds \
          free already are left to the low-unit mark, which takes them once the run's units have returned at the \
          certified end, behind the next fill's begin. The run moves up five units a fill. On one set it starts \
