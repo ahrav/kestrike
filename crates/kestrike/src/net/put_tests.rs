@@ -14858,8 +14858,12 @@ fn a_scene_whose_storage_departs_from_its_attach_shape_is_refused_ahead_of_its_a
 fn a_scene_on_an_attach_shape_holds_a_source_slot_for_each_fragment_of_its_buffer() {
     let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
     let mut cells = two_cells(&draws);
-    cells[0].0 = crate::storage::owner_fixture::storage_of_extents(AttachShape::EBS);
-    cells[0].1 = Some(AttachShape::EBS);
+    let shape = AttachShape {
+        write_join: 262_144,
+        ..AttachShape::EBS
+    };
+    cells[0].0 = crate::storage::owner_fixture::storage_of_extents(shape);
+    cells[0].1 = Some(shape);
     scenes_drawn(cells, OWNER, &PRINCIPALS, |scenes| {
         let slots: Vec<_> = scenes
             .map(|scene| {

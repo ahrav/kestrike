@@ -1063,12 +1063,11 @@ impl TableImage {
         }
     }
 
-    /// `places` selects the allocation policy: 1 enables address-ordered placement, for a volume whose
-    /// `write_join` is nonzero. Such a volume joins adjacent payload writes into one
-    /// device command, so the allocator places extents in address order. Plain eviction selects members in queue order,
-    /// and a warm load links the members by extent start.
+    /// Address-ordered placement lets the volume combine adjacent payload writes into device commands of at most
+    /// `write_join` bytes each.
     pub(crate) fn places(config: &ValidatedConfig) -> u64 {
-        u64::from(config.volume().write_join > 0)
+        let volume = config.volume();
+        u64::from(volume.write_join > 0 && !volume.best_fit)
     }
 
     /// Writes every table of `control` to its initial state: every slot free

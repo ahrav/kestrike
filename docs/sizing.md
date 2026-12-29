@@ -121,7 +121,7 @@ filled for this page.
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
 PUT found no run for, and makes it by evicting the residents of one window,
-first beside its longest free run. A volume that joins its writes takes its
+first beside its longest free run. A volume of the kind `hdd` takes its
 victims in the order of place, and while all but a thirty-second of it is
 full those victims make the run. On a
 simulated device, on a volume whose units bind, objects of one unit under an
@@ -714,7 +714,7 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
 volume of 1 GiB, an owner on `hdd` charges 82,458,860 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,753,364;
+stages and the capture's side list, where one on `ebs` charges 58,920,980;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

@@ -423,6 +423,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) window_crcs: Box<[u32]>,
     pub(super) writes: Records<WriteRecord<'s>>,
     pub(super) write_join: u32,
+    pub(super) segment_end: u64,
+    pub(super) adjoining: bool,
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
     pub(super) idle_runs: Vec<u32>,
@@ -742,6 +744,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .into_boxed_slice(),
             writes: Records::new(write_sets),
             write_join: storage.write_join,
+            segment_end: 0,
+            adjoining: false,
             runs: (0..run_records(storage.write_join, depth))
                 .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
                 .collect(),

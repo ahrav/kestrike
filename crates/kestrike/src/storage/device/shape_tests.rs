@@ -65,14 +65,14 @@ fn each_kind_is_granted_its_own_shape_where_the_transfer_holds_its_buffer_and_th
         below(32_768),
         below(16_384),
     ];
-    let mut hdd = by_grant;
-    hdd[0] = AttachShape {
+    let mut joined = by_grant;
+    joined[0] = AttachShape {
         write_join: 262_144,
         ..EBS
     };
     for (kind, shapes) in [
-        (Some(DeviceKind::Ebs), by_grant),
-        (Some(DeviceKind::Hdd), hdd),
+        (Some(DeviceKind::Ebs), joined),
+        (Some(DeviceKind::Hdd), joined),
         (
             Some(DeviceKind::Nvme),
             [
@@ -107,7 +107,7 @@ fn a_record_chunk_longer_than_the_nvme_buffer_is_refused_or_takes_the_262_144_by
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme] {
         let at = |granted| AttachShape::granted(&device(Some(kind), granted), chunk);
         assert_eq!(at(131_072), Err(refusal), "{kind:?}");
-        let write_join = if kind == DeviceKind::Hdd { 262_144 } else { 0 };
+        let write_join = if kind == DeviceKind::Nvme { 0 } else { 262_144 };
         let shape = AttachShape { write_join, ..EBS };
         assert_eq!(at(262_144), Ok(shape), "{kind:?}");
     }
@@ -424,8 +424,18 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
          queues, that of hdd at the one transfer that holds its join"
     );
     let unstated = ebs(192, &HostGrant::UNSTATED).expect("the ebs shape");
-    assert_eq!((unstated.shape, unstated.write_commands), (EBS, 5));
-    assert_eq!(unstated.shape, AttachShape::EBS);
+    let joined = AttachShape {
+        write_join: 262_144,
+        ..EBS
+    };
+    assert_eq!((unstated.shape, unstated.write_commands), (joined, 5));
+    assert_eq!(
+        unstated.shape,
+        AttachShape {
+            write_join: 262_144,
+            ..AttachShape::EBS
+        }
+    );
     // Five write slots, the metadata slot and seven of the eight read slots: the 13 the lending gives today.
     assert_eq!(unstated.open_writes, 13);
 }
@@ -633,7 +643,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             AttachShape::derive_by(Some(&following(kind)), Some(kind), &driver, CHUNK, &host);
         let stated = host.operations.is_some() || host.bytes.is_some();
         let most = host.open_writes.unwrap_or(u32::MAX);
-        let unjoined = kind == DeviceKind::Hdd && transfer < 262_144;
+        let unjoined = kind != DeviceKind::Nvme && transfer < 262_144;
         let shaped = match result {
             Ok(shaped) if unjoined || (report.is_some() && !stated) => {
                 let held = Shaped {
@@ -745,6 +755,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         let floor = today.shape;
         let (join, reads) = match (kind, floor.buffer_bytes) {
             (DeviceKind::Hdd, 262_144) => (262_144, 8),
+            (DeviceKind::Ebs, 262_144) => (262_144, u32::MAX),
             _ => (0, u32::MAX),
         };
         assert!(shape.read_commands <= reads, "{context}");
@@ -778,7 +789,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         );
     }
     assert!(
-        derived > 10_000 && refused > 10_000,
+        derived > 10_000 && refused > 8_000,
         "{derived} derived and {refused} refused"
     );
 }

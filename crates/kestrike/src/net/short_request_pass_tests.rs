@@ -253,7 +253,10 @@ fn turn_all<'m>(
 }
 
 fn run(load: Load) -> Seen {
-    let shape = AttachShape::EBS;
+    let shape = AttachShape {
+        write_join: 262_144,
+        ..AttachShape::EBS
+    };
     let storage = storage_of_extents(shape);
     let count = if load.lanes[2] + load.smalls[2] > 0 {
         3

@@ -835,6 +835,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units,
             start: range.start(),
         };
+        self.adjoining = joined.is_some() || self.segment_end == range.start();
+        self.segment_end = range.end();
         if let Some(index) = joined {
             let run = &mut self.runs[index as usize];
             let Some(held) = run.buffer.as_mut() else {
@@ -944,13 +946,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.flush_open_runs(true)
     }
 
-    /// At flush start, `held_run` returns the newest run when its state is `Open`, it holds fewer than `write_join` bytes, and at least [`HOLD_WRITES`] write commands are outstanding at the device. `write_held` less the length of `open_runs` counts those commands.
+    /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer than `write_join` bytes, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
         let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
-        (run.state == RunState::Open && run.len < self.write_join && at_device >= HOLD_WRITES)
-            .then_some(index)
+        let stands = if self.storage.hold_full {
+            self.adjoining && at_device >= 1 && self.write_room() == 0
+        } else {
+            at_device >= HOLD_WRITES
+        };
+        (run.state == RunState::Open && run.len < self.write_join && stands).then_some(index)
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
