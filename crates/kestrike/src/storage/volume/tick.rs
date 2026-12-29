@@ -572,8 +572,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                                 })
                             },
                         );
-                        if !begun && let Some(buffer) = record.rewrite_buffer() {
-                            record.stage = Stage::Verified(buffer);
+                        match begun {
+                            true => self.write_held += 1,
+                            false => {
+                                if let Some(buffer) = record.rewrite_buffer() {
+                                    record.stage = Stage::Verified(buffer);
+                                }
+                            }
                         }
                     }
                 }
@@ -985,7 +990,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             &record.command,
         );
         if let Some(touches) = self.touches.as_mut() {
-            touches.source(at_bar, record.whole(), record.command.len);
+            let whole = record.whole() && record.command.tail != Tail::Kept;
+            touches.source(at_bar, whole, record.command.len);
         }
         debug_assert!(
             self.read_free < self.read_commands,
@@ -1480,8 +1486,11 @@ fn counted(
     let Some(touches) = touches.as_mut() else {
         return false;
     };
-    let Some(range) = descriptor.device_range(command.start_unit, command.offset, command.len)
-    else {
+    let len = match command.tail {
+        Tail::Kept => record.expected.len_units.saturating_sub(1) * IO_UNIT as u32,
+        Tail::Device | Tail::Open => command.len,
+    };
+    let Some(range) = descriptor.device_range(command.start_unit, command.offset, len) else {
         return false;
     };
     let units = match record.sequence {

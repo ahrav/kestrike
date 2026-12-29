@@ -756,11 +756,14 @@ an object is written once more in place: the owner sends the record that a
 hit has just read and verified back over the same range. Nothing else changes:
 no index entry, journal record, checkpoint or place. That holds a stretch
 below its count however the reads are spread, since no object gives its
-stretch more than its share. Three kinds of hits stay without it and get the
+stretch more than its share. Four kinds of hits stay without it and get the
 count alone:
 
-- A hit that reads one page, so an object of up to 4,096 bytes with its
-  header. Its rewrite would write 7 in 100 of the bytes it reads.
+- A hit that reads one page. Its rewrite would write 7 in 100 of the bytes
+  it reads.
+- A hit that takes its record's last unit from memory, which a record whose
+  last unit holds 128 bytes or fewer does where the volume keeps tails. An
+  object of 4,096 bytes falls here: its hit reads one page from the drive.
 - A hit of a record longer than one command of 131,072 bytes, so the
   largest objects stay uncured.
 - Every hit of a volume whose reads move under 7,500 bytes for each block
@@ -789,8 +792,10 @@ volume's switch turns them on and off (`Volume::rewrite_in_place`). The
 owner's status and its configuration carry neither the figures nor the
 switch yet, so an owner started from its configuration counts and rewrites
 nothing. While an object's rewrite is due, new hits of that object
-wait for it: for the reads of the object that are out, at most 200
-microseconds, and then for the one write. A rewrite that the device fails or
+wait for it: for the reads of the object that are out, at most 2,000
+microseconds, and then for the one write. A rewrite whose wait runs out is
+given up and counted, its hits go on, and it is tried again a few readings
+later; an object whose reads always take longer is not rewritten. A rewrite that the device fails or
 ends short takes its object out of the index, as a read that fails twice
 does, and the next get fills it anew. The tests cut a rewrite by a failed,
 a short and a torn command. What a loss of the host's power under a rewrite
