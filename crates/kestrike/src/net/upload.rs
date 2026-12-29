@@ -5,7 +5,10 @@
 //!   (`Authority`). [`UploadCore::prepare`] then fixes the metadata length,
 //!   body length and time to live (`Prepared`), and PUT PREPARE is resent
 //!   until PUT READY grants fragments (`Ready`), then again on each retry in
-//!   `Ready` and `Received`, which is how a lost PUT RESULT is recovered.
+//!   `Ready` and `Received`, which is how a lost PUT RESULT is recovered. A
+//!   PUT AUTHORITY of the upload's serial that arrives in `Prepared` restarts
+//!   the resend count: the owner holds the PUT while the client awaits PUT
+//!   READY.
 //!   [`UploadCore::supply`] copies each fragment into a source slot, and PUT
 //!   DATA leaves only below the grant. A receipt covering every fragment
 //!   moves the upload to `Received`, which awaits PUT RESULT, the only reply
@@ -88,12 +91,13 @@ use super::slot_index::{Marks, Timers};
 
 const PARKED: u8 = 1;
 const ARMED: u8 = 2;
+const AHEAD_SLOTS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
     /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
     pub retry_us: u64,
-    /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before a silent owner ends the upload `Unknown`, or `NotStarted` when no send call reached any of its frames; a READY or ACK resets the count.
+    /// The budget counts resends of BEGIN, PREPARE or PUT CANCEL after the first send. If the owner stays silent through exhaustion, the client reports `NotStarted` if no send call reached any upload frame and `Unknown` otherwise. READY and ACK reset the count; PUT AUTHORITY resets it in `Prepared` when the serial matches the upload.
     pub attempts: u32,
 }
 
@@ -202,7 +206,7 @@ pub struct Upload {
     cursor: Option<u32>,
     due: bool,
     handed: bool,
-    /// Control frames the upload staged since admission or its latest prepare, READY, ACK, full receipt or cancel, less those the transport left untaken, the first send included; 64 bits wide, so it passes any `u32` resend budget without wrapping.
+    /// The count starts at admission and resets on prepare, READY, ACK, PUT AUTHORITY matching the upload's serial in `Prepared`, full receipt or cancel. It counts staged control frames, including the first send, and subtracts frames the transport leaves untaken. Its 64-bit width accommodates the first send plus `u32::MAX` resends.
     sends: u64,
     retry_us: u64,
     deadline_us: u64,
@@ -699,7 +703,10 @@ impl<'a> UploadCore<'a> {
             ttl_ms,
         };
         let (epoch, count) = self.takes_ahead;
-        let taken = upload.epoch == epoch && count != 0 && shape.count(FRAGMENT_LEN) == 1;
+        let taken = self.slots.len() >= AHEAD_SLOTS
+            && upload.epoch == epoch
+            && count != 0
+            && shape.count(FRAGMENT_LEN) == 1;
         match (upload.phase, upload.shape) {
             (Phase::Begin, _) if !taken => Err(PrepareRefused::Phase),
             (_, Some(prepared)) if prepared == shape => Ok(()),
@@ -778,6 +785,10 @@ impl<'a> UploadCore<'a> {
         let at = free.ok_or(SupplyRefused::Slots)?;
         // The last free slot goes only to the fragment the receipt base waits for, so whenever every slot is full the upload that took the last one holds its base fragment.
         if slots[at as usize].next.is_none() {
+            // Reserving the last free source slot for an upload that has received READY prevents uploads awaiting READY from occupying every slot.
+            if upload.phase != Phase::Ready {
+                return Err(SupplyRefused::Slots);
+            }
             debug_assert_eq!(
                 std::iter::successors(upload.first, |&at| slots[at as usize].next).count(),
                 upload.held as usize,
@@ -1205,6 +1216,10 @@ impl<'a> UploadCore<'a> {
                 upload.phase = Phase::Prepared;
                 upload.lead = false;
                 upload.handed = true;
+            }
+            // Before PUT READY, PUT AUTHORITY confirms that the owner still holds the PUT, so the count of unanswered sends restarts.
+            (Kind::PutAuthority, Phase::Prepared) if header.allocation == upload.serial => {
+                upload.sends = 0;
             }
             // The READY, ACK and RESULT arms below require the shape fixed by PREPARE. Canonical frames bound their receipt index and grant by their fragment count, so matching shapes bound both by the prepared count.
             (Kind::PutReady, Phase::Ready | Phase::Received) if upload.fits(header) => {

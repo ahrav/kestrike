@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-the-row-of-nvme-joins-its-one-unit-records",
+  "kind": "contract-change",
+  "changed": "The row of nvme in AttachShape::facts of crates/kestrike/src/storage/device/shape.rs states a write_join of 131,072 bytes, one buffer, where it stated 0, with best fit placement and KindFacts::pages_out of 3. On a volume of the kind the segments of one-unit records alone join a run, and the newest run stays open while three joined commands stand at the device; a record of two units or more keeps a write command of its own and lends its fragments as before. The invariant of the record attach-shape-follows-the-kind-held-to-the-grant changes in two places: the shape of nvme, and the shape a plan on nvme holds, each read a write_join of 0 and read 131,072 now. A device of the kind that grants less than 131,072 bytes takes the shape its grant selects, with a write_join of 0. The rows of ebs and hdd stand as written. No rule text and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

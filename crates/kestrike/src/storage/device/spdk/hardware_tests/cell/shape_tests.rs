@@ -187,6 +187,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         hold_full: false,
         read_buffers: None,
         write_buffers: None,
+        read_buffer_bytes: None,
         fills: None,
         kept_tails: false,
     };
@@ -703,9 +704,14 @@ fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_st
         number.as_ref().is_some_and(|text| text.ends_with(why)),
         "{number:?}"
     );
-    for (kind, set) in [("ebs", true), ("hdd", false), ("nvme", false)] {
+    let rows = [
+        ("ebs", (true, true)),
+        ("hdd", (false, false)),
+        ("nvme", (true, false)),
+    ];
+    for (kind, row) in rows {
         let values = Record::selected(kind, None).unwrap().expect(kind).values();
-        assert_eq!((values.best_fit, values.hold_full), (set, set), "{kind}");
+        assert_eq!((values.best_fit, values.hold_full), row, "{kind}");
     }
 }
 

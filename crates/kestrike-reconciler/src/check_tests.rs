@@ -6,9 +6,10 @@ use std::process::Command;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
+use kestrike::net::ownership::Shard;
 use serde_json::{Value, json};
 
-use super::{Change, Checked, Prior, Refused, Words};
+use super::{Change, Checked, Prior, Refused, Unlost, Words};
 use crate::base::Unbased;
 use crate::base::tests::{document, published, refusing};
 use crate::change::Unkept;
@@ -493,8 +494,7 @@ fn a_retirement_is_admitted_for_a_host_the_compared_directory_lists_draining_and
         "{neighbour}"
     );
     assert_eq!(neighbour.to_string(), rule(undrained));
-    let other = "`--lost 11` names a host that it does not set to `retired` over a compared directory that does \
-                 not list it `draining`";
+    let other = "`--lost 11` names a host that it does not set to `retired`";
     assert_eq!(
         with(&retiring, &[12], &[11]).unwrap_err().to_string(),
         rule(&format!("{undrained}; {other}"))
@@ -517,8 +517,8 @@ fn a_retirement_is_admitted_for_a_host_the_compared_directory_lists_draining_and
         matches!(&drained.change, Change::Succeeds(phrases) if phrases[1] == "host 12 state draining -> retired"),
         "{drained}"
     );
-    let unneeded = "`--lost 12` names a host that it does not set to `retired` over a compared directory that does \
-                    not list it `draining`";
+    let unneeded = "`--lost 12` names a host that the compared directory lists `draining`, which `--retire 12` \
+                    alone retires";
     assert_eq!(
         with(&retiring, &[12], &[12]).unwrap_err().to_string(),
         rule(unneeded)
@@ -544,6 +544,28 @@ fn a_retirement_is_admitted_for_a_host_the_compared_directory_lists_draining_and
     };
     assert_eq!(over(&[]).unwrap_err().to_string(), rule(undrained));
     assert_eq!(over(&[12]).unwrap().compared, kept);
+}
+
+#[test]
+fn a_lost_word_for_a_drained_host_is_refused_in_words_that_hold_for_that_host() {
+    let scratch = Scratch::new("check-lost-drained-words");
+    let config = scratch.config(|_| {});
+    scratch.directory(|directory| directory["hosts"][1]["state"] = json!("draining"));
+    let retiring = candidate(&scratch, |directory| {
+        directory["version"] = json!(2);
+        directory["hosts"][1]["state"] = json!("retired");
+    });
+    let host = Host::new(12).unwrap();
+    let words = Words {
+        retire: vec![host],
+        lost: vec![host],
+        ..Words::default()
+    };
+    let refused = super::check(&config, &retiring, &words).unwrap_err();
+    let line = refused.to_string();
+    assert!(line.contains("`--lost 12` names a host"), "{line}");
+    assert!(!line.contains("does not set to `retired`"), "{line}");
+    assert!(!line.contains("does not list it `draining`"), "{line}");
 }
 
 #[test]
@@ -643,8 +665,13 @@ fn the_word_uncompared_admits_a_candidate_over_a_compared_file_that_fails_a_chec
     };
     let unlost = super::check(&config, &retired, &lost).unwrap_err();
     assert!(
-        matches!(&unlost, Refused::Retire { undrained, unlost, .. } if undrained.is_empty() && *unlost == [host]),
+        matches!(&unlost, Refused::Retire { undrained, unlost, .. } if undrained.is_empty() && *unlost == [(host, Unlost::Uncompared)]),
         "{unlost}"
+    );
+    assert_eq!(
+        unlost.to_string(),
+        "refused by the retirement rule: `--lost 11` names a host where the candidate is compared with no earlier \
+         directory, which lists no state for it; every later directory keeps a retired host retired"
     );
 }
 
@@ -859,9 +886,9 @@ fn under_uncompared_each_host_the_error_does_not_name_keeps_its_row_and_no_host_
     assert_eq!(
         swapped.to_string(),
         format!(
-            "refused: under `--uncompared` a candidate keeps every host that directory file {} lists, with its \
-             row and its keys, and changes only the host that the file's error names; it changes the instance of \
-             host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a \
+            "refused: under `--uncompared` a candidate keeps every host and every shard that directory file {} \
+             lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only \
+             what the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a \
              lower-numbered host",
             failing.display()
         )
@@ -922,6 +949,100 @@ fn under_uncompared_each_host_the_error_does_not_name_keeps_its_row_and_no_host_
     );
     let neither = fix(&|d| without(d, 13)).unwrap_err();
     assert_eq!(unkept(&neither), [Unkept::Left(host(13))]);
+}
+
+#[test]
+fn under_uncompared_a_candidate_keeps_each_shard_and_the_zone_s_two_values() {
+    let scratch = Scratch::new("check-uncompared-shards");
+    let config = scratch.config(|_| {});
+    let shard = |number| Shard::new(number).unwrap();
+    let fix = |edit: &dyn Fn(&mut Value)| {
+        let next = candidate(&scratch, |d| {
+            d["version"] = json!(7);
+            edit(d);
+        });
+        super::check(&config, &next, &UNCOMPARED)
+    };
+    let leave = |d: &mut Value, number: u32| {
+        let shards = d["shards"].as_array_mut().unwrap();
+        shards.retain(|row| row["shard"] != json!(number));
+    };
+    let failing = scratch.directory(|d| {
+        d["version"] = json!(6);
+        let twice = d["shards"][1].clone();
+        d["shards"].as_array_mut().unwrap().push(twice);
+    });
+    let once = fix(&|_| {}).unwrap();
+    assert!(
+        matches!(&once.change, Change::Uncompared { fails, .. } if fails.contains("DuplicateShard(Shard(2))")),
+        "{once}"
+    );
+    let neither = fix(&|d| leave(d, 2)).unwrap_err();
+    assert_eq!(unkept(&neither), [Unkept::ShardLeft(shard(2))]);
+    assert_eq!(
+        neither.to_string(),
+        format!(
+            "refused: under `--uncompared` a candidate keeps every host and every shard that directory file {} \
+             lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only \
+             what the file's error names; it leaves out shard 2; the error reads: refused: \
+             DuplicateShard(Shard(2)): shard 2 is listed more than once",
+            failing.display()
+        )
+    );
+    fix(&|d| d["shards"][1]["layout"]["units"] = json!(128))
+        .expect("a repair writes the row of the shard that the error names");
+    let beside: [(Edit<'_>, &str, Unkept); 5] = [
+        (
+            &|d| leave(d, 1),
+            "it leaves out shard 1",
+            Unkept::ShardLeft(shard(1)),
+        ),
+        (
+            &|d| {
+                let mut third = d["shards"][0].clone();
+                third["shard"] = json!(3);
+                d["shards"].as_array_mut().unwrap().push(third);
+            },
+            "it adds shard 3",
+            Unkept::ShardAdded(shard(3)),
+        ),
+        (
+            &|d| d["shards"][0]["layout"]["units"] = json!(128),
+            "it changes the units of shard 1",
+            Unkept::ShardChanged(shard(1), vec!["units"]),
+        ),
+        (
+            &|d| d["zone_hold"] = json!(true),
+            "it changes zone_hold",
+            Unkept::Value("zone_hold"),
+        ),
+        (
+            &|d| d["host_roles_max"] = json!(1),
+            "it changes host_roles_max",
+            Unkept::Value("host_roles_max"),
+        ),
+    ];
+    for (edit, words, expected) in beside {
+        let refused = fix(edit).unwrap_err();
+        assert_eq!(unkept(&refused), [expected]);
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("names; {words}; the error")),
+            "{refused}"
+        );
+    }
+    scratch.directory(|d| {
+        d["version"] = json!(6);
+        d["host_roles_max"] = json!(0);
+    });
+    fix(&|_| {}).expect("a repair writes the value that the error names");
+    let further = fix(&|d| {
+        leave(d, 1);
+        leave(d, 2);
+    });
+    let both = [1, 2].map(|number| Unkept::ShardLeft(shard(number)));
+    assert_eq!(unkept(&further.unwrap_err()), both);
 }
 
 #[test]

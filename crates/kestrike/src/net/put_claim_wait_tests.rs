@@ -90,10 +90,20 @@ fn a_one_extent_prepare_with_no_free_run_waits_and_reaches_ready_once_a_run_form
                 scene.inject(1, &resent);
             }
             scene.polls(1);
+            let replies = scene.replies(1);
+            let drawn: Vec<_> = replies
+                .iter()
+                .map(|reply| (reply.kind, reply.allocation))
+                .collect();
+            let owed = if poll == 3 {
+                vec![(Kind::PutAuthority, serial)]
+            } else {
+                vec![]
+            };
             assert_eq!(
-                answers(&mut scene, 1),
-                [],
-                "poll {poll}: the waiter gets no reply"
+                drawn, owed,
+                "poll {poll}: the waiter's PREPARE that comes again draws the PUT's AUTHORITY, and a poll with \
+                 no frame of its client draws nothing; the wrong form leaves that PREPARE unanswered"
             );
             let report = scene.owner.put_report();
             assert_eq!(
@@ -1116,8 +1126,8 @@ fn a_prepare_that_finds_no_slot_while_a_removal_waits_for_its_certified_end_wait
                 "the waiting PUT holds its fill record alone: no slot is claimed and no unit taken"
             );
             assert!(
-                scene.storage.asks_certified(),
-                "the storage asks the store for a certified end while the fill waits"
+                scene.storage.asks_certified() && scene.storage.presses_certified(),
+                "the storage asks the store for a certified end while the fill waits, and the ask serves a claim"
             );
             take_progress_visits();
             scene.polls(5);
@@ -1334,6 +1344,48 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
             ),
             (None, None),
             "no upload waits behind the PUT's end"
+        );
+        drop(pins);
+    });
+}
+
+#[test]
+fn a_waiter_three_eighths_into_its_span_leaves_a_later_fill_its_free_hole() {
+    const SPAN_US: u64 = 4_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), config, |mut scene| {
+        let pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let at = request(1, 1);
+        let first = scene.begin(1, at, 10);
+        let later = scene.begin(0, at, 11);
+        let began = scene.turn * 100;
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(first, UNITS));
+        scene.inject(1, &header);
+        scene.polls(2);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+            (vec![], 1),
+            "premise: the first fill waits for a run of {UNITS} units"
+        );
+        while scene.turn * 100 < began + SPAN_US * 3 / 8 {
+            scene.polls(1);
+        }
+        let header = scene.frame(0, Kind::PutPrepare, at, 11, one_extent(later, LATER));
+        scene.inject(0, &header);
+        scene.polls(4);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(&mut scene, 0), report.run_waiters),
+            (vec![(Kind::PutReady, None)], 1),
+            "1,500 microseconds into the first waiter's span of 4,000 a later fill of {LATER} units claims \
+             one free hole: {report:?}"
         );
         drop(pins);
     });
