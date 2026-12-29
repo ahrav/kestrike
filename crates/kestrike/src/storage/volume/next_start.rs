@@ -414,6 +414,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
+    pub(crate) fn granted_queue(&self) -> u32 {
+        self.table.geometry().queue_depth()
+    }
+
     pub(crate) fn admit_restart(
         &self,
         next: &NextStart<'_>,
