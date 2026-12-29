@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Sender};
 
 use super::*;
+use crate::failover::identity::Split;
 use crate::failover::report::Ended;
 use crate::host::link::Incarnation;
 use crate::host::owner_body::{self, Entry, Held, Kept, Step, Tenure};
@@ -723,6 +724,11 @@ impl owner_body::Owner for Quiet {
 }
 
 fn leased_drive(case: &str) -> (Lender, ArenaRegistration<'static>) {
+    let (drive, registration, _) = leased_entry_drive(case);
+    (drive, registration)
+}
+
+fn leased_entry_drive(case: &str) -> (Lender, ArenaRegistration<'static>, NvmeBinding) {
     let (mut disk, entry) = held(case, 4);
     let env = Box::leak(Box::new(Environment::detached()));
     let arena = &*Box::leak(Box::new(registration_tests::new_arena()));
@@ -743,7 +749,7 @@ fn leased_drive(case: &str) -> (Lender, ArenaRegistration<'static>) {
         script.medium = false;
         script.media.clear();
     });
-    (sectored(drive), registration)
+    (sectored(drive), registration, entry)
 }
 
 struct Losing<'c>(Lender, &'c AtomicBool);
@@ -775,10 +781,21 @@ impl crate::host::owners::Holding for Losing<'_> {
     }
 }
 
-fn looped<H>(
+fn looped<H>(holder: H, quiet: &Quiet, turn: impl FnMut(&AtomicBool)) -> crate::host::owners::Ran<H>
+where
+    H: crate::host::owners::Holding<Seat = Seat<Scripted>>,
+{
+    let said = |line: String| quiet.said.lock().unwrap().push(line);
+    looped_by(holder, turn, |owners| {
+        crate::host::several::bodies(owners, quiet, &said)
+            .expect("the initial time namespace is admitted")
+    })
+}
+
+fn looped_by<H>(
     holder: H,
-    quiet: &Quiet,
     mut turn: impl FnMut(&AtomicBool),
+    run: impl FnOnce(crate::host::owners::Owners<'_, H>) -> crate::host::owners::Ran<H>,
 ) -> crate::host::owners::Ran<H>
 where
     H: crate::host::owners::Holding<Seat = Seat<Scripted>>,
@@ -806,15 +823,11 @@ where
     };
     let mut park = || {
         turns.set(turns.get() + 1);
-        assert!(
-            turns.get() < 4_000_000,
-            "the loop ends: {:?}",
-            quiet.begun()
-        );
+        assert!(turns.get() < 4_000_000, "the loop ends");
         turn(&stop);
         std::thread::yield_now();
     };
-    let owners = Owners {
+    run(Owners {
         holder,
         ranges: &ranges,
         policy: Policy::new(terms, None).unwrap(),
@@ -822,10 +835,7 @@ where
         stop: &stop,
         now_us: &mut now_us,
         park: &mut park,
-    };
-    let said = |line: String| quiet.said.lock().unwrap().push(line);
-    crate::host::several::bodies(owners, quiet, &said)
-        .expect("the initial time namespace is admitted")
+    })
 }
 
 #[test]
@@ -1091,4 +1101,266 @@ fn under_its_body_an_owner_whose_fill_failed_ends_the_drive_for_both_owners_and_
         load.hits == load.sent && load.owner.registration.devices() == 0,
         "the neighbour got each hit it sent ahead of its stop and returned its lease"
     );
+}
+
+struct Heap;
+
+impl crate::host::several::Frames for Heap {
+    type Platform = TestPlatform;
+    type Env = Environment;
+
+    fn platform(&self) -> TestPlatform {
+        TestPlatform::heap(4096)
+    }
+
+    fn env(&self) -> Environment {
+        Environment::detached()
+    }
+
+    fn arena(
+        &self,
+        config: &crate::storage::ValidatedBufferConfig,
+        budget: &mut crate::storage::EngineBudget,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        let arena = BufferArena::initialize(config, TestPlatform::heap(4096), budget);
+        arena.map_err(|failure| format!("{failure:?}"))
+    }
+
+    fn register<'a>(
+        &self,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+        _: crate::native::DmaPolicy,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        Ok(registration_tests::ready(env, arena))
+    }
+
+    fn watchdog(&self, _: Duration) -> Result<Watchdog, String> {
+        Ok(registration_tests::watchdog())
+    }
+}
+
+#[derive(Default)]
+struct Leased {
+    ups: AtomicU64,
+    downs: AtomicU64,
+}
+
+impl crate::host::several::Ports<TestPlatform> for Leased {
+    type Up<'t> = crate::native::DeviceLease;
+    type Refusal = String;
+
+    fn up<'t>(
+        &self,
+        _: usize,
+        _: &'t BufferArena<TestPlatform>,
+        registration: &mut ArenaRegistration<'t>,
+    ) -> Result<crate::native::DeviceLease, String> {
+        self.ups.fetch_add(1, Ordering::AcqRel);
+        Ok(registration.device_attached())
+    }
+
+    fn down<'t>(
+        &self,
+        _: usize,
+        up: crate::native::DeviceLease,
+        registration: &mut ArenaRegistration<'t>,
+    ) -> bool {
+        self.downs.fetch_add(1, Ordering::AcqRel);
+        registration.device_stopped(up.stopped()).is_ok()
+    }
+}
+
+type Seen = (usize, std::path::PathBuf, Option<Split>, usize, String);
+
+#[derive(Default)]
+struct Waits {
+    began: [AtomicU64; 2],
+    seen: std::sync::Mutex<Vec<Seen>>,
+}
+
+impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
+    type Client = ();
+    type Returned<'l> = ();
+
+    fn serve<'l, 't>(
+        &self,
+        frame: crate::host::several::Frame<
+            'l,
+            '_,
+            't,
+            TestPlatform,
+            Scripted,
+            crate::native::DeviceLease,
+        >,
+    ) -> Tenure<(), ()> {
+        let seen = (
+            frame.owner,
+            frame.config.state.clone(),
+            frame.plan.range(),
+            frame.budget.limit(),
+            frame.seat.entry().volume.clone(),
+        );
+        self.seen.lock().unwrap().push(seen);
+        self.began[frame.owner].fetch_add(1, Ordering::AcqRel);
+        while !frame.stop.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        drop(frame.seat);
+        Tenure {
+            label: Some(Ended::Stopped),
+            planned: true,
+            unpublished: None,
+            client: None,
+            returned: None,
+            proof: None,
+        }
+    }
+}
+
+#[test]
+fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_processors_and_port() {
+    use crate::host::several::{Closed, Parts, Places, Ranged, Road, close, road};
+
+    let setup = crate::bind::authority_tests::Setup::new();
+    let host = setup.host();
+    std::fs::write(host.proc.join("meminfo"), "MemTotal: 64000000 kB\n").unwrap();
+    let pool = host
+        .sys
+        .join("devices/system/node/node0/hugepages/hugepages-2048kB");
+    std::fs::create_dir_all(&pool).unwrap();
+    std::fs::write(pool.join("free_hugepages"), "1000").unwrap();
+    let locks = host.under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS));
+    let (drive, registration, entry) = leased_entry_drive("several-ranged");
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-ranged", 0o700);
+    for owner in 0..2 {
+        let mut made = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+        made.create(dir.join(format!("owner.{owner}")))
+            .expect("the owner's state directory");
+    }
+    let config = crate::host::config::Config {
+        state: dir.clone(),
+        ..crate::host::plan::shared_by(2)
+    };
+    let several = match road(&config, crate::host::plan::cpus(), &entry) {
+        Ok(Road::Ranges(several)) => several,
+        other => panic!("two owners plan the ranges of the scripted drive: {other:?}"),
+    };
+    let bound: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::default();
+    let bind = |processor: u32| -> std::io::Result<Option<std::io::Error>> {
+        let thread = std::thread::current().name().unwrap_or("").to_owned();
+        bound.lock().unwrap().push((thread, processor));
+        Ok(None)
+    };
+    let permitted: Vec<u32> = (0..12).collect();
+    let seating = crate::bind::Seating {
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        arena: 0,
+        bind: &bind,
+    };
+    let admitted = several.admitted(host, &locks, &seating);
+    let admitted = admitted.unwrap_or_else(|unfit| panic!("the host holds two owners: {unfit}"));
+    let places = Places::new(host, &locks, 2);
+    let (frames, ports, serves) = (Heap, Leased::default(), Waits::default());
+    let lines: std::sync::Mutex<Vec<String>> = std::sync::Mutex::default();
+    let said = |line: String| lines.lock().unwrap().push(line);
+    let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
+        several: &several,
+        places: &places,
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        bind: &bind,
+        frames: &frames,
+        ports: &ports,
+        serves: &serves,
+        said: &said,
+    });
+    let begun = || [0, 1].map(|owner| serves.began[owner].load(Ordering::Acquire));
+    let ran = looped_by(
+        crate::host::several::guarded(drive, ranged.serial()),
+        |stop| stop.store(begun() == [1, 1], Ordering::Release),
+        |owners| {
+            let ran = several.run(&admitted, owners, &ranged, &said);
+            ran.unwrap_or_else(|unstarted| panic!("the counts agree: {unstarted:?}"))
+        },
+    );
+    let ran = crate::host::owners::Ran {
+        over: ran.over,
+        held: ran.held,
+        holder: ran.holder.into_inner(),
+    };
+    assert_eq!(
+        (ran.over, &ran.held[..]),
+        (crate::host::owners::Over::Requested, &[][..]),
+        "each owner ended whole"
+    );
+    let mut told = lines.lock().unwrap().clone();
+    told.sort();
+    let seated = [
+        "owner 0: the owner takes processor 10,",
+        "owner 1: the owner takes processor 11,",
+    ];
+    assert!(
+        told.len() == 2
+            && told
+                .iter()
+                .zip(seated)
+                .all(|(line, seat)| line.starts_with(seat)),
+        "each owner says its seat once and nothing else: {told:?}"
+    );
+    let allowance = several.owners()[0].plan.allowance();
+    let mut seen = serves.seen.lock().unwrap().clone();
+    seen.sort_by_key(|seen| seen.0);
+    let own = |owner: u8| {
+        (
+            usize::from(owner),
+            dir.join(format!("owner.{owner}")),
+            Split::new(2, owner),
+            allowance,
+            NAMES[usize::from(owner)].to_owned(),
+        )
+    };
+    assert_eq!(
+        seen,
+        [own(0), own(1)],
+        "each owner serves under its own plan and directory"
+    );
+    let ports = [&ports.ups, &ports.downs].map(|count| count.load(Ordering::Acquire));
+    assert_eq!(
+        ports,
+        [2, 2],
+        "each owner's port came up once and went down once"
+    );
+    let mut bound = bound.lock().unwrap().clone();
+    bound.sort();
+    let [(first, even), (second, odd)] = &bound[..] else {
+        panic!("each owner's thread is bound once: {bound:?}");
+    };
+    assert_eq!((first.as_str(), second.as_str()), ("owner-0", "owner-1"));
+    assert!(
+        even % 2 == 0 && odd % 2 == 1 && *even < 12 && *odd < 12,
+        "each owner's processor lies in its own share of the process's: {bound:?}"
+    );
+    let entries: Vec<String> = std::fs::read_dir(&locks)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "budgets.lock")
+        .collect();
+    assert_eq!(
+        entries.len(),
+        2,
+        "each owner holds one entry of the host's table: {entries:?}"
+    );
+    let closed = close(
+        ran,
+        || Ok(()),
+        registration,
+        &registration_tests::watchdog(),
+    );
+    assert!(matches!(closed, Closed::Released { .. }));
+    let _removed = std::fs::remove_dir_all(&dir);
 }
