@@ -200,7 +200,7 @@ struct Across {
     last: (Wave, Option<Reason>),
 }
 
-fn watching(hosting: &Rc<RefCell<Hosting>>, core: &Rc<RefCell<Core>>) -> Reading {
+fn watching(hosting: &Rc<RefCell<Hosting>>, core: &Rc<RefCell<Core>>) -> Reading<'static> {
     let (hosting, core) = (Rc::clone(hosting), Rc::clone(core));
     Box::new(move |_, _, _| {
         for status in hosting.borrow_mut().turn(100) {

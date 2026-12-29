@@ -6,7 +6,8 @@ use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US,
     OwnerConfig, Step, TURN_STEPS,
 };
-use super::owner_tests::{OWNER, PRINCIPALS, payload};
+use super::owner_hit_checks_tests::wrongly_tagged;
+use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
 use super::put::{OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
@@ -528,6 +529,42 @@ impl Drop for Held {
     fn drop(&mut self) {
         HOLD_VERDICTS.set(false);
     }
+}
+
+/// Takes one verdict in each of `turns` turns, each of a fragment under a wrong tag, which the owner drops with no
+/// answer, and turns as often again with nothing to do. `each` learns behind every turn whether it took a verdict.
+pub(crate) fn taking_one_verdict_each(
+    turns: u64,
+    mut each: impl FnMut(&TestOwner<'_, '_, '_>, bool),
+) {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4230);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let (header, body) = piece(&mut scene, upload, &object, 1);
+        let sealed = scene.sealed(PEER, &header, &body, |_| {});
+        let wrong = wrongly_tagged(&scene, PEER, &sealed);
+        let moved = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.report();
+            (report.received, report.sent)
+        };
+        for _ in 0..turns {
+            let held = Held::hold();
+            scene.nets[PEER].borrow_mut().inject(1, &wrong);
+            for _ in 0..2 {
+                scene.turns(1);
+                each(&scene.owner, false);
+            }
+            drop(held);
+            let before = (moved(&scene), scene.owner.body_verdicts() + 1);
+            scene.turns(1);
+            assert_eq!((moved(&scene), scene.owner.body_verdicts()), before);
+            each(&scene.owner, true);
+        }
+        for _ in 0..turns {
+            scene.turns(1);
+            each(&scene.owner, false);
+        }
+    });
 }
 
 pub(super) fn free(scene: &Scene<'_, '_>) -> u32 {
