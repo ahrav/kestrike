@@ -1186,7 +1186,8 @@ the fastest of those three paces; and, behind a tenure's first pass, that
 pass's measured time a run for each run. Beside its units a pass takes, ahead
 of a tenure's first pass, a turn of the owner for each 41 key slots of the
 walk, or ten times as many on an NVMe device, and the publication's two store calls, and behind it the time the last
-pass measured beside its units. Its
+pass measured beside its units, multiplied by the table's units over that
+pass's units where the table has grown, and by two at the most. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
@@ -1256,7 +1257,8 @@ behind such a write:
   tenure has measured no pass beside its changes until that pass ends, and
   half the region is the most a pass lets in while a second pass can follow
   it. A pass at the tenure's open starts ahead of every change and does not
-  count as that pass. A tenure that opens with the settled cut more than those
+  count as that pass. A pass over more than twice the units of the last
+  measured pass is due there as well. A tenure that opens with the settled cut more than those
   32 or 128 blocks under its first block has published nothing of its own
   and starts a pass at its open. This rests on the premise
   COMPLETED-LANDS-NO-LATER of
