@@ -4262,9 +4262,15 @@ impl<'m> PutCore<'m> {
                         put.stage = Some(Stage::Ready(fill));
                         self.wait(table.slot());
                         self.report.publish_retried += 1;
+                        #[cfg(kestrike_lab)]
+                        eprintln!("pair kept: retried={}", self.report.publish_retried);
                         return;
                     }
-                    Kept::Followed => self.report.publish_followed += 1,
+                    Kept::Followed => {
+                        self.report.publish_followed += 1;
+                        #[cfg(kestrike_lab)]
+                        eprintln!("pair kept: followed={}", self.report.publish_followed);
+                    }
                     Kept::Nothing => {}
                 }
                 self.report.failed_publish += 1;
@@ -4723,7 +4729,11 @@ impl ReserveRefusal {
             Self::Before(status) => status,
             Self::Fill(error) => reserve_status(error),
             Self::Journal(SuffixShort::Room) => Status::ObjectPressure,
-            Self::Journal(SuffixShort::Unopened) => Status::Contended,
+            Self::Journal(SuffixShort::Unopened) => {
+                #[cfg(kestrike_lab)]
+                eprintln!("pair contended: journal unopened");
+                Status::Contended
+            }
             Self::Class(_) => Status::RequestPressure,
         }
     }
@@ -4749,6 +4759,10 @@ fn refusal_status(refusal: Refusal) -> Status {
 }
 
 fn begin_status(error: BeginError) -> Status {
+    #[cfg(kestrike_lab)]
+    if matches!(error, BeginError::BudgetExhausted | BeginError::Contended) {
+        eprintln!("pair contended: begin {error:?}");
+    }
     match error {
         BeginError::InProgress => Status::InProgress,
         BeginError::AttemptExhausted => Status::AttemptExhausted,
@@ -4760,6 +4774,17 @@ fn begin_status(error: BeginError) -> Status {
 }
 
 fn reserve_status(error: FillReserveError) -> Status {
+    #[cfg(kestrike_lab)]
+    if matches!(
+        error,
+        FillReserveError::BudgetExhausted
+            | FillReserveError::Contended
+            | FillReserveError::Superseded
+            | FillReserveError::Bootstrapping
+            | FillReserveError::HistoryUnready
+    ) {
+        eprintln!("pair contended: reserve {error:?}");
+    }
     match error {
         FillReserveError::Layout(_) => Status::TooLarge,
         FillReserveError::Closed | FillReserveError::Withdrawn => Status::Closed,
@@ -4799,6 +4824,10 @@ pub(crate) fn fill_failure(status: Status) -> Option<FillFailure> {
 }
 
 fn receive_status(error: ReceiveError) -> Status {
+    #[cfg(kestrike_lab)]
+    if matches!(error, ReceiveError::Revoked | ReceiveError::Bootstrapping) {
+        eprintln!("pair contended: receive {error:?}");
+    }
     match error {
         ReceiveError::Closed => Status::Closed,
         ReceiveError::Revoked | ReceiveError::Bootstrapping => Status::Contended,
@@ -4828,6 +4857,15 @@ fn fenced(fencing: &Fencing, key: &Key, version: CacheVersion) -> Status {
 }
 
 fn publish_status(error: FillPublishError) -> Status {
+    #[cfg(kestrike_lab)]
+    if matches!(
+        error,
+        FillPublishError::Contended
+            | FillPublishError::BudgetExhausted
+            | FillPublishError::Superseded
+    ) {
+        eprintln!("pair contended: publish {error:?}");
+    }
     match error {
         FillPublishError::Expired => Status::Expired,
         FillPublishError::ClockUnavailable => Status::ClockUnavailable,
