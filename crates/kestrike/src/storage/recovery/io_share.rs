@@ -20,8 +20,8 @@
 //! beyond the count adds its own part and capacity.
 //!
 //! SHARE-BEFORE-ISSUE: the share charges a named slot's window and suffix-run reads, and checkpoint-unit writes and
-//! read-backs, each its byte length as the volume submits it to the device, and suffix-block writes as the suffix log
-//! hands one out for writing. A command the bucket cannot hold stays staged with
+//! read-backs as the volume submits them to the device, and suffix-block writes as the suffix log hands one out for
+//! writing. Each is charged its byte length, and beside a pressed pass the part of it that JOURNAL-PRICE states. A command the bucket cannot hold stays staged with
 //! its buffer and is offered again at a later tick. The attach's two root probes
 //! and its RESET roots, with each failed root write retried up to `metadata_retries` times, run outside the share.
 //! Guarded first-format signature reads bypass the share. The bucket charges metadata commands at issue and drains

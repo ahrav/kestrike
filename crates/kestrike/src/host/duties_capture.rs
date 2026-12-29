@@ -1307,7 +1307,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         );
         if unstaged && self.halted(owner) {
             let pass = self.give_up((counter, staged), behind);
-            self.release(owner);
+            if matches!(pass, Pass::Finishing { .. }) {
+                self.release(owner);
+            }
             return pass;
         }
         let run = self.counts().policy.run_units().min(owner.pass_run());
