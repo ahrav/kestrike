@@ -587,9 +587,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// The checkpoint names this tenure's own Publishes wrote: the name of the last acknowledged Publish, and of each
     /// Publish since that ended in a store error and may have committed. A later own success that settles the set to
     /// another checkpoint disproves such a Publish and leaves its name here, so a name counts only while the set
-    /// holds its slot. The completion of a Publish is its one writer, and `names_own`, the guard of a later View,
-    /// its one reader (LOAD-BEFORE-CHAIN).
-    wrote: Vec<NamedCheckpoint>,
+    /// `possible` holds the name's slot. `names_own` guards a later View by these names (LOAD-BEFORE-CHAIN).
+    wrote: Vec<(NamedCheckpoint, Option<u32>)>,
     quarantine: Gauge,
     step_at: u64,
     /// `need_at` sets the earliest turn time for a step ahead of `step_at`.
@@ -1615,7 +1614,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> bool {
         owner.warm_layout().is_some()
             || (record.checkpoint).is_none_or(|named| {
-                self.wrote.contains(&named)
+                self.wrote.iter().any(|(own, _)| *own == named)
                     && matches!(&self.possible, Set::Here(set) if set.contains(named.slot))
             })
     }
@@ -2356,7 +2355,7 @@ fn cause(trigger: &Trigger) -> Cause {
 
 #[path = "duties_capture.rs"]
 mod capture;
-pub use capture::{CaptureRefusal, Uncaptured};
+pub use capture::{CaptureRefusal, NamedVersion, Uncaptured};
 #[path = "duties_status.rs"]
 mod status;
 pub use status::{Linked, STATUS_US, StorePace};
