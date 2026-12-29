@@ -14197,6 +14197,7 @@
         "net::takeover_history_tests::fleet::tests::a_shard_row_that_the_reports_logs_do_not_back_fails_the_retained_set_and_the_credit",
         "net::takeover_history_tests::fleet::driven::a_sweep_that_meets_its_tenure_fenced_records_no_counts",
         "net::takeover_history_tests::fleet::driven::a_sweep_the_fence_meets_at_a_get_leaves_no_counts_and_no_unserved_object",
+        "net::takeover_history_tests::fleet::driven::a_fence_at_a_sweep_s_last_get_leaves_no_counts_where_every_counted_object_was_served",
         "net::takeover_history_tests::fleet::tests::a_bring_up_that_reads_another_end_than_its_history_fails_the_retained_set_and_the_credit",
         "net::takeover_history_tests::fleet::host_tests::a_crash_that_drops_a_tenure_whose_session_opened_leaves_its_sweep_due",
         "net::takeover_history_tests::fleet::host_tests::a_volume_stall_inside_a_rise_leaves_the_dropped_tenure_s_sweep_due",
