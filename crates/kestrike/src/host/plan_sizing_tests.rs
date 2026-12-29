@@ -1635,10 +1635,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let kept = plan.storage.geometry().payload_units() / 16;
     assert_eq!(kept, 16_119);
     let rested = shared.map(|low| low + kept - 1_638);
-    assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), rested));
+    assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (32, 16, 16), rested));
     assert_eq!(
         (nvme.0, nvme.1, nvme.2),
-        ((23, 11), (16, 16, 32), 4_349 + kept)
+        ((23, 11), (32, 16, 32), 4_349 + kept)
     );
     assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050 + 10_546));
     let unmapped = shared.expect("the table's plan has watermarks");
@@ -2122,24 +2122,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
         u64::from(hdd.0.0) * 1_000_000 > rotating.owner.serve.max_wait_us,
         "the wait of the last held put passes the owner's cap on a put"
     );
-    assert_eq!(
-        owner.caps.window, put.window,
-        "one window for a GET and a PUT"
-    );
     let fragment = u64::from(crate::net::FRAGMENT_LEN);
+    let held = crate::net::FragmentGeometry::fragments(253_888);
+    assert_eq!(u64::from(owner.caps.window), held + 1);
     page.states(&format!(
-        "A window is {} fragments of {} bytes, {} bytes, for a get's session and for a put",
+        "A get's window is {} fragments of {} bytes, one more than the {held} of the largest object, so an \
+         owner sends a whole object ahead of the client's first receipt.",
+        owner.caps.window,
+        grouped(fragment)
+    ));
+    page.states(&format!(
+        "A put's window is {} fragments, {} bytes. Each holds where both ends advertise {}:",
         put.window,
-        grouped(fragment),
-        grouped(u64::from(put.window) * fragment)
+        grouped(u64::from(put.window) * fragment),
+        owner.caps.window
     ));
     let older = crate::net::Caps {
-        window: 4,
+        window: 16,
         ..owner.caps
     };
-    assert_eq!(owner.caps.meet(older).window, 4);
+    assert_eq!(owner.caps.meet(older).window, 16);
     page.states(
-        "a session takes the lesser of its two ends' windows, so a client that advertises 4 keeps 4",
+        "a session takes the lesser of its two ends' windows, so a client that advertises 16 keeps 16",
     );
     page.states(&format!(
         "The owner takes {} datagrams in a poll and sends as many.",
