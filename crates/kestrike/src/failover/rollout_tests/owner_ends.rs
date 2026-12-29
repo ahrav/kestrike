@@ -165,25 +165,22 @@ fn the_label_of_the_restart_s_own_first_tenure_is_no_end_of_the_release() {
 #[test]
 fn the_count_runs_over_the_release_s_colors_and_ends_at_an_accepted_resume_and_at_another_release()
 {
-    type Road = fn() -> Option<Command>;
-    let back = || {
-        Some(Command::Rollback {
-            order: mint(),
-            authorization: Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
-                },
-                target: OLD,
-                until_us: 1_000_000_000,
+    let back = Command::Rollback {
+        order: mint(),
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
             },
-            release: release(3, OLD),
-        })
+            target: OLD,
+            until_us: 1_000_000_000,
+        },
+        release: release(3, OLD),
     };
-    let roads: [(&str, bool, Road); 3] = [
-        ("resume", true, || Some(resumption())),
+    let roads = [
+        ("resume", true, resumption()),
         ("rollback", true, back),
-        ("the second color", false, || None),
+        ("the second color", false, start(B, release(1, NEW))),
     ];
     for (name, ends, road) in roads {
         let (mut gate, mut world, commands) = wave();
@@ -197,8 +194,7 @@ fn the_count_runs_over_the_release_s_colors_and_ends_at_an_accepted_resume_and_a
             let halted = step(&mut gate, &mut world, Vec::new());
             assert_eq!((halted.state, halted.reason), HALTED, "{name}");
         }
-        let command = road().unwrap_or_else(|| start(B, release(1, NEW)));
-        let mut read = step(&mut gate, &mut world, vec![command]);
+        let mut read = step(&mut gate, &mut world, vec![anew(road)]);
         assert_eq!(read.decisions, [Decision::Accepted], "{name}");
         let rounds = if ends { 3 } else { 1 };
         for _ in 0..rounds {
