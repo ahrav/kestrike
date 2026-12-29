@@ -187,6 +187,10 @@
 //!   applies this to a host that a census entry fixes as well, and every host counts as moving while
 //!   `ZoneLoop::moving` reads `Moves::Unknown` (SERVED in `zone_loop::deploy`). The capacity end follows the
 //!   same rule: `Zone::crowded` ends no attach on a full volume for a current entry host under a move.
+//! - UNPROVEN-LAST: a new standby, a fresh host and a replacement's host other than the shard's live owner go to a
+//!   host with a restart in the deploy gate's flight only where no other host qualifies (`Zone::choose_under`,
+//!   `Zone::replacement_host`). A restart stays in the flight from its admission to its verified evidence, and an
+//!   abandoned one until it is spent.
 //! - REPLACE: one `Replace` per shard that reads `Replacing` or `ReplacementHeld` with no held receipt, in shard
 //!   order after the releases. Each unheld receipt of a later generation at an issued or created attempt holds one
 //!   of `replacements_inflight_max` units, also when a release puts the count above the limit; an open receipt over
@@ -634,6 +638,8 @@ pub struct Context<'a> {
     pub debts: &'a Debts,
     /// The hosts under a move outside the deploy gate (MOVE-EXCLUDED).
     pub moving: &'a Moves,
+    /// UNPROVEN-LAST: the hosts with a restart in the deploy gate's flight ([`Gate::unproven`]).
+    pub unproven: &'a BTreeSet<Host>,
     /// ONE-FENCE: the shards whose loss fence is overdue and still awaits its first detach (`ZoneLoop::lapsed`).
     pub lapsed: &'a BTreeSet<Shard>,
     pub kept: &'a BTreeSet<Shard>,
@@ -1371,6 +1377,7 @@ pub(super) struct Zone<'a> {
     withheld: &'a BTreeMap<Shard, Host>,
     unissued: &'a Unissued,
     moving: &'a Moves,
+    unproven: &'a BTreeSet<Host>,
     lapsed: &'a BTreeSet<Shard>,
     kept: &'a BTreeSet<Shard>,
     stalled: &'a BTreeSet<Shard>,
@@ -1472,6 +1479,7 @@ impl<'a> Zone<'a> {
             withheld: context.withheld,
             unissued: context.unissued,
             moving: context.moving,
+            unproven: context.unproven,
             lapsed: context.lapsed,
             kept: context.kept,
             stalled: context.stalled,
@@ -2759,6 +2767,7 @@ impl<'a> Zone<'a> {
             (
                 suspects_itself(view),
                 self.probers_short(record.owner, host),
+                self.unproven.contains(&host),
                 owned,
                 first,
                 failed,
@@ -3715,7 +3724,10 @@ impl<'a> Zone<'a> {
             (self.view.hosts.iter())
                 .filter(eligible)
                 .filter(|view| self.fits_owner(view, record.shard, taken(view.entry.host)))
-                .min_by_key(|view| (roles(view.entry.host), view.entry.host))
+                .min_by_key(|view| {
+                    let host = view.entry.host;
+                    (self.unproven.contains(&host), roles(host), host)
+                })
                 .map(|view| view.entry.host)
         })?;
         if !inert(records, chosen) {
@@ -5254,6 +5266,7 @@ pub(crate) struct Memory {
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
+    own: bool,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
     pub(super) unserved: Clocks,
@@ -5504,6 +5517,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let failed = self.slots(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation, &silent);
         let moving = self.moving();
+        let unproven = self.unproven();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
         let kept = self.losses_kept(observation.zone.as_ref().ok());
         match &observation.zone {
@@ -5532,6 +5546,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         seen.instances |= instances;
         seen.volumes |= volumes;
         seen.store |= observation.answered;
+        memory.own = memory.own || observation.records_foreign() == Some(false);
         let Completeness {
             reports: seen_reports,
             instances: seen_instances,
@@ -5543,7 +5558,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .saturating_mul(2)
             .max(config.attach_settle_us);
         let settled = now_us.saturating_sub(started_us) >= settle;
-        let warming = !(settled && seen_reports && seen_instances && seen_volumes && seen_store);
+        let read = seen_reports && seen_instances && seen_volumes && seen_store;
+        let starting = !(settled && read);
+        let warming = starting || !memory.own;
         let window = config.attach_window_us;
         memory
             .starts
@@ -5574,6 +5591,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             unissued: &self.unissued,
             debts: &memory.debts,
             moving: &moving,
+            unproven: &unproven,
             lapsed: &lapsed,
             kept: &kept,
             replacing: &memory.replacing,
@@ -5669,7 +5687,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             memory.slots.withhold(shard, withheld);
         }
         let window = (self.bounds.fresh_us(), now_us);
-        (memory.unserved).survey(&observation, &self.reports, warming, window);
+        (memory.unserved).survey(&observation, &self.reports, starting, window);
         let mut shards = Vec::with_capacity(plan.shards.len());
         for shard in &plan.shards {
             let protected = shard.protected || shard.state == ShardState::Initial;

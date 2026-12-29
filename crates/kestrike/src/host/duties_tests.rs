@@ -36,6 +36,9 @@ use crate::storage::{
 
 const VIEW_US: u64 = TEST_VIEW_US;
 
+#[path = "duties_open_retry_tests.rs"]
+mod open_retry_tests;
+
 pub(crate) const TEST_VIEW_US: u64 = 2_500;
 
 pub(crate) fn periods() -> Periods {
@@ -998,7 +1001,7 @@ fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_an
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert_eq!(opens.len(), 2, "{opens:?}");
-        assert!(opens[1].0 >= opens[0].0 + VIEW_US, "{opens:?}");
+        assert_eq!(opens[1].0, opens[0].0 + 2 * ROUND_US, "{opens:?}");
         assert_eq!(
             (opens[0].1, opens[1].1),
             (1, 1),

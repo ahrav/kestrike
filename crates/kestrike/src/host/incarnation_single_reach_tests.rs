@@ -178,7 +178,7 @@ impl Drive {
         }
     }
 
-    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32, u64))> {
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget, super::PassShape)> {
         let mut steps = self.steps().into_iter();
         let names = steps.any(|step| matches!(step, Step::Names | Step::Captures));
         names.then(|| {

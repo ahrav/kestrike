@@ -1,13 +1,13 @@
 use super::*;
 use crate::failover::records::{NamedCheckpoint, UNIT_ENTRIES};
-use crate::storage::volume_fixture::{MAINTENANCE_LEN, RECOVERY_ROOM};
+use crate::storage::volume_fixture::{MAINTENANCE_COUNT, MAINTENANCE_LEN, RECOVERY_ROOM};
 
 const WIDE: u8 = 48;
 
 const GROW: Plan = Plan {
     keys: WIDE,
     fill_to: 46,
-    ..Plan::of(3_000, 150)
+    ..Plan::of(3_000, 130)
 };
 
 const READ: Plan = Plan {
@@ -67,19 +67,29 @@ fn roomy_by(seed: u64, grow: Plan) -> Roomy {
     Roomy { world, ever, slot }
 }
 
-struct Lengths(u32, usize);
+struct Lengths(u32, usize, u32);
 
 impl Drop for Lengths {
     fn drop(&mut self) {
         MAINTENANCE_LEN.set(self.0);
         RECOVERY_ROOM.set(self.1);
+        MAINTENANCE_COUNT.set(self.2);
     }
 }
 
 pub(in crate::host::duties) fn with_reads<R>(units: u32, run: impl FnOnce() -> R) -> R {
+    with_pool((1, units), run)
+}
+
+/// Runs `run` over a maintenance pool of `count` buffers of `units` units each.
+pub(in crate::host::duties) fn with_pool<R>(
+    (count, units): (u32, u32),
+    run: impl FnOnce() -> R,
+) -> R {
     let _before = Lengths(
         MAINTENANCE_LEN.replace(units * IO_UNIT as u32),
         RECOVERY_ROOM.replace(4 * units as usize),
+        MAINTENANCE_COUNT.replace(count),
     );
     run()
 }
@@ -254,7 +264,7 @@ fn a_restart_with_no_fault_reads_each_unit_once_and_each_block_from_the_tail_to_
     ];
     assert_eq!(
         parts,
-        [2, 2, 11, 5, 4],
+        [2, 2, 12, 5, 4],
         "the roots, the slot's units, the suffix's blocks and one payload unit an object, each read once, and the \
          blocks from the tail to the recorded end, each read once more"
     );
@@ -333,7 +343,7 @@ fn a_replacement_s_block_that_opens_once_with_another_record_behind_a_failed_rea
  {
     let plan = |one: One| Plan {
         one: Some(one),
-        ..Plan::of(3_000, 14)
+        ..Plan::of(3_000, 30)
     };
     let suffix = |base: &Base| {
         let record = shard_record(&base.world.volume.0);
@@ -444,15 +454,37 @@ fn damaged_at_rest(base: &Roomy, unit: u64) -> Tally {
 #[test]
 fn a_data_unit_the_device_cannot_read_costs_what_the_same_unit_damaged_costs_and_its_rows_stay_lost_at_later_starts()
  {
+    a_lost_data_unit_holds_each_restored_entry(false);
+}
+
+#[test]
+fn a_data_unit_the_device_cannot_read_behind_tenures_that_turned_costs_the_same_and_holds_each_restored_entry()
+ {
+    a_lost_data_unit_holds_each_restored_entry(true);
+}
+
+fn a_lost_data_unit_holds_each_restored_entry(turned: bool) {
     let _capturing = Capturing::set();
-    let once = |plan: Plan| Plan { once: true, ..plan };
+    let once = |plan: Plan| Plan {
+        once: !turned,
+        ..plan
+    };
     let base = roomy_by(1, once(GROW));
     let held = base.world.held.clone();
     for at in [1, 2] {
         let unit = base.slot[at];
         let cost = damaged_at_rest(&base, unit);
+        let restored = (held.keys())
+            .filter(|n| !cost.lost.contains(n))
+            .fold(0_u64, |mask, n| mask | 1 << n);
+        let settled = Plan {
+            gets: Gets::Asked(restored),
+            ..once(SETTLED)
+        };
         for (standby, units) in [(false, 1), (false, 4), (true, 1), (true, 4)] {
-            let what = format!("data unit {at}, standby {standby}, reads of {units} units");
+            let what = format!(
+                "turned {turned}, data unit {at}, standby {standby}, reads of {units} units"
+            );
             let mut world = base.world.fork();
             let identity = match standby {
                 true => Identity::standby(),
@@ -462,17 +494,22 @@ fn a_data_unit_the_device_cannot_read_costs_what_the_same_unit_damaged_costs_and
                 world.take_over();
             }
             let (first, next) = with_reads(units, || {
-                let first = world.incarnate(identity, once(SETTLED), unreadable(unit));
+                let first = world.incarnate(identity, settled, unreadable(unit));
                 (first, world.incarnate(identity, READ, None))
             });
             let ran = first.ran();
+            assert_eq!(
+                ran.turns, turned,
+                "{what}: premise: the tenure's log turns where the tenures before it turned"
+            );
             let early: Vec<_> = (ran.early.iter())
                 .filter(|(_, got)| !matches!(got, Ok(None)))
                 .map(|(n, got)| (*n, got.clone().map(drop)))
                 .collect();
             let contended = Err("Pressure(Contended)".to_owned());
+            let asked_restored = early.iter().any(|(n, _)| restored >> n & 1 == 1);
             assert!(
-                !early.is_empty() && early.iter().all(|(_, got)| *got == contended),
+                asked_restored && early.iter().all(|(_, got)| *got == contended),
                 "{what}: no restored entry is served while the replacement is unpublished: {early:?}"
             );
             assert_eq!(
@@ -1091,15 +1128,35 @@ fn each_failed_slot_read_whose_units_read_alone_loads_whole_and_a_unit_that_fail
 #[test]
 fn a_lost_unit_beside_a_unit_with_stable_damage_opens_warm_on_the_rest_behind_the_hold_on_each_host()
  {
+    a_lost_unit_beside_stable_damage_holds_each_restored_entry(false);
+}
+
+#[test]
+fn a_lost_unit_beside_a_unit_with_stable_damage_behind_tenures_that_turned_opens_warm_on_the_rest_behind_the_hold()
+ {
+    a_lost_unit_beside_stable_damage_holds_each_restored_entry(true);
+}
+
+fn a_lost_unit_beside_stable_damage_holds_each_restored_entry(turned: bool) {
     let _capturing = Capturing::set();
-    let once = |plan: Plan| Plan { once: true, ..plan };
+    let once = |plan: Plan| Plan {
+        once: !turned,
+        ..plan
+    };
     let base = roomy_by(1, once(GROW));
     let held = base.world.held.clone();
     let [counts, lost, neighbour] = base.slot;
     let cost = damaged_at_rest(&base, lost);
+    let restored = (held.keys())
+        .filter(|n| !cost.lost.contains(n))
+        .fold(0_u64, |mask, n| mask | 1 << n);
+    let settled = Plan {
+        gets: Gets::Asked(restored),
+        ..once(SETTLED)
+    };
     for standby in [false, true] {
         for (units, wide) in [(4, 1), (1, 0)] {
-            let what = format!("standby {standby}, reads of {units} units");
+            let what = format!("turned {turned}, standby {standby}, reads of {units} units");
             let mut world = base.world.fork();
             damage(&world.volume.1, counts, Rest::Xor);
             let identity = match standby {
@@ -1110,10 +1167,14 @@ fn a_lost_unit_beside_a_unit_with_stable_damage_opens_warm_on_the_rest_behind_th
                 world.take_over();
             }
             let (first, next) = with_reads(units, || {
-                let first = world.incarnate(identity, once(SETTLED), unreadable(lost));
+                let first = world.incarnate(identity, settled, unreadable(lost));
                 (first, world.incarnate(identity, READ, None))
             });
             let ran = first.ran();
+            assert_eq!(
+                ran.turns, turned,
+                "{what}: premise: the tenure's log turns where the tenures before it turned"
+            );
             let (ranges, alone) = slot_reads(&first, base.slot);
             assert_eq!(ranges, vec![(counts, 3); wide], "{what}");
             let mut expected = vec![(counts, 1); 2];

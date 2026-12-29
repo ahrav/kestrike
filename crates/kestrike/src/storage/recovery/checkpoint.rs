@@ -3602,19 +3602,20 @@ impl Context {
     ) -> Result<usize, UnitDamage> {
         let content = UnitDamage::Content { unit };
         let named = self.named;
-        let identity = self.checkpoint.identity_under(write, unit);
-        let reader = self.reader;
-        #[cfg(test)]
-        let reader = match super::block::planted(super::block::Plant::AnyGeneration) {
-            true => identity.session >> 32 << 32 | reader & 0xFFFF_FFFF,
-            false => reader,
-        };
         let expected = ExpectedHeader {
-            identity,
-            reader,
+            identity: self.checkpoint.identity_under(write, unit),
+            reader: self.reader,
             position: ExtentPosition::FIRST,
             len_units: 1,
             lengths: Some((0, self.layout.body_len())),
+        };
+        #[cfg(test)]
+        let expected = match super::block::planted(super::block::Plant::AnyGeneration) {
+            true => ExpectedHeader {
+                reader: expected.identity.session >> 32 << 32 | expected.reader & 0xFFFF_FFFF,
+                ..expected
+            },
+            false => expected,
         };
         let verified = verify_header(self.crc, &self.config, bytes, &expected)
             .map_err(|mismatch| UnitDamage::Header { unit, mismatch })?;

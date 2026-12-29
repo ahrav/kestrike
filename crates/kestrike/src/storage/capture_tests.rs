@@ -783,3 +783,40 @@ fn a_prepare_s_read_answers_a_withdrawn_or_closed_storage_ahead_of_the_journal_s
         "a storage that closed admission"
     );
 }
+#[test]
+fn a_pass_emits_each_entry_s_tail_without_the_four_bits_above_it() {
+    use super::tables::TAIL_BITS;
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    let ids: Vec<_> = (0..10)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let pass = |number| {
+        s.start_capture(16, true, 16).unwrap();
+        let mut entries = Vec::new();
+        while s
+            .capture_visit(number, 5, |entry| entries.push(entry.clone()))
+            .unwrap()
+            > 0
+        {}
+        finish(&s);
+        entries
+    };
+    let before = pass(1);
+    let live = s.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    for id in &ids {
+        access.tables().tails[id.slot_index()] |= !TAIL_BITS;
+    }
+    access.release();
+    let after = pass(2);
+    assert!(
+        before.len() == 10 && before.iter().all(|entry| entry.tail & !TAIL_BITS == 0),
+        "premise: ten entries whose tails lie within twelve bits"
+    );
+    assert_eq!(
+        after, before,
+        "each resident's tails entry carries its four high bits set, and the pass emits the tails it \
+         emitted before. The wrong form copies the entry whole, so a checkpoint would carry a clearing's \
+         stamp into the next tenure as a tail of 61,440 bytes or more"
+    );
+}
