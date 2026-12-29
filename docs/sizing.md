@@ -1368,8 +1368,8 @@ bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,166,232 | 15,888,354,641 | 127,106,837,128 | 107,167,996,384 |
-| 50 in 100 | 85,721,088 | 13,168,557,400 | 65,131,321,015 | 521,050,568,120 | 501,547,856,970 |
+| 10 in 100 | 17,144,217 | 2,768,166,240 | 15,888,354,649 | 127,106,837,192 | 107,167,996,400 |
+| 50 in 100 | 85,721,088 | 13,168,557,408 | 65,131,321,023 | 521,050,568,184 | 501,547,856,986 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
