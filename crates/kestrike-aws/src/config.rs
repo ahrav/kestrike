@@ -31,6 +31,7 @@ pub const DYNAMODB: Service = Service {
     body_cap: 1024 * 1024,
 };
 
+/// `ASK` sets the `Ask::Short` deadline relative to the call's start.
 pub const ASK: Duration = Duration::from_millis(250);
 
 const _: () = assert!(ASK.as_micros() < DYNAMODB.deadline.as_micros());
