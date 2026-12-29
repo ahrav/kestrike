@@ -1224,9 +1224,9 @@ impl History {
 /// with a block sealed above that cut ahead of the stop of fills.
 const PASSED: u64 = 13;
 
-/// A transfer over a pass under way that the exit does not drop takes that pass's Publish. The pass sealed its cut
-/// ahead of the stop of fills, so a FILL lies above it, and the standby serves the ledger's objects at the withdrawal
-/// by equality, that FILL's among them.
+/// A transfer whose pass runs at the stop of fills and still runs at the exit's step `Capture` takes that pass's
+/// Publish. The pass sealed its cut ahead of the stop, so a FILL lies above it, and the standby serves the ledger's
+/// objects at the withdrawal by equality, that FILL's among them.
 #[test]
 fn a_transfer_over_a_pass_under_way_hands_over_that_pass_s_checkpoint_and_every_fill_above_its_cut()
 {
