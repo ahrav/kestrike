@@ -24,7 +24,7 @@
 //! credited run.
 
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -1014,20 +1014,72 @@ fn refused_by_its_files(profile: &str, reason: &str) -> (u8, String) {
     (1, line)
 }
 
-/// The threads of the process `pid` whose mask does not block SIGTERM, by the `SigBlk` line of
-/// each thread's status. A thread that ends between the listing and the read is not counted.
-fn open_to_sigterm(pid: libc::pid_t) -> usize {
-    let tasks = fs::read_dir(format!("/proc/{pid}/task")).expect("the lane's threads list");
-    let open = |task: fs::DirEntry| {
-        let status = fs::read_to_string(task.path().join("status")).ok()?;
-        let blocked = status
-            .lines()
-            .find_map(|line| line.strip_prefix("SigBlk:"))?;
+/// The count of the threads whose mask does not block SIGTERM, among `statuses`: each thread's
+/// status record, or the error of its read. A thread that ended between the listing and the
+/// read, whose read fails with `ENOENT` or `ESRCH`, is not counted.
+///
+/// # Panics
+///
+/// A read that fails with another error, a status with no `SigBlk` line and a mask that is no
+/// hexadecimal number: each is a thread that lives and whose mask the scan did not read, which
+/// counted as blocking would let the caller's count of one pass beside a second open thread.
+fn unblocked(statuses: impl Iterator<Item = io::Result<String>>) -> usize {
+    let open = |status: io::Result<String>| {
+        let status = match status {
+            Ok(status) => status,
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+                return None;
+            }
+            Err(error) => panic!("a thread's status cannot be read: {error}"),
+        };
+        let blocked = status.lines().find_map(|line| line.strip_prefix("SigBlk:"));
+        let blocked = blocked.expect("a thread's status holds its SigBlk line");
         let blocked = u64::from_str_radix(blocked.trim(), 16).expect("a hexadecimal mask");
         (blocked & (1 << (libc::SIGTERM - 1)) == 0).then_some(())
     };
-    let open = tasks.filter_map(|task| open(task.expect("a thread's entry")));
-    open.count()
+    statuses.filter_map(open).count()
+}
+
+/// The threads of the process `pid` whose mask does not block SIGTERM, by the `SigBlk` line of
+/// each thread's status, as [`unblocked`] counts them. The count is of one listing: it does not
+/// show that no other thread opens to the signal behind it.
+fn open_to_sigterm(pid: libc::pid_t) -> usize {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task")).expect("the lane's threads list");
+    let status = |task: io::Result<fs::DirEntry>| {
+        fs::read_to_string(task.expect("a thread's entry").path().join("status"))
+    };
+    unblocked(tasks.map(status))
+}
+
+/// The thread scan counts a thread it could not read as neither open nor blocking: beside one
+/// status that leaves SIGTERM unblocked, a status that blocks it and the reads of two threads
+/// that ended, by `ENOENT` and by `ESRCH`, give the count 1, and a read that fails with `EACCES`
+/// and a status with no `SigBlk` line each end the scan with a panic. A scan that drops every
+/// status it cannot read returns 1 for both, and the interrupter then sends its signal beside a
+/// thread whose mask it did not read.
+#[test]
+fn the_thread_scan_refuses_a_living_thread_whose_mask_it_did_not_read() {
+    let masked = |mask: &str| -> io::Result<String> {
+        Ok(format!("Name:\tlane\nSigBlk:\t{mask}\nSigIgn:\t0\n"))
+    };
+    let gone = |code: i32| -> io::Result<String> { Err(io::Error::from_raw_os_error(code)) };
+    let (open, blocking) = ("0000000000000000", "0000000000004000");
+    let ended = [
+        masked(open),
+        masked(blocking),
+        gone(libc::ENOENT),
+        gone(libc::ESRCH),
+    ];
+    assert_eq!(unblocked(ended.into_iter()), 1, "two threads that ended");
+    let unread = [
+        ("a read refused", gone(libc::EACCES)),
+        ("no SigBlk line", Ok("Name:\tlane\nSigIgn:\t0\n".to_owned())),
+    ];
+    for (what, status) in unread {
+        let scan = AssertUnwindSafe(move || unblocked([masked(open), status].into_iter()));
+        let scanned = panic::catch_unwind(scan);
+        assert!(scanned.is_err(), "{what}: the scan gave {scanned:?}");
+    }
 }
 
 /// `interrupt_behind_the_case` waits until the observer's log `log` holds a case's exit event,
