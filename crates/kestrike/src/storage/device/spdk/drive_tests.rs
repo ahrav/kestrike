@@ -63,14 +63,24 @@ type Driver = SpdkDisk<'static, Scripted, Lent>;
 /// The holder's scripted driver with `pairs` queue pairs, no pair of its own and a device lock, and the
 /// mapped entry of its controller.
 fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
+    held_of(case, pairs, 16, DEPTH)
+}
+
+/// `entries` sets the namespace's maximum queue size; `depth` sets the requested depth.
+fn held_of(
+    case: &str,
+    pairs: u32,
+    entries: u32,
+    depth: u32,
+) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
     SCRIPT.take();
     let address = format!("scripted:drive-{case}");
     let namespace = NamespaceFacts {
-        max_queue_size: 16,
+        max_queue_size: entries,
         sectors: 1 << 23,
         ..facts()
     };
-    let limits = namespace.limits(DEPTH).unwrap().over(DEPTH, pairs);
+    let limits = namespace.limits(depth).unwrap().over(depth, pairs);
     let mut disk = SpdkDisk::<Scripted>::scripted_pairs(&address, limits, pairs).without_pair();
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive", 0o700);
     disk.hold(DeviceLock::acquire(&dir, BDF).unwrap());
@@ -173,8 +183,16 @@ fn over(
 }
 
 fn lender(case: &str) -> Lender {
-    let (disk, entry) = held(case, 4);
-    let drive = over(disk, CONFIG, &entry, 2);
+    lender_of(case, 16, DEPTH)
+}
+
+fn lender_of(case: &str, entries: u32, depth: u32) -> Lender {
+    let (disk, entry) = held_of(case, 4, entries, depth);
+    let config = SpdkConfig {
+        queue_depth: depth,
+        ..CONFIG
+    };
+    let drive = over(disk, config, &entry, 2);
     sectored(drive.map_err(|(refusal, _)| refusal).unwrap())
 }
 
@@ -223,7 +241,7 @@ fn seated(
     let mut disk = Driver::seated(seat, registration, record);
     let facts = disk.facts.clone();
     disk.set_facts_as(DeviceKind::Nvme, facts);
-    let mut pages = vec![0u8; 8 * PAGE].into_boxed_slice();
+    let mut pages = vec![0u8; drive.limits.depth as usize * PAGE].into_boxed_slice();
     let base = pages.as_mut_ptr().addr();
     disk.registered = Some((base, usize::MAX - base));
     disk.medium_withheld = false;
@@ -2085,3 +2103,505 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
 
 #[path = "drive_acts_tests.rs"]
 mod acts;
+
+/// Each 128-entry queue pair holds 96 commands. Each two-pair range has a depth limit of 96.
+const ENTRIES: u32 = 128;
+const TABLE: u32 = 96;
+/// Each `OPEN` value counts commands an ending owner has outstanding at the device.
+const OPEN: [u64; 3] = [1, 32, 96];
+const NEIGHBOUR_UNITS: u64 = 16;
+const NEIGHBOUR_BURST: u64 = 4;
+const PAIRS_OF_RANGE_0: [usize; 2] = [0, 1];
+const PAIRS_OF_RANGE_1: [usize; 2] = [2, 3];
+const UNREAD: u8 = 0xee;
+const REAPED_A_POLL: usize = 32;
+
+fn written_byte(range: u8, unit: u64) -> u8 {
+    0x10 * (range + 1) + (unit % 16) as u8
+}
+
+fn local_drive(case: &str) -> Lender {
+    let drive = lender_of(case, ENTRIES, TABLE);
+    SCRIPT.with_borrow_mut(|script| {
+        script.medium = true;
+        script.entries = Some(ENTRIES);
+    });
+    assert_eq!(
+        (drive.limits.commands, drive.limits.depth, drive.per),
+        (96, 96, 2),
+        "premise: 96 commands a pair, a depth of 96 a range, two pairs a range"
+    );
+    answering();
+    drive
+}
+
+fn answering() {
+    SCRIPT.with_borrow_mut(|script| {
+        script.finished.clear();
+        script.finished.extend([REAPED_A_POLL; 256]);
+    });
+}
+
+/// The scripted device keeps commands pending while `act` runs.
+fn unanswered<T>(act: impl FnOnce() -> T) -> T {
+    SCRIPT.with_borrow_mut(|script| {
+        script.finished.clear();
+        script.finished.extend([0; 64]);
+    });
+    let out = act();
+    answering();
+    out
+}
+
+fn polled_by<T>(act: impl FnOnce() -> T) -> (T, Vec<usize>) {
+    let from = calls().len();
+    let out = act();
+    (out, pairs_of(Call::Poll, from))
+}
+
+fn only(polled: &[usize], pairs: [usize; 2]) -> bool {
+    polled.iter().all(|pair| pairs.contains(pair))
+}
+
+fn held_by_device(pairs: [usize; 2]) -> usize {
+    SCRIPT.with_borrow(|script| {
+        let pair = |&submission: &usize| script.submits[submission].qpair - SCRIPTED_QPAIR;
+        let held = script.queued.iter().map(pair);
+        held.filter(|pair| pairs.contains(pair)).count()
+    })
+}
+
+fn opened(ending: &mut Owner, open: u64) {
+    for token in 0..open {
+        let page = token as usize * PAGE;
+        ending.pages[page..page + PAGE].fill(written_byte(0, token));
+        assert_eq!(ending.submit(token % 2 == 0, token, token), Ok(()));
+    }
+    assert!(unanswered(|| ending.pick(open as usize)).is_empty());
+    assert_eq!(
+        (
+            ending.disk.witness().accepted,
+            held_by_device(PAIRS_OF_RANGE_0)
+        ),
+        (open as usize, open as usize),
+        "premise: {open} commands of range 0 are open at the device, a write of each even unit and a read of each odd one"
+    );
+}
+
+struct Load {
+    owner: Owner,
+    sent: u64,
+    hits: u64,
+}
+
+impl Load {
+    fn start(drive: &mut Lender) -> Self {
+        let mut owner = owner(drive, 1);
+        for unit in 0..NEIGHBOUR_UNITS {
+            let page = unit as usize * PAGE;
+            owner.pages[page..page + PAGE].fill(written_byte(1, unit));
+            assert_eq!(owner.submit(true, unit, unit), Ok(()));
+        }
+        let landed = owner.pick(NEIGHBOUR_UNITS as usize);
+        assert_eq!(
+            landed.len(),
+            NEIGHBOUR_UNITS as usize,
+            "premise: the neighbour's writes landed"
+        );
+        Self {
+            owner,
+            sent: 0,
+            hits: 0,
+        }
+    }
+
+    fn send(&mut self, at: &str) -> Vec<(u64, u64)> {
+        let first = self.sent;
+        let asked: Vec<(u64, u64)> = (0..NEIGHBOUR_BURST)
+            .map(|token| (token, (first + token) % NEIGHBOUR_UNITS))
+            .collect();
+        for &(token, unit) in &asked {
+            let page = token as usize * PAGE;
+            self.owner.pages[page..page + PAGE].fill(UNREAD);
+            assert_eq!(
+                self.owner.submit(false, token, unit),
+                Ok(()),
+                "{at}: the neighbour's read is taken"
+            );
+        }
+        self.sent += NEIGHBOUR_BURST;
+        asked
+    }
+
+    fn land(&mut self, asked: &[(u64, u64)], at: &str) {
+        let mut picked = self.owner.pick(asked.len());
+        picked.sort_unstable();
+        let whole: Vec<(u64, u16)> = asked.iter().map(|&(token, _)| (token, 0)).collect();
+        assert_eq!(picked, whole, "{at}: each read of the neighbour comes back");
+        for &(token, unit) in asked {
+            let page = token as usize * PAGE;
+            let read = &self.owner.pages[page..page + PAGE];
+            assert!(
+                read.iter().all(|&got| got == written_byte(1, unit)),
+                "{at}: unit {unit} of the neighbour reads the byte it wrote"
+            );
+        }
+        self.hits += asked.len() as u64;
+        assert!(!self.owner.disk.lost(), "{at}: the neighbour reads no loss");
+    }
+
+    fn turn(&mut self, at: &str) {
+        let asked = self.send(at);
+        self.land(&asked, at);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Planned,
+    Panic,
+    PanicInStop,
+}
+
+#[test]
+fn an_owner_that_ends_with_1_32_and_96_commands_open_serves_again_and_its_neighbour_loses_no_hit() {
+    for end in [End::Planned, End::Panic, End::PanicInStop] {
+        for open in OPEN {
+            ended_beside_load(end, open, false);
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "polls the pairs of the ending range alone")]
+fn negative_control_a_stop_that_polls_a_pair_of_the_neighbour_is_read() {
+    ended_beside_load(End::Planned, 32, true);
+}
+
+/// For `End::Planned`, `meddling` checks that the range-isolation assertion catches a neighbour poll.
+fn ended_beside_load(end: End, open: u64, meddling: bool) {
+    let at = format!("{end:?}, {open} open");
+    let mut drive = local_drive(&format!("ended-{end:?}-{open}-{meddling}"));
+    let mut ending = owner(&mut drive, 0);
+    let mut load = Load::start(&mut drive);
+    opened(&mut ending, open);
+    load.turn(&at);
+    let Owner {
+        disk,
+        pages,
+        registration,
+    } = ending;
+    let mut now = 0;
+    match end {
+        End::Planned => {
+            let mut disk = disk;
+            let (status, polled) = polled_by(|| unanswered(|| disk.quiesce()));
+            assert_eq!(status, QuiesceStatus::Pending, "{at}: a command is open");
+            assert!(
+                only(&polled, PAIRS_OF_RANGE_0),
+                "{at}: the stop polls the pairs of the ending range alone: {polled:?}"
+            );
+            load.turn(&at);
+            let (turned, polled) = polled_by(|| drive.turn(now));
+            assert_eq!(
+                (turned, polled),
+                (Turn::Lending, vec![]),
+                "{at}: the holder polls no pair of a range that stops"
+            );
+            assert_eq!(
+                drive.lend(0).err(),
+                Some(LendRefusal::Taken),
+                "{at}: no pair is lent with a command open"
+            );
+            assert!(
+                disk.stop_proof().is_none(),
+                "{at}: no proof with a command open"
+            );
+            let neighbour = drive.disk.pairs[PAIRS_OF_RANGE_1[0]];
+            for call in 1.. {
+                let (status, polled) = polled_by(|| {
+                    if meddling {
+                        // SAFETY: the scripted layer reads the handle's address alone.
+                        let _ = unsafe { Scripted::process_completions(neighbour.as_ptr(), TABLE) };
+                    }
+                    disk.quiesce()
+                });
+                assert!(
+                    only(&polled, PAIRS_OF_RANGE_0),
+                    "{at}: the stop polls the pairs of the ending range alone: {polled:?}"
+                );
+                load.turn(&at);
+                if status == QuiesceStatus::Stopped {
+                    break;
+                }
+                assert_eq!(status, QuiesceStatus::Pending, "{at}: call {call}");
+                assert!(call < 8, "{at}: the stop ends once the device answered");
+            }
+            let proof = disk.stop_proof();
+            let proof = proof.expect("a drained driver proves its stop");
+            registration.device_stopped(proof).unwrap();
+        }
+        End::Panic | End::PanicInStop => {
+            let mut disk = disk;
+            if end == End::PanicInStop {
+                let status = unanswered(|| disk.quiesce());
+                assert_eq!(status, QuiesceStatus::Pending, "{at}: a command is open");
+                assert_eq!(
+                    (drive.turn(now), drive.shared.phase(0)),
+                    (Turn::Lending, SeatPhase::Stopping),
+                    "{at}: the holder's first sight of the stop"
+                );
+            }
+            SCRIPT.with_borrow_mut(|script| script.poll_unwinds = true);
+            let turn = std::panic::AssertUnwindSafe(move || {
+                let mut disk = disk;
+                if end == End::PanicInStop {
+                    let _ = disk.quiesce();
+                    return;
+                }
+                let mut out: Vec<Completion> = Vec::with_capacity(1);
+                disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+            });
+            assert!(
+                std::panic::catch_unwind(turn).is_err(),
+                "premise: the poll unwound out of the owner's turn"
+            );
+            assert_eq!(
+                drive.shared.phase(0),
+                SeatPhase::Ended,
+                "{at}: the unwind dropped the driver"
+            );
+            load.turn(&at);
+            let (turned, polled) = polled_by(|| unanswered(|| drive.turn(now)));
+            assert_eq!(turned, Turn::Lending, "{at}");
+            assert!(
+                !polled.is_empty() && only(&polled, PAIRS_OF_RANGE_0),
+                "{at}: the holder polls the pairs of the ending range alone: {polled:?}"
+            );
+            assert_eq!(
+                drive.lend(0).err(),
+                Some(LendRefusal::Taken),
+                "{at}: no pair is lent with a command open"
+            );
+            assert!(
+                drive.ended_proof(0).is_none(),
+                "{at}: no proof with a command open"
+            );
+            while drive.shared.phase(0) != SeatPhase::Free {
+                now += 1;
+                let (turned, polled) = polled_by(|| drive.turn(now));
+                assert_eq!(turned, Turn::Lending, "{at}: turn {now}");
+                assert!(
+                    only(&polled, PAIRS_OF_RANGE_0),
+                    "{at}: the holder polls the pairs of the ending range alone: {polled:?}"
+                );
+                load.turn(&at);
+                assert!(now < 8, "{at}: the drain ends once the device answered");
+            }
+            let proof = drive.ended_proof(0);
+            let proof = proof.expect("the holder's drain proves the ended tenure's stop");
+            registration.device_stopped(proof).unwrap();
+        }
+    }
+    assert_eq!(
+        controller_calls(),
+        0,
+        "{at}: an owner's end sends no reset and no admin command: {:?}",
+        calls()
+    );
+    let (turned, polled) = polled_by(|| drive.turn(now + 1));
+    assert_eq!(
+        (turned, polled, drive.shared.phase(0)),
+        (Turn::Lending, vec![], SeatPhase::Free),
+        "{at}: the range is free in the holder's first turn behind its last terminal"
+    );
+    assert_eq!(
+        held_by_device(PAIRS_OF_RANGE_0),
+        0,
+        "{at}: each command of the ended owner has its terminal ahead of the range's next lend"
+    );
+    assert_eq!(
+        registration.devices(),
+        0,
+        "{at}: the ended owner's registration can be undone"
+    );
+    let mut next = owner(&mut drive, 0);
+    next.pages[..PAGE].fill(UNREAD);
+    assert_eq!(next.submit(false, 0, 0), Ok(()));
+    assert_eq!(next.pick(1), [(0, 0)], "{at}: the ended range serves again");
+    assert!(
+        next.pages[..PAGE]
+            .iter()
+            .all(|&got| got == written_byte(0, 0)),
+        "{at}: the next tenure reads the unit that the ended one wrote"
+    );
+    load.turn(&at);
+    assert!(
+        load.hits == load.sent && load.hits >= 4 * NEIGHBOUR_BURST,
+        "{at}: the neighbour lost no hit: {} of {}",
+        load.hits,
+        load.sent
+    );
+    drop(pages);
+}
+
+#[test]
+fn a_range_whose_pairs_never_answer_closes_the_drive_at_its_bound_and_the_one_disable_ends_every_open_command()
+ {
+    for open in OPEN {
+        let at = format!("silent, {open} open");
+        let mut drive = local_drive(&format!("silent-{open}"));
+        let mut ending = owner(&mut drive, 0);
+        let mut load = Load::start(&mut drive);
+        opened(&mut ending, open);
+        let (status, polled) = polled_by(|| unanswered(|| ending.disk.quiesce()));
+        assert_eq!(status, QuiesceStatus::Pending, "{at}");
+        assert!(only(&polled, PAIRS_OF_RANGE_0), "{at}: {polled:?}");
+        let seen = 1_000;
+        assert_eq!(drive.turn(seen), Turn::Lending, "{at}: the first sight");
+        load.turn(&at);
+        assert_eq!(drive.turn(seen + DRAIN_BOUND_US - 1), Turn::Lending);
+        let (status, polled) = polled_by(|| unanswered(|| ending.disk.quiesce()));
+        assert_eq!(status, QuiesceStatus::Pending, "{at}: a retry");
+        assert!(only(&polled, PAIRS_OF_RANGE_0), "{at}: {polled:?}");
+        load.turn(&at);
+        let bound = seen + DRAIN_BOUND_US;
+        assert_eq!(
+            drive.turn(bound),
+            Turn::Closing,
+            "{at}: the bound closes the drive, and the caller stops every owner"
+        );
+        assert_eq!(
+            (ending.phase(), load.owner.phase()),
+            (SeatPhase::Overdue, SeatPhase::Lent),
+            "{at}: the late range reads its bound in its phase"
+        );
+        assert_eq!(drive.lend(0).err(), Some(LendRefusal::Closed));
+        let (status, polled) = polled_by(|| ending.disk.quiesce());
+        assert_eq!(
+            (status, polled, ending.phase()),
+            (QuiesceStatus::Pending, vec![], SeatPhase::Quiet),
+            "{at}: a late driver gives its cell up and polls nothing"
+        );
+        let lost = load.send(&at);
+        assert!(unanswered(|| load.owner.pick(lost.len())).is_empty());
+        let (status, polled) = polled_by(|| unanswered(|| load.owner.disk.quiesce()));
+        assert_eq!(
+            status,
+            QuiesceStatus::Pending,
+            "{at}: the neighbour stops as at a planned end, with reads open"
+        );
+        assert!(only(&polled, PAIRS_OF_RANGE_1), "{at}: {polled:?}");
+        assert_eq!(drive.turn(bound + DRAIN_BOUND_US - 1), Turn::Closing);
+        assert_eq!(
+            (load.owner.phase(), controller_calls()),
+            (SeatPhase::Stopping, 0),
+            "{at}: no disable while a seat can call the native layer: {:?}",
+            calls()
+        );
+        assert_eq!(drive.turn(bound + DRAIN_BOUND_US), Turn::Closing);
+        assert_eq!(load.owner.phase(), SeatPhase::Overdue, "{at}");
+        let (status, polled) = polled_by(|| load.owner.disk.quiesce());
+        assert_eq!(
+            (status, polled, load.owner.phase()),
+            (QuiesceStatus::Pending, vec![], SeatPhase::Quiet),
+            "{at}: the neighbour's bound runs from the close"
+        );
+        let last = calls().len();
+        stopped_within(&mut drive, bound + DRAIN_BOUND_US);
+        assert!(
+            first(Call::Disconnect).is_some_and(|disable| disable >= last),
+            "{at}: the disable follows each seat's last native call"
+        );
+        assert_eq!(count(Call::Free), 4, "{at}: every pair is freed once");
+        for stopped in [&mut ending, &mut load.owner] {
+            assert_eq!(
+                stopped.disk.quiesce(),
+                QuiesceStatus::Stopped,
+                "{at}: each seat takes the holder's proof"
+            );
+            assert!(
+                stopped.pick(TABLE as usize).is_empty() && stopped.disk.witness().accepted == 0,
+                "{at}: a command that the disable ended is delivered to nobody"
+            );
+            let proof = stopped.disk.stop_proof().unwrap();
+            stopped.registration.device_stopped(proof).unwrap();
+        }
+        assert_eq!(
+            (load.hits, load.sent),
+            (2 * NEIGHBOUR_BURST, 3 * NEIGHBOUR_BURST),
+            "{at}: the neighbour got each hit of its two turns and none of the reads open at the disable"
+        );
+        assert!(drive.detach(&Unregistered::scripted()).is_ok(), "{at}");
+    }
+}
+
+#[test]
+fn the_holder_s_own_stop_ends_each_owner_s_commands_on_its_own_pairs_ahead_of_the_one_disable() {
+    for open in OPEN {
+        let at = format!("the holder's stop, {open} open");
+        let mut drive = local_drive(&format!("holder-stop-{open}"));
+        let mut ending = owner(&mut drive, 0);
+        let mut load = Load::start(&mut drive);
+        opened(&mut ending, open);
+        load.turn(&at);
+        let flying = load.send(&at);
+        assert!(unanswered(|| load.owner.pick(flying.len())).is_empty());
+        drive.close(5);
+        assert_eq!(
+            drive.turn(5),
+            Turn::Closing,
+            "{at}: the caller stops every owner"
+        );
+        assert_eq!(drive.lend(0).err(), Some(LendRefusal::Closed));
+        load.land(&flying, &at);
+        for (stopping, own) in [
+            (&mut ending, PAIRS_OF_RANGE_0),
+            (&mut load.owner, PAIRS_OF_RANGE_1),
+        ] {
+            for call in 1.. {
+                let (status, polled) = polled_by(|| stopping.disk.quiesce());
+                assert!(
+                    only(&polled, own),
+                    "{at}: a stop polls its own pairs alone: {polled:?}"
+                );
+                if status == QuiesceStatus::Stopped {
+                    break;
+                }
+                assert_eq!(status, QuiesceStatus::Pending, "{at}: call {call}");
+                assert_eq!(drive.turn(6), Turn::Closing, "{at}: call {call}");
+                assert!(call < 8, "{at}: the stop ends once the device answered");
+            }
+            assert_eq!(stopping.phase(), SeatPhase::Drained, "{at}");
+            assert_eq!(
+                held_by_device(own),
+                0,
+                "{at}: each command has its terminal ahead of `Stopped`"
+            );
+        }
+        assert_eq!(
+            controller_calls(),
+            0,
+            "{at}: each command ended in a poll of its own pair, ahead of the disable: {:?}",
+            calls()
+        );
+        let last = calls().len();
+        stopped_within(&mut drive, 6);
+        assert!(
+            first(Call::Disconnect).is_some_and(|disable| disable >= last),
+            "{at}: the disable follows each seat's last native call"
+        );
+        assert_eq!(count(Call::Free), 4, "{at}: every pair is freed once");
+        for stopped in [&mut ending, &mut load.owner] {
+            assert!(!stopped.disk.lost(), "{at}: a planned close is no loss");
+            let proof = stopped.disk.stop_proof().unwrap();
+            stopped.registration.device_stopped(proof).unwrap();
+        }
+        assert_eq!(
+            (load.hits, load.sent),
+            (2 * NEIGHBOUR_BURST, 2 * NEIGHBOUR_BURST),
+            "{at}: the neighbour got each hit it sent ahead of its stop"
+        );
+        assert!(drive.detach(&Unregistered::scripted()).is_ok(), "{at}");
+    }
+}
