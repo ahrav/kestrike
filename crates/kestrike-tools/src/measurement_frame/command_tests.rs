@@ -748,43 +748,43 @@ fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
     assert_ne!(rewritten.get("statistics"), log.get("statistics"));
 }
 
-/// `check --base` reads the base's log at every name Git resolves to a commit. Each tree's one
-/// commit holds a log, and an annotated tag and a branch name that commit: the recorded row of a
-/// base with the log passes, and the recorded row of a base with a rewritten log is refused, at
-/// the tag's id, at the tag's name, at the branch and at `HEAD` alike, byte for byte. That rejects
-/// a base held to a commit's own id, as a campaign's revision is, which would refuse the tag's id,
-/// and a base whose log goes unread, which would pass the rewritten log.
+/// `check --base` reads the log of the commit its base names: a commit's id, a branch, `HEAD`, and
+/// a tag's name or id where the tag ends at a commit. Each tree's first commit holds one log and
+/// carries an annotated tag and a branch; `HEAD` is a second commit, which holds the other log.
+/// The recorded row of the first commit's log stands at the tag's id, at the tag's name and at the
+/// branch, and the recorded row of the other log at `HEAD`, byte for byte, for a first commit with
+/// the log and for one with a rewritten log in turn. That rejects a base held to a commit's own
+/// id, as a campaign's revision is, which would refuse the tag's id; a base whose log goes unread,
+/// which would pass the rewritten log; and a read that takes `HEAD` for every name.
 #[test]
 fn check_reads_its_base_s_log_at_a_tag_s_id_its_name_a_branch_and_head() {
-    use crate::measurement_frame::tracked_tree::git;
+    use crate::measurement_frame::tracked_tree::{annotated, git};
     let log = input("log");
     let rewritten = match row("a base with a rewritten log").get("committed") {
         Some(Value::String(rewritten)) => rewritten.to_string(),
         other => panic!("the row holds its committed log, not {other:?}"),
     };
-    for (name, at_base) in [
+    let rows = [
         ("a base with the log", &log),
         ("a base with a rewritten log", &rewritten),
-    ] {
-        let tree = tree(&[(LOG, at_base.as_bytes())]);
+    ];
+    for (tagged, later) in [(0, 1), (1, 0)] {
+        let (at_base, base_log) = rows[tagged];
+        let (at_head, head_log) = rows[later];
+        let tree = tree(&[(LOG, base_log.as_bytes())]);
         let root = tree.root();
-        let base = commit(root, name);
-        let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
-        let tag = ["tag", "-a", "-m", "a tag", "tagged", &base];
-        git(root, &[&identity[..], &tag[..]].concat());
+        let base = commit(root, at_base);
+        let id = annotated(root, "tagged", &base, &base);
         git(root, &["branch", "side", &base]);
-        let answer = |args: &[&str]| {
-            String::from_utf8(git(root, args).stdout)
-                .expect("Git's answer is UTF-8")
-                .trim()
-                .to_owned()
-        };
-        let id = answer(&["rev-parse", "refs/tags/tagged"]);
-        assert_eq!(answer(&["cat-file", "-t", &id]), "tag");
-        assert_eq!(answer(&["rev-parse", &format!("{id}^{{commit}}")]), base);
-        for named in [id.as_str(), "tagged", "side", "HEAD"] {
-            replayed(name, &mut tree.sources(), named);
+        let head = root.join(LOG);
+        std::fs::remove_file(&head).expect("the committed log is removed");
+        written(&head, head_log.as_bytes());
+        assert_ne!(commit(root, at_head), base);
+        let mut sources = tree.sources();
+        for named in [id.as_str(), "tagged", "side"] {
+            replayed(at_base, &mut sources, named);
         }
+        replayed(at_head, &mut sources, "HEAD");
     }
 }
 

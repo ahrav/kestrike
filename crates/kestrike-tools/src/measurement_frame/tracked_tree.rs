@@ -66,6 +66,39 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
     ran(root, &environ(), args)
 }
 
+/// `answer` is what Git prints for `args` in `root`, without the white space at its ends.
+pub(crate) fn answer(root: &Path, args: &[&str]) -> String {
+    String::from_utf8(git(root, args).stdout)
+        .expect("Git's answer is UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// `annotated` makes the annotated tag `name` of `object` in `root` and returns the id of the tag
+/// object. `commit` is the commit the tag ends at, which differs from `object` for a tag of a tag.
+/// Git's own answers hold the id to its kind and to that commit: `cat-file -t` reads `tag`, and
+/// `rev-parse` of `<id>^{commit}` prints `commit`. The tagger and its date are fixed, so the id
+/// repeats for the same name, message and object.
+pub(crate) fn annotated(root: &Path, name: &str, object: &str, commit: &str) -> String {
+    let mut dated = environ();
+    set(
+        &mut dated,
+        "GIT_COMMITTER_DATE",
+        "2000-01-01T00:00:00+00:00".into(),
+    );
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let tag = ["tag", "-a", "-m", name, name, object];
+    ran(root, &dated, &[&identity[..], &tag[..]].concat());
+    let id = answer(root, &["rev-parse", &format!("refs/tags/{name}")]);
+    assert_eq!(answer(root, &["cat-file", "-t", &id]), "tag", "{name}");
+    assert_eq!(
+        answer(root, &["rev-parse", &format!("{id}^{{commit}}")]),
+        commit,
+        "{name}"
+    );
+    id
+}
+
 fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
     let output = output(root, environ, args);
     assert!(

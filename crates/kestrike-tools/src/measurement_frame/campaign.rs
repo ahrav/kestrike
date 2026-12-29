@@ -107,10 +107,11 @@ pub fn campaign_id(
 
 /// The shape of a revision and of a baseline: `commit` is forty lowercase hexadecimal digits, the
 /// spelling of a full commit id, `patch_sha256` a digest, and the object has exactly those two keys.
-/// Every object id shares that spelling: an annotated tag's, a tree's and an id of no object are
-/// spelled the same. `report` holds each admitted id to a commit's own id, through
-/// [`held_show`](super::held_show) at the revision and [`own_commit`](super::own_commit) at the
-/// baseline, before it credits a record at it or compares the two arms.
+/// The spelling is that of every SHA-1 object id: an annotated tag's, a tree's and an id of no
+/// object are spelled the same, so the shape establishes the spelling alone. `report` holds each
+/// admitted id to a commit's own id, through [`held_show`](super::held_show) at the revision and
+/// [`own_commit`](super::own_commit) at the baseline, before it credits a record at the revision,
+/// reads the campaign as `retained`, decides a ticket or names two equal arms one build.
 pub fn is_revision(value: &Value) -> bool {
     let Value::Object(members) = value else {
         return false;

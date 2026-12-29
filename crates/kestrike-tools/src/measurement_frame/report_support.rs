@@ -179,10 +179,10 @@ pub(crate) fn only(receipt: &Value) -> &Value {
 }
 
 /// An unset seam uses the held read of [`held`] for the committed records, which serves them and
-/// the fixture's registered target at every commit, a check that passes every id as a commit's
-/// own, the binding's own [`hit_gate`] under the report's manifest, or [`per_request`]. The
-/// fixture's ids name no object of a campaign's tree, so the two unset reads together stand for a
-/// checkout that holds both commits; [`Campaign::published`] asks Git.
+/// the fixture's registered target at every commit, a check that passes every commit id as a
+/// commit's own, the binding's own [`hit_gate`] under the report's manifest, or [`per_request`].
+/// The fixture's commit ids name no object of a campaign's tree, so the two unset reads together
+/// stand for a repository that holds both commits; [`Campaign::published`] asks Git.
 #[derive(Default)]
 pub(crate) struct Seams<'s> {
     held: Option<Box<Held<'s>>>,
@@ -207,8 +207,8 @@ impl<'s> Seams<'s> {
         self
     }
 
-    /// `own` sets the check of the baseline's id, which the report asks once for a campaign that
-    /// names a baseline.
+    /// `own` sets the check of the baseline's commit id, which the report asks once for a campaign
+    /// that names a policy and a baseline.
     #[must_use = "the seam applies only to the returned Seams"]
     pub(crate) fn own(
         mut self,
@@ -479,8 +479,8 @@ impl Campaign {
 
     /// `published` judges the campaign through the public [`super::report`] under its own records,
     /// `log`, `document` and `lane`, with the digests of [`Campaign::report`]; its held read is
-    /// [`super::held_show`] and its check of the baseline's id [`super::own_commit`], both over the
-    /// campaign's tree.
+    /// [`super::held_show`] and its check of the baseline's commit id [`super::own_commit`], both
+    /// over the campaign's tree.
     pub(crate) fn published(
         &mut self,
         log: &Value,
@@ -526,7 +526,8 @@ impl Campaign {
 
 /// `judged` reports `value` through [`report_by`] over `sources` with the digests
 /// [`CAMPAIGN_SHA256`] and [`digest`] and [`JUDGE`] as the frame judge's. An unset seam of `seams`
-/// takes the held read of [`held`] for the committed records, a check that passes every id, the
+/// takes the held read of [`held`] for the committed records, a check that passes every commit id,
+/// the
 /// binding's [`hit_gate`] under `document`, [`digest`] and [`GATE_JUDGE`], or [`per_request`].
 fn judged(
     sources: &mut super::Sources,

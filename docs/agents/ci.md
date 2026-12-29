@@ -2956,9 +2956,12 @@ documentation of `crates/kestrike-tools/src/measurement_frame/mod.rs` states
 the measurement campaign file's fields and the receipt's. A campaign registered under an earlier policy
 version reads `retained` and is never judged again under a later one, where
 its `revision.commit` and, for a revision contrast, its `baseline.commit` each
-resolve to themselves as a commit in the checkout that reports. `report`,
-`ticket` and `acceptance judge` ask Git for both ids there. The id of an
-annotated tag, which Git peels to the commit under it, and an id of no commit
+resolve to themselves as a commit in the repository Git finds for the
+reporting checkout, in the environment of the command. `report`, `ticket` and
+`acceptance judge` ask Git for both ids there, and so does `readiness judge`
+where its inputs name an acceptance inputs file that lists a comparison
+campaign. An id that Git resolves to another commit, as it peels the id of an
+annotated tag that ends at a commit, and an id that Git resolves to no commit
 of that clone each give a reason of the receipt: an earlier campaign that is
 otherwise registered then reads `inconclusive`, and a revision contrast judged
 under the current policy takes the bound verdict `INCONCLUSIVE`. Report a

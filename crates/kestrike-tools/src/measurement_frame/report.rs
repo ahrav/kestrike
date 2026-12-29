@@ -111,25 +111,33 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// verdict for the candidate the gate judged alone. A campaign with no target, and one whose pin
 /// names a version at or below `LAST_TARGETLESS`, reads no such record.
 ///
-/// A campaign's `revision.commit` and, for a revision contrast, its `baseline.commit` each resolve
-/// to themselves as a commit, in the checkout of `sources`, before a record at them is credited
-/// and before the two arms are compared. The campaign's shape admits each by its spelling, forty
-/// hexadecimal digits, which the id of an annotated tag has too, and Git peels such an id to the
-/// commit under it. Each read at the revision is [`held_show`], which refuses an id that Git
-/// resolves to another commit and one it resolves to none; the baseline takes one call of
-/// [`own_commit`], the report's one read there, ahead of the id's derivation, for every campaign
-/// that names a policy and a baseline, whatever the registration gave. A refusal at the revision
-/// is the registration's reason, and above `LAST_TARGETLESS` with a target the registered
-/// target's as well; a refusal at the baseline is a reason that ends `, so the campaign's baseline
-/// is unestablished`. The reasons stand in the receipt in this order: the registration's, the
-/// baseline's, the campaign id's, the registered target's, and that of a held policy record that
-/// does not state the pin's version. Each withholds `retained`, the ticket's verdict, the hit
-/// gate's result and its samples, as an unestablished registration does. The comparison still
-/// names both arms as the campaign writes them, and it names one build run as both arms only
-/// where two equal arms are a commit's own id. A checkout that lacks the baseline's commit, as a
-/// shallow clone of the candidate does, gives the baseline's reason, so a report of a revision
-/// contrast needs both commits in its clone. An id that passes is a commit's own id; the commit's
-/// date and the build of each arm stay the campaign's declarations.
+/// A campaign's `revision.commit` and, for a revision contrast, its `baseline.commit` are each held
+/// to a commit's own id, in the repository Git finds for the checkout in the environment of
+/// `sources`. What the check gates: the credit of a record at the revision, `retained`, a decided
+/// ticket, the hit gate's samples and the naming of one build as both arms. Under the records'
+/// policy the comparison's bounds and member verdicts are still computed from the two arms as the
+/// campaign writes them, also behind a refusal. The campaign's shape admits each id by its
+/// spelling, the forty hexadecimal digits of a SHA-1 object id, which the id of an annotated tag
+/// has too, and Git peels a tag that ends at a commit to that commit. Each read at the revision
+/// is [`held_show`], which refuses an id that Git resolves to another commit and one it resolves
+/// to none; the baseline takes one call of [`own_commit`], the report's one read there, ahead of
+/// the derivation of the campaign id, for every campaign that names a policy and a baseline,
+/// whatever reasons the registration gave. A refusal at the revision opens the registration's
+/// reason, and above `LAST_TARGETLESS` with a target the registered target's as well; a refusal
+/// at the baseline opens a reason that ends `, so the campaign's baseline is unestablished`. The
+/// reasons stand in the receipt in this order: the registration's, the baseline's, the campaign
+/// id's, the registered target's, and the held policy version's, which arises only under another
+/// policy pin than the records' and only where the registration gave none: a held record that
+/// states another version than the pin's, or none under a pin above `LAST_TARGETLESS`. Under
+/// another policy pin each of them withholds `retained`. Under the records' policy each of the
+/// first four leaves a revision contrast's ticket undecided, demotes the hit gate's result and
+/// binds no gate samples, as an unestablished registration does. The comparison names both arms
+/// as the campaign writes them, and it names one build run as both arms only where two equal
+/// arms are a commit's own id. A clone that lacks the baseline's commit, as a shallow clone of
+/// the candidate does, gives the baseline's reason, so a report of a revision contrast needs both
+/// commits in its clone. An id that passes is the id of a commit of that repository and no more:
+/// nothing states when the commit was made, and the build of each arm is the campaign's
+/// declaration, which no check ties to a block.
 ///
 /// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
 /// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
@@ -143,7 +151,7 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// Git, the lister's build and the lister of `sources`, and [`held_show`] starts
 /// Git for each record at the campaign's commit and, for a campaign that names a target under a
 /// pin above `LAST_TARGETLESS`, for one more path there, the registered target's; [`own_commit`]
-/// starts it once more for the baseline of a revision contrast. The caller is
+/// starts it once more for the baseline of a revision contrast that names a policy. The caller is
 /// each child's only waiter until it is
 /// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
 /// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each
@@ -531,9 +539,9 @@ fn report_with(
         },
         _ => None,
     };
-    // The baseline's id is held to a commit's own before the campaign id is derived from it and
-    // before the two arms are compared. This lookup is the report's one read at the baseline, and
-    // it shows that the checkout holds the commit.
+    // The baseline's commit is held to a commit's own id before the campaign id is derived from
+    // it and before two equal arms are named one build. This lookup is the report's one read at
+    // the baseline, and it shows that the repository holds the commit.
     let unestablished = match baseline {
         None => None,
         Some([id, _]) => match own(sources, id) {
@@ -547,7 +555,7 @@ fn report_with(
     };
     // Two written arms name one build only where the baseline is a commit's own id. Equal arms
     // are one text, and each read at the revision held that text to the same check.
-    let admitted = unestablished.is_none();
+    let established = unestablished.is_none();
     let expected = campaign_id(
         [digests[0], digests[1], digests[2]],
         commit,
@@ -641,7 +649,13 @@ fn report_with(
     let hosts = object(&hosts_value, "hosts")?;
     let (section, derived): (Option<Object>, Derived) = if truthy(contrast) {
         let (section, derived) = measure(
-            campaign, &expected, hosts, frame, statistics, policy, admitted,
+            campaign,
+            &expected,
+            hosts,
+            frame,
+            statistics,
+            policy,
+            established,
         )?;
         (Some(section), derived)
     } else {

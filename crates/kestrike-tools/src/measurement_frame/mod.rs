@@ -68,8 +68,11 @@
 //! a new version behind that log's entries. With `--base REV`, each kind's list in the log
 //! committed at REV must be the start of the current list of that kind; `check` exits 2 where REV
 //! names no commit, or where the log Git finds at REV is no readable blob, passes the blob limit,
-//! is no JSON or lacks a list for a kind, and skips the prefix check where Git's lookup of the
-//! log's path at REV exits other than 0.
+//! is no JSON or lacks a list for a kind, and skips the prefix check where Git answers that the
+//! commit REV resolves to holds no log. The log is read at the commit that REV first resolved to,
+//! so a branch or a tag that moves or goes while `check` runs changes nothing of the comparison,
+//! and a Git that fails at either lookup, with another end than its answer, ends `check` with
+//! exit 2 and no comparison skipped.
 //!
 //! A producer source, and a campaign source that names a path and a symbol, must resolve to a
 //! declaration in the repository. For a Rust file, `crates/source-anchors` lists its items, named
@@ -199,7 +202,8 @@
 //! - `policy`, `frame`, `statistics`: `{version, sha256}` of each record the runs were registered
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an
 //!   earlier logged policy reads `retained` where its revision's commit holds the three records it
-//!   names, the policy record there states the pin's version and its campaign id is the one that
+//!   names, the policy record there states the pin's version, or states none under a pin at or
+//!   below version 6, and its campaign id is the one that
 //!   `campaign` below derives for it, where its revision and, for a revision contrast, its baseline
 //!   each resolve to themselves as a commit, as `revision` and `baseline` below state, and, where
 //!   its pin names a version above 6 and it names a
@@ -211,13 +215,17 @@
 //!   that commit names.
 //! - `revision`, `{commit, patch_sha256}`: the 40-hex commit and the SHA-256 of the out-of-tree
 //!   patch, which for an unpatched build is the SHA-256 of no bytes. `report` reads a record at the
-//!   commit only where Git, in the checkout `report` runs in, resolves the id to itself as a
-//!   commit. Forty digits also spell the id of an annotated tag, which Git peels to the commit
-//!   under it: such an id gives the reason `revision '<id>' is the id of no commit: it resolves to
-//!   commit <commit>`, and an id of no commit of the checkout, as in a clone that lacks it, gives
-//!   `revision '<id>' names no commit of this repository`, each in the place of every record read
-//!   there, so the receipt credits a record to a commit's own id alone, and a receipt with such a
-//!   reason binds no gate samples. A commit that lacks one of
+//!   commit only where Git resolves the id to itself as a commit, in the repository Git finds for
+//!   the checkout `report` runs in, in the process's environment. Forty digits spell every SHA-1
+//!   object id. For an id that Git resolves to another commit, as it peels the id of an annotated
+//!   tag that ends at a commit, the receipt's reason opens `revision '<id>' is the id of no commit:
+//!   it resolves to commit <commit>`; for an id that Git resolves to no commit, as in a clone that
+//!   lacks the commit and for a tag that ends at a tree or a blob, it opens `revision '<id>' names
+//!   no commit of this repository`. The reason stands in the place of every record read there and
+//!   ends `, so nothing shows the records preceded the runs`; a campaign whose pin names a version
+//!   above 6 and that names a target draws a second reason, which opens the same way and ends `, so
+//!   the registered target is unestablished`. The receipt so credits a record to a commit's own id
+//!   alone, and a receipt with such a reason binds no gate samples. A commit that lacks one of
 //!   the three records the campaign names at `verification/measurement/`, or holds it under
 //!   another digest, gives a reason of the receipt and binds no gate samples; the commit is the
 //!   hit gate's candidate, whose hash seeds every run's schedule and workload, so the records
@@ -309,18 +317,19 @@
 //!   descriptive bounds; a revision contrast runs `baseline`'s build as arm A and the campaign's
 //!   commit as arm B on the block's class and posture and takes the bound verdict. Blocks, a
 //!   calibration and a safety manifest belong to a campaign with a contrast alone.
-//! - `baseline`, `{commit, patch_sha256}` of a revision contrast's arm A, and only of one. `report`
-//!   makes one read at the baseline: it asks Git, in the checkout `report` runs in, to resolve
-//!   `commit` to itself as a commit. The id of an annotated tag and an id of no
-//!   commit of the checkout each give the reason `revision` above states for them, ending `, so the
+//! - `baseline`, `{commit, patch_sha256}` of a revision contrast's arm A, and only of one. For a
+//!   campaign that names a policy, `report` makes one read at the baseline: it asks Git, in the
+//!   repository `revision` above names, to resolve `commit` to itself as a commit. An id that Git
+//!   resolves to another commit and one it resolves to none each draw a reason that opens with the
+//!   sentence `revision` above states for it and ends `, so the
 //!   campaign's baseline is unestablished`: under an earlier policy the campaign then reads
 //!   `inconclusive` and not `retained`, and under the records' policy the bound verdict reads
 //!   `INCONCLUSIVE` and no gate sample binds. Whoever reports a revision contrast therefore needs
 //!   both commits in the clone: a shallow clone of the candidate that lacks the baseline's commit
-//!   draws that reason. A baseline equal to the campaign's revision, where the id is a commit's
-//!   own, runs one build as both arms: it is a comparison
-//!   reason, so the bound verdict reads `INCONCLUSIVE`. Equal arms whose id fails that check draw
-//!   the reasons of the id in that reason's place.
+//!   draws that reason. A baseline equal to the campaign's revision, where that commit id is a
+//!   commit's own, runs one build as both arms: it is a comparison
+//!   reason, so the bound verdict reads `INCONCLUSIVE`. Equal arms whose commit id fails that check
+//!   draw the reasons of that id in that reason's place.
 //! - `target`, a revision contrast's optional `{receipt: {path, sha256}, cell}`: the
 //!   measurement-frame receipt and the cell key of the binding term the optimization attacks; the
 //!   receipt must hold that cell, whose identity values name the target's class and field. Under a
@@ -496,7 +505,8 @@
 //! campaign again under the records and the manifest it reads, as `report` does, and refuses a
 //! receipt file whose bytes differ from the text of the receipt it derives. That text depends on
 //! the frame judge's build-time digest, the hit gate judge's where the gate judges the campaign's
-//! `hit_gate` file, the manifest, the records with their policy, the commits the checkout holds,
+//! `hit_gate` file, the manifest, the records with their policy, the commits of the repository Git
+//! finds for the checkout,
 //! since a revision or a baseline that does not resolve to itself as a commit there is a reason of
 //! the receipt, the file of the registered target
 //! at the commit of a campaign above version 6 that names a target, and the evidence files the

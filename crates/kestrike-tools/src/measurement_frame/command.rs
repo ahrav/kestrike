@@ -164,10 +164,15 @@ fn usage(help: &str) -> &str {
 /// the lister and Git's listing of the tracked files there, each child under the
 /// limit of the `Sources`, and [`report`] and [`prior_log`] start Git there with no time limit, for
 /// each record `report` reads at a campaign's commit, for its check that the commit of a campaign's
-/// baseline resolves to itself, and for the log at `check`'s `--base`. `report` and `ticket`
-/// therefore judge a revision contrast against the commits that checkout holds: a clone that
-/// lacks the baseline's commit, as a shallow clone of the candidate does, gives the receipt a
-/// reason and the ticket no verdict. The caller
+/// baseline resolves to itself, and for the log at `check`'s `--base`. Git reads the repository it
+/// finds for that checkout in the process's environment. `report` and `ticket`
+/// therefore judge a revision contrast against the commits that repository holds: in a clone that
+/// lacks the baseline's commit, as a shallow clone of the candidate does, `report` gives the
+/// receipt of a contrast judged under the records' policy the baseline's reason and the bound
+/// verdict `INCONCLUSIVE`, and `ticket` prints that verdict's block, with exit 1, for a receipt
+/// whose bytes are those this checkout derives; a receipt that a clone with both commits wrote
+/// differs in its reasons, and `ticket` refuses it with exit 2. A Git that fails at a lookup, with
+/// another end than its answer, ends the command as a fault. The caller
 /// trusts each file a campaign's references name: `report` and `ticket` open each such path their
 /// checks reach as the campaign gives it, a relative path under the process's working directory,
 /// following links. The caller trusts the parent directory of `report`'s `--output` path and each

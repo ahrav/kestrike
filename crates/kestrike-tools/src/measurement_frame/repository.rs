@@ -1,7 +1,7 @@
 //! The measurement records check uses [`git_show`] to read a blob at a commit, [`prior_log`] to read the
 //! base revision log and [`tracked`] to list tracked files. The report reads a campaign's records
-//! through [`held_show`], which holds the campaign's id to a commit's own id with [`own_commit`]
-//! before it reads a blob there.
+//! through [`held_show`], which holds the campaign's `revision.commit` to a commit's own id with
+//! [`own_commit`] before it reads a blob there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -114,69 +114,80 @@ impl Sources {
     }
 }
 
-/// `git_show` returns the bytes of the blob at `path` in `revision`'s tree, or `Ok(None)` when Git's lookup
-/// of `revision:path` exits other than 0 after the commit check. Both `rev-parse` calls pass `--end-of-options` so Git treats a leading `-` in
-/// `revision` as part of the revision name.
+/// `git_show` returns the bytes of the blob at `path` in the tree of the commit that `revision`
+/// resolves to, or `Ok(None)` where that commit holds no such path. It makes two lookups, each with
+/// `--end-of-options` so Git treats a leading `-` as part of the name: `<revision>^{commit}`, and
+/// then `<commit>:<path>` through the id the first lookup printed. The frame so reads Git's answer
+/// and not its failure, and it reads the path of the commit it first resolved: a name that moves
+/// or goes between the two starts changes nothing of the read. Refusals and faults name `revision`
+/// as the caller gave it.
 ///
-/// The commit check takes every name that Git resolves to a commit: a branch, a tag, `HEAD`, and
-/// the id of an annotated tag, which Git peels to the commit under it. `git_show` therefore reads
-/// the tree of the commit that `revision` resolves to, whatever object `revision` names, and
-/// [`held_show`] is the read that holds `revision` to that commit's own id.
+/// The names `git_show` is held to are a commit's id, a branch, `HEAD`, and a tag's name or id
+/// where the tag ends at a commit, to which Git peels it. [`held_show`] is the read that holds
+/// `revision` to a commit's own id.
 ///
 /// # Errors
 ///
-/// `git_show` refuses with `revision '<revision>' names no commit of this repository` an empty
-/// `revision`, ahead of any start of Git, and one for which Git's lookup of
-/// `<revision>^{commit}` exits other than 0. It returns the refusals and faults of the blob's
-/// read: a path that names no readable blob, a blob past the limit of `sources`, a blob Git
-/// cannot print, an object id or a size Git prints off its form, and a Git that does not start.
+/// Refusals: `revision '<revision>' names no commit of this repository` for an empty `revision`,
+/// ahead of any start of Git, for one whose lookup Git answers with exit 1, and for one whose
+/// lookup prints anything but one full object id; and, for the blob, an entry that is no readable
+/// blob, a blob past the limit of `sources`, and a blob Git cannot print.
+///
+/// Faults: a lookup that ends in any other way than exit 0 or exit 1, a signal among them, with
+/// Git's status and its standard error; a Git that does not start; an environment of `sources`
+/// that holds a name Git cannot be given; a `revision` that cannot be encoded as an argument and,
+/// behind the first lookup, a `path` that cannot; an object id of the path that is no UTF-8; a
+/// size that is no decimal number; and a blob whose bytes differ in count from the size Git gave.
 pub fn git_show(
     sources: &Sources,
     revision: &Text,
     path: &Text,
 ) -> Result<Option<Vec<u8>>, Refusal> {
-    if resolved(sources, revision)?.is_none() {
+    let Some(commit) = resolved(sources, revision)? else {
         return Err(unnamed(revision));
-    }
-    blob_at(sources, revision, path)
+    };
+    blob_at(sources, &commit, revision, path)
 }
 
 /// `own_commit` passes where `id` resolves to itself as a commit: Git's lookup of `<id>^{commit}`
 /// exits 0 and prints `id`, byte for byte once the white space at both ends of the print is
-/// dropped. It makes that one lookup, with `--end-of-options` ahead of the name.
+/// dropped. It makes that one lookup, with `--end-of-options` ahead of the name, in the repository
+/// Git finds for the root of `sources`, in the environment of `sources`.
 ///
-/// Git peels the id of an annotated tag, also of a tag of a tag, to the commit under it, and
-/// resolves a unique abbreviation and a branch to a commit: each prints another id than it was
-/// given, so `own_commit` refuses each. An id that passes is the id of a commit of the repository
-/// of `sources`. The check establishes the id's kind alone: the commit's date and the build made
-/// from it stay the caller's to establish.
+/// Git peels the id of an annotated tag that ends at a commit, also through a tag of a tag, to
+/// that commit, and resolves a unique abbreviation and a branch to a commit: each prints another
+/// id than it was given, so `own_commit` refuses each. An id that passes is the id of a commit of
+/// that repository. The check establishes the id's kind alone: nothing in it states when the
+/// commit was made or what was built from it.
 ///
 /// # Errors
 ///
 /// `own_commit` refuses with `revision '<id>' names no commit of this repository` an empty `id`,
-/// ahead of any start of Git, and one for which the lookup exits other than 0: an id of no
-/// object, as in a clone that lacks the commit, and the id of a tree or a blob. It refuses with
-/// `revision '<id>' is the id of no commit: it resolves to commit <commit>` an `id` for which Git
-/// prints another id, `<commit>`. A Git that does not start, and an `id` that cannot be encoded
-/// as an argument, are faults.
+/// ahead of any start of Git, one whose lookup Git answers with exit 1 (an id of no object, as in
+/// a clone that lacks the commit, the id of a tree or a blob, and a tag that ends at one), and one
+/// for which Git prints anything but one full object id, as it prints an id behind a `^` back. It
+/// refuses with `revision '<id>' is the id of no commit: it resolves to commit <commit>` an `id`
+/// for which Git prints another id, `<commit>`. Its faults are those of the lookup, as
+/// [`git_show`] states them.
 pub fn own_commit(sources: &Sources, id: &Text) -> Result<(), Refusal> {
     match resolved(sources, id)? {
         None => Err(unnamed(id)),
-        Some(commit) if commit == id.as_bytes() => Ok(()),
+        Some(commit) if commit == *id => Ok(()),
         Some(commit) => Err(Refusal::refused(text!(
             "revision ",
             id.repr(),
             " is the id of no commit: it resolves to commit ",
-            lossy(&commit)
+            commit
         ))),
     }
 }
 
-/// `held_show` is the read of a blob at a campaign's commit: [`own_commit`] for `revision`, and
-/// then the blob at `path` in that commit's tree as [`git_show`] reads it, `Ok(None)` when Git's
-/// lookup of `revision:path` exits other than 0. The lookup of `<revision>^{commit}` is made once,
-/// by [`own_commit`], so a read of a present blob starts Git five times, a read of a path the
-/// commit lacks twice, and a read at a refused `revision` once.
+/// `held_show` is the read of a blob at a campaign's `revision.commit`: [`own_commit`] for
+/// `revision`, and then the blob at `path` in that commit's tree as [`git_show`] reads it,
+/// `Ok(None)` where the commit holds no such path. The lookup of `<revision>^{commit}` is made
+/// once, by [`own_commit`]. Git starts five times for a read that returns a blob, four for an
+/// entry that is no readable blob or a blob past the limit, twice for a path the commit lacks,
+/// once for a nonempty `revision` that [`own_commit`] refuses, and not at all for an empty one.
 ///
 /// # Errors
 ///
@@ -188,7 +199,7 @@ pub fn held_show(
     path: &Text,
 ) -> Result<Option<Vec<u8>>, Refusal> {
     own_commit(sources, revision)?;
-    blob_at(sources, revision, path)
+    blob_at(sources, revision, revision, path)
 }
 
 fn unnamed(revision: &Text) -> Refusal {
@@ -199,40 +210,68 @@ fn unnamed(revision: &Text) -> Refusal {
     ))
 }
 
-/// `parsed` is Git's `rev-parse --verify --quiet --end-of-options <name>`: with `--verify`, Git
-/// takes exactly one name.
-fn parsed(sources: &Sources, name: &Text) -> Result<Output, Refusal> {
-    let name = argument(name)?;
-    shown(
+/// `parsed` is Git's answer to `rev-parse --verify --quiet --end-of-options <lookup>`, for which
+/// Git takes exactly one name: what Git prints, without the white space at both ends, for exit 0,
+/// and `None` for exit 1, Git's negative answer. `named` is the lookup as the caller of the read
+/// wrote it, which the faults show.
+///
+/// # Errors
+///
+/// A `named` that cannot be encoded as an argument is a fault ahead of any start. Any end of Git
+/// other than exit 0 and exit 1, a signal among them, is a fault that carries Git's status and its
+/// standard error, so a failing Git reads neither as an absent commit nor as an absent path.
+fn parsed(sources: &Sources, lookup: &Text, named: &Text) -> Result<Option<Vec<u8>>, Refusal> {
+    argument(named)?;
+    let lookup = argument(lookup)?;
+    let done = shown(
         sources,
         &["rev-parse", "--verify", "--quiet", "--end-of-options"],
-        &name,
-    )
+        &lookup,
+    )?;
+    match done.status.code() {
+        Some(0) => Ok(Some(stripped(&done.stdout).to_vec())),
+        Some(1) => Ok(None),
+        _ => Err(Refusal::fault(text!(
+            "git rev-parse of ",
+            named.repr(),
+            " exited ",
+            returncode(done.status),
+            ": ",
+            lossy(&done.stderr).strip()
+        ))),
+    }
 }
 
-/// `resolved` returns what Git prints for the commit that `revision` resolves to, without the white
-/// space at both ends, or `None` where the lookup of `<revision>^{commit}` exits other than 0. An
-/// empty `revision` gives `None` ahead of any start of Git.
-fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Vec<u8>>, Refusal> {
+/// `resolved` returns the id of the commit that `revision` resolves to, as Git prints it for
+/// `<revision>^{commit}`, or `None` where Git answers that it resolves to none, or prints anything
+/// but one full object id. An empty `revision` gives `None` ahead of any start of Git.
+fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal> {
     if revision.is_empty() {
         return Ok(None);
     }
-    let commit = parsed(sources, &text!(revision, "^{commit}"))?;
-    Ok(commit
-        .status
-        .success()
-        .then(|| stripped(&commit.stdout).to_vec()))
+    let lookup = text!(revision, "^{commit}");
+    let reply = parsed(sources, &lookup, &lookup)?;
+    Ok(reply
+        .as_deref()
+        .and_then(|reply| std::str::from_utf8(reply).ok())
+        .filter(|id| git::is_object_id(id))
+        .map(Text::from))
 }
 
-/// `blob_at` reads the blob at `path` in the tree of `revision`, behind its caller's check that
-/// `revision` resolves to a commit: `Ok(None)` when Git's lookup of `revision:path` exits other
-/// than 0.
-fn blob_at(sources: &Sources, revision: &Text, path: &Text) -> Result<Option<Vec<u8>>, Refusal> {
-    let entry = parsed(sources, &text!(revision, ":", path))?;
-    if !entry.status.success() {
+/// `blob_at` reads the blob at `path` in the tree of `commit`, the id its caller resolved, and
+/// names `revision`, the caller's own name of that commit, in its refusals and faults. It returns
+/// `Ok(None)` where Git answers that the commit holds no such path.
+fn blob_at(
+    sources: &Sources,
+    commit: &Text,
+    revision: &Text,
+    path: &Text,
+) -> Result<Option<Vec<u8>>, Refusal> {
+    let lookup = text!(commit, ":", path);
+    let Some(entry) = parsed(sources, &lookup, &text!(revision, ":", path))? else {
         return Ok(None);
-    }
-    let blob = String::from_utf8(entry.stdout).map_err(|error| {
+    };
+    let blob = String::from_utf8(entry).map_err(|error| {
         Refusal::fault(text!(
             "the object id of ",
             path,
@@ -246,7 +285,7 @@ fn blob_at(sources: &Sources, revision: &Text, path: &Text) -> Result<Option<Vec
     let at = |tail: &str| Refusal::refused(text!(path, " at ", revision, tail));
     let kind = shown(sources, &["cat-file", "-t"], &blob)?;
     let sized = shown(sources, &["cat-file", "-s"], &blob)?;
-    if stripped(&kind.stdout) != b"blob" || !sized.status.success() {
+    if !kind.status.success() || stripped(&kind.stdout) != b"blob" || !sized.status.success() {
         return Err(at(" is no readable blob"));
     }
     let Some(size) = blob_size(&sized.stdout) else {
