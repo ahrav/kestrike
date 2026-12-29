@@ -8,6 +8,7 @@ enum Writer {
     Confirm,
     Open,
     Certify,
+    Publish,
 }
 
 const WRITERS: [Writer; 3] = [Writer::Confirm, Writer::Open, Writer::Certify];
@@ -37,6 +38,27 @@ fn wrote(writer: Writer, arm: Arm) -> Wrote {
     let own = Target::of(read.value());
     let possible = PossiblyNamed::new((shard(), SESSION), layout(), Some(checkpoint()));
     let job = match writer {
+        Writer::Publish => {
+            use crate::storage::checkpoint::tests::{cut, staged};
+            let mut possible = possible;
+            let next = NamedCheckpoint {
+                slot: 1,
+                session: SESSION,
+                capture: 1,
+                units: 1,
+            };
+            let staged = staged(&mut possible, next);
+            Job::Publish(Box::new(crate::host::lane::Publish {
+                possible,
+                read,
+                own,
+                cut: cut(1),
+                epoch: crate::storage::checkpoint::CaptureEpoch::default(),
+                staged,
+                holds: HOLDS,
+                loss: None,
+            }))
+        }
         Writer::Confirm => Job::Confirm {
             possible,
             read,
@@ -84,6 +106,7 @@ fn wrote(writer: Writer, arm: Arm) -> Wrote {
         Some(Done::Confirm { confirmed, .. }) => confirmed.map(|read| read.version()),
         Some(Done::Certify { certified, .. }) => certified.map(|read| read.version()),
         Some(Done::Open { opened, .. }) => opened.map(|(read, _)| read.version()),
+        Some(Done::Publish { published, .. }) => published.map(|read| read.version()),
         other => panic!("{other:?}"),
     };
     let asks = asking.asks.borrow();
@@ -135,4 +158,29 @@ fn a_confirm_an_open_and_a_certify_with_no_answer_are_each_sent_once() {
         );
         assert_eq!(wrote.commits, 1, "{writer:?}: the write landed");
     }
+}
+
+#[test]
+fn a_publish_over_a_named_read_answered_throttled_once_commits_in_its_own_job() {
+    commits_behind_its_second_ask(Writer::Publish);
+    let named = crate::storage::store_tests::stored(&tenured_store())
+        .1
+        .checkpoint;
+    assert_eq!(
+        named,
+        Some(checkpoint()),
+        "premise: the read names a checkpoint"
+    );
+}
+
+#[test]
+fn a_publish_over_a_named_read_with_no_answer_is_sent_once() {
+    let wrote = wrote(Writer::Publish, Arm::Timeout { commit: true });
+    assert_eq!(wrote.result, Err(WriteRefused::Store(StoreError::Unknown)));
+    assert_eq!(
+        wrote.asks,
+        [Ask::Full],
+        "the wrong form asks again behind a Publish that may have landed"
+    );
+    assert_eq!(wrote.commits, 1, "the Publish landed");
 }
