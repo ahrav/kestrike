@@ -13,7 +13,9 @@ row's `runbook` is the `id` of an index entry. A paging alarm is a row with
 
 Read [the header and step contract](#header-and-step-contract) before you write
 or change a runbook. Read [the rules every runbook follows](#rules-every-runbook-follows)
-before you execute one. With a host and no page or planned action in hand, start at
+before you execute one. Read [Rehearsal](#rehearsal) before you rehearse a
+runbook or record a rehearsal: each runbook stays `DRAFT` until someone other
+than its author has executed it. With a host and no page or planned action in hand, start at
 [reading a host you were just given](#reading-a-host-you-were-just-given).
 
 ## Kinds of runbook
@@ -124,7 +126,10 @@ A runbook stays `DRAFT` until someone other than its author executes it. The
 author may observe and answer factual questions; each answer that fills a gap
 is a finding and changes the runbook. The rehearsal record stays outside the
 repository and enters the index by its digest, executor, author, date, rungs,
-paths and result. `check` refuses an entry whose executor is its author, and
+paths and result. No tool reads the record's form: `judge` takes its bytes by
+their digest alone. So the record states, in any layout, what the entry takes
+from it, the commit the rehearsal ran against, each answer that filled a gap
+and each limit. `check` refuses an entry whose executor is its author, and
 reads an entry `STALE` when its file, a section of this README it links, or an
 action anchor's source changes after its digest was recorded. For a runbook
 that links no section of this README the digest is the SHA-256 of its bytes.
@@ -255,8 +260,8 @@ The entry of a recorded rehearsal then takes these members:
   whose `result` is not `MET` leaves the entry `DRAFT`, with the `sha256` of
   each action null.
 - `verified_sha256` is the line `readiness digest` prints for the runbook.
-  Set the runbook's header rows `Status` and `Revision` first: the digest
-  covers those bytes, and a row set afterwards reads the entry `STALE`.
+  Set the runbook's header row `Status` and raise its `Revision` first: the
+  digest covers those bytes, and a row set afterwards reads the entry `STALE`.
 - `verified_revision` is the 40-hex commit the rehearsal ran against. The
   runbook's `Revision` row keeps its own number.
 - `rungs` lists `tabletop`, and beside it `isolated-live` or `game-day` where
