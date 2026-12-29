@@ -1704,8 +1704,8 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
             &Ok(4)
         ),
         "the tick writes the removal's block ahead of the refused coverage write, and the recovery keeps the \
-         object; C's tenure takes its blocks again and its log asks no step at that turn, so the page job \
-         goes out and the exit comes at the fourth turn: {name}"
+         object; the block is durable at the duties' sample that asks a step, and the exit comes at the \
+         fourth turn: {name}"
     );
     let turning: &'static [Act] = &[F9, Act::Turn(TURNS)];
     let waiting = Row {
