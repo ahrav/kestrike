@@ -1385,6 +1385,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/device/spdk/quiet_port.rs",
+     "symbol": "pub(crate) fn admitted",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/bind/supervise/shell.rs",
      "symbol": "pub const POLICY",
      "sha256": null
