@@ -1427,10 +1427,11 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name != "budgets.lock")
         .collect();
+    let checks = entries.iter().filter(|name| name.ends_with(".checks"));
     assert_eq!(
-        entries.len(),
-        2,
-        "each owner holds one entry of the host's table: {entries:?}"
+        (entries.len(), checks.count()),
+        (4, 2),
+        "each owner holds one entry of the host's table and one check file beside it: {entries:?}"
     );
     let closed = close(
         ran,
