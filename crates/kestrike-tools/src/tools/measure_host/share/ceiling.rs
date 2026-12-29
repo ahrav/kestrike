@@ -65,19 +65,25 @@ pub(super) fn idle(doc: &Doc, list: &str) -> Result<Option<String>, String> {
 }
 
 pub(super) fn split_as_settled(doc: &Doc) -> Result<(), String> {
-    let rate = |at: usize| {
-        doc.number(&format!("rungs.{at}.bytes_per_s"))
-            .map(u128::from)
-    };
-    let rungs = (0..doc.count("rungs")?)
-        .map(rate)
-        .sum::<Result<u128, _>>()?;
-    let settled = doc.number("settled.bytes_per_s")?;
-    (rungs == u128::from(settled)).then_some(()).ok_or(format!(
-        "{} gives {rungs} bytes a second over its rungs and {settled} settled: they count other \
-         seconds",
-        doc.name
-    ))
+    let rates = [
+        ("bytes_per_s", "bytes"),
+        ("payload_bytes_per_s", "payload bytes"),
+    ];
+    for (member, counted) in rates {
+        let rate = |at: usize| doc.number(&format!("rungs.{at}.{member}")).map(u128::from);
+        let rungs = (0..doc.count("rungs")?)
+            .map(rate)
+            .sum::<Result<u128, _>>()?;
+        let settled = doc.number(&format!("settled.{member}"))?;
+        if rungs != u128::from(settled) {
+            return Err(format!(
+                "{} gives {rungs} {counted} a second over its rungs and {settled} settled: they \
+                 count other seconds",
+                doc.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn made_when_stated(side: &Side) -> Result<(), Refusal> {
@@ -103,6 +109,17 @@ impl Series {
         let bound = sweep.text(&format!("{climb}.bound")).map_err(unread)?;
         if bound != "drive" {
             return Err(refused(format!("its {load} climb reads {bound}")));
+        }
+        let rate = |of: &str| sweep.number(&format!("{climb}.{of}.payload_bytes_per_s"));
+        let held = sweep.number(&format!("{climb}.held_rung"));
+        let rung = rate(&format!("rungs.{}", held.map_err(unread)?)).map_err(unread)?;
+        let stated = rate("ceiling").map_err(unread)?;
+        if stated != rung {
+            return Err(unread(format!(
+                "{}: its {load} climb states a ceiling of {stated} payload bytes a second and its \
+                 held rung gave {rung}",
+                sweep.name
+            )));
         }
         let held = sweep.figure(&format!("{climb}.ceiling.payload_bytes_per_s"));
         Ok((climb, held.map_err(unread)?))

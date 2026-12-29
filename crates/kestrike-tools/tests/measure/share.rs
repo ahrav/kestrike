@@ -679,6 +679,7 @@ fn the_slowest_drive_s_climb_gives_the_shape_and_the_rate_on_one_queue() {
     let shape: Edit = |name, text| match name {
         "sweep-1" => {
             let text = text.replace("6553600000", "6553500000");
+            let text = swapped(text, "4500000000", "6553500000");
             text.replace("\"held_rung\": 2", "\"held_rung\": 1")
         }
         _ => text,
@@ -688,6 +689,7 @@ fn the_slowest_drive_s_climb_gives_the_shape_and_the_rate_on_one_queue() {
     let faster: Edit = |name, text| match name {
         "sweep-1" => {
             let text = text.replace("6553600000", "6553700000");
+            let text = swapped(text, "4500000000", "6553700000");
             text.replace("\"held_rung\": 2", "\"held_rung\": 1")
         }
         _ => text,
@@ -1176,11 +1178,18 @@ fn each_planted_fault_of_a_run_voids_its_pair_by_name() {
             _ => text,
         }),
         ("band", |name, text| match name {
-            "raw-3" => swapped(
-                text,
-                "\"payload_bytes_per_s\": 13107200000",
-                "\"payload_bytes_per_s\": 15204352000",
-            ),
+            "raw-3" => {
+                let text = swapped(
+                    text,
+                    "\"payload_bytes_per_s\": 13107200000",
+                    "\"payload_bytes_per_s\": 15204352000",
+                );
+                swapped(
+                    text,
+                    "\"payload_bytes_per_s\": 6553600000",
+                    "\"payload_bytes_per_s\": 7602176000",
+                )
+            }
             _ => text,
         }),
         ("late", |name, text| match name {
@@ -1266,6 +1275,23 @@ fn a_raw_side_at_saturation_whose_rungs_hold_the_burst_too_is_unread() {
             &edited(metric, "saturation", fast),
         );
     }
+}
+
+#[test]
+fn a_raw_side_at_saturation_whose_payload_rate_its_rungs_do_not_sum_to_is_unread() {
+    let apart: Edit = |name, text| match name {
+        "raw-3" => swapped(
+            text,
+            "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\"",
+            "\"payload_bytes_per_s\": 7602176000, \"bytes_per_s\"",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "raw-3 gives 6553600000 payload bytes a second over its rungs",
+        "7602176000 settled",
+    ];
+    refused("unread", &reasons, &edited("hit", "saturation", apart));
 }
 
 #[test]
@@ -2233,6 +2259,40 @@ fn a_length_or_a_cutoff_of_two_forms_and_rungs_that_count_other_seconds_are_unre
 }
 
 #[test]
+fn a_ceiling_point_s_payload_rate_that_its_rungs_do_not_sum_to_is_unread() {
+    let point: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\"",
+            "\"payload_bytes_per_s\": 26214400000, \"bytes_per_s\"",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "ceiling-point gives 13107200000 payload bytes a second over its rungs",
+        "26214400000 settled",
+    ];
+    refused("unread", &reasons, &two("hit", "saturation", point));
+}
+
+#[test]
+fn a_sweep_s_ceiling_that_its_held_rung_did_not_give_is_unread() {
+    let sweep: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"ceiling\": {\"payload_bytes_per_s\": 6553600000}",
+            "\"ceiling\": {\"payload_bytes_per_s\": 13107200000}",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "sweep-0: its random-read climb states a ceiling of 13107200000",
+        "its held rung gave 6553600000",
+    ];
+    refused("unread", &reasons, &edited("hit", "saturation", sweep));
+}
+
+#[test]
 fn a_rung_over_device_queues_of_one_half_is_unlike_one_over_both() {
     let one_half: Edit = |name, text| match name.split_once('-') {
         Some(("raw", at)) if !at.starts_with("state") => {
@@ -2467,10 +2527,11 @@ fn a_void_pair_is_the_cache_s_own_fault_where_its_side_alone_failed() {
             }),
         ),
         ("band", "saturation", false, |name, text| match name {
-            "raw-3" | "raw-4" => {
-                let own = "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\"";
-                swapped(text, own, "\"payload_bytes_per_s\": 0, \"bytes_per_s\"")
-            }
+            "raw-3" | "raw-4" => swapped(
+                text,
+                "\"payload_bytes_per_s\": 6553600000",
+                "\"payload_bytes_per_s\": 0",
+            ),
             _ => text,
         }),
         ("cut", "half", false, |name, text| match name {
@@ -2709,4 +2770,18 @@ fn a_settled_part_that_leaves_out_an_owner_is_unread() {
     };
     let reasons = ["phases.2.settled is not of each owner"];
     refused("unread", &reasons, &two("hit", "saturation", short));
+}
+
+#[test]
+fn a_side_of_another_condition_than_the_series_states_is_refused_with_both_printed() {
+    let pair: Edit = |name, text| match name {
+        "raw-state-3" | "cache-state-3" => swapped(text, "fresh", "sustained"),
+        _ => text,
+    };
+    let reasons = [
+        "the settings differ in condition: the series has condition: fresh",
+        "the raw side of pair 4 has",
+        "condition: sustained",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", pair));
 }
