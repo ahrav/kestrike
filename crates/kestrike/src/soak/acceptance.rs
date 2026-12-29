@@ -137,7 +137,7 @@ pub(super) fn limits() -> Result<ReservationLimits, String> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|error| format!("reservation limits: {error:?}"))
 }
 
-fn behind(error: String, cleanup: Result<(), String>) -> String {
+pub(super) fn behind(error: String, cleanup: Result<(), String>) -> String {
     match cleanup {
         Ok(()) => error,
         Err(failure) => format!("{error}; {failure}"),
@@ -446,11 +446,25 @@ fn inspected<'l>(
             reserved,
         )
     })?;
-    let concluded = concluded(stepped, |watchdog| env.finish(watchdog), || release(arena));
-    if concluded.is_ok() {
+    concluded_for(
+        start,
+        stepped,
+        |watchdog| env.finish(watchdog),
+        || release(arena),
+    )
+}
+
+pub(super) fn concluded_for<E: std::fmt::Debug>(
+    start: &mut Start<'_>,
+    stepped: Stepped,
+    finish: impl FnOnce(&Watchdog) -> Result<(), E>,
+    release: impl FnOnce() -> Result<(), String>,
+) -> Result<Judged, Unjudged> {
+    concluded(stepped, finish, || {
+        release()?;
         start.unattached();
-    }
-    concluded
+        Ok(())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

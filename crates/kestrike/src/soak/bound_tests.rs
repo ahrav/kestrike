@@ -4769,7 +4769,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
                 },
                 begun: true,
             };
-            let outcome = guarded(receipt, PATIENT.patience, |guard, _| {
+            let outcome = guarded(receipt, PATIENT.patience, |(guard, _), _| {
                 *guard = Some(announced(Duration::from_secs(600)));
                 Ok(None)
             });
@@ -4792,7 +4792,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
 }
 
 #[test]
-fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_start_and_ahead_of_its_attach()
+fn the_bound_run_s_source_installs_its_sigterm_guard_ahead_of_its_held_memory_its_mark_and_its_attach()
  {
     let source = include_str!("bound.rs");
     let text = &source[source.find("\npub(super) fn bound_run<").unwrap()..];
@@ -4801,14 +4801,24 @@ fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_st
     let [ahead, behind] = parts[..] else {
         panic!("the run's body installs its guard once: {body}");
     };
-    let started = "Environment::initialize_reserved(&config,files,&mutreservation,Some(log))});letenv=matchinitialized{";
     assert!(
-        ahead.contains(started),
-        "the guard stands behind the statement that binds the started environment: {ahead}"
+        ahead.ends_with("posture_admitted(observed,policy)?;"),
+        "the guard is the next statement behind the posture's check: {ahead}"
     );
+    let held = [
+        "lock.held_start(pool)",
+        "admitted(&Host::system(),lock,pool,files,LEAST_ARENA_PAGES)",
+        "first_build(&mutsteps)?",
+        "map(Start::mark)",
+        "Environment::initialize_reserved(",
+        "attach_and_bump(&env,",
+    ];
+    let at = held.map(|step| behind.find(step));
     assert!(
-        behind.starts_with("let(outcome,watchdog,arena)=attach_and_bump(&env,"),
-        "the attach is the guard's next statement: {behind}"
+        at.iter().all(Option::is_some) && at.is_sorted(),
+        "the start's directory, its admission, its arena, the mark, the environment and the attach stand \
+         behind the guard, in that order: {at:?}: {behind}. A signal between the mark and a guard behind it \
+         leaves a mark with no record, which refuses the next start until a reboot"
     );
 }
 
@@ -6127,6 +6137,14 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     "the run ends with the row's line"
                 );
                 assert_eq!(reads.get(), read, "{line}: the run's reads of the posture");
+                assert_eq!(
+                    guard.is_some(),
+                    line == unread,
+                    "{line}: whether the run's signal guard stands at its end. A guard that is installed \
+                     behind the held memory's admission does not stand at a refusal of that admission, and a \
+                     signal behind the mark then ends the process with the mark laid"
+                );
+                drop(guard);
                 assert_eq!(
                     (start.is_some(), refused.map(|refusal| refusal.to_string()),),
                     (false, (line == unread).then(|| unread.to_owned())),

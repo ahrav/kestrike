@@ -1,13 +1,18 @@
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use super::super::acceptance::{Judged, Unjudged, concluded, limits, reserved, step};
+use super::super::acceptance::{Judged, Stepped, Unjudged, concluded_for, limits, reserved, step};
 use super::super::bound::{Recorded, inspection_arena, recorded, release};
+use super::super::output::Sink;
 use super::{HeldRefusal, PAGE_BYTES, Start, Unadmitted, admitted};
 use crate::bind::authority_tests::Setup;
-use crate::bind::{ArenaReleased, BOOT_MARK_NAME, HELD_RECORD_NAME, NvmeBinding};
+use crate::bind::fixture::host_at;
+use crate::bind::{ArenaReleased, BOOT_MARK_NAME, HELD_RECORD_NAME, NvmeBinding, OwnerLock};
+use crate::exact_child::{self, ExactChild, Outcome};
 use crate::native::{Environment, registration_tests};
 use crate::storage::device::{Live, Scripted, recorded_attach};
 use crate::storage::test_platform::TestPlatform;
@@ -153,10 +158,10 @@ struct Ran {
 }
 
 fn ran(rig: &Rig, start: &mut Start<'_>) -> Ran {
-    ran_in(rig, start, false)
+    ran_in(rig, start, &mut Vec::new(), false)
 }
 
-fn ran_in(rig: &Rig, start: &mut Start<'_>, record_behind: bool) -> Ran {
+fn ran_in(rig: &Rig, start: &mut Start<'_>, out: &mut dyn Sink, record_behind: bool) -> Ran {
     let arena = memory(start);
     start.mark().unwrap();
     let env = Environment::detached();
@@ -172,7 +177,6 @@ fn ran_in(rig: &Rig, start: &mut Start<'_>, record_behind: bool) -> Ran {
         boot: &rig.boot,
     };
     let (host, lock) = (rig.setup.host(), &rig.setup.lock);
-    let mut out = Vec::new();
     let device = (Named::of(&rig.nvme).unwrap(), None);
     let limits = limits().unwrap();
     let open = || {
@@ -183,7 +187,7 @@ fn ran_in(rig: &Rig, start: &mut Start<'_>, record_behind: bool) -> Ran {
             provenance,
             device,
             limits,
-            &mut out,
+            out,
             reserved,
         )
     };
@@ -197,11 +201,10 @@ fn ran_in(rig: &Rig, start: &mut Start<'_>, record_behind: bool) -> Ran {
         }
     };
     drop(mapped);
-    let judged = stepped
-        .and_then(|stepped| concluded(stepped, |watchdog| env.finish(watchdog), || release(arena)));
-    if judged.is_ok() {
-        start.unattached();
-    }
+    let judged = stepped.and_then(|stepped| {
+        let finish = |watchdog: &_| env.finish(watchdog);
+        concluded_for(start, stepped, finish, || release(arena))
+    });
     let ended = start.ended();
     let at_connect = seen.borrow_mut().take();
     Ran {
@@ -532,7 +535,7 @@ fn negative_control_a_start_that_writes_its_record_behind_its_open_stands_unreco
  {
     let rig = Rig::new("0000:6a:19.7");
     let mut start = start(&rig);
-    let ran = ran_in(&rig, &mut start, true);
+    let ran = ran_in(&rig, &mut start, &mut Vec::new(), true);
     let found = match ran.at_connect {
         Some((Some(mark), None)) if mark == rig.boot => {
             "the mark of the boot stands at the connect and no record stands beside it"
@@ -1050,4 +1053,262 @@ fn a_record_of_an_earlier_boot_is_removed_at_the_start_and_refuses_nothing() {
     let ran = ran(&rig, &mut start);
     assert_eq!((ran.judged, ran.ended), (Ok(Judged::Accepted), Ok(())));
     assert_eq!((rig.stands(), rig.held()), ((None, None), Vec::new()));
+}
+
+struct Refusing;
+
+impl Sink for Refusing {
+    fn print(&mut self, _: String) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::StorageFull.into())
+    }
+}
+
+#[test]
+fn a_report_the_output_refused_leaves_nothing_held_behind_a_clean_teardown_and_stays_the_mode_s_error()
+ {
+    let rig = Rig::new("0000:6a:1b.3");
+    let mut refused = start(&rig);
+    let ran = ran_in(&rig, &mut refused, &mut Refusing, false);
+    let error = Unjudged::Undelivered("standard output: no storage space".to_owned());
+    assert_eq!((ran.judged, ran.ended), (Err(error), Ok(())));
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        ((None, None), Vec::new()),
+        "(the mark and the record; the start directories) behind a teardown that ended and a report that \
+         was not delivered. A mode that reads the report's error as a teardown's leaves its pages out of \
+         the pool until the boot"
+    );
+
+    let mut unfinished = start(&rig);
+    let arena = memory(&unfinished);
+    let watchdog = crate::storage::device::connect::teardown_watchdog().unwrap();
+    let printed = || {
+        Ok::<_, String>(Stepped {
+            judged: Judged::Accepted,
+            watchdog,
+            printed: Ok(()),
+        })
+    };
+    let stepped = unfinished.opening(&rig.nvme, printed).unwrap();
+    let judged = concluded_for(
+        &mut unfinished,
+        stepped,
+        |_| Err("unfinished"),
+        || panic!("an unfinished environment released its arena"),
+    );
+    let error = "environment finish: \"unfinished\"".to_owned();
+    assert_eq!(
+        (judged, unfinished.ended()),
+        (Err(Unjudged::Error(error)), Ok(()))
+    );
+    let whole = rig.record(&[(0, &FILES)]);
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        ((Some(rig.boot.clone()), Some(whole)), vec![listed("0")]),
+        "a teardown that did not end keeps the mark, the record and the files behind a delivered report"
+    );
+    release(arena).unwrap();
+}
+
+type AtLast = Option<((Option<String>, Option<String>), Listing, bool)>;
+
+struct Last<'r> {
+    rig: &'r Rig,
+    seen: &'r RefCell<AtLast>,
+}
+
+impl std::io::Write for Last<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl super::super::bound::Concluding for Last<'_> {
+    fn conclude(&mut self, _: &str, _: Duration) -> std::io::Result<()> {
+        // SAFETY: `raise` targets the calling thread in the test's child process.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        let asked = crate::net::serving::Serving::requested();
+        *self.seen.borrow_mut() = Some((self.rig.stands(), self.rig.held(), asked));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_run_that_ends_on_an_error_ends_its_start_under_its_guard_and_says_what_that_end_left() {
+    exact_child::run(
+        "soak::held::tests::a_run_that_ends_on_an_error_ends_its_start_under_its_guard_and_says_what_that_end_left",
+        Duration::from_secs(120),
+        || {
+            use super::super::bound::{Begun, announced, guarded};
+            let refused = "attach: refused";
+            let kept = "held memory: the record keeps this start: ";
+            for (bdf, stuck, said) in [
+                ("0000:6a:1b.4", false, refused.to_owned()),
+                ("0000:6a:1b.5", true, format!("{refused}; {kept}")),
+            ] {
+                let rig = Rig::new(bdf);
+                let (mut start, _made) = built_once(&rig);
+                let attached = start.attaching(&rig.nvme, || Err::<(), _>(refused.to_owned()));
+                assert_eq!(attached, Err(refused.to_owned()), "premise");
+                assert_eq!(rig.held(), two_files(), "premise: the start's files stand");
+                let record = rig.setup.state.join(HELD_RECORD_NAME);
+                if stuck {
+                    fs::remove_file(&record).unwrap();
+                    fs::create_dir(&record).unwrap();
+                }
+                let seen = RefCell::new(None);
+                let receipt = Begun {
+                    receipt: Last {
+                        rig: &rig,
+                        seen: &seen,
+                    },
+                    begun: true,
+                };
+                let ended = guarded(
+                    receipt,
+                    super::super::SMOKE.patience,
+                    |(guard, place), _| {
+                        *guard = Some(announced(Duration::from_secs(600)));
+                        *place = Some(start);
+                        attached.map(|()| None)
+                    },
+                );
+                let error = ended.expect_err("the run ended on an error");
+                let whole = match stuck {
+                    false => error == said,
+                    true => error.starts_with(&said) && error.len() > said.len(),
+                };
+                assert!(
+                    whole,
+                    "the run's error with the error of its start's end behind it: {error}"
+                );
+                let marked = stuck.then(|| rig.boot.clone());
+                assert_eq!(
+                    seen.take(),
+                    Some(((marked, None), Vec::new(), true)),
+                    "{bdf}: (the mark and the record; the start directories; whether the run's guard took a \
+                     SIGTERM) at the receipt's last line. A start that ends behind the guard's drop has its \
+                     files there still, and a signal inside that end leaves a mark that asks for a reboot"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn a_rebuild_takes_the_arena_out_of_the_record_ahead_of_its_file_s_removal() {
+    let rig = Rig::new("0000:6a:1b.6");
+    let (mut start, made) = built_once(&rig);
+    (start.opening(&rig.nvme, || Ok::<(), String>(()))).unwrap();
+    start.stopped(ArenaReleased::behind_stop());
+    let arena = made.path().join("arena");
+    fs::remove_file(&arena).unwrap();
+    fs::create_dir(&arena).unwrap();
+    let refused = start.build().expect_err("an unlink of a directory fails");
+    let at = made.path().display();
+    let words = format!("held memory: the first arena's file in {at} stays: ");
+    assert!(refused.starts_with(&words), "{refused}");
+    assert_eq!(
+        (arena.is_dir(), rig.stands()),
+        (
+            true,
+            (
+                Some(rig.boot.clone()),
+                Some(rig.record(&[(0, &[(LIBRARY, 4096)])]))
+            )
+        ),
+        "(whether the arena's entry stands; the mark and the record) at a removal that failed. A rebuild \
+         that writes behind the removal names, at a kill between the two, a file that is gone"
+    );
+    fs::remove_dir(&arena).unwrap();
+}
+
+const REBUILDING: &str = "soak::held::tests::a_child_rebuilds_its_arena_and_waits_for_its_kill";
+const REBUILT_TO: &str = "KESTRIKE_SOAK_REBUILT_TO";
+
+#[test]
+fn a_child_rebuilds_its_arena_and_waits_for_its_kill() {
+    if !exact_child::is_child(REBUILDING) {
+        return;
+    }
+    exact_child::report(&exact_child::entered(REBUILDING));
+    let rig = Rig::new("0000:6a:1b.7");
+    let (mut start, made) = built_once(&rig);
+    (start.opening(&rig.nvme, || Ok::<(), String>(()))).unwrap();
+    start.stopped(ArenaReleased::behind_stop());
+    start.build().unwrap();
+    if std::env::var_os(REBUILT_TO).is_some_and(|to| to == "arena") {
+        made.mapped("arena", 4096, |_| Ok(())).unwrap();
+    }
+    for place in [&rig.setup.state, &rig.pool, &rig.setup.host().root] {
+        exact_child::report(&format!("place {}", place.display()));
+    }
+    std::thread::sleep(Duration::from_secs(60));
+    panic!("no kill came");
+}
+
+#[test]
+fn a_start_killed_inside_its_rebuild_leaves_a_record_that_the_next_start_goes_on_beside() {
+    let library = (LIBRARY.to_owned(), 4096);
+    for (to, files) in [
+        ("none", vec![library.clone()]),
+        ("arena", vec![("arena".to_owned(), 4096), library.clone()]),
+    ] {
+        let mut child = ExactChild::spawn(REBUILDING, &[(REBUILT_TO, OsStr::new(to))])
+            .expect("premise: the child starts");
+        let until = Instant::now() + Duration::from_secs(50);
+        let mut places = Vec::new();
+        while places.len() < 3 {
+            let Some(report) = child.next_report(until) else {
+                break;
+            };
+            places.extend(report.strip_prefix("place ").map(PathBuf::from));
+        }
+        let outcome = child.kill();
+        let [state, pool, root] = &places[..] else {
+            panic!("the child names its three places: {places:?}: {outcome:?}");
+        };
+        let killed = matches!(
+            outcome,
+            Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            }
+        );
+        assert!(killed, "{outcome:?}");
+
+        let lock = OwnerLock::acquire(state).expect("the kill ended the child's owner lock");
+        let held = lock.held_start(pool).unwrap().paged(PAGE_BYTES);
+        let dead = lock.held_files(pool, OsStr::new("0")).unwrap().unwrap();
+        let mut dead: Vec<(String, u64)> = (dead.into_iter())
+            .map(|(name, bytes)| (name.into_string().unwrap(), bytes))
+            .collect();
+        dead.sort();
+        let record = lock.held_record().unwrap().unwrap();
+        let [entry] = &record.entries[..] else {
+            panic!("the record names the one start: {record:?}");
+        };
+        let admitted = admitted(&host_at(root), &lock, pool, Some(held), 1);
+        let went_on = match &admitted {
+            Ok(_) => Ok(()),
+            Err(Unadmitted::Refused(refusal)) => Err(refusal.to_string()),
+            Err(Unadmitted::Error(error)) => Err(error.clone()),
+        };
+        assert_eq!(
+            (went_on, &entry.files, dead),
+            (Ok(()), &vec![library.clone()], files),
+            "{to}: (the next start; the files the record names; the killed start's files). A record that \
+             names the first arena there refuses the next start until a reboot, for memory whose \
+             controller had proved its stop"
+        );
+        drop(admitted);
+        drop(lock);
+        for made in [state.parent().unwrap(), root] {
+            fs::remove_dir_all(made).unwrap();
+        }
+    }
 }
