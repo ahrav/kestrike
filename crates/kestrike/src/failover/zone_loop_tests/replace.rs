@@ -5569,6 +5569,90 @@ fn a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no
     }
 }
 
+/// What a row of `a_debt_s_first_absence_takes_the_loop_time_of_the_next_survey` puts between a debt's first
+/// omitting listing and the survey that follows it.
+#[derive(Debug, Clone, Copy)]
+enum Dated {
+    /// The next survey reads a whole listing that omits the instance.
+    Omits,
+    /// The next survey's listing fails, with no sighting.
+    Fails,
+    /// The step of the first survey reads the instance on the volume, which then leaves it; the next survey's
+    /// listing omits the instance.
+    Read,
+    /// The step of the first survey sends the attach request, which the control plane accepts, and the
+    /// attachment then leaves the volume; the next survey's listing omits the instance.
+    Reply,
+}
+
+/// A debt's first omitting listing takes the loop time of the next survey, whatever that survey's listing
+/// shows, and the debt ends at a survey whose listing omits the instance a settle time or more behind that
+/// time. The case gives each survey its loop time and delays no read. It stands for a first survey whose volume
+/// read comes late behind its clock sample, as late as the next survey's sample: an end a settle time behind
+/// the first survey's own time would then stand less than a settle time behind that read.
+///
+/// In each row the debt stands on every survey up to one tick short of the settle time behind the dating
+/// survey, and one microsecond short of it, and ends at the survey that settle time behind it. For the first
+/// two rows the survey that follows the first listing dates it, so the debt stands at the survey a settle time
+/// behind the first listing's own, where a loop that keeps that survey's time ends it. `Omits` reads the debt
+/// standing at the dating survey under a listing that omits the instance. `Fails` dates the absence under a
+/// listing that fails: a loop that takes the date only from an omitting listing still charges the owner at the
+/// row's last survey. In the last two rows the step of the first survey clears the absence while it has no time,
+/// so the next survey's listing is a first absence and the survey behind that one dates it: a loop whose step
+/// leaves an absence with no time standing ends the debt one tick ahead of the row's last survey.
+#[test]
+fn a_debt_s_first_absence_takes_the_loop_time_of_the_next_survey() {
+    for row in [Dated::Omits, Dated::Fails, Dated::Read, Dated::Reply] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        let held = [(1, Some(owner)), (3, None)];
+        let free = [(1, Some(owner)), (3, Some(owner))];
+        let settle_us = cell.bounds.config().detach_settle_us;
+        let instance = super::directory::instance(owner.get());
+        let first_us = cell.now_us;
+        let omitted = cell.survey();
+        assert_eq!(replace_hosts(&omitted), held, "{row:?}: the first listing");
+        let cleared = match row {
+            Dated::Omits | Dated::Fails => None,
+            Dated::Read => {
+                cell.fixture.world.attach(first, instance);
+                Some(Replaced::Named)
+            }
+            Dated::Reply => Some(Replaced::Requested(AttachReply::Accepted)),
+        };
+        if cleared.is_some() {
+            let step = replace_step(&cell.actuate(&omitted), 1);
+            assert_eq!(step.2, cleared, "{row:?}: the first survey's step");
+            cell.fixture.world.detach(first, instance);
+        }
+        cell.now_us += TICK;
+        cell.fixture.world.faults.volumes = matches!(row, Dated::Fails);
+        let next = replace_hosts(&cell.survey());
+        assert_eq!(next, held, "{row:?}: the survey behind the first listing");
+        cell.fixture.world.faults.volumes = false;
+        let dated_us = match cleared {
+            None => first_us + TICK,
+            Some(_) => first_us + 2 * TICK,
+        };
+        while cell.now_us + TICK < dated_us + settle_us {
+            cell.now_us += TICK;
+            let behind_us = cell.now_us - first_us;
+            let inside = replace_hosts(&cell.survey());
+            assert_eq!(inside, held, "{row:?}: {behind_us} us behind it");
+        }
+        cell.now_us = dated_us + settle_us - 1;
+        let short = replace_hosts(&cell.survey());
+        assert_eq!(short, held, "{row:?}: one microsecond short");
+        cell.now_us = dated_us + settle_us;
+        let settled = replace_hosts(&cell.survey());
+        assert_eq!(settled, free, "{row:?}: a settle time behind the date");
+    }
+}
+
 #[test]
 fn no_debt_charges_its_host_past_debt_max_us_whatever_the_loop_reads() {
     use crate::failover::report::RecordedRole;
