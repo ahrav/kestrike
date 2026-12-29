@@ -332,7 +332,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "c73652d685cc39175cee4d60187464d92bbb18795b2092a9fab5d80011072b1c"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "b2775b1eb02db439e4bbe5b796a40f2e4eaca418852cc3b181c10c35e9baba78"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "f43269dc4ea488bca6a6cff254e15e3c991f2a70ae86f91831db0dd033d526bc"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "8958e01a92a498c05bff621053b0788f45e1092bfd94d2e7df72082c836bc144"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "7db7eec66ce8fd526abc8a3621ae298bf394d1e55d6a233f1fb6c8066865417c"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "2b64f29752f2b68817c1cc869b509cb168c09193724bbab3d46f8ef6ad29e76a"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "e822e53bf86188c45c429d985b960ebfe5b6917387696618d20f9388f1159a3d"},
@@ -408,7 +408,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "42ba350cd9094dc78172eddf7eb27bcf49bb5a11c7a8cc99c03be2dcfafb287e"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "a0834fc5522429e4c99ff1d2b098aa52411869a184746782c4b6456163700f8e"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "f43269dc4ea488bca6a6cff254e15e3c991f2a70ae86f91831db0dd033d526bc"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "8958e01a92a498c05bff621053b0788f45e1092bfd94d2e7df72082c836bc144"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "7db7eec66ce8fd526abc8a3621ae298bf394d1e55d6a233f1fb6c8066865417c"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "2b64f29752f2b68817c1cc869b509cb168c09193724bbab3d46f8ef6ad29e76a"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "e822e53bf86188c45c429d985b960ebfe5b6917387696618d20f9388f1159a3d"},
@@ -785,7 +785,7 @@
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R", "digest": "73a9c40e5d30344eef57276ca235824171fde15b9a00317a259d1c8cb3244d8b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn refuse_members(&mut self, index: u32, refusal: Refusal)", "digest": "b915c73522e4c21df2607ddedbf3bc0165c490e7048340e9b9287570fa1c7ee6"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn cut_refused(&mut self, index: u32) -> bool", "digest": "c4f43a237043425b25f860bbb6c1a11ec3b2487fb0e10e0ea36fafcacc389928"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "f43269dc4ea488bca6a6cff254e15e3c991f2a70ae86f91831db0dd033d526bc"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "8958e01a92a498c05bff621053b0788f45e1092bfd94d2e7df72082c836bc144"},
         {"path": "crates/kestrike/src/storage/record/header.rs", "quote": "pub(crate) fn check_header<'a>(", "digest": "d8b83f16e02b224f0fabd0cd5ad43bc8a9735f519dba47447309984a7e07de3e"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn verify<'a>(", "digest": "5c79e48fa1977358b23d5d42ea32b43a271ccd9b780bca6bd440ef0b7ee43ded"}
       ],
