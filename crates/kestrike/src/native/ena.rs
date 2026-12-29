@@ -94,7 +94,7 @@ use super::ena_reset::{PortRegisters, reset_behind};
 use super::env::{Environment, Registrations, capture, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
-use super::pci::Function;
+use super::pci::{BUS_MASTER, Function};
 use super::registration::{
     ArenaRegistration, DeviceLease, DeviceStopped, RegistrationId, Unregistered,
 };
@@ -799,7 +799,7 @@ impl<'e> EnaPort<'e> {
             left: None,
             _thread: PhantomData,
         };
-        port.leased_behind(registration, Self::configure, |port| {
+        port.leased_behind(registration, Self::prepare, |port| {
             let _table = shared.table();
             // SAFETY: the callback only stores to the leaked flag, which outlives every delivery.
             native("callback", unsafe {
@@ -828,6 +828,19 @@ impl<'e> EnaPort<'e> {
         callback(&self)?;
         self.lease = Some(registration.device_attached());
         Ok(self)
+    }
+
+    pub(super) fn prepare(&mut self) -> Result<(), PortError> {
+        let command = self.pci.register().command();
+        let command = command.map_err(|e| PortError::Pci(e.kind()))?;
+        if command & BUS_MASTER != 0 {
+            return self.configure();
+        }
+        let revived = self.revive_function().and_then(|()| self.revive_driver());
+        if revived.is_err() {
+            let _ = self.pci.set_bus_master(false);
+        }
+        revived
     }
 
     /// Configures one queue pair with the qualified offloads, the MTU and the effective rings.
@@ -1367,13 +1380,17 @@ impl EnaPort<'_> {
             return Err(PortError::State);
         }
         self.leased_ready()?;
-        let pci = |e: io::Error| PortError::Pci(e.kind());
         // From here the device may reach memory again, so only a later stop proves it stopped.
         self.state = State::Restarting;
-        self.pci.reset().map_err(pci)?;
-        self.pci.set_bus_master(true).map_err(pci)?;
+        self.revive_function()?;
         self.state = State::Reset;
         Ok(())
+    }
+
+    fn revive_function(&self) -> Result<(), PortError> {
+        let pci = |e: io::Error| PortError::Pci(e.kind());
+        self.pci.reset().map_err(pci)?;
+        self.pci.set_bus_master(true).map_err(pci)
     }
 
     /// Re-initializes the driver over the reset function with the attach-time low-latency placement, then configures the port.
@@ -1383,6 +1400,12 @@ impl EnaPort<'_> {
         }
         self.leased_ready()?;
         self.state = State::Restarting;
+        self.revive_driver()?;
+        self.state = State::Reinitialized;
+        Ok(())
+    }
+
+    fn revive_driver(&mut self) -> Result<(), PortError> {
         // The allowance IDs are one initialization's: they are let go ahead of the reset, so a reset that fails leaves none of them either.
         self.allowance_ids.set([None; ALLOWANCES.len()]);
         let table = self.shared.map(Registrations::table);
@@ -1398,9 +1421,7 @@ impl EnaPort<'_> {
         if llq(&log) != Some(self.report.llq) {
             return Err(PortError::Llq);
         }
-        self.configure()?;
-        self.state = State::Reinitialized;
-        Ok(())
+        self.configure()
     }
 
     /// Starts the port re-initialized by [`reinitialize_driver`](Self::reinitialize_driver).
