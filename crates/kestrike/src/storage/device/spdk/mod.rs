@@ -117,6 +117,8 @@ mod pairs_tests;
 mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod quiet;
+#[cfg(any(test, kestrike_lab))]
+mod quiet_port;
 #[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
@@ -172,6 +174,8 @@ pub use holder::SeatPhase;
 pub(crate) use limits::MAX_COMMAND;
 pub use limits::{LimitsError, Slice};
 #[cfg(any(test, kestrike_lab))]
+pub(crate) use marked_start::Proven as QuietProven;
+#[cfg(any(test, kestrike_lab))]
 pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
@@ -180,8 +184,6 @@ pub(crate) use outstanding_tests::{
     scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
     scripted_table,
 };
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use quiet::Certificate as QuietCertificate;
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{
