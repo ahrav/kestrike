@@ -179,8 +179,9 @@ difference as `fill_ns`.
 - What else the harness does in a busy turn stays inside the number: the loop's own clock
   readings, the staging of each sample row, the release of each pattern buffer under the
   compare `whole`, under `edges` a second entry into the fill's receive path, since
-  the pool hands each fill over in two pieces, and the two readings of the volume's
-  counters in each turn of the load, one ahead of the poll and one behind the settle.
+  the pool hands each fill over in two pieces, and the readings of the volume's
+  counters in each turn of the load: one ahead of the poll, and a second behind the
+  settle in a turn in which no operation ended.
 - A saving is time of the owner's thread that a fill no longer costs. Work that a change
   moves to another thread, into an idle turn or outside the load is no saving, though the
   number falls by it. An audit reads `busy_turns`, `idle_turns` and `span_us` on
