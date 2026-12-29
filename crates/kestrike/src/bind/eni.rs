@@ -168,8 +168,8 @@
 //! that hold routes as it had finished,
 //! so two runs can each lose a route that stood throughout and agree, and
 //! each such loss has a deletion ahead of it, which the census counts. The
-//! three counts that census leaves out move with traffic and at no
-//! deletion. The kernel's own files, `ipv6_route` and `if_inet6`, are
+//! three counts that census leaves out move with traffic while no route
+//! is deleted. The kernel's own files, `ipv6_route` and `if_inet6`, are
 //! read under all seven (`settled_table`): the listing of `ipv6_route`
 //! can pass over a record with no route deleted. A
 //! run the census moved across does not count toward the agreement, its
@@ -1454,7 +1454,8 @@ impl Host {
     /// is deleted, at a destination entry the kernel allocates and at a
     /// cached exception's insert or removal ([`route_census`]), so a
     /// reading that held one of them would count no run on a host under
-    /// such traffic and show no lost route. [`settled_table`] holds all
+    /// such traffic and show no deletion that the seventh count does not
+    /// show. [`settled_table`] holds all
     /// seven around the kernel's own listings, which can pass over a
     /// record with no route deleted. Each reading judges the mounts by the
     /// mount table read then, ahead of its open of the census, so a mount
