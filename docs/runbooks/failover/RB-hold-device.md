@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 89 |
+| Revision | 90 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -337,9 +337,14 @@ the device acceptance record, so no hold stands on that record's refusal.
   answers in a way that no other sentence of this passage names, a `driver:` line that holds
   `no answer inside the read's bound` among them, confirms no cause and opens no provider case: escalate to
   `{escalation_owner}` with the entry and what the read printed. A read that a refusal in hand disagrees
-  with ends the same way, and its escalation carries both, the read and the refusal. Where the read shows a
-  record of this instance and boot and a `driver:` line that ends in `/vfio-pci`, this reader saw neither
-  cause, and the attach can still have met one: a mount over an ID's file in the owner's mount namespace
+  with ends the same way, and its escalation carries both, the read and the refusal. A `function:` line
+  that reads `another one than the bind moved` beside a `driver:` line that ends in `/vfio-pci` is a cause
+  on the host as well: the function that the bind moved left, and an attach refuses the one that stands
+  there (`IdentityPart::Instance`). Open no provider case, and take the
+  item on `AlreadyBound` of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind). Where the read shows a
+  record of this instance and boot, a `driver:` line that ends in `/vfio-pci` and no such `function:` line,
+  this reader saw none of the three
+  causes, and the attach can still have met one: a mount over an ID's file in the owner's mount namespace
   alone leaves the read as it is and the attach refusing the record as stale. Where no refusal is in hand,
   the two views cannot be held to each other: the read confirms no cause and opens no provider case, and its
   escalation to `{escalation_owner}` carries the entry and the read and says that no refusal was in hand.
@@ -900,7 +905,8 @@ of every device, and refuse with exit status 1 and the line
 `kestrike-bind: Marked: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
 with no driver file, no network state and no record written. An entry at a name
 `cell-unstopped.<pid>.aside` that holds this boot's id refuses the same way, and so does an entry that does
-not read as the mark of another boot. The mark of another boot bars neither command. The way on is the
+not read as the mark of another boot. The mark of another boot bars neither command. Start no
+`kestrike-soak` over a directory whose mark holds the running boot's id either: the soak reads no mark. The way on is the
 reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)). Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
@@ -1008,7 +1014,8 @@ Three things follow for a person.
   of the mappings that the Expected invariant gives: no bind of the new boot stands; read the state of the
   unit `kestrike-bind.service` where the host has it, and take the bind to
   [the bind at boot](RB-bind-volume.md#the-bind-at-boot). The runs end with another status than 10 and
-  another line than that one: this section does not apply; read the status in the owner binary's usage text.
+  another line than that one: this section does not apply; read the status in the owner binary's usage text,
+  and the act for the line in [RB-activation](RB-activation.md)'s paragraph on a lab host's status 1.
 - **Retry or reconcile:** the supervisor repeats the start; the operator repeats the read behind the reboot.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the lines, the supervisor record's newest start and end, the shard record's reach and standby,
