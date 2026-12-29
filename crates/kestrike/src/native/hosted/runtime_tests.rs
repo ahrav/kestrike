@@ -3483,6 +3483,23 @@ fn a_stopped_get_behind_a_gap_at_its_first_fragment_holds_two_data_leases_and_le
     stopped_get(&history, None, false);
 }
 
+/// With DATA[2] withheld, the receive view holds zero data leases at the last completed turn and when the body returns.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_get_whose_last_fragment_is_withheld_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
+ {
+    let history = History {
+        withholds: |kind, index| kind == Kind::Data && index == 2,
+        crossed: &[DATA[0], DATA[1]],
+        withheld: &[DATA[2]],
+        held: 0,
+    };
+    stopped_get(&history, None, false);
+}
+
 /// A get stopped with nothing received: every reply is withheld, and the receive view holds no data lease at the last finished turn nor behind the body's return.
 #[cfg_attr(
     miri,

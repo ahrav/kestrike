@@ -15424,8 +15424,8 @@
       "tests": [
         "native::hosted::runtime_tests::a_stopped_get_in_a_middle_gap_holds_one_data_lease_and_leaves_none_behind_the_body_s_return",
         "native::hosted::runtime_tests::a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behind_the_body_s_return",
-        "native::hosted::runtime_tests::a_stopped_get_whose_object_was_copied_whole_holds_no_data_lease_and_leaves_none_behind_the_body_s_return",
-        "native::hosted::runtime_tests::a_stopped_get_with_data_ahead_of_its_start_holds_three_data_leases_and_leaves_none_behind_the_body_s_return",
+        "native::hosted::runtime_tests::a_stopped_get_whose_last_fragment_is_withheld_holds_no_data_lease_and_leaves_none_behind_the_body_s_return",
+        "native::hosted::runtime_tests::a_stopped_get_behind_a_gap_at_its_first_fragment_holds_two_data_leases_and_leaves_none_behind_the_body_s_return",
         "native::hosted::runtime_tests::a_stop_whose_transport_fails_the_close_s_send_is_proven_and_leaves_nothing_behind",
         "native::hosted::runtime_tests::a_stop_behind_a_containment_finds_its_link_lost_and_the_port_takes_no_frame",
         "net::driver_tests::owners::the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_transport_back"
