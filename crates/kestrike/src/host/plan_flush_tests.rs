@@ -4,11 +4,11 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage, Status, Stepping, Volume,
-    VolumeRecord, configured, created, first_generation, fresh_tests, get, hosted, journal_at_rest,
-    laid, media, nvme_facts, opened, planned, planned_on, put, recorded_on, shared_table, single,
-    single_reach_served, single_reach_serving, tenure, tenure_under, topped, uploads,
-    volume_record,
+    AskedTwice, CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage, Status,
+    Stepping, Volume, VolumeRecord, configured, created, first_generation, fresh_tests, get,
+    hosted, journal_at_rest, laid, media, nvme_facts, opened, planned, planned_on, put,
+    recorded_on, shared_table, single, single_reach_served, single_reach_serving, tenure,
+    tenure_under, topped, uploads, volume_record,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Layout, delta_blocks};
@@ -1988,6 +1988,7 @@ fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put
 #[test]
 fn a_large_put_that_waits_for_its_run_is_granted_ahead_of_the_end_of_a_block_s_interval_of_50_milliseconds()
  {
+    let _pace = AskedTwice::held();
     let (gathered, _) = puts_on_a_full_volume(50_000_000, 0, None);
     assert_eq!(gathered.failed, 0, "{gathered:?}");
     assert!(gathered.waited >= 20, "premise: {gathered:?}");
