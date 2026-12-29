@@ -95,8 +95,12 @@ pub unsafe trait Native {
     ///
     /// # Safety
     ///
-    /// `ns` and `qpair` belong to the live controller on this thread. `payload` has 16 readable bytes holding the current and new keys; `action` is Register (0), and `cptpl` preserves PTPL (0).
-    /// The buffer and callback argument stay exclusive and alive until a certified terminal or proven stop. A nonzero submit result ends SPDK's access to the command and callback argument; a zero result produces one callback on this thread inside a Native call, and the driver delivers the terminal only when a healthy poll observed it.
+    /// `ns` and `qpair` belong to the live controller on this thread, and `cptpl` preserves PTPL (0). `payload` has 16 readable bytes, the current key and then the new key, and `action` is one of two:
+    ///
+    /// - Register (0): the host registers the new key.
+    /// - Unregister (1): the host ends its registration using its registered key as the current key. The new key is zero.
+    ///
+    /// A nonzero submit result ends SPDK's access to the command and callback argument. On a zero result, the buffer stays exclusive and alive until a certified terminal or proven stop. SPDK invokes the callback once on this thread inside a `Native` call. The callback argument stays exclusive and alive until the callback returns. The driver delivers the terminal only after a healthy poll observes it.
     unsafe fn reservation_register(
         ns: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,

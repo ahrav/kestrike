@@ -38,9 +38,10 @@ use crate::bind::{
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
-use crate::failover::bounds::{Bounds, BoundsError};
+use crate::failover::bounds::{Bounds, BoundsError, PAIR_CAP_MIN};
 #[cfg(kestrike_lab)]
 use crate::failover::records::VolumeId;
+use crate::failover::zone_loop::config::{DETACH_SETTLE_FLOOR_US, window_reaches};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
 /// The most bytes a configuration file or a principal key file holds.
@@ -264,6 +265,8 @@ pub enum ConfigError {
     Limits(&'static [Key], ReservationLimitsError),
     /// [`Bounds::new`] refused the values of these keys.
     Bounds(&'static [Key], BoundsError),
+    PairCap(Key),
+    WindowSettle(Key),
     /// The reservation limits and the bounds disagree on one of these two keys. One key of the file feeds both
     /// sides of each, so no file reaches this refusal: it holds the loader to passing both constructors the
     /// same two values.
@@ -673,6 +676,12 @@ impl Config {
             clock_error_us,
         )
         .map_err(|refusal| ConfigError::Bounds(&BOUNDS, refusal))?;
+        if bounds.pair_cap() < PAIR_CAP_MIN {
+            return Err(ConfigError::PairCap(Key::Field("registrant_max")));
+        }
+        if window_reaches(window_us, DETACH_SETTLE_FLOOR_US) {
+            return Err(ConfigError::WindowSettle(Key::Field("window_us")));
+        }
         agreed(limits, &bounds)?;
         let periods = Periods::new(&bounds, view_us, listing_us, deadlines)
             .map_err(|refusal| ConfigError::Periods(&PERIODS, refusal))?;

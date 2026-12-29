@@ -189,8 +189,8 @@ fn view_duties<'w>(stage: &Stage<'w>, plane: Option<Listing>) -> (ViewDuties<'w>
     view_duties_under(stage, plane, (bounds(), periods()))
 }
 
-fn view_duties_under<'w>(
-    stage: &Stage<'w>,
+fn view_duties_under<'w, D: crate::storage::Disk>(
+    stage: &Stage<'w, D>,
     plane: Option<Listing>,
     (bounds, periods): (crate::storage::checkpoint::SuffixBounds, Periods),
 ) -> (ViewDuties<'w>, Logged) {
@@ -2429,6 +2429,88 @@ fn a_view_refreshes_the_freshness_clock_on_the_serving_clock() {
             );
         }
     });
+}
+
+struct Views {
+    gaps: Vec<u64>,
+    closed: Vec<u64>,
+}
+
+fn views_of<D: crate::storage::Disk>(mut stage: Stage<'_, D>, fails: &[usize]) -> Views {
+    let (mut duties, store) = view_duties_under(&stage, None, (bounds(), periods()));
+    let (fail, reads) = (Rc::clone(&store.fail), Rc::clone(&store.shard_reads));
+    let mut closed = Vec::new();
+    let mut shut = false;
+    let (served, _) = stage.serve_until(
+        |_, _, stop| {
+            let views = reads.borrow().len();
+            fail.set(fails.contains(&views));
+            if views >= 16 {
+                stop.store(true, Ordering::Release);
+            }
+        },
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            let refused = owner.authority_report().refusal.is_some();
+            if reads.borrow().len() >= 3 && refused {
+                match closed.last_mut().filter(|_| shut) {
+                    Some(stretch) => *stretch += ROUND_US,
+                    None => closed.push(ROUND_US),
+                }
+            }
+            shut = refused;
+            exit
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    let reads = reads.borrow();
+    for (at, (_, answered)) in reads.iter().enumerate() {
+        assert_eq!(*answered, !fails.contains(&at), "premise: view {at}");
+    }
+    let gaps = reads.windows(2).map(|pair| pair[1].0 - pair[0].0).collect();
+    Views { gaps, closed }
+}
+
+#[test]
+fn a_single_reach_owner_views_again_a_millisecond_behind_a_failed_view_once_and_then_by_the_period()
+{
+    use super::step_tests::power_cut_tests::{ATTACHED, INSTANCE, on_a_blank_single_volume};
+    const RETRY: u64 = 1_000 + ROUND_US;
+    const FAILS: [usize; 5] = [4, 7, 8, 9, 12];
+    for kind in [INSTANCE, ATTACHED] {
+        let views = on_a_blank_single_volume(kind, |stage| views_of(stage, &FAILS));
+        assert_eq!(
+            views.gaps[4..15],
+            [
+                RETRY,
+                TEST_VIEW_US,
+                TEST_VIEW_US,
+                RETRY,
+                TEST_VIEW_US,
+                TEST_VIEW_US,
+                TEST_VIEW_US,
+                TEST_VIEW_US,
+                RETRY,
+                TEST_VIEW_US,
+                TEST_VIEW_US,
+            ],
+            "{kind:?}: the views behind views 4, 7 and 12 come a millisecond behind the failure's adoption, and \
+             the views behind the second and the third failure in a row by the period: {:?}",
+            views.gaps
+        );
+        assert_eq!(
+            views.closed,
+            [RETRY, RETRY + 2 * TEST_VIEW_US, RETRY],
+            "{kind:?}: the serving window stands closed until the next answered view"
+        );
+    }
+}
+
+#[test]
+fn an_owner_whose_reports_renew_its_window_views_by_the_period_behind_a_failed_view() {
+    let views = staged(|stage| views_of(stage, &[4, 7, 8]));
+    assert_eq!(views.gaps[3..15], [TEST_VIEW_US; 12], "{:?}", views.gaps);
+    assert!(views.closed.is_empty(), "a failed view closes no window");
 }
 
 #[path = "duties_view_exposure_tests.rs"]

@@ -90,10 +90,20 @@ fn a_one_extent_prepare_with_no_free_run_waits_and_reaches_ready_once_a_run_form
                 scene.inject(1, &resent);
             }
             scene.polls(1);
+            let replies = scene.replies(1);
+            let drawn: Vec<_> = replies
+                .iter()
+                .map(|reply| (reply.kind, reply.allocation))
+                .collect();
+            let owed = if poll == 3 {
+                vec![(Kind::PutAuthority, serial)]
+            } else {
+                vec![]
+            };
             assert_eq!(
-                answers(&mut scene, 1),
-                [],
-                "poll {poll}: the waiter gets no reply"
+                drawn, owed,
+                "poll {poll}: the waiter's PREPARE that comes again draws the PUT's AUTHORITY, and a poll with \
+                 no frame of its client draws nothing; the wrong form leaves that PREPARE unanswered"
             );
             let report = scene.owner.put_report();
             assert_eq!(
@@ -1116,8 +1126,8 @@ fn a_prepare_that_finds_no_slot_while_a_removal_waits_for_its_certified_end_wait
                 "the waiting PUT holds its fill record alone: no slot is claimed and no unit taken"
             );
             assert!(
-                scene.storage.asks_certified(),
-                "the storage asks the store for a certified end while the fill waits"
+                scene.storage.asks_certified() && scene.storage.presses_certified(),
+                "the storage asks the store for a certified end while the fill waits, and the ask serves a claim"
             );
             take_progress_visits();
             scene.polls(5);

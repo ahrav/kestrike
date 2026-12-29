@@ -732,6 +732,20 @@ fn a_storage_without_watermarks_reports_no_domain() {
     assert!(reserve_big(&storage).is_ok());
 }
 
+#[test]
+fn a_refused_run_stays_noted_behind_a_shorter_and_an_empty_note_until_a_maintenance_call_reads_it()
+{
+    for later in [1, 0] {
+        let storage = storage_capped(UNITS, Some(watermarks(3, 1)), crate::storage::IO_UNIT + 1);
+        assert_eq!(storage.domain_report().unwrap().kept_run, 0);
+        storage.await_runs(0, 2, 1);
+        storage.await_runs(0, later, 2);
+        maintain(&storage);
+        let kept = storage.domain_report().unwrap().kept_run;
+        assert_eq!(kept, 2, "a note of {later} units behind one of 2");
+    }
+}
+
 /// With members present and zero in-flight units, the headroom step evicts one member at `low_units - 1` free
 /// units.
 #[test]
