@@ -95,6 +95,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/acts.rs",
+     "symbol": "pub fn retire",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "pub struct OperatorRelease",
      "sha256": null
@@ -4105,6 +4110,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "pub(crate) fn pending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/poll.rs",
+     "symbol": "fn judge",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn stepped",
      "sha256": null
     }
    ],
