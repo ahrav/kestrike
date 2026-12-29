@@ -3589,6 +3589,30 @@ pub(super) fn another_instance(state: &Path) -> String {
     )
 }
 
+/// The cause and the remedy lines that a start prints behind a refusal of the host's VFIO posture, written out.
+/// The cause ends on what the command carries: no `KESTRIKE_ALLOW_NO_IOMMU=1` under the policy that allows no
+/// host without an IOMMU, and the word under the policy that allows one.
+fn cause_and_remedy_written(allow_no_iommu: bool) -> String {
+    let carried = if allow_no_iommu {
+        "carries"
+    } else {
+        "carries no"
+    };
+    format!(
+        "\nkestrike-soak: cause: one of these holds: the IOMMU class /sys/class/iommu, the mount table or \
+         /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host has no guest IOMMU, \
+         and that parameter is not Y or the command gives no KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest \
+         IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. The command {carried} \
+         KESTRIKE_ALLOW_NO_IOMMU=1\n\
+         kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot be read, \
+         run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci where it is not loaded; a \
+         change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits until every binding of this \
+         host is released: on a host with a guest IOMMU whose parameter reads Y, set it to N; on a host \
+         without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 only where the host stands on the \
+         no-IOMMU allowlist, and bind nothing on any other such host"
+    )
+}
+
 #[test]
 fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_acts() {
     use crate::native::{RegistrationError, RegistrationStep};
@@ -3601,23 +3625,13 @@ fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_act
         };
         super::bound::registration_refusal(&error, allowed)
     };
-    for (allowed, carried) in [(false, "carries no"), (true, "carries")] {
+    for allowed in [false, true] {
         assert_eq!(
             refused(RegistrationStep::Mode, allowed),
             format!(
-                "registration: Mode\nkestrike-soak: cause: one of these holds: the IOMMU class \
-                 /sys/class/iommu, the mount table or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
-                 could not be read; the host has no guest IOMMU, and that parameter is not Y or the command \
-                 gives no KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest IOMMU and the parameter reads Y; the \
-                 vfio-pci driver is not loaded. The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
-                 kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot \
-                 be read, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci where \
-                 it is not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
-                 until every binding of this host is released: on a host with a guest IOMMU whose parameter \
-                 reads Y, set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 \
-                 only where the host stands on the no-IOMMU allowlist, and bind nothing on any other such \
-                 host; where none of those causes holds, DPDK chose an address mode that the host's posture \
-                 does not take: escalate with this output to the owner of the host's bindings"
+                "registration: Mode{}; where none of those causes holds, DPDK chose an address mode that the \
+                 host's posture does not take: escalate with this output to the owner of the host's bindings",
+                cause_and_remedy_written(allowed)
             )
         );
     }
@@ -4778,25 +4792,57 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
         };
         (ahead.to_owned(), behind.to_owned())
     };
-    // Each start asks through the soak's one check, of the reading its caller hands it.
+    // Each start asks through the soak's one check, of the reading its caller hands it, ahead of each call that
+    // builds what a device is given or initializes the environment.
+    let check = "posture_admitted(observed,policy)?;";
     let rows = [
         (
             include_str!("bound.rs"),
             "\npub(super) fn bound_run<",
-            "posture_admitted(observed,policy)?;",
+            "first_build(",
+        ),
+        (
+            include_str!("bound.rs"),
+            "\npub(super) fn bound_run<",
             "Environment::initialize_reserved(",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub(super) fn opened(",
-            "posture_admitted(observed,policy)?;",
             "inspection_arena(",
         ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "Environment::initialize_held(",
+        ),
     ];
-    for (source, head, asked, taken) in rows {
-        let (ahead, behind) = asked_once(source, head, asked);
+    for (source, head, taken) in rows {
+        let (ahead, behind) = asked_once(source, head, check);
         assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
         assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
+    }
+    // Each start asks behind its claim of the device under the record's mark. On a shared reach the run takes
+    // that claim in this function, so the order decides which refusal an operator reads: the claim's, of a device
+    // that took the recorded address, stands ahead of the posture's.
+    let claims = [
+        (
+            include_str!("bound.rs"),
+            "\npub(super) fn bound_run<",
+            "claimed(&Host::system(),&nvme,host.mark,claim)?;",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "claimed(host,provenance,device,out)",
+        ),
+    ];
+    for (source, head, claim) in claims {
+        let (ahead, _) = asked_once(source, head, check);
+        assert!(
+            ahead.contains(claim),
+            "{head}: {claim} ahead of the check: {ahead}"
+        );
     }
     // The check asks FRAME-HELD of its one reading, ahead of the rule of the address modes.
     let (ahead, behind) = asked_once(
@@ -4812,7 +4858,10 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
         behind.contains("observed.admitted(policy)"),
         "the rule of the address modes behind FRAME-HELD, of the same reading: {behind}"
     );
-    // A start's file calls it once, in the entry the program calls, which hands it the native reading.
+    // A start's file refers to it once outside its definition, in the entry the program calls, which hands it
+    // the native reading: a call, a call that names its types and the function handed on as a value all count.
+    // The file names the native port twice, in its import and in that one read, so no second read of the host
+    // stands beside the check's.
     let callers = [
         (
             include_str!("bound.rs"),
@@ -4830,10 +4879,20 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
     ];
     for (source, head, start, handed) in callers {
         let words = tokens(source);
-        let calls = words
-            .windows(3)
-            .filter(|call| call[0] != "fn" && call[1] == start && call[2] == "(");
-        assert_eq!(calls.count(), 1, "{start}: the calls in the start's file");
+        let references = words
+            .windows(2)
+            .filter(|pair| pair[0] != "fn" && pair[1] == start);
+        assert_eq!(
+            references.count(),
+            1,
+            "{start}: the references to the start in its file"
+        );
+        let native = words.iter().filter(|word| **word == "NativeDma");
+        assert_eq!(
+            native.count(),
+            2,
+            "{start}: the native port in the file, its import and the entry's one read"
+        );
         asked_once(source, head, handed);
     }
 }
@@ -5898,23 +5957,27 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// run that went on to its environment would end with that stage's refusal. The run's storage has no stand-in,
 /// so every row's volume has no bytes: the run's admission passes such a volume, and the storage's configuration
 /// refuses it ahead of every mapping. A run that reached its storage ahead of the check would therefore end on
-/// `metadata units: past the volume`, on a host with hugepages and on one with none.
+/// `metadata units: past the volume`, on a host with hugepages and on one with none, where its thread may use
+/// two CPUs.
 ///
 /// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
 /// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
 /// admission would end on the posture's line, behind one read.
 ///
 /// In the fourth row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
-/// that allows such a host. The run goes on past its check, behind one read, and ends at its storage's
-/// configuration, which refuses the row's volume. The row shows that the run went on past the check and no more:
-/// the stages behind the check have no stand-in.
+/// that allows such a host. The run goes on past its check, behind one read, and ends at the first stage behind
+/// the check that refuses. Where the child's thread may use two CPUs or more, that is the storage's
+/// configuration, which refuses the row's volume. Where it may use one, the run's recovery limits, which stand
+/// between the check and the storage, find no CPU apart from the owner's and name that CPU. The row shows that the
+/// run went on past the check and no more: the stages behind the check have no stand-in.
 ///
 /// In the fifth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
 /// page. The run ends at its check on the registration's own line for such a host, behind the same one read: the
 /// check holds FRAME-HELD to the seam's reading. A run that read the host itself for that rule would pass it on a
-/// host that shows no such road, and end at its storage's configuration. In the sixth row the policy forbids the
-/// posture over the same reading: the run ends on the posture's line, which names the reading's two observations
-/// and leaves the road out, since closing it would not admit the host under that policy.
+/// host that shows no such road, and end on the posture's line, since the rule of the address modes refuses a
+/// reading that holds a road. In the sixth row the policy forbids the posture over the same reading: the run ends
+/// on the posture's line, which names the reading's two observations and leaves the road out, since closing it
+/// would not admit the host under that policy.
 #[test]
 fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
  {
@@ -5967,6 +6030,13 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 Ok(()),
                 "premise: the run's admission passes a volume of no bytes"
             );
+            let allowed = CpuSet::current().expect("premise: the child's affinity mask reads");
+            let past_the_check = match (allowed.len(), allowed.cpus().next()) {
+                (1, Some(owner)) => {
+                    format!("recovery CPUs: none apart from the owner's CPU {owner}")
+                }
+                _ => "metadata units: past the volume".to_owned(),
+            };
             let rows = [
                 (
                     BoundConfig {
@@ -6003,7 +6073,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                         ..quick
                     },
                     physical,
-                    "metadata units: past the volume",
+                    past_the_check.as_str(),
                     1,
                 ),
                 (
@@ -6088,59 +6158,77 @@ pub(super) fn refusal_of(line: &str, allow_no_iommu: bool) -> String {
     if !line.starts_with("DMA policy: ") {
         return line.to_owned();
     }
-    let mode = crate::native::RegistrationError {
-        step: RegistrationStep::Mode,
-        code: None,
-        page: None,
-        retained: false,
-    };
-    let registration = super::bound::registration_refusal(&mode, allow_no_iommu);
-    let (worded, _) = registration
-        .split_once("; where none of those causes holds")
-        .expect("the registration's mode refusal ends on its tail");
-    let worded = worded
-        .strip_prefix("registration: Mode")
-        .expect("the registration's mode refusal starts with its step");
-    format!("{line}{worded}")
+    format!("{line}{}", cause_and_remedy_written(allow_no_iommu))
 }
 
 /// A posture for which the registration's rule admits no address mode ends the check of the two starts on its
 /// own line, the policy and the reading, with the cause and the remedy that the registration's mode refusal
-/// gives under the same policy behind it, under each of the two policies.
+/// gives under the same policy behind it, under each of the two policies. The first reading decides the pin: an
+/// IOMMU class that cannot be read beside VFIO in IOMMU mode. The three behind it leave the pin undecided, a
+/// reading that would decide it being missing: the environment's initialization would refuse each of them behind
+/// what a start builds, so a check that left them to that stage would pass them here.
 #[test]
 fn the_starts_check_refuses_with_the_cause_and_the_remedy_of_the_registration_s_mode_refusal() {
     use super::bound::posture_admitted;
     use crate::native::{DmaObserved, DmaPolicy};
-    let unreadable = DmaObserved {
-        guest_iommu: None,
-        vfio_no_iommu: Some(false),
+    let reading = |guest_iommu, vfio_no_iommu| DmaObserved {
+        guest_iommu,
+        vfio_no_iommu,
         movable: None,
     };
-    for (allow_no_iommu, carried) in [(false, "carries no"), (true, "carries")] {
-        let refused = posture_admitted(|| unreadable, DmaPolicy { allow_no_iommu }).unwrap_err();
-        let line = format!(
-            "DMA policy: DmaPolicy {{ allow_no_iommu: {allow_no_iommu} }} admits no address mode for \
-             DmaObserved {{ guest_iommu: None, vfio_no_iommu: Some(false), movable: None }}"
-        );
+    let readings = [
+        (
+            reading(None, Some(false)),
+            Some(false),
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false), movable: None }",
+        ),
+        (
+            reading(None, Some(true)),
+            None,
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: Some(true), movable: None }",
+        ),
+        (
+            reading(None, None),
+            None,
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: None, movable: None }",
+        ),
+        (
+            reading(Some(false), None),
+            None,
+            "DmaObserved { guest_iommu: Some(false), vfio_no_iommu: None, movable: None }",
+        ),
+    ];
+    for (observed, pin, shown) in readings {
         assert_eq!(
-            refused,
-            refusal_of(&line, allow_no_iommu),
-            "the posture's line, then the registration's cause and remedy"
+            observed.frames(),
+            pin,
+            "premise: {shown}: the pin's decision"
         );
-        let lines: Vec<&str> = refused.lines().collect();
-        let [_, cause, remedy] = lines[..] else {
-            panic!("the refusal is the posture's line, a cause and a remedy: {refused}");
-        };
-        assert!(
-            cause.starts_with("kestrike-soak: cause: ")
-                && cause.ends_with(&format!("The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1")),
-            "the cause says what the command carries: {cause}"
-        );
-        assert!(
-            remedy.starts_with("kestrike-soak: remedy: ")
-                && remedy.ends_with("any other such host"),
-            "the remedy ends ahead of the registration's tail: {remedy}"
-        );
+        for (allow_no_iommu, carried) in [(false, "carries no"), (true, "carries")] {
+            let refused = posture_admitted(|| observed, DmaPolicy { allow_no_iommu }).unwrap_err();
+            let line = format!(
+                "DMA policy: DmaPolicy {{ allow_no_iommu: {allow_no_iommu} }} admits no address mode for {shown}"
+            );
+            assert_eq!(
+                refused,
+                refusal_of(&line, allow_no_iommu),
+                "the posture's line, then the registration's cause and remedy"
+            );
+            let lines: Vec<&str> = refused.lines().collect();
+            let [_, cause, remedy] = lines[..] else {
+                panic!("the refusal is the posture's line, a cause and a remedy: {refused}");
+            };
+            assert!(
+                cause.starts_with("kestrike-soak: cause: ")
+                    && cause.ends_with(&format!("The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1")),
+                "the cause says what the command carries: {cause}"
+            );
+            assert!(
+                remedy.starts_with("kestrike-soak: remedy: ")
+                    && remedy.ends_with("any other such host"),
+                "the remedy ends ahead of the registration's tail: {remedy}"
+            );
+        }
     }
 }
 
