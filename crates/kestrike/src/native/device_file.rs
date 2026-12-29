@@ -25,10 +25,10 @@ const GROUP_SET_CONTAINER: libc::Ioctl = vfio_request(4);
 /// `VFIO_GROUP_GET_DEVICE_FD`.
 const GROUP_GET_DEVICE_FD: libc::Ioctl = vfio_request(6);
 /// `VFIO_DEVICE_GET_INFO`.
-#[cfg(test)]
+#[cfg(any(test, kestrike_lab))]
 const DEVICE_GET_INFO: libc::Ioctl = vfio_request(7);
 /// `VFIO_DEVICE_FLAGS_RESET`: the device file's information advertises reset support.
-#[cfg(test)]
+#[cfg(any(test, kestrike_lab))]
 const RESET: u32 = 1 << 0;
 /// `VFIO_DEVICE_GET_REGION_INFO`.
 const DEVICE_GET_REGION_INFO: libc::Ioctl = vfio_request(8);
@@ -51,7 +51,7 @@ struct RegionInfo {
 }
 
 /// `struct vfio_device_info`.
-#[cfg(test)]
+#[cfg(any(test, kestrike_lab))]
 #[repr(C)]
 #[derive(Default)]
 struct DeviceInfo {
@@ -70,6 +70,8 @@ pub(crate) enum Unopened {
     Busy,
     /// The step named did not pass. `group`, `node` and `status` are the steps of the bind module's guard, which hands on no error. `container`, `set-container`, `set-iommu`, `device` and `region` are this module's own open and requests, with the kernel's error where the kernel refused one: a `device` whose address holds a NUL byte and a `region` that is not readable and writable or ends past a `u64` carry none.
     Refused(&'static str, Option<io::Error>),
+    #[cfg(any(test, kestrike_lab))]
+    Exchanged,
 }
 
 impl std::fmt::Display for Unopened {
@@ -78,6 +80,10 @@ impl std::fmt::Display for Unopened {
             Self::Busy => f.write_str("the group has another holder"),
             Self::Refused(step, None) => write!(f, "{step} was refused"),
             Self::Refused(step, Some(error)) => write!(f, "{step} was refused: {error}"),
+            #[cfg(any(test, kestrike_lab))]
+            Self::Exchanged => f.write_str(
+                "the function behind the open shows another instance mark than its bind recorded",
+            ),
         }
     }
 }
@@ -233,7 +239,7 @@ impl DeviceFile {
     /// # Errors
     ///
     /// If `VFIO_DEVICE_GET_INFO` fails, `reset_flag` returns the kernel error.
-    #[cfg(test)]
+    #[cfg(any(test, kestrike_lab))]
     pub(crate) fn reset_flag(&self) -> io::Result<bool> {
         let mut info = DeviceInfo {
             argsz: size_of::<DeviceInfo>() as u32,
