@@ -51,6 +51,20 @@
 //!   from one pass over the page. A re-read value above `C_page` builds no index: the length compare stands ahead
 //!   of the build, the reply carries the index as the request held it, and the re-read refuses the page as PAGE-CAP
 //!   states.
+//!
+//! A fencing made by [`Fencing::fenced_by_record`] takes its tenure's fence from one record of the shard, the fence
+//! record under the page number `B`, which holds a fence and no entry:
+//!
+//! - RECORD-FENCE: the start writes the tenure's session into the fence record by an exact-version compare-and-swap
+//!   and then reads the `B` pages; it writes none of them. It adopts the read pages' blocked sets once a read of the
+//!   fence record, issued behind the last page read, shows the tenure's session.
+//! - RECORD-ACK: a coverage write of such a fencing returns [`Cover::Done`] only where a read of the fence record,
+//!   issued behind the page write's acknowledged success, shows the tenure's session. A successor writes the fence
+//!   record ahead of its page reads, so a page write whose record read passed committed ahead of those reads and
+//!   the successor's coverage holds its entries, and a page write that commits behind them finds the successor's
+//!   session in the record and acknowledges nothing.
+//! - Both rest on every tenure of the shard taking its fence by the record: a tenure that fences page by page
+//!   writes no session into the record and reads none from it, so a record read binds no write of such a tenure.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -72,6 +86,8 @@ mod ack_tests;
 mod crash_tests;
 #[cfg(test)]
 mod index_tests;
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 mod saturated_tests;
 #[cfg(test)]
@@ -1764,7 +1780,8 @@ pub enum FenceRefused {
 /// [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_end`] return after a request or a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Withdraw {
-    /// Page `page` holds `fence`, the session of a later tenure: the tenure is deposed.
+    /// Page `page` holds `fence`, the session of a later tenure: the tenure is deposed. For a fencing by the
+    /// shard's fence record, `page` is `B` where that record holds the session.
     NewerFence { page: u16, fence: u64 },
     /// Every store-client error a step treats as terminal. The steps answer an unavailable read, an unknown
     /// outcome, a throttled write, a failed condition and the merged coverage write's size rejection themselves. The
@@ -1776,7 +1793,8 @@ pub enum Withdraw {
     /// entries; or the fence step read it under a fence below the tenure's session whose epoch is not zero and that
     /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal.
     Malformed { page: u16 },
-    /// The caller named page `page`, at or past the shard's page count `B`.
+    /// The caller named page `page`, at or past the shard's page count `B`; or, with `B` as the page, the store
+    /// holds no fence record of the shard for a fencing by that record.
     NoPage { page: u16 },
     /// The reply passed to [`Fencing::cover_end`] answers no request the fencing awaits: a reply to another
     /// fencing's request, of the same session or another, to a request already applied, or to one a later
@@ -1814,6 +1832,9 @@ impl Passed {
         }
     }
 }
+
+/// The pages of a fence pass whose reads passed their checks, each with its read, in page order.
+type ReadPages = Vec<(u16, Read<CoveragePage>)>;
 
 /// The identities [`Fencing::new`] hands out, one per fencing of the process; 0 names no fencing.
 static FENCINGS: AtomicU64 = AtomicU64::new(1);
@@ -1855,6 +1876,9 @@ pub struct PageRequest {
     /// The page's [`KeyIndex`], which [`PageRequest::run`] rebuilds for the value the store returns, a re-read
     /// value above `page_bytes` excepted, and the reply carries back.
     index: Box<KeyIndex>,
+    /// For a fencing by the shard's fence record, the record's page number and the tenure's session: a write then
+    /// carries the session as its page's fence, and [`PageRequest::run`] reads the record behind it (RECORD-ACK).
+    record: Option<(u16, u64)>,
 }
 
 #[derive(Debug)]
@@ -1888,13 +1912,15 @@ impl PageRequest {
         replies.pop().expect("one reply for the request")
     }
 
-    /// `run_all` returns replies in request order. It issues the writes in one [`Client::replace_all`] call, then
-    /// each re-read.
+    /// `run_all` returns replies in request order. It issues the writes in one [`Client::replace_all`] call, then,
+    /// where a write of a fencing by the fence record committed, one read of that record, and then each re-read.
+    /// The record read stands behind every page write of the call, so it answers for each of them (RECORD-ACK).
     pub fn run_all<S: Store, L: WatermarkLog>(
         requests: Vec<Self>,
         client: &mut Client<S, L>,
     ) -> Vec<PageReply> {
         let (mut bases, mut nexts) = (Vec::new(), Vec::new());
+        let mut record = None;
         let staged: Vec<_> = requests
             .into_iter()
             .map(|request| {
@@ -1905,6 +1931,7 @@ impl PageRequest {
                     op,
                     page_bytes,
                     index,
+                    record: by,
                 } = request;
                 let reread = match op {
                     Op::Write {
@@ -1912,7 +1939,13 @@ impl PageRequest {
                         next,
                         saturating,
                     } => {
-                        nexts.push(next.over(basis.value()));
+                        let mut next = next.over(basis.value());
+                        if let Some((at, own)) = by {
+                            // The start wrote no page, so the basis can hold an earlier tenure's fence.
+                            next.fence = own;
+                            record = Some(Key::Page(shard, at));
+                        }
+                        nexts.push(next);
                         bases.push(basis);
                         Err(saturating)
                     }
@@ -1922,7 +1955,15 @@ impl PageRequest {
             })
             .collect();
         let writes = bases.iter().map(|basis| &**basis).zip(nexts);
-        let mut written = client.replace_all(writes).into_iter();
+        let written = client.replace_all(writes);
+        let shown = record
+            .filter(|_| written.iter().any(Result::is_ok))
+            .map(|key| {
+                client
+                    .read::<CoveragePage>(key)
+                    .map(|read| read.value().fence)
+            });
+        let mut written = written.into_iter();
         let keys: Vec<Key> = (staged.iter())
             .filter_map(|(.., reread)| reread.as_ref().ok().map(|&(_, key)| key))
             .collect();
@@ -1954,6 +1995,7 @@ impl PageRequest {
                     page,
                     answer,
                     index,
+                    record: shown,
                 }
             })
             .collect()
@@ -1969,6 +2011,7 @@ impl PageRequest {
             op: Op::Reread { saturate: false },
             page_bytes: usize::MAX,
             index: Box::new(KeyIndex::new([1; 5])),
+            record: None,
         }
     }
 }
@@ -1982,6 +2025,9 @@ pub struct PageReply {
     /// The request's [`KeyIndex`], rebuilt for the value the store returned, and as it was when none returned or a
     /// re-read returned a value above the page bound.
     index: Box<KeyIndex>,
+    /// The fence that the call's read of the shard's fence record showed, or that read's error: `Some` where a page
+    /// write of the call, of a fencing by that record, committed.
+    record: Option<Result<u64, StoreError>>,
 }
 
 impl PageReply {
@@ -2080,6 +2126,9 @@ pub struct Fencing {
     id: u64,
     steps: u64,
     awaiting: Vec<Option<u64>>,
+    /// `Some` for a fencing by the shard's fence record (RECORD-FENCE): whether the tenure's write of its session
+    /// into the record was acknowledged, or a read showed that session in it.
+    record: Option<bool>,
 }
 
 impl fmt::Debug for Fencing {
@@ -2166,7 +2215,47 @@ impl Fencing {
             id: FENCINGS.fetch_add(1, Ordering::Relaxed),
             steps: 0,
             awaiting: vec![None; usize::from(record.pages.get())],
+            record: None,
         })
+    }
+
+    /// The key of `record`'s fence record: the page number one past the shard's last page.
+    pub fn fence_record(record: &ShardRecord) -> Key {
+        Key::Page(record.shard, record.pages.get())
+    }
+
+    /// The fencing of `record`'s pages by the shard's fence record (RECORD-FENCE), in at most `rounds` passes. A
+    /// pass takes the record under the tenure's session where the tenure does not hold it, reads the pages it has
+    /// not adopted, and adopts them behind a read of the record that shows the session. It writes no page.
+    ///
+    /// # Errors
+    ///
+    /// [`FenceRefused`]: the construction's refusal, the first withdrawing step, [`Withdraw::NoPage`] with the page
+    /// number `B` for a shard that holds no fence record among them, or the lowest page still unadopted when the
+    /// passes end, `B` where the tenure does not hold the record.
+    pub fn fenced_by_record<S: Store, L: WatermarkLog>(
+        client: &mut Client<S, L>,
+        record: &ShardRecord,
+        session: &Session,
+        intervals: usize,
+        rounds: usize,
+    ) -> Result<Self, FenceRefused> {
+        let mut fencing = Self::new(record, session, intervals).map_err(FenceRefused::Fencing)?;
+        fencing.record = Some(false);
+        let pages: Vec<u16> = (0..record.pages.get()).collect();
+        for _ in 0..rounds {
+            let passed = fencing.fence_pages(client, &pages);
+            passed.map_err(FenceRefused::Fence)?;
+            if fencing.complete() {
+                return Ok(fencing);
+            }
+        }
+        let unadopted = (0..record.pages.get()).find(|&page| fencing.known(page).is_none());
+        let page = match fencing.record {
+            Some(true) => unadopted.unwrap_or(record.pages.get()),
+            _ => record.pages.get(),
+        };
+        Err(FenceRefused::Unresolved { page })
     }
 
     /// # Errors
@@ -2436,7 +2525,8 @@ impl Fencing {
     /// by which the replacement of a generation that no session fenced orders its read of page 0 ahead of the new
     /// generation's first fence (`quint/unfenced.qnt`). Every tenure writes its activated session as its fence, so
     /// any other fence below the tenure's session is neither a tenure's fence nor a seal, and the step refuses that
-    /// page before its write.
+    /// page before its write. For a fencing made by [`Fencing::fenced_by_record`] the step is a pass of
+    /// RECORD-FENCE over the page and writes no page.
     ///
     /// # Errors
     ///
@@ -2467,7 +2557,8 @@ impl Fencing {
     /// so the per-page order of FENCE-BEFORE-USE and CARRY-FORWARD holds for every page. [`Progress::Done`] once
     /// every page is fenced, and [`Progress::Unresolved`] when a page's read returned no value or its write failed
     /// its condition, had an unknown outcome, was throttled or returned [`Refusal::Unsent`]; those pages stay unfenced
-    /// for the next call.
+    /// for the next call. For a fencing made by [`Fencing::fenced_by_record`] the step is a pass of RECORD-FENCE
+    /// over every page and writes no page.
     ///
     /// # Errors
     ///
@@ -2496,7 +2587,8 @@ impl Fencing {
     /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
     /// group is read behind the one that held that page. The step then writes each read page back with
     /// the tenure's session as its fence by an exact-version compare-and-swap on its read version. The returned
-    /// [`Passed`] counts page writes and remaining unfenced input pages for this call.
+    /// [`Passed`] counts page writes and remaining unfenced input pages for this call. A fencing by the shard's
+    /// fence record takes [`Fencing::read_pages`] in this step's place.
     ///
     /// The fence step alone takes a page under a fence below the tenure's session, so the test of that fence stands
     /// here: a re-read answers every such fence as a store regression ([`Fencing::reread`]) before it calls
@@ -2510,6 +2602,57 @@ impl Fencing {
         client: &mut Client<S, L>,
         pages: &[u16],
     ) -> Result<Passed, Withdraw> {
+        if self.record.is_some() {
+            return self.read_pages(client, pages);
+        }
+        let (basis, unread) = self.read_unfenced(client, pages)?;
+        let bytes = self.coverage.limits.page_bytes;
+        let own = self.own;
+        let written = client.replace_within(
+            bytes,
+            basis.iter().map(|(_, read)| {
+                let next = CoveragePage {
+                    fence: own,
+                    ..read.value().clone()
+                };
+                (read, next)
+            }),
+        );
+        Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
+        let mut passed = Passed {
+            written: basis.len(),
+            unread,
+            ..Passed::default()
+        };
+        for ((page, _), written) in basis.iter().zip(written) {
+            match written {
+                Ok(written) => {
+                    passed.answered += 1;
+                    self.adopt(*page, written, true);
+                }
+                Err(StoreError::Throttled) => passed.throttled += 1,
+                Err(StoreError::Refused(Refusal::Condition)) => passed.answered += 1,
+                Err(StoreError::Unknown | StoreError::Refused(Refusal::Unsent)) => {}
+                Err(error) => return self.latched(Err(Withdraw::Store(error))),
+            }
+        }
+        let unfenced = pages.iter().filter(|&&page| self.known(page).is_none());
+        passed.unfenced = unfenced.count();
+        Ok(passed)
+    }
+
+    /// The reads of a fence pass: reads the pages of `pages` that the tenure has not fenced, in page order, and
+    /// checks each as its read returns, as [`Fencing::fence_pages`] states. Returns the pages whose reads passed,
+    /// each with its read, and the count of reads that returned no value.
+    ///
+    /// # Errors
+    ///
+    /// The withdrawals of [`Fencing::fence_pages`] that stand ahead of its writes, latched.
+    fn read_unfenced<S: Store, L: WatermarkLog>(
+        &mut self,
+        client: &mut Client<S, L>,
+        pages: &[u16],
+    ) -> Result<(ReadPages, usize), Withdraw> {
         let unfenced: Vec<u16> = pages
             .iter()
             .copied()
@@ -2553,38 +2696,122 @@ impl Fencing {
         if let Some(withdraw) = refusal {
             return self.latched(Err(withdraw));
         }
-        let own = self.own;
-        let written = client.replace_within(
-            bytes,
-            basis.iter().map(|(_, read)| {
-                let next = CoveragePage {
-                    fence: own,
-                    ..read.value().clone()
-                };
-                (read, next)
-            }),
-        );
-        Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
-        let mut passed = Passed {
-            written: basis.len(),
-            unread,
-            ..Passed::default()
-        };
-        for ((page, _), written) in basis.iter().zip(written) {
-            match written {
-                Ok(written) => {
-                    passed.answered += 1;
-                    self.adopt(*page, written, true);
-                }
-                Err(StoreError::Throttled) => passed.throttled += 1,
-                Err(StoreError::Refused(Refusal::Condition)) => passed.answered += 1,
-                Err(StoreError::Unknown | StoreError::Refused(Refusal::Unsent)) => {}
-                Err(error) => return self.latched(Err(Withdraw::Store(error))),
+        Ok((basis, unread))
+    }
+
+    /// One pass of a fencing by the shard's fence record (RECORD-FENCE) over `pages`: takes the record where the
+    /// tenure does not hold it, reads the pages of `pages` it has not adopted, checked as
+    /// [`Fencing::fence_pages`] checks a read, and adopts them where a read of the record, issued behind the last
+    /// page read, shows the tenure's session. It writes no page. A record that the pass does not take, and a record
+    /// read that returns no value, leave every page of the pass unadopted for the next one.
+    ///
+    /// # Errors
+    ///
+    /// Latched: [`Fencing::take_record`]'s, then those of the page reads, as [`Fencing::fence_pages`] states them,
+    /// then [`Fencing::record_shows`]'s.
+    fn read_pages<S: Store, L: WatermarkLog>(
+        &mut self,
+        client: &mut Client<S, L>,
+        pages: &[u16],
+    ) -> Result<Passed, Withdraw> {
+        let mut passed = Passed::default();
+        if self.record == Some(false) {
+            let taken = self.take_record(client);
+            if self.latched(taken)? {
+                self.record = Some(true);
             }
         }
-        let unfenced = pages.iter().filter(|&&page| self.known(page).is_none());
-        passed.unfenced = unfenced.count();
+        if self.record == Some(true) {
+            let (read, unread) = self.read_unfenced(client, pages)?;
+            passed.unread = unread;
+            let key = Key::Page(self.shard, self.coverage.pages.get());
+            let shown = client.read::<CoveragePage>(key);
+            let shows = self.record_shows(shown.map(|record| record.value().fence));
+            if self.latched(shows)? {
+                let coverage = Arc::make_mut(&mut self.coverage);
+                coverage.reserve_for(read.iter().map(|(_, read)| read.value()));
+                for (page, read) in read {
+                    passed.answered += 1;
+                    self.adopt(page, read, true);
+                }
+            }
+        }
+        let unadopted = pages.iter().filter(|&&page| self.known(page).is_none());
+        passed.unfenced = unadopted.count();
         Ok(passed)
+    }
+
+    /// Takes the shard's fence record under the tenure's session: reads it and, where it shows an earlier fence,
+    /// writes the tenure's session into it by an exact-version compare-and-swap on the read. A read that shows the
+    /// tenure's session can only come from the tenure's own write whose reply was lost, and takes the record as
+    /// that write's acknowledged success does: the record holds no entry to adopt. `Ok(false)` leaves the record to
+    /// a later pass: its read returned no value, or its write failed its condition, had an unknown outcome, was
+    /// throttled or returned [`Refusal::Unsent`].
+    ///
+    /// # Errors
+    ///
+    /// [`Withdraw::NoPage`] with the page number `B` where the store holds no fence record of the shard;
+    /// [`Withdraw::NewerFence`] with that number for a later session; [`Withdraw::Malformed`] with it for a record
+    /// that holds an entry, reads saturated, or holds a fence that is neither of epoch zero nor an activated
+    /// session; [`Withdraw::Store`] for any other client error.
+    fn take_record<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+    ) -> Result<bool, Withdraw> {
+        let page = self.coverage.pages.get();
+        let read = match client.read::<CoveragePage>(Key::Page(self.shard, page)) {
+            Ok(read) => read,
+            Err(StoreError::Unavailable) => return Ok(false),
+            Err(StoreError::Absent) => return Err(Withdraw::NoPage { page }),
+            Err(error) => return Err(Withdraw::Store(error)),
+        };
+        let held = read.value();
+        let fence = held.fence;
+        if fence > self.own {
+            return Err(Withdraw::NewerFence { page, fence });
+        }
+        let formed = fence as u32 == 0 || Session::is_activated(fence);
+        if held.saturated || !held.entries.is_empty() || !formed {
+            return Err(Withdraw::Malformed { page });
+        }
+        if fence == self.own {
+            return Ok(true);
+        }
+        let next = CoveragePage {
+            fence: self.own,
+            ..CoveragePage::default()
+        };
+        match client.replace(&read, next) {
+            Ok(_) => Ok(true),
+            Err(
+                StoreError::Throttled
+                | StoreError::Unknown
+                | StoreError::Refused(Refusal::Condition | Refusal::Unsent),
+            ) => Ok(false),
+            Err(error) => Err(Withdraw::Store(error)),
+        }
+    }
+
+    /// Whether `shown`, the fence a read of the shard's fence record returned or that read's error, is the tenure's
+    /// session; `Ok(false)` for a read that returned no value.
+    ///
+    /// # Errors
+    ///
+    /// [`Withdraw::NewerFence`] with the page number `B` for a later session: the tenure is deposed. For an earlier
+    /// fence, which fails to show the tenure's own write of the record, [`Withdraw::Store`] with a regression of the
+    /// record's key; [`Withdraw::Store`] for any other client error.
+    fn record_shows(&self, shown: Result<u64, StoreError>) -> Result<bool, Withdraw> {
+        let page = self.coverage.pages.get();
+        match shown {
+            Ok(fence) if fence == self.own => Ok(true),
+            Ok(fence) if fence > self.own => Err(Withdraw::NewerFence { page, fence }),
+            Ok(_) => {
+                let regression = Regression::Value(Key::Page(self.shard, page));
+                Err(Withdraw::Store(StoreError::Regression(regression)))
+            }
+            Err(StoreError::Unavailable) => Ok(false),
+            Err(error) => Err(Withdraw::Store(error)),
+        }
     }
 
     /// Covers `entries`, all on one page, for INVALIDATEs that share one write. Each entry enters the coverage at
@@ -2723,6 +2950,7 @@ impl Fencing {
             page,
             answer,
             index,
+            record,
             ..
         } = reply;
         // The index names the value this reply returned, or the one the page's slot held when it returned none or a
@@ -2735,7 +2963,7 @@ impl Fencing {
                 saturating: false,
                 written: Err(StoreError::Refused(Refusal::Rejected)),
             } => Ok(Cover::Next(self.issue(page, Op::Reread { saturate: true }))),
-            Answer::Written { written, .. } => self.settle(page, written),
+            Answer::Written { written, .. } => self.settle(page, written, record),
             Answer::Reread { saturate, read } => self.reread(page, read, saturate),
         };
         self.latched(covered)
@@ -2780,6 +3008,13 @@ impl Fencing {
         match fence.cmp(&self.own) {
             std::cmp::Ordering::Greater => Some(Withdraw::NewerFence { page, fence }),
             std::cmp::Ordering::Equal if !self.regressed(page, read.value()) => None,
+            // A fencing by the fence record wrote no page at its start, so a page it has not written since shows
+            // an earlier tenure's fence.
+            std::cmp::Ordering::Less
+                if self.record.is_some() && !self.regressed(page, read.value()) =>
+            {
+                None
+            }
             std::cmp::Ordering::Less | std::cmp::Ordering::Equal => {
                 let regression = Regression::Value(Key::Page(self.shard, page));
                 Some(Withdraw::Store(StoreError::Regression(regression)))
@@ -2810,6 +3045,7 @@ impl Fencing {
             op,
             page_bytes: self.coverage.limits.page_bytes,
             index: self.take_index(page),
+            record: (self.record).map(|_| (self.coverage.pages.get(), self.own)),
         }
     }
 
@@ -2903,10 +3139,16 @@ impl Fencing {
     /// Settles a coverage write of page `page`, whose value the caller covered before submitting it: adopts the
     /// committed value on an acknowledged success, requests a re-read after a failed condition, and keeps the basis
     /// after an unknown outcome, which leaves the write's commit status unresolved, and after [`Refusal::Unsent`].
+    /// For a fencing by the shard's fence record, `record` is what the read of that record behind the write showed,
+    /// and an acknowledged success ends [`Cover::Done`] only where [`Fencing::record_shows`] passes it (RECORD-ACK):
+    /// behind a record read that returned no value the committed value becomes the page's known value, as a read
+    /// does, the step ends [`Cover::Unresolved`], and a later step of the same entries writes the page again and
+    /// reads the record behind that write.
     fn settle(
         &mut self,
         page: u16,
         written: Result<Read<CoveragePage>, StoreError>,
+        record: Option<Result<u64, StoreError>>,
     ) -> Result<Cover, Withdraw> {
         #[cfg(test)]
         if ACK_ON_UNKNOWN.with(std::cell::Cell::get) && written == Err(StoreError::Unknown) {
@@ -2914,13 +3156,21 @@ impl Fencing {
         }
         match written {
             Ok(written) => {
+                let acknowledged = match (self.record, record) {
+                    (None, _) => true,
+                    (Some(_), Some(shown)) => self.record_shows(shown)?,
+                    (Some(_), None) => false,
+                };
                 // The committed value holds keys of its basis and of the write's entries, which are marked, and a
                 // saturated value holds none.
                 if written.value().saturated {
                     self.marks[usize::from(page)] = Marks::default();
                 }
-                self.install(page, written, true);
-                Ok(Cover::Done)
+                self.install(page, written, acknowledged);
+                Ok(match acknowledged {
+                    true => Cover::Done,
+                    false => Cover::Unresolved,
+                })
             }
             Err(StoreError::Refused(Refusal::Condition)) => Ok(Cover::Next(
                 self.issue(page, Op::Reread { saturate: false }),
@@ -2968,9 +3218,12 @@ impl Fencing {
     ) -> Result<Cover, Withdraw> {
         let regression = Regression::Value(Key::Page(self.shard, page));
         let regressed = Err(Withdraw::Store(StoreError::Regression(regression)));
-        if read
-            .as_ref()
-            .is_ok_and(|read| read.value().fence < self.own)
+        // A fencing by the fence record wrote no page at its start: a page it has not written since shows an earlier
+        // tenure's fence, and the successor rule below holds a read to the known value's fence.
+        if self.record.is_none()
+            && read
+                .as_ref()
+                .is_ok_and(|read| read.value().fence < self.own)
         {
             return regressed;
         }
