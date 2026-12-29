@@ -4835,6 +4835,7 @@
             "host::incarnation::tests::a_restart_s_request_is_handed_over_and_publishes_nothing",
             "host::incarnation::tests::a_restart_s_request_to_retire_ahead_of_its_tenure_publishes_nothing_behind_starting",
             "host::incarnation::tests::a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status",
+            "host::incarnation::tests::a_restart_whose_resumed_fresh_attempt_asks_to_retire_parks_on_the_status_of_its_request_and_hands_nothing_over",
             "host::incarnation::tests::a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park",
             "host::incarnation::tests::a_role_read_that_unwinds_ends_the_incarnation_unwound_with_no_connect",
             "host::incarnation::tests::a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance",
