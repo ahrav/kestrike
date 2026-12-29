@@ -3167,6 +3167,7 @@ fn a_zero_ttl_prepare_drops_at_parse_and_keeps_the_attempt() {
     });
 }
 
+/// Behind the start's check of the slot cap, a session comes past its peer's share only while an ended request's record still drains, so the case cancels one of the two GETs that fill the share.
 #[test]
 fn a_begin_the_namespace_refuses_repeats_its_refusal() {
     scene_with(super::owner_tests::OWNER, &PRINCIPALS, |mut scene| {
@@ -3182,8 +3183,17 @@ fn a_begin_the_namespace_refuses_repeats_its_refusal() {
         }
         scene.polls(2);
         assert_eq!(scene.live(), 2, "two GETs fill peer 1's share");
+        let cancel = super::window_tests::cancel_frame(&mut scene, 1, request(1, 1));
+        scene.inject(1, &cancel);
+        scene.polls(2);
+        let census = scene.owner.peer_census(PeerId(1));
+        assert_eq!(
+            (census.active, census.draining),
+            (1, 1),
+            "premise: the cancelled GET drains and keeps its place in the share"
+        );
         for _ in 0..2 {
-            let full = scene.frame(1, Kind::PutBegin, request(2, 1), 5, |_| {});
+            let full = scene.frame(1, Kind::PutBegin, request(1, 2), 5, |_| {});
             let replies = scene.send(1, &full);
             let put: Vec<_> = replies.iter().filter_map(error).collect();
             assert_eq!(put, [Status::RequestPressure]);
