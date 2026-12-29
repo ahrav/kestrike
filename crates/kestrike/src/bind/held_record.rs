@@ -14,6 +14,8 @@ pub const HELD_RECORD_NAME: &str = "held-memory";
 
 const HEAD: &str = "kestrike-held-memory 1";
 
+const END: &str = "end\n";
+
 const READ_BYTES: u64 = 1 << 16;
 
 /// `number` names the start's directory under the owner's directory in the pool. `functions` lists the PCI
@@ -92,12 +94,13 @@ impl HeldRecord {
                 text.push_str(&format!("file {bytes} {name}\n"));
             }
         }
+        text.push_str(END);
         Some(text)
     }
 
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
+        let mut lines = text.strip_suffix(END)?.lines();
         if lines.next()? != HEAD {
             return None;
         }

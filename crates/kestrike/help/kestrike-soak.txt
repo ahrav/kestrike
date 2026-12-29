@@ -637,7 +637,8 @@ environment's start the program writes the mark of the boot, the file
 of each attach it writes the record `held-memory` of the state directory
 whole: for each start of this boot that holds memory, the start's number,
 the volume's PCI address and serial, and each file of its directory with
-its length in bytes. Where that directory holds no file beside `arena` at
+its length in bytes, with a last line `end`, so that a record cut short
+does not read. Where that directory holds no file beside `arena` at
 an attach, no file of the start holds the native library's memory: the run
 attaches nothing and ends at exit status 2 with a line that begins
 `kestrike-soak: held memory: the native library made no file in`, and it

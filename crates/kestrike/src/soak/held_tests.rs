@@ -98,6 +98,7 @@ impl Rig {
                 text.push_str(&format!("file {bytes} {name}\n"));
             }
         }
+        text.push_str("end\n");
         text
     }
 }
@@ -539,6 +540,39 @@ fn untold(made: &crate::bind::HeldMemory) -> String {
         "held memory: the first arena's file in {} stays: no proven stop of its controller is told",
         made.path().display()
     )
+}
+
+#[test]
+fn a_clean_end_whose_record_stays_has_removed_the_start_s_files_first_and_keeps_the_mark() {
+    let rig = Rig::new("0000:6a:1a.7");
+    let mut start = start(&rig);
+    let arena = memory(&start);
+    (start.opening(&rig.nvme, || Ok::<(), String>(()))).unwrap();
+    start.unattached();
+    release(arena).unwrap();
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        (
+            (Some(rig.boot.clone()), Some(rig.record(&[(0, &FILES)]))),
+            vec![listed("0")]
+        ),
+        "premise: the start stands marked and recorded over its two files"
+    );
+    let at = rig.setup.state.join(HELD_RECORD_NAME);
+    fs::remove_file(&at).unwrap();
+    fs::create_dir(&at).unwrap();
+    let ended = start.ended();
+    let refused = ended.as_ref().map_err(|error| {
+        let words = "held memory: the record keeps this start: ";
+        error.starts_with(words)
+    });
+    assert_eq!(
+        (refused, rig.held(), at.is_dir(), rig.entry(BOOT_MARK_NAME)),
+        (Err(true), Vec::new(), true, Some(rig.boot.clone())),
+        "(the end, by its opening words; the start directories; whether the entry at the record's name \
+         stands; the mark): {ended:?}. An end that drops the record ahead of the files leaves, behind a \
+         kill between the two, files that no record names and no later start reads"
+    );
 }
 
 #[test]

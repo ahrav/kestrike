@@ -20,7 +20,8 @@ const TEXT: &str = "kestrike-held-memory 1\n\
                     function 0000:00:06.0\n\
                     serial AWS1 2345\n\
                     card 0000:00:06.0\n\
-                    file 4096 arena\n";
+                    file 4096 arena\n\
+                    end\n";
 
 fn record() -> HeldRecord {
     let entry =
@@ -59,6 +60,24 @@ fn record() -> HeldRecord {
 fn a_record_of_two_starts_encodes_to_its_text_and_the_text_decodes_to_the_record() {
     assert_eq!(record().encode().as_deref(), Some(TEXT));
     assert_eq!(HeldRecord::decode(TEXT), Some(record()));
+}
+
+#[test]
+fn a_record_cut_behind_any_of_its_lines_decodes_to_no_record() {
+    let cuts: Vec<usize> = (TEXT.match_indices('\n'))
+        .map(|(at, _)| at + 1)
+        .filter(|&at| at < TEXT.len())
+        .collect();
+    assert_eq!(cuts.len(), 13, "premise: the text has fourteen lines");
+    let decoded: Vec<&str> = (cuts.iter())
+        .map(|&at| &TEXT[..at])
+        .filter(|cut| HeldRecord::decode(cut).is_some())
+        .collect();
+    assert_eq!(
+        decoded, [""; 0],
+        "the cut texts that decoded to a record. A form with no closing line reads a record cut behind a \
+         start's last file as a whole record of fewer files, and the start checks none of the rest"
+    );
 }
 
 #[test]
