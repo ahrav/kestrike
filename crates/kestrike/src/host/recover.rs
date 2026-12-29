@@ -464,8 +464,9 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// inside a boundary of its own: a connector that was never called, and then the admission closure of a
 /// single-reach fencer, whether or not the sequence called it (LENT-DROPS in [`super`]). A drop of any of the
 /// three that unwinds changes the end's exit to [`Rerun::Unwound`] and keeps its refusal, its cause and its
-/// device ([`Ended::cause`]); a waiting role where one unwinds ends [`Rerun::Unwound`] with
-/// [`Release::Unconnected`] and no cause in the place of [`Recovery::Waits`]; and a success beside a closure
+/// device ([`Ended::cause`]); a waiting role where one unwinds ends [`Rerun::Unwound`] with what its fencer
+/// released, [`Release::Unconnected`] for the fencer its caller hands it, and no cause in the place of
+/// [`Recovery::Waits`]; and a success beside a closure
 /// whose drop unwinds takes no tenure: it ends [`Rerun::Unwound`] with the driver its fencer released, for the
 /// caller's stop, and what the sequence built drops inside an unwind boundary.
 /// With a [`Reached`] of `Instance` or `Attached` reach, [`Role::Restart`] runs the single-reach restart sequence
