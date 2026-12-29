@@ -778,7 +778,9 @@ Two readings differ from a loop that asks every host on each tick:
   anew (REPORTS-WHOLE, under
   [A tick that runs over](#a-tick-that-runs-over)). The warm-up and that
   rule act without that host's last report: the loop takes over a lost
-  host's shards, enrolls standbys and replaces a lost volume beside it.
+  host's shards, enrolls standbys and replaces a lost volume beside it,
+  and its plan holds no statement of that host's instance and no device
+  hold from it.
   The deploy gate's inventory does not: the deploy phase reads the zone
   as warming (`Inputs::warming`) until one survey of the run has an
   answer for every listed host of the zone, a settled host's repeated
@@ -789,11 +791,11 @@ The service of this tree holds no source that reads a host's report: its
 source answers `Unreachable` for every host
 ([Status output](#status-output)). A change that brings one has to carry
 the first tick of a run, which asks every listed host. A report is at
-most 253,888 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`)
+most 73,698 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`)
 and the directory lists at most 4,096 hosts, so that one call can return
-1,039,925,248 bytes, which the loop holds in memory until it has read
+301,867,008 bytes, which the loop holds in memory until it has read
 them. For the call to end in the 1.8 s of 256 groups of 7 ms the source
-carries 580 MB a second, and inside a tick of 10 s no less than 104 MB a
+carries 168 MB a second, and inside a tick of 10 s no less than 30 MB a
 second. That change states the size of the reports it reads and the time
 of that first call.
 
