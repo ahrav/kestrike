@@ -2098,9 +2098,9 @@ mod check {
         let control = uncompared(&|_| {});
         assert_eq!(control.status.code(), Some(0), "{}", stderr(&control));
         let rule = format!(
-            "kestrike-reconciler: candidate {}: refused: under `--uncompared` a candidate keeps every host that \
-             directory file {} lists, with its row and its keys, and changes only the host that the file's error \
-             names; ",
+            "kestrike-reconciler: candidate {}: refused: under `--uncompared` a candidate keeps every host and every \
+             shard that directory file {} lists, with its row and its keys, and the file's `zone_hold` and \
+             `host_roles_max`, and changes only what the file's error names; ",
             repair.display(),
             failing.display()
         );
