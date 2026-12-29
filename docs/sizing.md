@@ -682,6 +682,67 @@ share of the keys. A host that reads N shards runs N client processes, each
 with a network interface, an arena and a polling CPU of its own, and no
 more than 2 hosts read a whole zone that way.
 
+## The serving bounds of an owner
+
+An owner's file states five keys of its serving bounds beside
+`registrant_max`, and its loader refuses a file that lacks one: four times
+in microseconds and the count `retry_max`. The set below passes
+`Bounds::new`, and the example of the reconciler's guide repeats it. An
+owner of a shared volume serves under its four times while the volume
+answers each reservation Report inside 100 ms:
+
+| Key | Value | What it decides |
+| --- | --- | --- |
+| `window_us` | 10,000,000 | The owner serves for this long behind the submission of the last Report that showed it holding, and admits nothing outside that window. A shard of single reach starts only at 10,000,000 or below (`WINDOW_MAX_US` in `crates/kestrike/src/failover/single_reach.rs`). |
+| `report_period_us` | 1,000,000 | A serving owner submits its next Report this long behind the one before it, whatever it serves. An owner of single reach sends no Report and reads its shard record at this period, which renews its window the same way. |
+| `report_deadline_us` | 100,000 | A Report that is not certified this long behind its submission renews no window, and the owner gives it up. |
+| `clock_error_us` | 1,000 | The host's clock error, which the loader's rule adds to what the window has to pass. No code enforces it. |
+| `retry_max` | 2 | A bring-up whose driver refuses its periodic Report as unverified, out of range or unsupported more than this many times in a row ends held. |
+
+The loader holds the window to the other times: `window_us` is above the
+larger of `report_period_us` and `report_deadline_us`, plus
+`report_deadline_us` and `clock_error_us` (`Bounds::new` in
+`crates/kestrike/src/failover/bounds.rs`), and above `report_deadline_us`,
+`view_us`, twice `store_deadline_us` and the longer of
+`listing_deadline_us` and twice `store_deadline_us` together
+(`Periods::within` in `crates/kestrike/src/host/duties.rs`). The zone's
+file repeats the four times and the two counts under `owner`
+([Configuration file](agents/reconciler.md#configuration-file)).
+
+The edge of this set is the Report deadline against the time in which the
+volume answers a command. A volume that answers
+every command later than the deadline returns no Report in time. The owner
+then serves until the window of its last Report in time runs out,
+`window_us` behind that Report's submission, and from there it serves
+nothing, whatever the volume could still read. So a stretch of late
+answers that lasts `window_us` always ends so, and a shorter one can: in
+the runs below, under a window of 10 s and a Report period of 1 s, the
+owner served for the first 9.1 s of the stretch. Behind the window's end the owner's
+entry goes on reading `serving`, with the refusal `report-timeout`; the
+owner answers each read `OwnerUnavailable` and keeps its tenure and its
+state, and the first Report that returns inside the deadline opens the
+window again
+([A serving owner whose Report has aged past the bound](runbooks/failover/RB-route-device.md#a-serving-owner-whose-report-has-aged-past-the-bound)).
+
+Runs of another session on the plan's simulated device and store, one run
+a cell: the session store's owner of 28
+([How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes))
+on a shared `ebs` volume, under a window of 10,000,000 and a Report period
+of 1,000,000, with a device that answers each command, a Report among
+them, in the stated time for 30 s.
+
+| `report_deadline_us` | The device answers each command in | GETs complete, of 107,143 due in the 30 s |
+| --- | --- | --- |
+| 1,000 | 1.0 ms | 107,141 |
+| 1,000 | 1.1 ms | 32,596, each in the first 9.1 s |
+| 100,000 | 2 ms | 104,998 |
+| 100,000 | 150 ms | 428, each in the first 9.1 s |
+
+In the two rows where the window ran out the owner served again 127.8 ms
+behind the stretch's end, under the same tenure, and no cell lost a key. No
+device ran. A volume that answers some Reports in time and others late
+renews its window with each one in time, and no cell held such a volume.
+
 ## Under a stated rate
 
 An owner's file may hold the two rates its volume is provisioned for,
@@ -790,7 +851,8 @@ that deadline the least rates that plan are 356 operations and 93,323,264
 bytes a second, which end the 16 commands of that table. The bound holds for a volume that
 completes at its stated rates: a Report that returns late renews no serving
 window, so an owner whose Reports stay late serves to its window's end and
-nothing behind it until a Report certifies, and keeps its state.
+nothing behind it until a Report certifies, and keeps its state
+([The serving bounds of an owner](#the-serving-bounds-of-an-owner)).
 
 The table is also at most what the volume needs to reach its rate: the
 commands of 6 ms of its stated operations, rounded down, and no fewer than
