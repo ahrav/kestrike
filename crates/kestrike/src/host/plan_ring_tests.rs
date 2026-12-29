@@ -124,12 +124,8 @@ fn turned_each(
     }
 }
 
-const LEAD: u64 = 32 + 1;
-/// The 1,027- and 4,099-block cases use a 128-block margin plus the one block admitted during a pass.
-const WIDE_LEAD: u64 = 128 + 1;
-
-fn cut_of(region: u64, lead: u64, passes: u64) -> u64 {
-    region - region / 2 + (passes - 1) * (region - lead)
+fn cut_of(region: u64, passes: u64) -> u64 {
+    passes * (region - region / 2)
 }
 
 #[test]
@@ -143,8 +139,8 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_
     );
     assert_eq!(
         (left.cut, left.capture),
-        (cut_of(259, LEAD, 9), 10),
-        "nine passes, more than the four slots, the last at block 1,938, inside the eighth region: {left:?}"
+        (cut_of(259, 15), 16),
+        "fifteen passes, more than the four slots, one for each 130 blocks, the last at block 1,950: {left:?}"
     );
     assert_ne!(left.exit, Exit::Rerun(Rerun::Planned));
 }
@@ -160,8 +156,8 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_through_three_regions_of_
     );
     assert_eq!(
         (left.cut, left.capture),
-        (cut_of(1_027, WIDE_LEAD, 3), 4),
-        "three passes, at blocks 514, 1,412 and 2,310: {left:?}"
+        (cut_of(1_027, 5), 6),
+        "five passes, one for each 514 blocks, the last at block 2,570: {left:?}"
     );
 }
 
@@ -176,14 +172,11 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_past_one_region_of_1_024_
     );
     assert_eq!(
         (left.cut, left.capture),
-        (cut_of(4_099, WIDE_LEAD, 2), 3),
-        "the first pass at block 2,050, half the region under the capacity, and the second at 6,020: {left:?}"
+        (cut_of(4_099, 2), 3),
+        "two passes, at blocks 2,050 and 4,100, each with half the region left: {left:?}"
     );
 }
 
-/// A store that answers in 10 ms leaves 100 rounds between a Publish's answer and the step that raises the
-/// capacity over its cut. A pass of 20 ms and more lets in at most 8 blocks at 200 changes a second, so each pass
-/// leads the capacity by 40 blocks at the most and adds 219 or more: ten passes take the 2,072 blocks.
 #[test]
 fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capacity_counts() {
     let slow = Stepping {
@@ -197,8 +190,8 @@ fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capaci
         "{left:?}"
     );
     assert!(
-        (10..=11).contains(&left.capture),
-        "nine or ten passes behind the open's: {left:?}"
+        (15..=16).contains(&left.capture),
+        "fourteen or fifteen passes behind the open's: {left:?}"
     );
 }
 
@@ -411,7 +404,7 @@ fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_stops_its_grants_and_
         "{left:?}"
     );
     assert!(
-        left.taken == cut_of(259, 33, 3) + 259 - 32
+        left.taken == 259 - 259 / 2 + 2 * (259 - 33) + 259 - 32
             && (2 * 259 + 100..=left.taken).contains(&left.cut),
         "the third pass cut at 582, so the stray finds the tenure with room to block 841: it takes changes to \
          32 blocks ahead of that and rolls, and the roll's cut lies behind the stray: {left:?}"
@@ -2423,11 +2416,11 @@ fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followe
         (1, &Exit::Rerun(Rerun::Planned)),
         "{left:?}"
     );
-    let room = cut_of(259, 33, 53) + 259 - 32 - 12_000;
+    let room = cut_of(259, 92) + 259 - 32 - 12_000;
     assert_eq!(
         (left.taken, left.refused),
         (12_000 + room, 0),
-        "the 53rd pass cuts at block 11,882 and the region ends at block 12,141, so the tenure takes the 109 \
+        "the 92nd pass cuts at block 11,960 and the region ends at block 12,219, so the tenure takes the 187 \
          changes its room holds ahead of the roll's margin of 32 blocks and refuses none: {left:?}"
     );
     assert!(

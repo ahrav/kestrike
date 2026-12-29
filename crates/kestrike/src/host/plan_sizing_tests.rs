@@ -2879,6 +2879,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
          3,036 in the mean the journal had no room for 1,613 tries beside 24.7 million PUTs that it took. At half \
          of its rate, 18.7 million PUTs in ten minutes, none was refused.",
     );
+    assert_eq!(
+        (65_536 / 2 * 10_u64).div_ceil(4_150),
+        79,
+        "tenths of a second"
+    );
+    page.states("7.9 s at 4,150 blocks a second, and no start carries a longer one.");
+    page.states(
+        "a simulated owner of 1.78 million objects at 47,000 fills a second began 4.6 passes a minute where it began \
+         2.8.",
+    );
     page.states(
         "8,000 large PUTs a second over a full table asked for 3,500 blocks a second on a device",
     );
