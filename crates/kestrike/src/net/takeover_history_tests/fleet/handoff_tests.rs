@@ -89,7 +89,7 @@ pub(super) fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_it
     };
     assert_eq!(
         (wait.host, &wait.exit),
-        (H1, &Exit::Rerun(Rerun::RoleChanged))
+        (H1, &Exit::Rerun(Rerun::RoleUnsettled))
     );
     assert!(handed(&report).round <= wait.round, "{wait:?}");
     assert_eq!(report.hosts.role_changes, [(wait.round, S6, H1)]);
@@ -1460,22 +1460,28 @@ fn a_handoff_scripts_its_target_s_role_change_only_through_its_own_row_and_the_r
     let scripted = run_shared(&Config::handoff(1)).expect("a run inside the limits");
     let planned = run_shared(&Config::planned_handoff(1)).expect("a run inside the limits");
     let changed = Exit::Rerun(Rerun::RoleChanged);
-    for (report, cell, target) in [(&scripted, HANDOFF_CELL, H1), (&planned, HANDED, H5)] {
+    let unsettled = Exit::Rerun(Rerun::RoleUnsettled);
+    let ended = [
+        (&scripted, HANDOFF_CELL, H1, &unsettled),
+        (&planned, HANDED, H5, &changed),
+    ];
+    for (report, cell, target, exit) in ended {
         assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
         assert_eq!(hosts::unscripted_wait(report), None);
         let [wait] = &report.shards[cell].wait_exits[..] else {
             panic!("one ended period: {:?}", report.shards[cell].wait_exits);
         };
-        assert_eq!((wait.host, &wait.exit), (target, &changed));
+        assert_eq!((wait.host, &wait.exit), (target, exit));
     }
     // The rule's failure at the ended period of `cell`'s wait in `report`.
     let failure = |report: &Report, cell: usize| {
         let wait = &report.shards[cell].wait_exits[0];
         let place = format!(
-            "shard {} host {} round {} exit Rerun(RoleChanged)",
+            "shard {} host {} round {} exit {:?}",
             cell + 1,
             wait.host,
-            wait.round
+            wait.round,
+            wait.exit
         );
         Verdict::Fail(hosts::WAIT_EXIT, place)
     };
@@ -1597,10 +1603,11 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
     let failure = |report: &Report, cell: usize| {
         let wait = &report.shards[cell].wait_exits[0];
         let place = format!(
-            "shard {} host {} round {} exit Rerun(RoleChanged)",
+            "shard {} host {} round {} exit {:?}",
             cell + 1,
             wait.host,
-            wait.round
+            wait.round,
+            wait.exit
         );
         Some(Verdict::Fail(hosts::WAIT_EXIT, place))
     };

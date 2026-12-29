@@ -9,7 +9,7 @@
 //! 3. One inaccessible hugepage mapping of the whole backing, whose base must
 //!    be aligned to the hugepage size.
 //! 4. The whole mapping advised `MADV_DONTFORK`, ahead of every other call
-//!    on it.
+//!    the arena makes on it.
 //! 5. The validated mask bound to the whole mapping, then read and write
 //!    access enabled.
 //! 6. Per backing page, in address order: population of that page, a
@@ -25,11 +25,17 @@
 //! Page indices in every error count backing pages from the base.
 //!
 //! Under the kernel's binding a child forked behind step 4 holds no mapping of
-//! the arena, and one forked ahead of it holds the inaccessible range and no
-//! page of it: the platform returns the mapping with no page populated, and
-//! the population is step 6. An arena is returned only behind step 4, and a
+//! the arena, whichever call made the mapping. One forked ahead of step 4
+//! holds the inaccessible range. Of the anonymous mapping of `initialize` it
+//! holds no page: `map_hugepages` returns the mapping with no page populated,
+//! and the population is step 6. Of the shared mapping of `initialize_held`
+//! it shares the held file's pages with this process, and none of them
+//! copy-on-write. An arena is returned only behind step 4, and a
 //! device registration takes a returned arena, so no page of a registered
-//! arena is shared copy-on-write with a child: with no IOMMU a device
+//! arena is shared copy-on-write with a child. On a held start no write of
+//! the parent moves a frame, and the advice keeps a child from holding a
+//! shared mapping of memory a device addresses. The frame defect is the
+//! anonymous mapping's: with no IOMMU a device
 //! addresses each page by the frame the registration read once, and a write
 //! of the parent to a page a child shared could be served from another frame.
 //! The advice guards that one defect and supports no fork of a process that
@@ -53,6 +59,9 @@ use super::super::placement::{check_nodes, verify_chunk};
 use super::area::DmaArea;
 use super::config::{PoolKind, ValidatedBufferConfig};
 use super::pool::{Buffer, BufferPoolReport, PoolAnchor, PoolExhausted, Pools, RxPosted};
+use crate::bind::HeldStart;
+
+pub const ARENA: &str = "arena";
 
 /// Owner of one verified hugepage mapping and the platform that made it.
 ///
@@ -178,10 +187,21 @@ impl ArenaFailure {
                 phase: InitPhase::Map,
                 code: code @ OsCode(libc::ENOMEM),
                 ..
-            } => (
-                format!("the Map of {asked} failed: {}", words(code)),
-                Some(format!("reserve {free}, and run again")),
-            ),
+            } => {
+                let limit = match config.hugepage() {
+                    HugepageSize::TwoMiB => "hugetlb.2MB.rsvd.max",
+                    HugepageSize::OneGiB => "hugetlb.1GB.rsvd.max",
+                };
+                (
+                    format!(
+                        "the Map of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its reservation limit ({limit})",
+                        words(code)
+                    ),
+                    Some(format!(
+                        "reserve {free}, or raise that limit, and run again"
+                    )),
+                )
+            }
             InitError::Os {
                 phase: InitPhase::Populate,
                 code: code @ OsCode(libc::EFAULT),
@@ -307,7 +327,7 @@ impl ArenaBacking<'_> {
 /// # Errors
 ///
 /// `charged` returns `InitError::Envelope` on the first failed charge.
-pub(crate) fn charged(
+fn charged(
     config: &ValidatedBufferConfig,
     budget: &EngineBudget,
 ) -> Result<[EngineBudget; 2], InitError> {
@@ -317,6 +337,25 @@ pub(crate) fn charged(
     let backing_charged = charged;
     charged.charge(metadata).map_err(InitError::Envelope)?;
     Ok([backing_charged, charged])
+}
+
+/// # Errors
+///
+/// `admitted` returns the first error in this order: `PageSizeUnavailable`, `TopologyUnavailable`, `Placement` for
+/// `Region::Buffers`, or the error from `charged`.
+pub(crate) fn admitted<P: Platform>(
+    config: &ValidatedBufferConfig,
+    platform: &P,
+    budget: &EngineBudget,
+) -> Result<(usize, [EngineBudget; 2]), InitError> {
+    let page_size = platform
+        .page_size()
+        .map_err(InitError::PageSizeUnavailable)?;
+    let topology = platform
+        .topology()
+        .map_err(InitError::TopologyUnavailable)?;
+    check_nodes(Region::Buffers, config.nodes(), &topology).map_err(InitError::Placement)?;
+    Ok((page_size, charged(config, budget)?))
 }
 
 impl<P: Platform> BufferArena<P> {
@@ -343,23 +382,53 @@ impl<P: Platform> BufferArena<P> {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<Self, ArenaFailure> {
+        Self::initialize_over(config, platform, budget, |platform| {
+            platform.map_hugepages(config.backing_len(), config.hugepage())
+        })
+    }
+
+    /// The arena uses a shared mapping of [`ARENA`] in `held`.
+    ///
+    /// The mapping is excluded from a fork ahead of its bind, as [`initialize`](Self::initialize) excludes its
+    /// own. A refused advice returns `Os` with phase `ForkExclusion`, behind `MisalignedBase` and ahead of the
+    /// bind's `Os` with phase `Placement`, and releases the mapping once.
+    pub fn initialize_held(
+        config: &ValidatedBufferConfig,
+        held: &HeldStart,
+        platform: P,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, ArenaFailure> {
+        Self::initialize_over(config, platform, budget, |platform| {
+            let (len, unit) = (config.backing_len(), config.hugepage());
+            let page = u64::try_from(unit.bytes()).ok();
+            let held = held
+                .directory()
+                .map_err(|error| OsCode(error.raw_os_error().unwrap_or(libc::EIO)))?;
+            let (Ok(bytes), true) = (u64::try_from(len), held.page_bytes() == page) else {
+                return Err(OsCode(libc::EINVAL));
+            };
+            held.mapped(ARENA, bytes, |file| {
+                (platform.map_held_hugepages(file, len, unit)).map_err(|code| code.0)
+            })
+            .map_err(OsCode)
+        })
+    }
+
+    fn initialize_over(
+        config: &ValidatedBufferConfig,
+        platform: P,
+        budget: &mut EngineBudget,
+        map: impl FnOnce(&P) -> Result<NonNull<u8>, OsCode>,
+    ) -> Result<Self, ArenaFailure> {
         let refused = |error| ArenaFailure {
             error,
             retained: None,
         };
-        let page_size = platform
-            .page_size()
-            .map_err(|code| refused(InitError::PageSizeUnavailable(code)))?;
-        let topology = platform
-            .topology()
-            .map_err(|code| refused(InitError::TopologyUnavailable(code)))?;
-        check_nodes(Region::Buffers, config.nodes(), &topology)
-            .map_err(|error| refused(InitError::Placement(error)))?;
-        let [backing_charged, charged] = charged(config, budget).map_err(refused)?;
+        let (page_size, [backing_charged, charged]) =
+            admitted(config, &platform, budget).map_err(refused)?;
         let pools = Pools::with_capacity(config);
-        let base = platform
-            .map_hugepages(config.backing_len(), config.hugepage())
-            .map_err(|code| refused(os(InitPhase::Map, Region::Buffers)(code)))?;
+        let base =
+            map(&platform).map_err(|code| refused(os(InitPhase::Map, Region::Buffers)(code)))?;
         let mut arena = Self {
             platform,
             mapping: Mapping::owned(Region::Buffers, base, config.backing_len()),
@@ -401,7 +470,7 @@ impl<P: Platform> BufferArena<P> {
             });
         }
         let nodes = *self.config.nodes();
-        // SAFETY: `base` and `len` are the original base and full extent of the live mapping this platform's `map_hugepages` returned, still owned by the arena.
+        // SAFETY: `base` and `len` are the original base and full extent of the live mapping `self.platform` returned, still owned by the arena.
         unsafe { self.platform.advise_dont_fork(base, len) }
             .map_err(os(InitPhase::ForkExclusion, region))?;
         // SAFETY: as above.
@@ -572,6 +641,10 @@ impl<P: Platform> BufferArena<P> {
 
     pub fn config(&self) -> &ValidatedBufferConfig {
         &self.config
+    }
+
+    pub(crate) fn platform(&self) -> &P {
+        &self.platform
     }
 }
 

@@ -6,7 +6,9 @@
 //!
 //! Replies map to outcomes by the classification the store qualification recorded for this class with one attempt
 //! per request: `ConditionalCheckFailedException`, `ValidationException` and `AccessDeniedException` in a 4xx reply
-//! never accompany a commit, so they are "not committed"; every other error code, throttling included, and every
+//! guarantee that the write remains uncommitted ([`Outcome::NotCommitted`]). `ThrottlingException`,
+//! `ProvisionedThroughputExceededException` and `RequestLimitExceeded` in a 4xx reply map to
+//! [`Outcome::Throttled`]. Every other error code and every
 //! timeout or transport failure of a call that may have written a request byte are unknown. The exchange makes at
 //! most one attempt per call, because a retried conditional write whose first attempt committed reports
 //! `ConditionalCheckFailedException`.
@@ -15,7 +17,10 @@
 //! request byte. [`Outcome::Unknown`] applies only when the write request may have reached the service
 //! (UNKNOWN-MAY-COMMIT in [`super::contract`]).
 
-use super::{Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version, Write};
+use super::{
+    AT_ONCE, ITEM_LIMIT, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version,
+    Write,
+};
 use crate::failover::records::Namespace;
 
 /// A call that returned no success.
@@ -49,17 +54,39 @@ pub trait Exchange {
         keys.iter().map(|key| self.get(key)).collect()
     }
 
-    /// The write's conditional call: the `ver` it committed, taken from the store's reply, `ReturnValues = ALL_OLD`
-    /// with the old item's `ver + 1`, or 1 when the reply carries no old item.
+    /// On success, `write` derives the committed `ver` from the reply: with `ReturnValues = ALL_OLD`, the old
+    /// item's `ver + 1`, or 1 when the reply carries no old item.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault>;
 
     /// `write_all` applies [`Exchange::write`] to each element and returns the results in input order. An
     /// implementation may send the requests of one call concurrently. This default sends them in order.
+    ///
+    /// For an acknowledged element, an implementation may return the `ver` the element's request stores: 1 for
+    /// [`Write::Create`] and `expect + 1` for [`Write::Exact`].
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
         writes
             .iter()
             .map(|(key, write)| self.write(key, write))
             .collect()
+    }
+
+    /// [`Dynamo`] delegates [`Store::pause`] to this method.
+    fn pause(&mut self, _us: u64) -> Option<u64> {
+        None
+    }
+
+    /// The client uses `at_once` to size batches for [`Store::read_all`] and [`Store::write_all`].
+    fn at_once(&self) -> usize {
+        AT_ONCE
+    }
+
+    fn call_bytes(&self) -> usize {
+        usize::MAX
+    }
+
+    /// `limit` returns the maximum byte length of `val` for a `write` under `key`.
+    fn limit(&self, _key: &str) -> usize {
+        ITEM_LIMIT
     }
 
     /// The store-instance identity of the table the exchange read when it was built, with the contract of
@@ -78,13 +105,15 @@ impl<X: Exchange> Store for Dynamo<X> {
     }
 
     fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
-        self.0.get(&text(key)).map_err(|fault| match fault {
-            Fault::Error(_) => ReadFailure::Other,
-            Fault::Transport | Fault::Unsent => ReadFailure::Lost,
-        })
+        self.0.get(&text(key)).map_err(|fault| cause(&fault))
     }
 
     fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let read = self.read_all_cause(keys).into_iter();
+        read.map(|item| item.map_err(|_| Unavailable)).collect()
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
         let named: Vec<String> = keys.iter().map(text).collect();
         let mut results = self.0.get_all(&named);
         if results.len() != keys.len() {
@@ -94,7 +123,8 @@ impl<X: Exchange> Store for Dynamo<X> {
         keys.iter()
             .map(|_| match results.next() {
                 Some(Ok(item)) => Ok(item),
-                Some(Err(_)) | None => Err(Unavailable),
+                Some(Err(fault)) => Err(cause(&fault)),
+                None => Err(ReadFailure::Other),
             })
             .collect()
     }
@@ -119,6 +149,22 @@ impl<X: Exchange> Store for Dynamo<X> {
             .collect()
     }
 
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.0.pause(us)
+    }
+
+    fn at_once(&self) -> usize {
+        self.0.at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.0.call_bytes()
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(&text(key))
+    }
+
     fn namespace(&self) -> Namespace {
         self.0.namespace()
     }
@@ -133,12 +179,24 @@ fn outcome(written: Result<Version, Fault>) -> Outcome {
     }
 }
 
+/// A read that ended at a transport fault or before its first request byte is lost; a coded reply is the store's
+/// refusal.
+fn cause(fault: &Fault) -> ReadFailure {
+    match fault {
+        Fault::Error(_) => ReadFailure::Other,
+        Fault::Transport | Fault::Unsent => ReadFailure::Lost,
+    }
+}
+
 /// Maps an error code to the outcome the store qualification recorded for it.
 pub fn classify(code: &str) -> Outcome {
     match code.rsplit_once('#').map_or(code, |(_, bare)| bare) {
         "ConditionalCheckFailedException" => Outcome::NotCommitted(Refusal::Condition),
         "ValidationException" => Outcome::NotCommitted(Refusal::Rejected),
         "AccessDeniedException" => Outcome::NotCommitted(Refusal::Denied),
+        "ThrottlingException"
+        | "ProvisionedThroughputExceededException"
+        | "RequestLimitExceeded" => Outcome::Throttled,
         _ => Outcome::Unknown,
     }
 }

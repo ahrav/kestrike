@@ -808,7 +808,7 @@ fn unaccepted_datagrams_hold_nothing_after_send() {
     assert_eq!(f.arena.report(PoolKind::ReadResponse).mismatched, 0);
 }
 
-/// After a native post that failed past its ownership point, the chain the device may hold is quarantined: its buffers and references stay held until the device returns it once, and the transport refuses later sends.
+/// After a native post that failed past its ownership point, the chain the device may hold is quarantined: its buffers and references stay held until the device returns it once, and the transport takes nothing of a later send, which it answers `RecoveryDue`.
 #[test]
 fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
     let mut f = fixture();
@@ -827,7 +827,7 @@ fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
         uncertain: true,
         ..MockPort::open()
     };
-    assert_eq!(f.burst.send(&[datagram; 3]), Ok(1));
+    assert_eq!(f.burst.send(&[datagram; 3]), Ok(2));
     assert!(f.burst.poisoned());
     let report = f.burst.report();
     assert_eq!((report.quarantined, report.ring_full), (1, 1));
@@ -836,12 +836,7 @@ fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
         2,
         "the accepted chain and the uncertain one stay held"
     );
-    assert_eq!(
-        f.burst.send(&[datagram]),
-        Err(DatagramError::Failed {
-            code: Some(libc::EIO)
-        })
-    );
+    assert_eq!(f.burst.send(&[datagram]), Err(DatagramError::RecoveryDue));
     f.burst.port_mut().complete();
     assert_eq!(
         held(f.arena, PoolKind::PacketHeader),
@@ -1571,7 +1566,7 @@ fn an_uncertain_post_with_nothing_accepted_holds_only_its_chain() {
                 uncertain: true,
                 ..MockPort::open()
             };
-            assert_eq!(f.burst.send(&[datagram; 3]), Ok(0));
+            assert_eq!(f.burst.send(&[datagram; 3]), Ok(1));
         }
         drop(retained);
         let report = f.burst.report();
@@ -1822,6 +1817,9 @@ fn encoded(kind: Kind, index: u32, body: &[u8]) -> [u8; HEADER_LEN] {
     let total = u64::from(FRAGMENTS) * u64::from(FRAGMENT_LEN);
     let data = kind == Kind::Data;
     let header = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind,
         principal: 0,
         key_epoch: 0,
@@ -1854,7 +1852,7 @@ fn encoded(kind: Kind, index: u32, body: &[u8]) -> [u8; HEADER_LEN] {
     out
 }
 
-/// With eight ports, DATA uses source slot `(request_slot + index / STRIPE_FRAGMENTS) % 8`, so retransmissions use the same port. ACKs use `request_slot` regardless of fragment index.
+/// Consecutive stripes of one reply use consecutive source ports, wrapping within the owner's source-port range.
 #[test]
 fn encoded_data_fragments_leave_one_port_further_at_each_stripe() {
     let local = Station { ports: 8, ..LOCAL };
@@ -1906,7 +1904,104 @@ fn encoded_data_fragments_leave_one_port_further_at_each_stripe() {
     );
 }
 
-/// A frame's source port depends on its own header alone, so a burst shortened by prepare rejection or ring capacity sends the frame that leaves from the same port every time.
+#[test]
+fn the_31_fragments_of_one_request_leave_one_send_over_the_eight_source_ports() {
+    const FRAGMENTS: u32 = 31;
+    let local = Station { ports: 8, ..LOCAL };
+    let mut f = fixture_built(
+        mock::arena_sized([COUNT, COUNT, 40]),
+        Wire::new(local, &PEERS, &mut EngineBudget::unlimited()).unwrap(),
+        Box::new(iova),
+        Box::new(|| true),
+        mock::watch(),
+        40,
+        32,
+    );
+    f.burst.port_mut().ring = 64;
+    let retained = source(f.arena, 0x5A);
+    let fragment = 0..FRAGMENT_LEN as usize;
+    let body = &retained.bytes()[fragment.clone()];
+    let headers: Vec<[u8; HEADER_LEN]> = (0..FRAGMENTS)
+        .map(|index| encoded(Kind::Data, index, body))
+        .collect();
+    let data = |index: u32| Outgoing {
+        peer: PeerId(0),
+        header: &headers[index as usize],
+        payload: [
+            Payload::Retained(retained.source(fragment.clone()).unwrap()),
+            Payload::EMPTY,
+        ],
+    };
+    let object: Vec<Outgoing<'_, '_>> = (0..FRAGMENTS).map(data).collect();
+    let bursts = f.burst.port_mut().bursts;
+    assert_eq!(f.burst.send(&object), Ok(FRAGMENTS as usize));
+    let port = f.burst.port_mut();
+    assert_eq!(
+        (port.bursts - bursts, port.burst_len),
+        (1, FRAGMENTS as usize),
+        "the device's bursts for the send, and the chains of the one burst"
+    );
+    let left = |f: &mut Fixture| -> Vec<u16> {
+        let held = f.burst.port_mut().held.clone();
+        let offset = |head: &*mut sys::rte_mbuf| {
+            let frame = bytes(*head);
+            u16::from_be_bytes([frame[34], frame[35]]) - LOCAL.port
+        };
+        held.iter().map(offset).collect()
+    };
+    let first = left(&mut f);
+    let by_index: Vec<u16> = (0..FRAGMENTS)
+        .map(|index| ((6 + index) % 8) as u16)
+        .collect();
+    assert_eq!(
+        first, by_index,
+        "fragment `i` leaves from port `(6 + i) % 8`"
+    );
+    f.burst.port_mut().complete();
+    assert_eq!(
+        f.burst.report().sources,
+        [4, 4, 4, 4, 4, 3, 4, 4],
+        "the 31 fragments per source port"
+    );
+    let resent = [3, 13, 30];
+    assert_eq!(f.burst.send(&resent.map(data)), Ok(3));
+    assert_eq!(
+        left(&mut f),
+        resent.map(|index| first[index as usize]),
+        "a fragment sent again with no count leaves from the port of its first send"
+    );
+    f.burst.port_mut().complete();
+    for round in [1u8, 2] {
+        let sent = f.burst.send_counted(&resent.map(data), &[round, round]);
+        assert_eq!(sent, Ok(3));
+        let moved = [round, round, 0].map(u16::from);
+        assert_eq!(
+            left(&mut f),
+            [0, 1, 2].map(|at| (first[resent[at] as usize] + moved[at]) % 8),
+            "resend {round} of a fragment leaves {round} ports past its first send, and a datagram past the counts leaves as a first send"
+        );
+        f.burst.port_mut().complete();
+    }
+    let ack = encoded(Kind::Ack, FRAGMENTS, body);
+    let ack = Outgoing {
+        peer: PeerId(0),
+        header: &ack,
+        payload: [Payload::EMPTY; 2],
+    };
+    assert_eq!(f.burst.send(&[ack]), Ok(1));
+    assert_eq!(
+        left(&mut f),
+        [6],
+        "the ACK leaves from the request's own port"
+    );
+    f.burst.port_mut().complete();
+    assert_eq!(
+        f.burst.report().sources,
+        [4, 5, 5, 6, 8, 4, 5, 4],
+        "datagrams per source port"
+    );
+}
+
 #[test]
 fn source_ports_do_not_depend_on_what_leaves() {
     let local = Station { ports: 4, ..LOCAL };
@@ -2028,7 +2123,7 @@ fn a_pending_reset_recovers_in_place() {
     assert_eq!(containment.count(), 0);
 }
 
-/// An uncertain post's quarantined chain returns through the next turn's recovery, which clears the poison.
+/// An uncertain post returns the quarantined datagram in its count, as taken from the caller, and the quarantined chain returns through the next turn's recovery, which clears the poison. That recovery leaves the link up, so the reclaim that ran it reads as recovered until the next reclaim.
 #[test]
 fn an_uncertain_post_recovers_on_the_next_turn() {
     let mut f = fixture();
@@ -2043,12 +2138,25 @@ fn an_uncertain_post_recovers_on_the_next_turn() {
         uncertain: true,
         ..MockPort::open()
     };
-    assert_eq!(f.burst.send(&[datagram]), Ok(0));
+    assert_eq!(
+        f.burst.send(&[datagram]),
+        Ok(1),
+        "the count holds the quarantined datagram"
+    );
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 1);
     f.burst.reclaim();
     assert!(!f.burst.poisoned());
     assert_eq!(f.burst.report().recoveries, 1);
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 0);
+    assert!(
+        f.burst.recovered(),
+        "the reclaim whose recovery left the link up reads as recovered"
+    );
+    f.burst.reclaim();
+    assert!(
+        !f.burst.recovered(),
+        "the next reclaim, which recovers nothing, clears the answer"
+    );
 }
 
 /// Sends one datagram with `slices` retained payload slices, from one source buffer, into a port that takes nothing and reports the refused chain uncertain, keeping it only when `retain` is set.
@@ -2073,7 +2181,7 @@ fn send_uncertain(f: &mut Fixture, retain: bool, slices: usize) {
         port.accept = 0;
         port.uncertain = true;
         port.retain_uncertain = retain;
-        assert_eq!(f.burst.send(&[datagram]), Ok(0));
+        assert_eq!(f.burst.send(&[datagram]), Ok(1));
     }
     drop(retained);
     assert!(f.burst.poisoned());
@@ -2317,7 +2425,7 @@ fn reconciliation_settles_the_uncertain_chain_after_an_accepted_prefix() {
         port.accept = 1;
         port.uncertain = true;
         port.retain_uncertain = false;
-        assert_eq!(f.burst.send(&[datagram; 2]), Ok(1));
+        assert_eq!(f.burst.send(&[datagram; 2]), Ok(2));
     }
     drop(retained);
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 2);
@@ -2466,7 +2574,7 @@ fn resets_in_each_link_state() {
     let port = f.burst.port_mut();
     port.accept = 0;
     port.uncertain = true;
-    assert_eq!(f.burst.send(&[datagram]), Ok(0));
+    assert_eq!(f.burst.send(&[datagram]), Ok(1));
     f.burst.port_mut().reset = true;
     f.burst.reclaim();
     assert_eq!(
@@ -4153,7 +4261,9 @@ impl Driver {
         let (link, poisoned) = (self.f.burst.link(), self.f.burst.poisoned());
         let limit = plans.len().min(self.sizing.batch);
         let (free, top) = self.model_free();
-        let room = crate::storage::PacketLayout::of(4096).unwrap().data_room;
+        let room = crate::storage::PacketLayout::of(4096, crate::storage::device::PRIVATE)
+            .unwrap()
+            .data_room;
         let unregistered: Vec<bool> = (0..self.sources.len())
             .map(|slot| {
                 self.sources[slot]
@@ -4178,9 +4288,7 @@ impl Driver {
             let expected = if link != Link::Up {
                 Err(DatagramError::Closed)
             } else {
-                Err(DatagramError::Failed {
-                    code: Some(libc::EIO),
-                })
+                Err(DatagramError::RecoveryDue)
             };
             assert_eq!(outcome, expected, "P18 an inert send's result");
             assert_eq!(
@@ -4319,16 +4427,16 @@ impl Driver {
             "P3 the device accepted exactly the model's prefix, in order"
         );
         let uncertain = knobs.uncertain && accepted < ready;
+        let first = accepted + usize::from(uncertain);
         let expected_outcome = if ready == 0 && built > 0 {
             Err(DatagramError::Failed {
                 code: Some(prepare_error),
             })
         } else {
-            Ok(accepted)
+            Ok(first)
         };
         assert_eq!(outcome, expected_outcome, "P22 the result variant");
         expected.sent += accepted as u64;
-        let first = accepted + usize::from(uncertain);
         expected.ring_full += (ready - first) as u64;
         expected.prepare_refused += u64::from(ready < built);
         expected.quarantined += u64::from(uncertain);
@@ -5105,7 +5213,7 @@ fn a_source_frees_once_both_owner_and_device_released_it_in_either_order() {
     d.quiesce();
 }
 
-/// An uncertain post after an accepted prefix of two quarantines exactly the two-piece third chain: one quarantine, three header buffers held, and later sends fail with `EIO` without a port call. The proven stop settles it once, as returned when the device took it, whether it returned before the stop, at the stop or inside the burst, where the record saw no token, and as released when the device never took it; the released case leaves nothing held, so the recorded set was the chain.
+/// An uncertain post after an accepted prefix of two quarantines exactly the two-piece third chain: one quarantine, three header buffers held, and later sends are answered `RecoveryDue` without a port call. The proven stop settles it once, as returned when the device took it, whether it returned before the stop, at the stop or inside the burst, where the record saw no token, and as released when the device never took it; the released case leaves nothing held, so the recorded set was the chain.
 #[test]
 fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
     for (retain, free, early, released) in [
@@ -5127,7 +5235,7 @@ fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
             free,
             ..Knobs::OPEN
         };
-        assert_eq!(d.send(&plans, knobs), Ok(2));
+        assert_eq!(d.send(&plans, knobs), Ok(3));
         assert!(d.f.burst.poisoned());
         assert_eq!(d.f.burst.report().quarantined, 1);
         assert_eq!(
@@ -5137,9 +5245,7 @@ fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
         );
         assert_eq!(
             d.send(&plans[..1], Knobs::OPEN),
-            Err(DatagramError::Failed {
-                code: Some(libc::EIO)
-            })
+            Err(DatagramError::RecoveryDue)
         );
         if early {
             d.complete();
@@ -5291,7 +5397,7 @@ fn every_transmit_branch_allocates_nothing() {
             port.retain_uncertain,
             port.free_uncertain,
         ) = (1, true, retain, free);
-        assert_eq!(f.burst.send(&[good, good, good]), Ok(1));
+        assert_eq!(f.burst.send(&[good, good, good]), Ok(2));
         assert!(f.burst.send(&[good]).is_err(), "poisoned");
         assert_eq!(
             crate::instrument::allocations(),
@@ -5982,7 +6088,9 @@ fn a_header_of_eight_frames_builds_over_the_smallest_header_pool() {
         }),
         "no header pool has buffers below 4,096 bytes"
     );
-    let room = crate::storage::PacketLayout::of(4096).unwrap().data_room;
+    let room = crate::storage::PacketLayout::of(4096, crate::storage::device::PRIVATE)
+        .unwrap()
+        .data_room;
     let mut f = fixture();
     let frames: Vec<u8> = (0..MAX_PACKED_GETS * HEADER_LEN)
         .map(|at| (at / HEADER_LEN) as u8 + 1)

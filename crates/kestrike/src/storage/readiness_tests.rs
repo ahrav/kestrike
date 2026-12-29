@@ -742,3 +742,51 @@ fn no_readiness_state_admits_a_fill_under_pre_boundary_or_closed_authority() {
         );
     }
 }
+
+#[test]
+fn a_live_word_refuses_fills_bootstrapping_while_its_replacing_bit_is_set() {
+    use ReserveError::{Bootstrapping, Closed, Withdrawn};
+    for rows in ROWS {
+        for serving in [false, true] {
+            let word = live_word(rows);
+            if serving {
+                word.set_authority(Serving::Serving, 1);
+            }
+            assert_eq!(word.fill_refusal(), None, "premise: the word admits");
+            word.replace(true);
+            assert_eq!(
+                (word.state(), word.fill_refusal(), word.grants_recovered()),
+                (State::Live, Some(Bootstrapping), false),
+                "serving {serving} (rows {rows})"
+            );
+            word.set_authority(Serving::Serving, 2);
+            assert_eq!(
+                (word.fill_refusal(), word.replacing()),
+                (Some(Bootstrapping), true),
+                "a publication of the authority keeps the bit"
+            );
+            word.replace(false);
+            assert_eq!(
+                (word.state(), word.fill_refusal(), word.grants_recovered()),
+                (State::Live, None, true),
+                "serving {serving} (rows {rows}): the cleared bit admits"
+            );
+        }
+        let word = live_word(rows);
+        word.replace(true);
+        for (authority, refusal) in [
+            (Serving::Recovering, Bootstrapping),
+            (Serving::Withdrawn, Withdrawn),
+            (Serving::PreBoundary, Closed),
+            (Serving::Closed, Closed),
+        ] {
+            word.set_authority(authority, 3);
+            assert_eq!(word.fill_refusal(), Some(refusal), "{authority:?}");
+        }
+        word.apply(Event::Withdraw).unwrap();
+        assert_eq!(
+            (word.state(), word.fill_refusal(), word.replacing()),
+            (State::Withheld, Some(Closed), true)
+        );
+    }
+}

@@ -3,6 +3,8 @@
 //! for word.
 
 use super::{IDLE_US, notes};
+use crate::heap::limited;
+use crate::tools::measure_raw_pair::derive::Roomless;
 use crate::tools::measure_raw_pair::raw::tests::{
     overdue, page_lines, paged, part, read as taken, samples, silent, silent_from, started,
     workload,
@@ -27,7 +29,7 @@ fn read(start_us: u64, end_us: u64, lag_us: u64, class: u8) -> Sample {
 fn stated(bodies: &[u64], rows: Vec<Sample>) -> Vec<String> {
     let end_us = rows.iter().map(Sample::end_us).max().unwrap_or(1000);
     let open = part("open", 0, (1000, end_us), rows);
-    notes(bodies, &open, false, false)
+    notes(bodies, &open, false, false).expect("the lists of the reads' figures find memory")
 }
 
 /// Twelve rows in the order they started, by the greatest end of the rows before each. The first read has no
@@ -153,7 +155,8 @@ fn the_first_sentence_names_a_page_command_that_may_stand_beside_the_part_s_rows
     let bodies = workload().object_bytes().to_vec();
     let first = |text: &str| {
         let raw = taken(Which::Volume, text).unwrap();
-        notes(&bodies, raw.open(), false, raw.open_unread())[0].clone()
+        let notes = notes(&bodies, raw.open(), false, raw.open_unread());
+        notes.unwrap()[0].clone()
     };
     let plain = samples(Which::Volume, 3);
     let late = "the reading asked at 994 did not return inside 1000000 microseconds";
@@ -173,4 +176,21 @@ fn the_first_sentence_names_a_page_command_that_may_stand_beside_the_part_s_rows
     for file in [paged(&plain), failed, later] {
         assert_eq!(first(&file), WHAT);
     }
+}
+
+/// A size's list of lags takes its room as it grows, by a reservation that can fail. The
+/// fixture's volume holds 577 and 690 reads of two of its body sizes, whose lags ask at the 513th for the
+/// room of 1,024: under an allocator that refuses a request of those 8,192 bytes the form ends at a list of
+/// 512 members, where a growth that cannot fail would end the process, and under one that takes them the
+/// form is the one given under no limit. A size's lists of spans grow through the same function and hold no
+/// more members than its lags, which are kept first, so no limit refuses a span's room ahead of a lag's:
+/// the function's own case in the derivation's cases holds what they stand on.
+#[test]
+fn a_list_of_the_reads_figures_that_finds_no_memory_ends_the_arrival_s_form() {
+    let bodies = workload().object_bytes().to_vec();
+    let raw = taken(Which::Volume, &samples(Which::Volume, 3)).unwrap();
+    let formed = |limit: usize| limited(limit, || notes(&bodies, raw.open(), false, false));
+    assert_eq!(formed(8191), Err(Roomless(512)));
+    let whole = formed(usize::MAX).expect("the form under no limit");
+    assert_eq!((whole.len(), formed(8192)), (5, Ok(whole)));
 }

@@ -12,14 +12,19 @@ use std::time::Duration;
 
 use crate::building::{MEASURE_NAME, OUT, TOOLS_NAME};
 use crate::custody::{self, Lock};
+use crate::inputs::{self, Kind, SHAPE, WORKLOAD};
+use crate::record::{Launched, RECORD as CELL_RECORD, Record};
 use crate::samples::{self, Saturation};
-use crate::{system, tree};
+use crate::{json, sha256, system, tree};
 
 /// `verify` exits `UNKNOWN` when preparation, command execution, sample processing, or a write of
 /// one of its lines to standard output returns an error.
 pub(crate) const UNKNOWN: u8 = 128;
 
-const MEASURE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure";
+pub(crate) const CACHE: &str = "vol-0";
+
+/// The measure takes the shipped clock provider where this word is unset, and that provider needs a daemon on the host.
+pub(crate) const CLOCK: &str = "scripted";
 
 pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
@@ -36,9 +41,7 @@ pub(crate) const GATE: &str = "device.lock";
 
 pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 
-pub(crate) const WORKLOAD: &str = "campaign-perf/bench/workload.json";
-
-pub(crate) const SHAPE: &str = "campaign-perf/bench/shape.json";
+const TEXT_LIMIT: u64 = 1 << 20;
 
 pub(crate) const RECORD: &str = "check-commit";
 
@@ -67,21 +70,48 @@ const MAPPINGS: &str = "mappings";
 
 const HANDOFF: &str = "cell-release";
 
+const DISCARD: &str = "cell-discard";
+
 const HEAD_BYTES: u64 = 4096;
+
+const RECORD_BYTES: u64 = 65_535 * 34 + (1 << 20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
+    pub(crate) inputs: String,
     pub(crate) bytes: u64,
     pub(crate) seed: u64,
     pub(crate) limit_s: u64,
+    pub(crate) whole: bool,
 }
 
 impl Options {
+    pub(crate) fn compare(&self, kind: Kind) -> &'static str {
+        kind.compare(self.whole)
+    }
+
     pub(crate) fn parse(arguments: &[String]) -> Result<Self, String> {
         let mut found: [Option<u64>; 3] = [None; 3];
         let names = ["--bytes", "--seed", "--limit-s"];
+        let (mut directory, mut whole) = (None, false);
         let mut rest = arguments.iter();
         while let Some(name) = rest.next() {
+            if name == "--inputs" {
+                let value = rest.next().ok_or("--inputs takes a value")?;
+                inputs::directory(value).map_err(|refusal| format!("--inputs: {refusal}"))?;
+                if directory.replace(value.clone()).is_some() {
+                    return Err("--inputs stands twice".to_owned());
+                }
+                continue;
+            }
+            if name == "--compare" {
+                match rest.next().map(String::as_str) {
+                    Some("whole") if !whole => whole = true,
+                    Some("whole") => return Err("--compare stands twice".to_owned()),
+                    other => return Err(format!("--compare takes whole, not {other:?}")),
+                }
+                continue;
+            }
             let at = (names.iter().position(|known| known == name))
                 .ok_or_else(|| format!("verify takes no argument {name:?}"))?;
             let value = rest.next().ok_or_else(|| format!("{name} takes a value"))?;
@@ -92,16 +122,18 @@ impl Options {
                 return Err(format!("{name} stands twice"));
             }
         }
-        match found {
-            [Some(_), Some(_), Some(limit_s)] if !(1..=MAX_LIMIT_S).contains(&limit_s) => {
+        match (directory, found) {
+            (_, [_, _, Some(limit_s)]) if !(1..=MAX_LIMIT_S).contains(&limit_s) => {
                 Err(format!("--limit-s takes 1 to {MAX_LIMIT_S}, not {limit_s}"))
             }
-            [Some(bytes), Some(seed), Some(limit_s)] => Ok(Self {
+            (Some(inputs), [Some(bytes), Some(seed), Some(limit_s)]) => Ok(Self {
+                inputs,
                 bytes,
                 seed,
                 limit_s,
+                whole,
             }),
-            _ => Err("verify takes --bytes, --seed and --limit-s".to_owned()),
+            _ => Err("verify takes --inputs, --bytes, --seed and --limit-s".to_owned()),
         }
     }
 }
@@ -208,57 +240,71 @@ pub(crate) fn verified(
         out,
         format_args!(
             "verify: run {}: KESTRIKE_CELL_COMMIT {} is {}",
-            run.name,
+            run.launched.run,
             run.named.id(),
             run.named.said()
         ),
     )?;
     let status = (run.command(host)?.status())
         .map_err(|error| format!("{} cannot start: {error}", run.measure.display()))?;
-    let counted = judged(&run.name, &run.state, status)?;
+    let counted = judged(&run.launched, &run.state, status)?;
     said(
         out,
         format_args!(
             "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
-            run.name, counted.gets, counted.hits
+            run.launched.run, counted.gets, counted.hits
         ),
     )?;
     Ok(counted)
 }
 
-pub(crate) fn judged(name: &str, state: &Path, status: ExitStatus) -> Result<Saturation, String> {
+pub(crate) fn judged(
+    launched: &Launched,
+    state: &Path,
+    status: ExitStatus,
+) -> Result<Saturation, String> {
+    let name = &launched.run;
     assert!(
         status.success(),
         "the measure run {name} exited {status}; its records stand in {}",
         state.display()
     );
-    let samples = state.join("cell-samples");
-    let read = |error: std::io::Error| samples::Fault::Read(error.to_string());
-    let opened = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(custody::NONBLOCK)
-        .open(&samples)
-        .map_err(read)
-        .and_then(|file| {
-            if file.metadata().map_err(read)?.is_file() {
-                Ok(file)
-            } else {
-                Err(samples::Fault::Read("it is no regular file".to_owned()))
-            }
-        });
-    let counted = opened
-        .and_then(|file| samples::saturation(BufReader::new(file)))
-        .map_err(|fault| {
-            format!(
-                "the measure run {name} exited 0 and its outcome is unknown: {}: {fault}",
-                samples.display()
-            )
-        })?;
+    let counted = recounted(launched, state).map_err(|fault| {
+        format!("the measure run {name} exited 0 and its outcome is unknown: {fault}")
+    })?;
     hold(name, &counted);
     Ok(counted)
 }
 
+/// `recounted` counts the samples file of the bytes that the measure's judge read, by the digest in the run's record.
+fn recounted(launched: &Launched, state: &Path) -> Result<Saturation, String> {
+    let (record, samples) = (state.join(CELL_RECORD), state.join("cell-samples"));
+    let stated = |fault: String| format!("{}: {fault}", record.display());
+    let record = Record::of(&bounded_text(&record)?, launched).map_err(stated)?;
+    let named = |fault: String| format!("{}: {fault}", samples.display());
+    let file = custody::regular(&samples).map_err(named)?;
+    let mut reader = BufReader::new(sha256::Digested::new(file));
+    let launch = (
+        &*launched.run,
+        launched.kind.word(),
+        launched.seed,
+        &*launched.workload_sha256,
+    );
+    let counted =
+        samples::saturation(&mut reader, launch).map_err(|fault| named(fault.to_string()))?;
+    match reader.into_inner().hex() == record.samples_sha256().map_err(stated)? {
+        true => Ok(counted),
+        false => Err(named("other bytes than the record states".to_owned())),
+    }
+}
+
 pub(crate) fn hold(run: &str, counted: &Saturation) {
+    assert!(
+        counted.mismatched == 0,
+        "the measure run {run}: {} get rows read mismatched, the first at line {} of its samples file",
+        counted.mismatched,
+        counted.first_mismatched.unwrap_or_default()
+    );
     assert!(
         counted.errors == 0,
         "the measure run {run}: {} of the saturation's {} get rows read error, the first at line {} of its \
@@ -321,15 +367,44 @@ impl Named {
 pub(crate) struct Contract {
     pub(crate) workload: PathBuf,
     pub(crate) shape: PathBuf,
+    pub(crate) kind: Kind,
+    pub(crate) workload_sha256: String,
+    pub(crate) shape_sha256: String,
     pub(crate) named: Named,
 }
 
-pub(crate) fn contract(top: &Path, base: Option<OsString>) -> Result<Contract, String> {
+pub(crate) fn contract(
+    top: &Path,
+    inputs: &str,
+    base: Option<OsString>,
+) -> Result<Contract, String> {
+    let directory = inputs::placed(top, inputs)?;
+    let workload = regular(directory.join(WORKLOAD))?;
+    let shape = regular(directory.join(SHAPE))?;
+    let text = bounded_text(&workload)?;
+    let kind = json::parse(&text).and_then(|value| Kind::of(&value));
     Ok(Contract {
-        workload: regular(top.join(WORKLOAD))?,
-        shape: regular(top.join(SHAPE))?,
+        kind: kind.map_err(|fault| format!("{}: {fault}", workload.display()))?,
+        workload_sha256: sha256::hex(text.as_bytes()),
+        shape_sha256: sha256::hex(bounded_text(&shape)?.as_bytes()),
+        workload,
+        shape,
         named: Named::of(top, base)?,
     })
+}
+
+/// `bounded_text` reads a regular file of at most [`TEXT_LIMIT`] bytes.
+fn bounded_text(path: &Path) -> Result<String, String> {
+    let named = |fault: String| format!("{}: {fault}", path.display());
+    let found = fs::symlink_metadata(path).map_err(|error| named(error.to_string()))?;
+    if !found.is_file() {
+        return Err(named("it is no regular file".to_owned()));
+    }
+    let held = custody::read_held(path, &found, TEXT_LIMIT + 1)?;
+    if held.len() as u64 > TEXT_LIMIT {
+        return Err(named(format!("it passes {TEXT_LIMIT} bytes")));
+    }
+    String::from_utf8(held).map_err(|_| named("it is not UTF-8".to_owned()))
 }
 
 fn regular(path: PathBuf) -> Result<PathBuf, String> {
@@ -341,7 +416,7 @@ fn regular(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 struct Run {
-    name: String,
+    launched: Launched,
     measure: PathBuf,
     state: PathBuf,
     named: Named,
@@ -374,8 +449,13 @@ impl Run {
         custody::private(&root)?;
         node(&device)?;
         let measure = regular(top.join(OUT).join(MEASURE_NAME))?;
+        let named = |fault: String| format!("{}: {fault}", measure.display());
+        let published = custody::regular(&measure).map_err(named)?;
+        let executable_sha256 = sha256::Digested::new(published).drained();
+        let executable_sha256 =
+            executable_sha256.map_err(|error| named(format!("it cannot be read: {error}")))?;
         let tools = regular(top.join(OUT).join(TOOLS_NAME))?;
-        let contract = contract(top, host.var(BASE).cloned())?;
+        let contract = contract(top, &options.inputs, host.var(BASE).cloned())?;
         let user = custody::user()?;
         let gate = admitted(&host.gate(&root, &device, &volume, options, user))?;
         let name = name()?;
@@ -383,6 +463,7 @@ impl Run {
         let inputs = Inputs {
             name: &name,
             device: &device,
+            volume: &volume,
             manifest: &manifest,
             commit: contract.named.id(),
             state: &state,
@@ -390,6 +471,7 @@ impl Run {
             tools: &tools,
             top,
             shape: &contract.shape,
+            kind: contract.kind,
         };
         let cell = cell(&inputs, options)?;
         let held = made(&root, &state)?;
@@ -399,7 +481,15 @@ impl Run {
             .filter_map(|name| Some(((*name).to_owned(), host.var(name)?.clone())))
             .collect();
         Ok(Self {
-            name,
+            launched: Launched {
+                run: name,
+                kind: contract.kind,
+                seed: options.seed,
+                workload_sha256: contract.workload_sha256,
+                shape_sha256: contract.shape_sha256,
+                compare: options.compare(contract.kind),
+                executable_sha256,
+            },
             measure,
             state,
             named: contract.named,
@@ -414,6 +504,7 @@ impl Run {
             .map_err(|error| format!("{} cannot be held: {error}", self.gate.path.display()))?;
         Ok(measure_command(
             &self.measure,
+            self.launched.kind,
             &self.cell,
             &self.allowed,
             host.vars.iter().map(|(name, _)| name.clone()),
@@ -425,6 +516,7 @@ impl Run {
 pub(crate) struct Inputs<'a> {
     pub(crate) name: &'a str,
     pub(crate) device: &'a str,
+    pub(crate) volume: &'a str,
     pub(crate) manifest: &'a str,
     pub(crate) commit: &'a str,
     pub(crate) state: &'a Path,
@@ -432,6 +524,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) tools: &'a Path,
     pub(crate) top: &'a Path,
     pub(crate) shape: &'a Path,
+    pub(crate) kind: Kind,
 }
 
 pub(crate) fn cell(
@@ -458,24 +551,42 @@ pub(crate) fn cell(
         ("TOP", text(inputs.top)?),
         ("CLASS", "characterization".to_owned()),
         ("SHAPE", text(inputs.shape)?),
+        ("ADMITTED_SERIAL", inputs.volume.to_owned()),
+        ("CLOCK", CLOCK.to_owned()),
+        ("COMPARE", options.compare(inputs.kind).to_owned()),
     ];
+    let local = match inputs.kind {
+        Kind::Ebs => Vec::new(),
+        Kind::Nvme => vec![
+            ("VOLUME", CACHE.to_owned()),
+            ("SERIAL", inputs.volume.to_owned()),
+            ("KIND", inputs.kind.word().to_owned()),
+        ],
+    };
     Ok(cell
         .into_iter()
+        .chain(local)
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value))
         .collect())
 }
 
+pub(crate) const fn measure_word(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Ebs => "measure",
+        Kind::Nvme => "kinds-measure",
+    }
+}
+
 pub(crate) fn measure_command(
     measure: &Path,
+    kind: Kind,
     cell: &[(String, String)],
     allowed: &[(String, OsString)],
     inherited: impl Iterator<Item = OsString>,
     input: Stdio,
 ) -> Command {
     let mut command = Command::new(measure);
-    command
-        .args(["--ignored", "--exact", MEASURE, "--nocapture"])
-        .stdin(input);
+    command.arg(measure_word(kind)).stdin(input);
     for name in inherited {
         if name
             .to_str()
@@ -551,6 +662,15 @@ pub(crate) fn pinned(sys: &Path, device: &str, volume: &str) -> Result<(), Strin
 
 /// `quarantined` permits an optional regular file named [`GATE`] alongside run directories.
 pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), String> {
+    quarantined_by(root, boot, user, &mut |_| {})
+}
+
+pub(crate) fn quarantined_by(
+    root: &Path,
+    boot: &str,
+    user: u32,
+    ahead: &mut dyn FnMut(&Path),
+) -> Result<(), String> {
     let failed =
         |path: &Path, error: std::io::Error| format!("{} cannot be read: {error}", path.display());
     for entry in fs::read_dir(root).map_err(|error| failed(root, error))? {
@@ -573,21 +693,25 @@ pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), Stri
             ));
         }
         let mark = path.join(UNSTOPPED);
-        if let Some(held) = held(&mark)?
+        if let Some(held) = held(&mark, HEAD_BYTES)?
             && !stale(&held, boot)
         {
             return Err(format!(
-                "{} holds a stop left unproven in this boot, or no boot's id: reboot the host before the next bind",
+                "{} holds a stop left unproven in this boot, or no boot's id: reboot the host before the next bind; \
+                 a mark that states no boot's id holds through the reboot, until the archive and removal of its run directory behind it",
                 mark.display()
             ));
         }
         for record in bound(&path)? {
-            if let Some(held) = held(&record)?
+            ahead(&record);
+            if let Some(held) = held(&record, RECORD_BYTES + 1)?
                 && !stale(&boot_line(&held), boot)
             {
                 return Err(format!(
                     "{} holds a bind of this boot, or of no boot, whose release is unproven: run the \
-                     cell's pass that empties the state directory, or reboot the host, before the next bind",
+                     cell's pass that empties the state directory, or reboot the host, before the next bind; \
+                     an entry that states no single boot's id holds through both, until a reboot and then \
+                     the archive and removal of its run directory",
                     record.display()
                 ));
             }
@@ -596,12 +720,17 @@ pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), Stri
     Ok(())
 }
 
+/// Reading `mappings` again ensures the scan sees a record even if one rename moves it between `mappings` and `cell-discard` during the scan.
 fn bound(run: &Path) -> Result<Vec<PathBuf>, String> {
     let handoff = run.join(HANDOFF);
+    let mut records = vec![run.join(MAPPINGS), run.join(DISCARD), run.join(MAPPINGS)];
     match fs::symlink_metadata(&handoff) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![run.join(MAPPINGS)]),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(records),
         Err(error) => Err(format!("{} cannot be read: {error}", handoff.display())),
-        Ok(found) if found.is_dir() => Ok(vec![run.join(MAPPINGS), handoff.join(MAPPINGS)]),
+        Ok(found) if found.is_dir() => {
+            records.push(handoff.join(MAPPINGS));
+            Ok(records)
+        }
         Ok(_) => Err(format!(
             "{} is no directory, as the cell's release handoff is",
             handoff.display()
@@ -610,21 +739,23 @@ fn bound(run: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// `held` returns `Ok(None)` for a missing entry and `Ok(Some(Vec::new()))` for a non-regular entry.
-fn held(path: &Path) -> Result<Option<Vec<u8>>, String> {
+fn held(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
-        Ok(found) if found.is_file() => custody::read_held(path, &found, HEAD_BYTES).map(Some),
+        Ok(found) if found.is_file() => custody::read_held(path, &found, limit).map(Some),
         Ok(_) => Ok(Some(Vec::new())),
     }
 }
 
 fn boot_line(record: &[u8]) -> Vec<u8> {
-    record
+    let mut boots = record
         .split(|byte| *byte == b'\n')
-        .find_map(|line| line.strip_prefix(b"boot="))
-        .map(<[u8]>::to_vec)
-        .unwrap_or_default()
+        .filter_map(|line| line.strip_prefix(b"boot="));
+    match (boots.next(), boots.next()) {
+        (Some(only), None) if record.len() as u64 <= RECORD_BYTES => only.to_vec(),
+        _ => Vec::new(),
+    }
 }
 
 fn stale(held: &[u8], boot: &str) -> bool {

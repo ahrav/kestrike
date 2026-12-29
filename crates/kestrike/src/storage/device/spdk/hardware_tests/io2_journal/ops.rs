@@ -268,11 +268,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                 | FillReserveError::RetiredPressure
                 | FillReserveError::LeaseLimit,
             ) => Some(Outcome::Refused),
+            // A storage-level fill is not asked whether the suffix log can take its record, so neither history
+            // cause reaches this reservation; either one reads as an error, as every cause below does.
+            Err(FillReserveError::HistoryUnready | FillReserveError::HistoryFull) => {
+                Some(Outcome::Error)
+            }
             Err(_) => Some(Outcome::Error),
         }
     }
 
-    /// Publishes each fill whose record is whole. A publication the log refuses, like one the index or a gate refuses, reads `Refused`.
+    /// Publishes each fill whose record is whole. A publication the log refuses, like one the index or a gate refuses, reads `Refused`. Removing a fill preserves the relative order of the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let mut at = 0;
         while at < self.fills.len() {
@@ -283,7 +288,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
             }
             let Filling {
                 id, fill, bytes, ..
-            } = self.fills.swap_remove(at);
+            } = self.fills.remove(at);
             self.staged -= bytes.len();
             drop(bytes);
             self.departed = true;
@@ -416,19 +421,23 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
 }
 
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
+    let Class { metadata, body } = reading.class;
+    let length = reading.class.staged();
+    if !reading.matched || reading.seen > length {
+        return Outcome::Mismatched;
+    }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let Class { metadata, body } = reading.class;
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
-    let whole = reading.matched && split && reading.seen == metadata + body;
+    let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
-        Outcome::Error
+        Outcome::Mismatched
     }
 }
 

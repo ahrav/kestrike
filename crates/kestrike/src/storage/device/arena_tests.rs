@@ -15,12 +15,16 @@ use std::os::fd::AsRawFd;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
+use super::super::area_listing::assert_on_every_area;
+use super::super::finalize::Finalization;
 use super::super::init::{InitError, InitPhase};
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::mapping::{Region, RetainedMapping};
 use super::super::os::{HugepageSize, LinuxPlatform, OsCode, Platform};
-use super::super::placement::{NodeMask, PlacementError};
-use super::super::test_platform::{Call, Fail, Log, Op, TestPlatform};
+use super::super::owner::Storage;
+use super::super::placement::{NodeMask, PlacementConfig, PlacementError};
+use super::super::publish_tests::{index_config, storage_config};
+use super::super::test_platform::{Call, Fail, Log, Op, TestPlatform, finalize};
 use super::{ArenaFailure, BufferArena, BufferConfig, PoolKind, PoolSpec, Pools, Released};
 use crate::exact_child::{self, ExactChild, Outcome};
 
@@ -571,7 +575,8 @@ fn release_refuses_while_a_device_mempool_serves_a_kind() {
             (PoolKind::Maintenance, true),
             (PoolKind::PacketReceive, false),
             (PoolKind::PacketHeader, false),
-            (PoolKind::Reservation, false)
+            (PoolKind::Reservation, false),
+            (PoolKind::ReceiveSmall, false)
         ]
     );
     assert!(blocked.held.iter().all(|(_, count)| *count == 0));
@@ -618,8 +623,10 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
             libc::ENOMEM,
             &[0][..],
             format!(
-                "the Map of 2 hugepages of 2 MiB on node 0 failed: {}; reserve 2 free 2 MiB pages on node 0 \
-                 beyond the native environment's draw from the same pool, and run again",
+                "the Map of 2 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+                 there or this process's hugetlb control group is at its reservation limit \
+                 (hugetlb.2MB.rsvd.max); reserve 2 free 2 MiB pages on node 0 beyond the native environment's \
+                 draw from the same pool, or raise that limit, and run again",
                 words(libc::ENOMEM)
             ),
         ),
@@ -720,8 +727,10 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
     assert_eq!(
         short.refusal(&one_gib),
         format!(
-            "the Map of 1 hugepage of 1 GiB on node 0 failed: {}; reserve 1 free 1 GiB page on node 0 \
-             beyond the native environment's draw from the same pool, and run again",
+            "the Map of 1 hugepage of 1 GiB on node 0 failed: {}, as it does where the pages run short there or \
+             this process's hugetlb control group is at its reservation limit (hugetlb.1GB.rsvd.max); reserve \
+             1 free 1 GiB page on node 0 beyond the native environment's draw from the same pool, or raise \
+             that limit, and run again",
             words(libc::ENOMEM)
         )
     );
@@ -793,7 +802,8 @@ struct HugepageHost {
     kernel: String,
     total: usize,
     free: usize,
-    overcommit: usize,
+    /// The pool's overcommit limit as sysfs gave it, or `None` where the attribute did not read as a count.
+    overcommit: Option<usize>,
     free_by_node: Vec<(usize, usize)>,
     /// Whether the kernel supports 1 GiB hugepages at all, and if so the
     /// size of its persistent pool.
@@ -839,14 +849,14 @@ fn hugepage_host() -> (std::sync::MutexGuard<'static, ()>, HugepageHost) {
         kernel,
         total: read_count(&format!("{pool}/nr_hugepages")).unwrap_or(0),
         free: read_count(&format!("{pool}/free_hugepages")).unwrap_or(0),
-        overcommit: read_count(&format!("{pool}/nr_overcommit_hugepages")).unwrap_or(0),
+        overcommit: read_count(&format!("{pool}/nr_overcommit_hugepages")),
         free_by_node,
         one_gib_pool: std::fs::exists(ONE_GIB_POOL)
             .unwrap()
             .then(|| read_count(&format!("{ONE_GIB_POOL}/nr_hugepages")).unwrap()),
     };
     eprintln!(
-        "hugepage host: kernel {}, nr_hugepages {}, free {}, nr_overcommit_hugepages {}, free by node {:?}, 1 GiB pool {:?}",
+        "hugepage host: kernel {}, nr_hugepages {}, free {}, nr_overcommit_hugepages {:?}, free by node {:?}, 1 GiB pool {:?}",
         host.kernel, host.total, host.free, host.overcommit, host.free_by_node, host.one_gib_pool
     );
     (guard, host)
@@ -895,7 +905,11 @@ fn native_config(nodes: NodeMask, pools: &[PoolSpec]) -> BufferConfig<'_> {
 #[ignore = "needs reserved 2 MiB hugepages"]
 fn native_hugepage_arena_initializes_reports_placement_and_releases() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let node = host.free_by_node.iter().find(|(_, free)| *free >= 2);
     require(
         node.is_some(),
@@ -903,11 +917,30 @@ fn native_hugepage_arena_initializes_reports_placement_and_releases() {
         &host,
     );
     let node = node.unwrap().0;
+    let base_page = LinuxPlatform.page_size().unwrap();
+    // An owner's indexed storage ahead of its arena, as the product initializes the two, at the runtime's
+    // page size and on the node the arena takes. It records on a platform of its own, since the arena
+    // platform's whole log is compared with the bring-up sequence below.
+    let mut owner_config = storage_config(8);
+    owner_config.page_size = base_page;
+    owner_config.volume.nodes = node_mask(&[node]);
+    let owner_config = owner_config.validate().unwrap();
+    let index = index_config(&[8], (1, 1), 1)
+        .validate(&owner_config)
+        .unwrap();
+    let storage_platform = TestPlatform::linux();
+    let storage_log = storage_platform.log();
+    let mut storage = Storage::initialize_indexed(
+        &owner_config,
+        index,
+        &PlacementConfig { control_home: node },
+        storage_platform,
+    )
+    .unwrap();
     let pools = native_pools(2);
     let validated = native_config(node_mask(&[node]), &pools)
         .validate()
         .unwrap();
-    let base_page = LinuxPlatform.page_size().unwrap();
     let platform = TestPlatform::linux();
     let log = platform.log();
     let mut budget = EngineBudget::new(usize::MAX);
@@ -933,15 +966,30 @@ fn native_hugepage_arena_initializes_reports_placement_and_releases() {
     };
     assert_eq!(result, 0);
     assert!(status.iter().all(|byte| byte & 1 == 1));
+    // The kernel's listing while the owner's four mappings are live. Each area over the storage's root,
+    // control and index, three ordinary anonymous mappings, and each area over the arena's backing carries
+    // `VM_DONTDUMP` (`dd`), which the mapping call's advice set. The areas over the backing are hugetlb
+    // areas (`ht`) as well.
+    let ordinary = storage_log.ranges(Op::Map);
+    assert_eq!(ordinary.len(), 3, "the root, the control and the index");
+    for (name, range) in ["root", "control", "index"].into_iter().zip(ordinary) {
+        assert_on_every_area(name, range, &["dd"]);
+    }
+    assert_on_every_area("arena", (base, 2 * TWO_MIB), &["dd", "ht"]);
     assert_eq!(arena.release().unwrap(), Released::Complete);
     assert_eq!(log.ranges(Op::Unmap), [(base, 2 * TWO_MIB)]);
+    assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
 }
 
 #[test]
 #[ignore = "reads the host's 2 MiB hugepage pool"]
 fn native_hugepage_request_beyond_the_free_pool_fails_at_map() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let node = host.free_by_node[0].0;
     let pools = native_pools(host.free + 1);
     let validated = native_config(node_mask(&[node]), &pools)
@@ -1004,7 +1052,11 @@ fn native_hugepage_unconfigured_size_fails_at_map() {
 #[ignore = "needs free 2 MiB hugepages on one allowed node and none on another"]
 fn native_hugepage_node_shortage_fails_at_populate() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let empty = host.free_by_node.iter().find(|(_, free)| *free == 0);
     let stocked = host.free_by_node.iter().any(|(_, free)| *free >= 1);
     require(
@@ -1042,6 +1094,69 @@ fn native_hugepage_node_shortage_fails_at_populate() {
     assert_eq!(log.ranges(Op::Unmap).len(), 1);
 }
 
+#[test]
+fn an_arena_over_a_held_start_maps_the_file_named_arena_and_refuses_another_page_size() {
+    let scratch = crate::bind::ScratchStart::new("arena-held");
+    let start = || scratch.lock.held_start(scratch.pool()).unwrap();
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    let entries = |held: &crate::bind::HeldMemory| {
+        let stands = held.stands().unwrap();
+        (stands.files, stands.bytes)
+    };
+
+    let early = start().paged(TWO_MIB as u64);
+    let (platform, log) = heap();
+    let envelope = BufferArena::initialize_held(&validated, &early, platform, &mut budget(0));
+    assert!(envelope.is_err() && log.calls(Op::MapHuge(HugepageSize::TwoMiB)).is_empty());
+    assert!(
+        early.made().is_none(),
+        "a refusal ahead of the mapping makes no directory"
+    );
+
+    let unpaged = start();
+    let (platform, log) = heap();
+    let failure = BufferArena::initialize_held(&validated, &unpaged, platform, &mut budget(CHARGE))
+        .unwrap_err();
+    let unsized_page = ArenaFailure {
+        error: InitError::Os {
+            phase: InitPhase::Map,
+            region: Region::Buffers,
+            code: OsCode(libc::EINVAL),
+        },
+        retained: None,
+    };
+    assert_eq!(
+        failure, unsized_page,
+        "a directory that states no hugepage size"
+    );
+    assert!(log.calls(Op::MapHuge(HugepageSize::TwoMiB)).is_empty());
+    assert_eq!(entries(unpaged.made().unwrap()), (0, 0));
+
+    let paged = start().paged(TWO_MIB as u64);
+    let (platform, log) = heap();
+    let mut charged = budget(CHARGE);
+    let arena = BufferArena::initialize_held(&validated, &paged, platform, &mut charged).unwrap();
+    let held = paged.made().unwrap();
+    assert_ne!(held.path(), unpaged.made().unwrap().path());
+    assert_eq!(log.calls(Op::MapHuge(HugepageSize::TwoMiB)).len(), 1);
+    assert_eq!(entries(held), (1, BACKING as u64));
+    assert!(held.path().join(super::arena::ARENA).is_file());
+    assert_eq!(arena.release().unwrap(), Released::Complete);
+    assert_eq!(
+        entries(held),
+        (1, BACKING as u64),
+        "the file stands behind the unmap"
+    );
+
+    let (platform, _) = heap();
+    let taken = BufferArena::initialize_held(&validated, &paged, platform, &mut budget(CHARGE));
+    let code = OsCode(libc::EEXIST);
+    assert!(
+        matches!(taken, Err(ArenaFailure { error: InitError::Os { code: found, .. }, .. }) if found == code)
+    );
+    assert!(!super::arena::ARENA.contains(crate::bind::SWEPT));
+}
+
 /// The 2 MiB pool's free and reserved page counts, as sysfs shows them now.
 /// They are the host's counts and no arena's: two readings compare only
 /// where no other user takes, returns or reserves a 2 MiB page between them.
@@ -1053,7 +1168,11 @@ fn pool_counts() -> (usize, usize) {
 /// An allowed node with `pages` free 2 MiB hugepages on a host with no
 /// overcommit; a host without one fails the case.
 fn node_with_free(host: &HugepageHost, pages: usize) -> usize {
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        host,
+    );
     let node = host.free_by_node.iter().find(|(_, free)| *free >= pages);
     let what = format!("an allowed node with {pages} free hugepages");
     require(node.is_some(), &what, host);

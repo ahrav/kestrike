@@ -570,7 +570,9 @@ fn the_boundary_s_word_is_read_with_the_event_successor_alone() {
         Ok(Some("/var/lib/peer/boundary".into())),
         "a successor with the boundary and no peer"
     );
-    let unpeered = Err("KESTRIKE_CELL_PEER_OPEN".to_owned());
+    let unpeered =
+        "KESTRIKE_CELL_PEER_OPEN is not set: the event successor takes the peer's open record";
+    let unpeered = Err(unpeered.to_owned());
     assert_eq!(words(&[("EVENT", "successor")]), unpeered);
     let half = [alone[0], alone[1], peer[2]];
     assert_eq!(
@@ -580,7 +582,8 @@ fn the_boundary_s_word_is_read_with_the_event_successor_alone() {
     );
     let name = Err("KESTRIKE_CELL_BOUNDARY".to_owned());
     marked[3] = ("BOUNDARY", "peer/boundary");
-    assert_eq!(words(&marked), name, "a relative path");
+    let relative = "KESTRIKE_CELL_BOUNDARY: peer/boundary: an absolute path";
+    assert_eq!(words(&marked), Err(relative.to_owned()), "a relative path");
     assert_eq!(words(&[("BOUNDARY", "/var/lib/peer/boundary")]), name);
     let replaced = [("EVENT", "replace"), ("BOUNDARY", "/var/lib/peer/boundary")];
     assert_eq!(words(&replaced), name, "an event that takes no boundary");

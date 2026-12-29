@@ -370,7 +370,11 @@ fn two_role_reads_of_an_unchanged_volume_record_decode_it_once() {
 /// names its shard, as a flip names it.
 #[test]
 fn a_role_read_behind_a_write_returns_the_written_volume_record_from_one_more_decode() {
-    let store = store(shard_record(4), with_c_and_b());
+    let unnamed = VolumeRecord {
+        shard: None,
+        ..with_c_and_b()
+    };
+    let store = store(shard_record(4), unnamed.clone());
     let named = VolumeRecord {
         shard: Some(shard()),
         ..with_c_and_b()
@@ -386,7 +390,7 @@ fn a_role_read_behind_a_write_returns_the_written_volume_record_from_one_more_de
             writer.replace(&read, named.clone()).unwrap();
         }
     });
-    assert_eq!(seen[..2], [with_c_and_b(), with_c_and_b()]);
+    assert_eq!(seen[..2], [unnamed.clone(), unnamed]);
     assert_eq!(
         seen[2..],
         [named.clone(), named.clone(), named],

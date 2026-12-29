@@ -41,7 +41,7 @@
    "region": [],
    "in": [
     "    clock_wait: START_WAIT,\n",
-    "        clock_wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    ) {"
+    "        wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    )\n    .map_err(|error| format!(\"clock: {error:?}\"))"
    ],
    "count": {"SegmentV2::open_waiting(": 1}
   },
@@ -106,6 +106,9 @@
     "Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names",
     "Write the line `maxclockerror 50` to `/etc/chrony.d/90-kestrike-clock.conf` and run",
     "`systemctl restart chronyd`, ahead of the unit's first start",
+    "The unit makes that read at its own start alone",
+    "takes the read by hand, behind the change and ahead of chronyd's restart",
+    "The unit is bound to no stop and no restart of chronyd (`PartOf=`)",
     "Put the `ExecStartPre=` line of \"The units\" in each owner's unit, which waits at most 30 s for the record,",
     "Read `/run/kestrike-clock-writer`"
    ]
@@ -151,6 +154,7 @@
    "region": [{"section": "## What the reader says of the writer"}],
    "in": [
     "run no restart of the record's unit, which is bound to the daemon's (`BindsTo=`) and would start it",
+    "Where a check ahead of its start failed, its journal names it, and the device is read first, `ls -l /dev/vmclock0`. Where no file stands there, no act of this row ends the unit's tries, and the case goes to the escalation of the runbook that opened this page. Where the file stands, correct chronyd's configuration and restart chronyd; the unit tries again each second. Where no check failed, read `systemctl status kestrike-clock-record.service`",
     "start the container again"
    ]
   },

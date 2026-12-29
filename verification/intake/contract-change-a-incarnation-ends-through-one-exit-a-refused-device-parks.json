@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-incarnation-ends-through-one-exit-a-refused-device-parks",
+  "kind": "contract-change",
+  "changed": "A bring-up that reads another or a blank device parks and names it. The invariants of five obligation records change. In a-incarnation-ends-through-one-exit a third exception joins the two of a park with no served tenure: a bring-up short of Live over OtherDevice or BlankDevice, under an authority neither withdrawn nor closed, ends Refused, and its park publishes the exit's label with an entry in role owner at the tenure's (g, 2E) that holds the outcome, where it ended Held and the process ended with nothing published. In single-reach-replacements-depose-the-old-owner-and-refuse-the-old-device the old device presented under the new name ends Refused with the outcome OtherDevice, where it ended Held with it. In single-reach-replacements-check-the-old-owner-and-the-old-device an old device that ends short of Live as another device through another exit than that refusal is marked DEVICE, where the exit was Held. In single-reach-superseded-state-never-served the device that carries roots of g ends OtherDevice refused short of Live, where it was held. In single-reach-label-enrollment-order a verified root at another layout's position ends the bring-up refused as OtherDevice, where every such root held it; the root of the pending label's own ID holds it as FormatMismatch as before. No clause changes on a device write, a label write, a later tenure or any other outcome of the bootstrap.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-incarnation-ends-through-one-exit",
+    "reason": "The zone's survey can prove a single-reach tenure lost by the device its owner read, and the owner has to stand still for that: a hold ended the process, its next start raised the attempt, and no report held the outcome. One case runs the park through the incarnation on both reaches over twelve status periods with the reports of the host's agent, and opens the recorded device warm behind it; one table runs each outcome of the bootstrap under each state of the authority and holds that no other end parks on a device or publishes one."
+  }
+}

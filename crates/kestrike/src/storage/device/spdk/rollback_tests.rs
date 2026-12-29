@@ -27,6 +27,7 @@ const READS: usize = 4096;
 fn brief() -> SpdkConfig {
     SpdkConfig {
         timeout_admin_us: 1,
+        slice: None,
         ..CONFIG
     }
 }
@@ -83,10 +84,23 @@ fn stopped(polls: usize, detached: bool) -> Vec<Call> {
 }
 
 fn refused(row: usize, bdf: &str, config: SpdkConfig, plant: impl FnOnce(&mut Script)) -> Left {
+    refused_through(row, bdf, config, plant, None)
+}
+
+fn refused_through(
+    row: usize,
+    bdf: &str,
+    config: SpdkConfig,
+    plant: impl FnOnce(&mut Script),
+    connecting: Option<Box<dyn FnOnce()>>,
+) -> Left {
     let setup = recorded_attach(row, Live::Recorded, bdf);
     let kind = setup.lock.mappings().unwrap().nvme.unwrap().kind;
     let _selected = (kind != DeviceKind::Ebs).then(|| super::super::acceptance::assume_label(kind));
     SCRIPT.with_borrow_mut(plant);
+    if let Some(hook) = connecting {
+        Scripted::on_connect(hook);
+    }
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let (before, freed) = (registration.devices(), ROLLBACK_FREED.get());
@@ -441,7 +455,13 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
         || {
             let runbook = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
             let runbook = std::fs::read_to_string(runbook).unwrap();
-            for kept in [Some(Kept::Unproven), Some(Kept::Undetached), None] {
+            let rows = [
+                Some(Some(Kept::Unproven)),
+                Some(Some(Kept::Undetached)),
+                Some(None),
+                None,
+            ];
+            for refused in rows {
                 let (parking, parked) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     HELD.set(Some(Box::new(move |why: &str| {
@@ -453,6 +473,9 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
                     );
                     let mut registration = registration_tests::registered(&env, &arena);
                     let _ = attach_or_hold(&mut registration, |registration| {
+                        let Some(kept) = refused else {
+                            panic!("planted in the attach");
+                        };
                         let lease = registration.device_attached();
                         if let Some(why) = kept {
                             registration.device_kept(lease, why);
@@ -463,7 +486,34 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
                 let why = parked.recv_timeout(Duration::from_secs(30)).unwrap();
                 let notice = why.lines().next_back().unwrap();
                 let line = format!("`{notice}; custody stays held until the host is contained`");
-                assert_eq!(runbook.matches(&line).count(), 1, "{kept:?}: {line}");
+                assert_eq!(runbook.matches(&line).count(), 1, "{refused:?}: {line}");
+            }
+        },
+    );
+}
+
+#[test]
+fn each_connect_parks_behind_an_attach_that_unwinds_with_its_address_attached() {
+    isolated(
+        "storage::device::spdk::rollback_tests::each_connect_parks_behind_an_attach_that_unwinds_with_its_address_attached",
+        || {
+            let unwound = |cause: &str| Ended::Parked {
+                why: format!(
+                    "attach: {cause}\nkestrike: the attach unwound with its controller's stop unproven"
+                ),
+                disconnects: 0,
+                detaches: 0,
+            };
+            for (bdf, ended) in ended_under(0x19, |script| script.facts = None) {
+                assert_eq!(ended, unwound("scripted namespace facts"), "{bdf}");
+                assert!(attached().contains(&bdf), "{bdf}");
+            }
+            let connecting: fn(&mut Script) = |script| {
+                script.connecting = Some(Box::new(|| panic!("planted in the native connect")));
+            };
+            for (bdf, ended) in ended_under(0x1a, connecting) {
+                assert_eq!(ended, unwound("planted in the native connect"), "{bdf}");
+                assert!(attached().contains(&bdf), "{bdf}");
             }
         },
     );
@@ -530,4 +580,11 @@ fn a_null_connect_keeps_the_address_the_lock_and_a_lease_only_where_the_library_
     assert_eq!(released, left(false), "a count that stands at 1");
     let kept = refused(0, "0000:5c:1b.1", CONFIG, counted(true));
     assert_eq!(kept, left(true), "a count that rises from 1 to 2");
+    let falling: Box<dyn FnOnce()> = Box::new(|| SCRIPT.with_borrow_mut(|script| script.kept -= 1));
+    let fell = refused_through(0, "0000:5c:1b.2", CONFIG, counted(false), Some(falling));
+    assert_eq!(
+        fell,
+        left(true),
+        "a count that falls from 1 to 0 inside the connect"
+    );
 }

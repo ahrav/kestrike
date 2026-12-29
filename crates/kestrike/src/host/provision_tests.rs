@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -688,6 +688,27 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     fs::write(store.join("watermark"), b"a record").unwrap();
     assert_eq!(reset(&mut lock), Ok(1));
     assert_eq!(fs::read(&keys).unwrap(), b"a key file");
+    for (file, what) in [
+        (&config, "the configuration"),
+        (&keys, "the principal key file"),
+    ] {
+        fs::write(&record, b"a retained refusal").unwrap();
+        let before = rig.entries();
+        let at = file.display().to_string();
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            (asked == "fstat" && opened.to_string() == at).then_some(libc::ENOENT)
+        })));
+        let ended = reset(&mut lock);
+        crate::bind::STAND_IN_READ.set(None);
+        let absent = io::Error::from_raw_os_error(libc::ENOENT);
+        let unread = format!(
+            "{what} cannot be read, and nothing is removed: fstat of {} behind its open: {absent}",
+            file.display()
+        );
+        assert_eq!(ended, Err(unread), "{what}");
+        assert_eq!(rig.entries(), before, "{what}: nothing is removed");
+    }
+    assert_eq!(reset(&mut lock), Ok(1));
     // A key file that does not stand is not compared, and the reset goes on.
     fs::remove_file(&keys).unwrap();
     assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
@@ -900,6 +921,16 @@ fn a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_own
         let lock = OwnerLock::acquire(Path::new(&env(CUT_STATE))).expect("the state lock");
         // SAFETY: `umask` reads no memory, and this child runs this one case.
         unsafe { libc::umask(0o400) };
+        let witness = Path::new(&env(CUT_STATE)).join("mask-witness");
+        let mut create = fs::OpenOptions::new();
+        create.write(true).create_new(true).mode(0o600);
+        let made = create.open(&witness).expect("the witness is created");
+        let narrowed = made.metadata().expect("the witness's mode").mode() & 0o7777;
+        fs::remove_file(&witness).expect("the witness is removed");
+        assert_eq!(
+            narrowed, 0o200,
+            "a create at mode 0600 in the state directory under the mask, with no change of mode behind it"
+        );
         let mut renames = 0;
         let observe = move |step| {
             renames += usize::from(step == RecordStep::Rename);
@@ -2204,5 +2235,45 @@ fn a_host_key_that_fails_to_read_ends_the_provision_unremoved_over_a_staged_assi
         provision.written(&lock, HOST, draws()),
         Ok([false, false, true]),
         "control: with the host key readable the whole staged assignment is removed and written again"
+    );
+}
+
+/// REMOVES-RECORDS-ALONE: the provision does nothing of its own at a record's displaced name. A whole host
+/// key of the calling thread's user with one link stands under `host.key.displaced`, the name an exchanging
+/// write of the host key would leave a displaced entry under, in a state directory that holds no staged
+/// entry. The provision writes its three files, as it does in a state directory that holds no such file. A
+/// watch on the file, read ahead of the case's own read, shows that the provision opens it for no data. The
+/// file holds its bytes, and its name links the file laid there, by a descriptor the case holds across the
+/// provision, with its one name.
+#[test]
+fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_without_it() {
+    use crate::bind::fixture::{data_opened, laid};
+    let [beside, plain] = [Rig::new(), Rig::new()];
+    let displaced = beside.state.file("host.key.displaced", &[7; 32], 0o600);
+    let held = fs::File::open(&displaced).unwrap();
+    let provisioned = |rig: &Rig| {
+        let (provision, _) = rig.provision();
+        provision.written(&rig.lock(), HOST, draws())
+    };
+    let mut ended = None;
+    let opened = data_opened(&displaced, || ended = Some(provisioned(&beside)));
+    let control = provisioned(&plain);
+    assert_eq!(
+        (ended, control),
+        (Some(Ok([true; 3])), Ok([true; 3])),
+        "(beside the file, without it): the three files are written"
+    );
+    assert_eq!(
+        (fs::read(&displaced).ok(), laid(&displaced, &held)),
+        (Some(vec![7; 32]), Some((true, 1))),
+        "the displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    let watched = data_opened(&displaced, || drop(fs::read(&displaced)));
+    assert_eq!(
+        (opened, watched),
+        (false, true),
+        "(whether the provision opened the displaced name's file for data, control: whether the watch \
+         reports a read of the file)"
     );
 }

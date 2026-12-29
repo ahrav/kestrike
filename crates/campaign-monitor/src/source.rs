@@ -1088,7 +1088,11 @@ mod tests {
                 &fetching,
             )
         });
-        while std::fs::read_to_string(&pid).map_or(true, |text| text.trim().is_empty()) {
+        // The shell can write the file ahead of the fetch's store of its process group, and a kill ahead of
+        // that store takes the path of a fetch that starts stopped.
+        while running.slot().pid.is_none()
+            || std::fs::read_to_string(&pid).map_or(true, |text| text.trim().is_empty())
+        {
             assert!(started.elapsed() < Duration::from_secs(10), "no pid file");
             thread::sleep(Duration::from_millis(10));
         }

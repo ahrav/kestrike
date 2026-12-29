@@ -326,7 +326,7 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
     let local = |seen: &&Seen| matches!(seen, Seen::Refused(_) | Seen::Late(_));
     let locals: Vec<_> = log.borrow().iter().filter(local).copied().collect();
     assert_eq!(locals, [Seen::Refused(Op::Invalidate)], "an empty interval");
-    let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Contended));
+    let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Covered));
     assert!(log.borrow().contains(&refused), "{:?}", log.borrow());
 
     let (tenured, replies) = served(
@@ -1582,7 +1582,7 @@ fn a_reply_landing_at(op: Op, early_us: u64) -> (Vec<Replied>, Vec<Seen>, bool) 
     let ticks = jumping(Rc::clone(&jump), Rc::clone(&shown));
     let (kind, bound_us) = match op {
         Op::Fill => (Kind::PutResult, WAIT_US + ops::BACKSTOP_US),
-        Op::Get => (Kind::Complete, WAIT_US + ops::BACKSTOP_US),
+        Op::Get => (Kind::Data, WAIT_US + ops::BACKSTOP_US),
         Op::Invalidate => (Kind::Invalidated, WAIT_US),
     };
     let landed = Rc::new(Cell::new(false));
@@ -1851,7 +1851,7 @@ fn a_stop_request_read_at_a_turn_s_start_counts_its_drain_from_the_reading_behin
 }
 
 #[test]
-fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_misses_that_fill()
+fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_serves_that_fill()
 {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -1891,7 +1891,11 @@ fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure
     assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
     let seen = replied(&replies);
     assert_eq!(hit(&seen[0]), Some(&bytes(4, 1, 0)[..]));
-    assert_eq!(seen[1], Replied::Miss, "{seen:?}");
+    assert_eq!(
+        hit(&seen[1]),
+        Some(&bytes(5, 1, 0)[..]),
+        "the teardown behind the unfinished drain writes the journal's open block: {seen:?}"
+    );
 }
 
 #[test]
@@ -2340,7 +2344,7 @@ fn an_upload_that_ends_unknown_reads_error() {
 fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
     let memory = ops::Memory::new().unwrap();
     let pool = memory.pool().unwrap();
-    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let (near, _far, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
     let shard = crate::net::ownership::Shard::new(1).unwrap();
     let classes = shape().classes;
     let ends = (near, net);
@@ -2371,7 +2375,7 @@ fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
 fn an_invalidation_of_a_class_past_the_wire_s_lengths_is_sent() {
     let memory = ops::Memory::new().unwrap();
     let pool = memory.pool().unwrap();
-    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let (near, _far, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
     let shard = crate::net::ownership::Shard::new(1).unwrap();
     let wide = super::super::cell::ops::Class {
         metadata: 64,
@@ -2405,6 +2409,7 @@ fn an_invalidated_acknowledges_only_its_key_its_interval_and_a_request_it_sent()
         key,
         low: 1,
         high,
+        epoch: 1,
     };
     let sent = [4, 7];
     assert!(ops::acknowledges(&key, 3, &sent, &of(4, key, 3)));
@@ -2491,7 +2496,7 @@ fn recorded(setup: &Setup, ordinal: u64) -> Vec<Line> {
 
 /// The armed twin of the script around one key. The record holds one line for each fill and each invalidation,
 /// in the order of their ends, and no line for a get. Each of the two fills the owner refused reads `failed`
-/// with the owner's status 3 at `begin`, where its reply reads `refused`; the invalidation the client refused
+/// with the owner's status 30 at `begin`, where its reply reads `refused`; the invalidation the client refused
 /// reads `unsent`, where its reply reads `error`; the second fill of version 2 is that request's second arrival.
 #[test]
 fn an_armed_tenure_leaves_one_line_for_each_fill_and_invalidation_of_the_script_in_the_order_of_their_ends()
@@ -2537,11 +2542,11 @@ fn an_armed_tenure_leaves_one_line_for_each_fill_and_invalidation_of_the_script_
         [
             ("fill", 1, 1, 1, "published", None, Some("data")),
             ("invalidate", 1, 1, 1, "acked", None, None),
-            ("fill", 1, 0, 1, "failed", Some(3), Some("begin")),
+            ("fill", 1, 0, 1, "failed", Some(30), Some("begin")),
             ("fill", 1, 2, 1, "published", None, Some("data")),
             ("invalidate", 1, 0, 1, "unsent", None, None),
             ("invalidate", 1, 2, 1, "acked", None, None),
-            ("fill", 1, 2, 2, "failed", Some(3), Some("begin")),
+            ("fill", 1, 2, 2, "failed", Some(30), Some("begin")),
             ("fill", 1, 3, 1, "published", None, Some("data")),
         ]
     );

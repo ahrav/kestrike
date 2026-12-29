@@ -1134,7 +1134,7 @@ fn relaunched_covering_key_1(
     };
     let layout = warm_state(world).layout;
     let coverage = crate::storage::volume_fixture::fenced(&[key(1)]);
-    let inputs = (clock, Some(&coverage));
+    let inputs = (clock, Some(&*coverage));
     let open = relaunched_covered(world, now, (&record, layout, session), inputs);
     note_owner(world);
     let started = world.history.marks.contains(&LOADED_OPEN);

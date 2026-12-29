@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-an-ended-handoff-s-completion",
+  "kind": "contract-change",
+  "changed": "One run of words joins the invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json, behind the clause that ends \"and another owner of the shard is a takeover\", and three cases join the record's tests. The words state two rules of the gate (Admitted::completes, Admitted::read, Gate::rebuild and Gate::presume_sent in failover/rollout/gate.rs). First, what complete means for a handoff that a rebuild ended: its row holds the kept readings that release a transfer, the tick's grade is not unhealthy, the row holds no resume in place, the record names the target at the admitted generation, two attempts or more above the admitted count, the record names no standby or names one that reads ready and whose build writes the record's stored format, and a fresh report of the target shows its entry of the shard in present service. The record gave no rule for it, and the gate read it as a verifying transfer, which a completed transfer with its standby cleared never met. The clauses ahead of it still give the fitting ticks that read the row: the first behind the rebuild, and each later one while the ended handoff waits for a target that states no present service. Second, on its first rebuild, a gate that holds a presumed halt ahead of that rebuild counts as sent each unverified transfer of the record it takes and each transfer row that its log adds, and a gate that holds none keeps the record's marks. One clause ahead of them is corrected and a fourth case joins the tests: on a tick on which the ended handoff waits, the gate records the target as the shard's owner and leaves the shard's kept mark as it found it (Gate::remember), where the record said that it keeps the owner recorded ahead of the handoff; the verdicts the record states are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts"
+  }
+}
