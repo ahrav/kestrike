@@ -510,7 +510,7 @@
             "failover::report::form_tests::nine_counts_of_the_uploads_and_the_store_stand_in_bytes_620_to_656_and_each_reads_zero_its_most_and_unknown",
             "failover::report::form_tests::an_entry_s_last_41_bytes_are_the_volume_s_four_exceeded_times_its_grown_capacity_and_their_presence",
             "host::agent::tests::a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_count",
-            "host::agent::tests::a_status_of_link_version_16_seals_its_volume_at_schema_14_without_the_members_of_schema_15",
+            "host::agent::tests::a_status_seals_its_volume_at_schema_15_with_the_members_that_its_link_version_carries",
             "host::agent::tests::a_status_s_schema_10_values_seal_as_the_status_carries_them",
             "host::duties::capture_tests::a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_owed_is_tried_again_and_ends_no_tenure",
             "host::duties::capture_tests::a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost_publish_committed",

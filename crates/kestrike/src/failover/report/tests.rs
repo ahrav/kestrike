@@ -189,7 +189,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         entries_refused: Some(1),
         other_version_frames: Some(7),
         other_version_statuses: Some(4),
-        unstarted_owners: None,
+        unstarted_owners: Some(2),
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -322,6 +322,25 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             free_units: known(5_000, 262_144),
             slots_floor: Some(false),
         },
+        connect_us: Some(118_000),
+        put_refusals: PutRefusals {
+            journal: Some(21),
+            class: Some(22),
+            slots: Some(23),
+            runs: Some(24),
+            retired: Some(25),
+            client: Some(26),
+            other: Some(27),
+        },
+        fills_waiting: Some(28),
+        store_silent: Some(29),
+        exceeded: Some(Exceeded {
+            volume_iops_us: 31_000,
+            volume_throughput_us: 32_000,
+            instance_iops_us: 33_000,
+            instance_throughput_us: 34_000,
+        }),
+        grown_bytes: Some(1 << 40),
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -734,8 +753,23 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "free_units": gauge(e.holdings.free_units), "slots_floor": e.holdings.slots_floor,
         },
     });
+    let p = e.put_refusals;
+    let latest = json!({
+        "connect_us": e.connect_us,
+        "put_refusals": {
+            "journal": p.journal, "class": p.class, "slots": p.slots, "runs": p.runs, "retired": p.retired,
+            "client": p.client, "other": p.other,
+        },
+        "fills_waiting": e.fills_waiting,
+        "store_silent": e.store_silent,
+        "exceeded": e.exceeded.map(|x| json!({
+            "volume_iops_us": x.volume_iops_us, "volume_throughput_us": x.volume_throughput_us,
+            "instance_iops_us": x.instance_iops_us, "instance_throughput_us": x.instance_throughput_us,
+        })),
+        "grown_bytes": e.grown_bytes,
+    });
     let mut view = authority;
-    for part in [recovery, counts] {
+    for part in [recovery, counts, latest] {
         let Value::Object(part) = part else {
             unreachable!("each part is an object")
         };
@@ -771,6 +805,7 @@ pub(crate) fn view(report: &HostReport) -> Value {
         "entries_refused": report.host.entries_refused,
         "other_version_frames": report.host.other_version_frames,
         "other_version_statuses": report.host.other_version_statuses,
+        "unstarted_owners": report.host.unstarted_owners,
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
     })
 }
@@ -1007,7 +1042,7 @@ fn assert_labels_match(
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 24] = [
+const COUNTS: [(&str, &str); 32] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("other_version_frames", "writer.boot"),
@@ -1032,6 +1067,14 @@ const COUNTS: [(&str, &str); 24] = [
     ("entries.read_failed", "tenure"),
     ("entries.write_failed", "tenure"),
     ("entries.holds_refused", "tenure"),
+    ("entries.put_refusals.journal", "tenure"),
+    ("entries.put_refusals.class", "tenure"),
+    ("entries.put_refusals.slots", "tenure"),
+    ("entries.put_refusals.runs", "tenure"),
+    ("entries.put_refusals.retired", "tenure"),
+    ("entries.put_refusals.client", "tenure"),
+    ("entries.put_refusals.other", "tenure"),
+    ("entries.store_silent", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1147,10 +1190,10 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     let encoding = row["encoding"].as_str().unwrap();
     let width = match encoding {
         "u8" | "known_u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence"
-        | "account" => Some(1),
+        | "presence_bits" | "account" => Some(1),
         "u16" | "known_u16" => Some(2),
         "u32" | "known_u32" | "magic" => Some(4),
-        "u64" => Some(8),
+        "u64" | "present_u64" => Some(8),
         "flagged_u32" => Some(5),
         "flagged_u64" => Some(9),
         "gauge" | "members" => Some(GAUGE),
@@ -1290,7 +1333,17 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
             u8::MAX => Value::Null,
             count => json!(count),
         },
-        "u16" | "u32" | "u64" => json!(be(bytes)),
+        "presence_bits" => {
+            let present = |name: &str| at(name).is_some_and(|value| !value.is_null());
+            let byte = (bits().enumerate())
+                .map(|(bit, name)| u8::from(present(name)) << bit)
+                .sum::<u8>();
+            return assert_eq!(bytes, [byte], "{field}");
+        }
+        "present_u64" if at(field) == Some(&Value::Null) => {
+            return assert_eq!(bytes, [0; 8], "{field}");
+        }
+        "u16" | "u32" | "u64" | "present_u64" => json!(be(bytes)),
         "hex" => json!(hex(bytes)),
         "volume" => {
             let len = usize::from(bytes[0]);
@@ -1509,6 +1562,9 @@ fn fields_and_fixtures() {
         ("entry_disputed", DISPUTED),
         ("entry_counts", OWNER_COUNTS),
         ("entry_volume", VOLUME_COUNTS),
+        ("entry_connect", CONNECT),
+        ("entry_uploads", UPLOAD_COUNTS),
+        ("entry_device", DEVICE_COUNTS),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
         ("max_len", report_len(MAX_ENTRIES, SCHEMA).unwrap()),
@@ -2408,6 +2464,7 @@ mod field_by_field {
         let entries_refused = take_u64(&mut r)?;
         let other_version_frames = take_u64(&mut r)?;
         let other_version_statuses = take_u64(&mut r)?;
+        let unstarted_owners = take_u64(&mut r)?;
         let mut entries: Vec<VolumeEntry> = Vec::with_capacity(count);
         for _ in 0..count {
             let entry = take_entry(&mut r)?;
@@ -2432,7 +2489,7 @@ mod field_by_field {
                 entries_refused,
                 other_version_frames,
                 other_version_statuses,
-                unstarted_owners: None,
+                unstarted_owners,
             },
             entries,
         })
@@ -2683,6 +2740,38 @@ mod field_by_field {
             0x11 => Some(true),
             _ => return Err(ReportError::Flag),
         };
+        let connect_us = take_u64(r)?;
+        let (journal, class) = (wide(r.u32()?), wide(r.u32()?));
+        let (slots, runs) = (wide(r.u32()?), wide(r.u32()?));
+        let (retired, client) = (wide(r.u32()?), wide(r.u32()?));
+        let (other, fills_waiting) = (wide(r.u32()?), wide(r.u32()?));
+        let store_silent = wide(r.u32()?);
+        let over = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
+        let grown = r.u64()?;
+        let present = r.u8()?;
+        let exceeded = match (present % 2, over) {
+            (
+                1,
+                [
+                    volume_iops_us,
+                    volume_throughput_us,
+                    instance_iops_us,
+                    instance_throughput_us,
+                ],
+            ) => Some(Exceeded {
+                volume_iops_us,
+                volume_throughput_us,
+                instance_iops_us,
+                instance_throughput_us,
+            }),
+            (_, [0, 0, 0, 0]) => None,
+            _ => return Err(ReportError::Flag),
+        };
+        let grown_bytes = match (present / 2, grown) {
+            (1, grown) => Some(grown),
+            (0, 0) => None,
+            _ => return Err(ReportError::Flag),
+        };
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2746,12 +2835,20 @@ mod field_by_field {
                 free_units,
                 slots_floor,
             },
-            connect_us: None,
-            put_refusals: PutRefusals::UNAVAILABLE,
-            fills_waiting: None,
-            store_silent: None,
-            exceeded: None,
-            grown_bytes: None,
+            connect_us,
+            put_refusals: PutRefusals {
+                journal,
+                class,
+                slots,
+                runs,
+                retired,
+                client,
+                other,
+            },
+            fills_waiting,
+            store_silent,
+            exceeded,
+            grown_bytes,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -2853,7 +2950,7 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x010e },
+            4 => ReportError::Schema { found: 0x010f },
             5 => ReportError::Length,
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
@@ -3936,7 +4033,7 @@ fn a_sealed_schema_6_report_refuses_by_schema() {
 #[test]
 fn the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses() {
     let (state, entries) = owner_serving();
-    let at = HEADER_LEN + HOST_LEN - 48;
+    let at = HEADER_LEN + HOST_LEN - 57;
     assert_eq!(at, 48 + 226);
     for stated in [Some(STATED), Some("i-01234567"), None] {
         let host = HostState {
@@ -4571,10 +4668,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         writer: writer(1).envelope.id,
         sequence: u64::MAX - 1,
         sealed_at_us: u64::MAX,
-        host: HostState {
-            unstarted_owners: host.unstarted_owners.filter(|_| SCHEMA >= 15),
-            ..host
-        },
+        host,
         entries: entries.clone(),
     };
     assert_eq!(report, expected);
@@ -7034,6 +7128,7 @@ fn the_two_earlier_forms_carry_no_disputed_count_and_read_each_as_unknown() {
 
 #[test]
 fn the_withdrawal_suspend_stands_in_the_schema_11_table_alone() {
+    let earlier = super::form_tests::fourteenth(owner_serving().1[0]);
     let withdrawn = |label| VolumeEntry {
         serving: Some(serving::State::Withdrawn),
         withdrawal: Some(label),
@@ -7049,7 +7144,7 @@ fn the_withdrawal_suspend_stands_in_the_schema_11_table_alone() {
         write_failed: None,
         holds_refused: None,
         holdings: Holdings::UNAVAILABLE,
-        ..owner_serving().1[0]
+        ..earlier
     };
     let suspended = withdrawn(Withdrawal::Suspend);
     let unverified = withdrawn(Withdrawal::Unverified);
@@ -7184,10 +7279,10 @@ fn answers() -> (String, [usize; 3]) {
 }
 
 const ANSWERS: (u16, u16, u16, &str) = (
-    14,
     15,
     15,
-    "13615c0715e8ae849e01860bf70896b457556fa1db5dae6052c650fb22405b1a",
+    16,
+    "cfa52b78ff7711194a8d99d67230d5db66a59e0d5580986df9fc0229452f1d0c",
 );
 
 #[test]
@@ -7261,8 +7356,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    14,
-    "7dba72f925eaefb744dc745a52c6ac104b4eaeffaccbd2a1f60c48df489d8c13",
+    15,
+    "c471188377e587b5f52665f5a6c43af13bfd5b70c4948e9f78e36956dc31e058",
 );
 
 #[test]
@@ -7385,7 +7480,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 15), 14, (10, 16), 15),
+        ((9, 15), 15, (10, 16), 16),
         "HELD states schemas 9 to 15, which statuses of link versions 10 to 16 carry"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
@@ -7511,9 +7606,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let mut planted = contract.clone();
         let labels = planted["labels"][table].as_array_mut().unwrap();
         labels.push("a-later-label".into());
-        let (held, found) = (pins[5].0, pins[5].0 + 1);
+        let (held, found) = (pins[6].0, pins[6].0 + 1);
         let refusal = format!(
-            "`{table}` lists {found} labels where schema 14 holds {held}; a label joins a table under a new number \
+            "`{table}` lists {found} labels where schema 15 holds {held}; a label joins a table under a new number \
              alone: the report takes schema 16 and the link version 17, and `Tables::at` and `HELD` state each \
              table at that schema"
         );

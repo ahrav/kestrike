@@ -7956,7 +7956,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         let report = Reader::default()
             .accept(out.report.as_ref().expect(name), reader_key)
             .unwrap();
-        assert_eq!(report.schema, 14, "{name}");
+        assert_eq!(report.schema, 15, "{name}");
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{name}");
         let sealed = VolumeEntry {
@@ -7989,7 +7989,7 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
         );
         let sealed = out.report.as_ref().expect("a report");
         let report = Reader::default().accept(sealed, reader_key).unwrap();
-        assert_eq!(report.schema, 14);
+        assert_eq!(report.schema, 15);
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{count}");
         let carried = VolumeEntry {
@@ -8002,39 +8002,58 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
 }
 
 #[test]
-fn a_status_of_link_version_16_seals_its_volume_at_schema_14_without_the_members_of_schema_15() {
-    use crate::failover::report::ENTRY_13;
+fn a_status_seals_its_volume_at_schema_15_with_the_members_that_its_link_version_carries() {
+    use crate::failover::report::{Exceeded, PutRefusals};
     use crate::host::link::{Message, STATUS_LEN, decode, encode_status};
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
     let stated = reporting_status(2);
     let mut sent = [0; STATUS_LEN];
     encode_status(&stated, &mut sent).unwrap();
-    let behind = 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + ENTRY_13;
-    let waited = [1, 0, 0, 0, 0, 0, 1, 0xCC, 0xF0];
+    let behind = 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + 611;
+    let connect = [1, 0, 0, 0, 0, 0, 1, 0xCC, 0xF0];
     let counts: Vec<u8> = (1..=9).flat_map(|at| [0, 0, 1, at]).collect();
-    let grown = [&[0; 32][..], &[0, 0, 0, 0x28, 0, 0, 0, 0, 2]].concat();
-    let members = [&waited[..], &counts, &grown].concat();
-    let mut later = [&sent[..behind], &members, &sent[behind..]].concat();
-    later[..2].copy_from_slice(&16_u16.to_be_bytes());
-    let Ok(Message::Status(read)) = decode(&later) else {
-        panic!("a status of link version 16 reads");
-    };
-    let entry = read.entry.unwrap();
-    assert_eq!(entry.connect_us, Some(118_000));
-    let ends = (entry.put_refusals.journal, entry.store_silent);
-    assert_eq!(ends, (Some(0x0101), Some(0x0109)));
-    assert_eq!((entry.exceeded, entry.grown_bytes), (None, Some(40 << 32)));
-    let mut agent = synced(&records, &[reporting_status(1), *read]);
-    let out = at(&mut agent, REPORT_US, &[]);
-    assert_eq!((out.seal_refused, out.entries_refused), (None, 0));
-    let sealed = out.report.as_ref().expect("a report");
-    let report = Reader::default().accept(sealed, reader_key).unwrap();
-    let carried = VolumeEntry {
+    let device: Vec<u8> = (1..=5).flat_map(|at| [0, 0, 0, at, 0, 0, 0, 0]).collect();
+    let members = [&connect[..], &counts, &device, &[3]].concat();
+    let plain = VolumeEntry {
         phase: Some(stated.phase),
         ..stated.entry.unwrap()
     };
-    assert_eq!((report.schema, report.entries.len()), (14, 2));
-    assert_eq!(report.entries[1], carried);
+    let whole = VolumeEntry {
+        connect_us: Some(118_000),
+        put_refusals: PutRefusals {
+            journal: Some(0x0101),
+            class: Some(0x0102),
+            slots: Some(0x0103),
+            runs: Some(0x0104),
+            retired: Some(0x0105),
+            client: Some(0x0106),
+            other: Some(0x0107),
+        },
+        fills_waiting: Some(0x0108),
+        store_silent: Some(0x0109),
+        exceeded: Some(Exceeded {
+            volume_iops_us: 1 << 32,
+            volume_throughput_us: 2 << 32,
+            instance_iops_us: 3 << 32,
+            instance_throughput_us: 4 << 32,
+        }),
+        grown_bytes: Some(5 << 32),
+        ..plain
+    };
+    for (version, members, carried) in [(15_u16, &[][..], plain), (16, &members, whole)] {
+        let mut status = [&sent[..behind], members, &sent[STATUS_LEN - 8..]].concat();
+        status[..2].copy_from_slice(&version.to_be_bytes());
+        let Ok(Message::Status(read)) = decode(&status) else {
+            panic!("a status of link version {version} reads");
+        };
+        let mut agent = synced(&records, &[reporting_status(1), *read]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        assert_eq!((out.seal_refused, out.entries_refused), (None, 0));
+        let sealed = out.report.as_ref().expect("a report");
+        let report = Reader::default().accept(sealed, reader_key).unwrap();
+        assert_eq!((report.schema, report.entries.len()), (15, 2));
+        assert_eq!(report.entries[1], carried, "link version {version}");
+    }
 }
 
 #[test]

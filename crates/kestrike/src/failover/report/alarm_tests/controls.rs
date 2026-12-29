@@ -933,8 +933,8 @@ pub(crate) enum Step {
         state: Box<HostState>,
         entries: Vec<VolumeEntry>,
     },
-    /// `Thirteenth` seals schema 13 reports, which state the wide counts, by the sequence counter of `Former`.
-    Thirteenth {
+    Wide {
+        schema: u16,
         host: u64,
         state: Box<HostState>,
         entries: Vec<VolumeEntry>,
@@ -1807,10 +1807,11 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                 state,
                 entries,
             }
-            | Step::Thirteenth {
+            | Step::Wide {
                 host: number,
                 state,
                 entries,
+                ..
             } => {
                 let boot = *boots.get(number).unwrap_or(&(*number as u8));
                 let sequence = former.entry((*number, boot)).or_default();
@@ -1818,7 +1819,9 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                 let id = (host(*number), &KEY, [boot; 16]);
                 let slot = (*sequence, at_us);
                 let bytes = match step {
-                    Step::Thirteenth { .. } => sealed_as::<ENTRY_13>(13, id, state, entries, slot),
+                    Step::Wide { schema, .. } => {
+                        sealed_as::<ENTRY_13>(*schema, id, state, entries, slot)
+                    }
                     _ => sealed_as::<ENTRY_12>(12, id, state, entries, slot),
                 };
                 last.insert(*number, bytes.clone());
