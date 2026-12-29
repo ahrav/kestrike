@@ -1,8 +1,9 @@
 use super::super::super::device::RefusalReason;
 use super::super::super::device::sim::media;
 use super::super::super::device::{
-    AtomicsRefusal, DeriveRefusal, PoolKind, PoolSpec, ProfileRefusal, SupplyRefusal,
+    AtomicsRefusal, DeriveRefusal, DeviceStatus, PoolKind, PoolSpec, ProfileRefusal, SupplyRefusal,
 };
+use super::super::super::recovery::checkpoint::ReadEnd;
 use super::super::super::recovery::{
     FormatId, LoadCause, LoadRefusal, MetadataOutcome, Root, Slot,
 };
@@ -894,6 +895,8 @@ fn unread() -> Box<super::Unread> {
         disputed_units: 1,
         disputed_blocks: 0,
         second_reads: 4,
+        unit_read: Some(ReadEnd::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)))),
+        lsn_read: None,
         failed_reads: super::super::report::FailedReads::default(),
     })
 }
@@ -901,7 +904,7 @@ fn unread() -> Box<super::Unread> {
 #[test]
 fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
     let account = "unread_units=2 first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 \
-                   disputed_blocks=0 second_reads=4";
+                   disputed_blocks=0 second_reads=4 first_unit_read=Nvme(1282) first_lsn_read=-";
     for (cause, code) in [
         (None, "LoadRefusal::Unreadable"),
         (
@@ -937,6 +940,40 @@ fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
         OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(failed)).to_string(),
         format!("LoadRefusal::Unreadable {account} failed_reads=2 failed_read_units=64,0")
     );
+    // A kernel result, a transfer of 8,192 bytes, a stop and a refused submission, each in the block's field
+    // behind the unit's status word 0x0502.
+    for (end, word) in [
+        (ReadEnd::Status(DeviceStatus::Kernel(-5)), "Kernel(-5)"),
+        (ReadEnd::Short { transferred: 8192 }, "Short(8192)"),
+        (ReadEnd::Stopped, "Stopped"),
+        (
+            ReadEnd::Refused(Some(RefusalReason::InvalidRange)),
+            "Refused(InvalidRange)",
+        ),
+        (ReadEnd::Refused(None), "Refused(Table)"),
+    ] {
+        let ended = super::Unread {
+            lsn_read: Some(end),
+            ..located
+        };
+        let printed =
+            OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(ended)).to_string();
+        let tail = format!(" second_reads=4 first_unit_read=Nvme(1282) first_lsn_read={word}");
+        assert!(printed.ends_with(&tail), "{printed}");
+    }
+    for (end, word) in [
+        (ReadEnd::Late, "Late"),
+        (ReadEnd::Unconfirmed, "Unconfirmed"),
+    ] {
+        let ended = super::Unread {
+            unit_read: Some(end),
+            ..located
+        };
+        let printed =
+            OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(ended)).to_string();
+        let tail = format!(" second_reads=4 first_unit_read={word} first_lsn_read=-");
+        assert!(printed.ends_with(&tail), "{printed}");
+    }
 }
 
 #[test]
@@ -998,7 +1035,8 @@ fn a_clock_reason_prints_ahead_of_the_unread_account_and_a_clock_cause_alone_kee
     assert_eq!(
         both.to_string(),
         "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing unread_units=2 \
-         first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 disputed_blocks=0 second_reads=4"
+         first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 disputed_blocks=0 second_reads=4 \
+         first_unit_read=Nvme(1282) first_lsn_read=-"
     );
     assert_eq!(
         OpenReason::refused(refusal, clock, Some(reason), None),

@@ -83,14 +83,6 @@ pub(crate) fn lane_len(slots: usize, lanes: usize) -> usize {
     slots.div_ceil(lanes.max(1)).div_ceil(64).max(1) * 64
 }
 
-/// [`Tables::fold_lanes`] starts its tail search at `min(hand, slots)` when the load's checkpoint supplies a hand,
-/// and at [`drawn_slot`] for `writer` otherwise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Turn {
-    pub(crate) writer: u64,
-    pub(crate) hand: Option<u32>,
-}
-
 impl<'t> Tables<'t> {
     /// Splits the slot tables into lanes of `len` slots, a value of [`lane_len`] or, for one lane, the slot count, each with `reserve[k]` insertion
     /// steps from the pool's clock reserved in lane order. The lanes borrow the capture guard, which serializes the
@@ -175,7 +167,7 @@ impl<'t> Tables<'t> {
         live: &Pool,
         _capture: &MutexGuard<'_, Capture>,
         folds: impl IntoIterator<Item = Folded>,
-        turn: Option<Turn>,
+        turn: Option<u64>,
     ) -> bool {
         let slots = self.records.len();
         let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
@@ -205,15 +197,11 @@ impl<'t> Tables<'t> {
         }
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
-        if let Some(turn) = turn.filter(|_| self.domain.head != self.domain.tail) {
+        if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
             if self.places() != 0 {
                 self.link_by_place();
             } else {
-                let from = match turn.hand {
-                    Some(hand) => (hand as usize).min(slots),
-                    None => drawn_slot(turn.writer, slots),
-                };
-                self.link_from(from);
+                self.link_from(drawn_slot(writer, slots));
             }
         }
         live.insert_step.store(clock, Ordering::Relaxed);
@@ -256,7 +244,7 @@ impl<'t> Tables<'t> {
             older = slot;
         }
         (self.domain.tail, self.domain.head) = (high[0], older);
-        (self.domain.hand, self.domain.swept) = (POLICY_NONE, false);
+        self.domain.hand = POLICY_NONE;
     }
 
     /// Links the domain's members in the order of the slots `from..slots` and then `0..from`: the first linked
@@ -279,7 +267,7 @@ impl<'t> Tables<'t> {
             self.records[newest as usize].set_prev(POLICY_NONE);
         }
         (self.domain.tail, self.domain.head) = (tail, newest);
-        (self.domain.hand, self.domain.swept) = (POLICY_NONE, false);
+        self.domain.hand = POLICY_NONE;
     }
 }
 

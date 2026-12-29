@@ -1926,7 +1926,8 @@ where
                     Release::Outstanding(table) => Ok(Held::Table { table, transport }),
                     Release::Unconnected => Err(transport),
                 };
-                let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
+                let fresh = role == Some(Role::Fresh) || matches!(cause, Cause::Fresh(_));
+                let retiring = matches!(exit, Exit::Retire(_)) && fresh;
                 let parks_named = (!retiring && unheld.is_none()).then_some(starting);
                 let parks_on = unheld.or((retiring || foreign).then_some(starting));
                 // A shared-reach restart refused on a record that no host can complete on parks on the status of

@@ -242,13 +242,12 @@ thread_local! {
     /// turns whose kept answer differed from a run on the turn's inputs.
     pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
         const { std::cell::Cell::new((0, 0, 0)) };
+    pub(crate) static KEYED_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureRefusal {
-    /// The lane's storage carries a sequence arena, so a fill may place an object of two or more extents. The
-    /// single-extent warm loader rejects a checkpoint containing a multi-extent entry or a suffix recording its INSERT.
     /// Omitting a multi-extent entry's INSERT from the suffix can cause recovery to restore the key's superseded
     /// version from an earlier checkpoint. A load that omits a live multi-extent entry because this installer restores
     /// one extent makes recovery depend on installer capabilities, so a later installer that restores multi-extent
@@ -665,8 +664,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.turns = 0;
                 let mut cut = std::mem::take(&mut capture.spare);
                 let marked = crate::storage::CHECKPOINT_MARKED_VERSION;
-                if crate::storage::CHECKPOINT_WRITTEN_VERSION >= marked {
-                    cut.hand_at(started.hand);
+                let stated = crate::storage::CHECKPOINT_WRITTEN_VERSION >= marked;
+                #[cfg(test)]
+                let stated = stated && !KEYED_ALONE.get();
+                if stated {
+                    cut.state_marks();
                 }
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {
