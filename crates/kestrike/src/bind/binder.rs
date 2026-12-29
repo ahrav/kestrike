@@ -740,6 +740,10 @@ pub(crate) fn owned(entry: &fs::Metadata, trusted: Trusted) -> bool {
 }
 
 impl Trusted {
+    pub(crate) fn of_held(directory: &HeldDirectory) -> io::Result<Self> {
+        Self::read(directory.metadata()?.uid())
+    }
+
     /// `ruled` gives `read` a metadata check that applies [`owned`] with `self`. The callback supplies the
     /// metadata; `ruled` uses `named` as the error path.
     ///
@@ -909,11 +913,23 @@ pub enum StateDirFault {
 pub struct StateDirRefusal {
     path: PathBuf,
     fault: StateDirFault,
+    held: Option<(u32, u32)>,
 }
 
 impl StateDirRefusal {
     pub fn new(path: PathBuf, fault: StateDirFault) -> Self {
-        Self { path, fault }
+        let held = None;
+        Self { path, fault, held }
+    }
+
+    pub fn held_by(mut self, owner: u32, mode: u32) -> Self {
+        self.held = Some((owner, mode & 0o7777));
+        self
+    }
+
+    /// The owner and the permission bits of the refused directory, where the check read both.
+    pub fn held(&self) -> Option<(u32, u32)> {
+        self.held
     }
 
     /// Returns the refusal when `error` directly wraps a `StateDirRefusal`.
@@ -1886,8 +1902,7 @@ impl<K: Kernel> Binder<K> {
         let directory = lock.directory();
         let pin = directory.pinned(OsStr::new(MAPPINGS_NAME));
         let pin = pin.map_err(MappingsError::Io)?;
-        let owner = directory.metadata().map_err(MappingsError::Io)?;
-        let trusted = Trusted::read(owner.uid()).map_err(MappingsError::Io)?;
+        let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
         let named = mappings_path(&self.state_dir);
         trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&pin, rule))
     }
@@ -2376,7 +2391,8 @@ impl<K: Kernel> Binder<K> {
                 Ok(trusted) => trusted,
                 Err(fault) => {
                     let fault = StateDirFault::Untrusted(fault);
-                    return Err(io(StateDirRefusal::new(state_dir.clone(), fault).into()));
+                    let refusal = StateDirRefusal::new(state_dir.clone(), fault);
+                    return Err(io(refusal.held_by(user.uid(), user.mode()).into()));
                 }
             };
             let ahead = held.link_metadata(name);
