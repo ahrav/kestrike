@@ -1073,8 +1073,9 @@ fn the_device_lock_stays_with_the_holder_past_a_lent_driver_s_drop_and_goes_back
     stopped_within(&mut drive, 2);
     assert_eq!(again(), held, "a stopped drive is still attached");
     assert!(drive.detach(&Unregistered::scripted()).is_ok());
+    let freed = crate::bind::fixture::device_acquired_once_free(&dir, BDF);
     assert_eq!(
-        again(),
+        freed.map(drop).map_err(|error| error.kind()),
         Ok(()),
         "no lent share outlives the holder's detach"
     );

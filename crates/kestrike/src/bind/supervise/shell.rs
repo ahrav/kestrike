@@ -92,6 +92,12 @@
 //!   the most. The child's descriptor stays on the loop's thread, as DESCRIPTOR-ONLY asks: the worker is
 //!   given the child's process ID, which names that child while the shell holds it unreaped, and the
 //!   shell reaps no child while it waits.
+//! - UNPLANNED-END-SHOWS-FAULT: behind a child that a signal ended, and behind one that served a tenure and
+//!   ended as a rerun that the caller's table reads as no planned end, the next start's words carry the
+//!   label `fault`. Each later start keeps it behind a start that made no child and behind an exit code that
+//!   keeps its start's label. The core reads the label of the caller's table, so its backoff, its kept
+//!   takeover and the record's `end` line follow that table, and a label `takeover` that the core keeps
+//!   stands in the words.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -358,7 +364,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         wake: None,
         spaced: false,
         forward: false,
-        signaled: false,
+        faulted: false,
         last: None,
     };
     shell.run(stop)
@@ -399,7 +405,7 @@ struct Shell<'s> {
     spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
-    signaled: bool,
+    faulted: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
 }
@@ -523,7 +529,10 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let shown = ended.or(self.signaled.then_some(Ended::Fault));
+        let shown = match ended {
+            None | Some(Ended::Rerun) if self.faulted => Some(Ended::Fault),
+            ended => ended,
+        };
         let words = |status: RawFd| (self.program.words)(incarnation, shown, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
@@ -769,15 +778,15 @@ impl Shell<'_> {
     /// the record's `end` line and gives the core the end. An exit code names the label the caller's table
     /// gives it and leaves the child's newest status as its final one where the cell refused that status
     /// and its phase ends an incarnation's publications; a death by signal names no label and leaves no
-    /// status (HAND-OVER-BY-THE-KEEPER).
+    /// status (HAND-OVER-BY-THE-KEEPER). What the next start's words show is UNPLANNED-END-SHOWS-FAULT's.
     fn ended(&mut self, mut child: Child, status: ExitStatus, now_us: u64) -> Option<Output> {
         let (waited, ended, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
-                let kept = (self.program.exited)(code, Some(Ended::Fault))
-                    .label
-                    .is_some();
-                self.signaled &= kept;
+                let served = matches!(self.core.state(), State::Running { served: true, .. });
+                let unplanned = exited.label == Some(Ended::Rerun) && !exited.planned && served;
+                let kept = (self.program.exited)(code, Some(Ended::Fault)).label;
+                self.faulted = unplanned || self.faulted && kept == Some(Ended::Fault);
                 if exited.last {
                     self.last = Some(code);
                 }
@@ -787,7 +796,7 @@ impl Shell<'_> {
             }
             None => {
                 let signal = status.signal().unwrap_or_default();
-                self.signaled = true;
+                self.faulted = true;
                 (Waited::Signal(signal), (None, false), None)
             }
         };
