@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 70 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -245,7 +245,12 @@
       line: the one call that opens the table at the start ended on the wire, before its first request byte or
       before a complete reply, which the outage itself gives. The unit starts again by itself; read
       `status.json` once a run publishes again, and go on to step 2 where the provider's check of this step
-      or the hosts' entries show an outage. Where the provider's check passes and
+      or the hosts' entries show an outage. Read the line's `step` and `kind` first, whatever the provider's
+      check reads. A `step` of `lookup` with the `kind` `WouldBlock` is a lookup that the unit itself refused,
+      at its own task limit or, under a running unit, with its four lookup helpers held by lookups that have
+      not returned: the lookup did not start, so the line shows nothing of the store and nothing of the host's
+      path. Escalate to `{escalation_owner}` with the line, beside a check that fails as beside one that
+      passes. Where the provider's check passes and
       the runs still end so, that check shows no outage of the store, and the cause can stand on the host's
       own path: read the line's `step` with its `kind` and this
       step's two reads on
@@ -254,10 +259,7 @@
       it is another than `dynamodb.{region}.amazonaws.com`, the `region` of the unit's configuration is
       another word than `{region}`, and the provider's check and this step's two reads asked another endpoint
       than the run did: they show nothing of the run's fault. Escalate to `{escalation_owner}` with the line.
-      A `step` of `lookup` with the `kind` `WouldBlock` is the unit's own task limit or, under a running unit,
-      its four lookup helpers held by lookups that have not returned: escalate to `{escalation_owner}` with
-      the line.
-      A `step` of `lookup` with another `kind`, or a lookup of a second or more or with no address, names the
+      A `step` of `lookup` with another `kind` than `WouldBlock`, or a lookup of a second or more or with no address, names the
       host's name service.
       A `step` of `unknown-issuer`, an issuer that is no public authority, or an `openssl` read that does not
       connect names the host's network path. For that `lookup`, and for a `step` that names a cause of the
@@ -302,8 +304,16 @@
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 only where the hosts' entries or the provider's check show an outage.
   - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the
-    provider's check of this step passes: read the `step` and its `kind` at the end of the ticks' `store:`
-    lines, make this step's two reads on `{reconciler_host}`, and read them as the exit 1 branch above does.
+    provider's check of this step passes: read the `step` and its `kind` at the end of the `store:` line of
+    each such tick, in the run that wrote the document. The document's `run.invocation` names that run and its
+    `tick` the line: take the journal of that invocation,
+    `timeout 10 journalctl -o cat '_SYSTEMD_INVOCATION_ID=ID'` with the document's `run.invocation` in the
+    place of `ID`, and in it the line that opens `kestrike-reconciler: tick <n>: store:` with the document's
+    `tick` as `<n>`. A `store:` line of another invocation or of another tick is no line of that document,
+    and routes nothing. A document whose `run.invocation` reads `null`, or another value than the
+    `InvocationID` that `systemctl show -p ActiveState -p InvocationID kestrike-reconciler` prints beside
+    `ActiveState=active`, is not the running unit's: read the unit and the document again by this step's
+    Action. Then make this step's two reads on `{reconciler_host}`, and read them as the exit 1 branch above does.
     Escalate as that branch does, with the readings, the `store:` lines and the status lines, and tell
     `{escalation_owner}`, also where they name neither. Go on to step 2 only where the hosts' entries show
     an outage. Clean
@@ -1166,9 +1176,19 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
     certificate so: `not-valid-yet` under a clock that runs behind. A clock that runs ahead of the
     credentials' `Expiration` ends the call at its credential read, with `stage: Credentials` and
     `kind: InvalidData`, and this step is not reached.
-  - Every cause of the handshake: read the dates and the names of the certificate the peer presents, with
-    `-dates -ext subjectAltName` added to the `openssl x509` of step 1's second read, run under
-    `timeout 10`. `not-valid-for-name`: the certificate names another host than the endpoint.
+  - Every cause of the handshake: read what the peer presents whole, in one connection. Run step 1's
+    second read with `-showcerts` added to its `openssl s_client`, keep that command's standard output, and
+    give the same output to the `openssl x509` with `-dates -ext subjectAltName` added, with `endpoint` set
+    as that read's block sets it:
+    `out="$(timeout 10 openssl s_client -connect "$endpoint:443" -servername "$endpoint" -showcerts </dev/null 2>/dev/null)"; printf '%s\n' "$out"; printf '%s\n' "$out" | openssl x509 -noout -issuer -subject -dates -ext subjectAltName`.
+    The kept output holds the chain as the peer presented it, under `Certificate chain` each certificate
+    with its subject (`s:`), its issuer (`i:`) and its own bytes, and the result of the check, the line
+    `Verify return code: <n> (<text>)`. That result is `openssl`'s, against the trust store of the host:
+    record beside it the directory that `openssl version -d` prints and the values of `SSL_CERT_FILE` and
+    `SSL_CERT_DIR` in that shell. The service reads no trust store of the host and holds the chain to the
+    public authorities compiled into it, so a result of `0 (ok)` shows no chain that the service accepts.
+    The `openssl x509` prints the dates and the names of the chain's first certificate, the peer's own.
+    `not-valid-for-name`: the certificate names another host than the endpoint.
     `bad-certificate`: it fails another check. `alert-<code>`: the peer ended the handshake with the fatal
     alert of that code in the TLS alert registry; 40, `handshake_failure`, is a peer that accepted no set of
     the parameters the service offered, as one that shares no cipher suite with it.
@@ -1182,4 +1202,5 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   read's, and escalate with the line and the reads that were made.
 - **Retry or reconcile:** each read may repeat.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the line that names the `step`, and each read's command, output and time.
+- **Evidence:** the line that names the `step`, and each read's command, output and time; for a cause of
+  the handshake, the chain as presented, the check's result and the trust store that gave it.
