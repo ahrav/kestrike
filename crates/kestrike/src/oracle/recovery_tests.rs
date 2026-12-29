@@ -1350,9 +1350,11 @@ fn attempt_of_b(s: &mut Script, version: u64, deadline: Option<u64>) {
 /// can only be refused, so it keeps nothing that an invalidation of the
 /// first one's version removed. A hit behind a timed-out invalidation of
 /// each attempt shows that the attempt that landed stayed uncovered, and
-/// the other one is no other reading of the hit. A hit of B between two
-/// attempts at it shows that the second one, behind the capture of A, was
-/// refused and superseded nothing. Each has its control beside it.
+/// the other one is no other reading of the hit. Where the first attempt was
+/// covered for certain ahead of the second, a hit behind a timed-out cover
+/// of the second read the second. A hit of B between two attempts at it
+/// shows that the second one, behind the capture of A, was refused and
+/// superseded nothing. Each has its control beside it.
 #[test]
 fn with_no_witness_an_entry_is_owed_under_the_attempt_that_lands() {
     fn read_between(s: &mut Script) {
@@ -1372,8 +1374,13 @@ fn with_no_witness_an_entry_is_owed_under_the_attempt_that_lands() {
         attempt_of_b(s, 8, None);
         attempt(s, 1, None);
     }
+    fn covered_between(s: &mut Script) {
+        attempt(s, 1, None);
+        invalidate_version(s, 1, ACK);
+        attempt(s, 2, None);
+    }
     const RETRIES_B: Rows = |s| attempt_of_b(s, 9, None);
-    let cases: [(&str, Rows, Rows, Due); 6] = [
+    let cases: [(&str, Rows, Rows, Due); 8] = [
         (
             "a retry behind a hit, version one covered",
             read_between,
@@ -1399,6 +1406,21 @@ fn with_no_witness_an_entry_is_owed_under_the_attempt_that_lands() {
             "two attempts, each may be covered",
             twice,
             may_cover_each,
+            Due::Passes,
+        ),
+        (
+            "the first covered, the second may be, a hit",
+            covered_between,
+            |s| {
+                invalidate_version(s, 2, TIMED_OUT);
+                hit(s, K, A);
+            },
+            Due::Lost,
+        ),
+        (
+            "the first covered, the second may be",
+            covered_between,
+            |s| invalidate_version(s, 2, TIMED_OUT),
             Due::Passes,
         ),
         (
@@ -1860,9 +1882,10 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
 /// publication. An eviction invoked ahead of the first restore may have
 /// taken effect ahead of it, as it must where it waits for B's fill, which
 /// stays current behind it. Where B's fill was current ahead of it and ended
-/// behind the restore, the eviction waited for it and shows the member. A
-/// visibility end held behind the restore in the same way does so too,
-/// unless it may report an eviction that was a refusal.
+/// behind the restore, in a refusal or in B's publication, the eviction
+/// waited for it and shows the member. A visibility end held behind the
+/// restore in the same way does so too, unless it may report an eviction
+/// that was a refusal.
 #[test]
 fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     use super::outcome::VisibilityCause::{Eviction, Expiry};
@@ -1870,10 +1893,22 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
         restore_c(s);
         attempt(s, 3, deadline);
     }
-    let removals: [(&str, Rows, Due); 24] = [
+    let removals: [(&str, Rows, Due); 25] = [
         (
             "evicted across the restore under a fill",
             |s| under_a_fill(s, |s| s.begin_evict(K, A)),
+            Due::LiveOnly(ActionKind::Evict),
+        ),
+        (
+            "evicted across the restore under a fill that publishes B",
+            |s| {
+                let filled = s.fill(K, B, BODY);
+                let eviction = s.begin_evict(K, A);
+                restore_c(s);
+                let publication = s.open(filled, ActionKind::Publish, K, Some(B));
+                s.close(publication, Some(ACK));
+                s.close(eviction, None);
+            },
             Due::LiveOnly(ActionKind::Evict),
         ),
         (
@@ -2365,7 +2400,9 @@ fn an_end_that_nothing_else_explains_selects_a_resident_member() {
 /// acknowledged publication.
 ///
 /// An unversioned cover counts between T0's publication and the capture as
-/// it does behind the capture.
+/// it does behind the capture. It counts the same where T0's publication
+/// times out in T1: T1 revoked its fill, so it can only have landed in T0,
+/// and the cover may have followed it there.
 #[test]
 fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
     use super::tenure_golden::{CUT, T1};
@@ -2456,6 +2493,26 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
     republish(&mut s);
     let covered = s.finish();
     judges("covered ahead of the capture", &covered, Due::Passes);
+
+    for (covers, due) in [(true, Due::Passes), (false, Due::Lost)] {
+        let mut s = Script::new();
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_target(Place::AtLeast(Tenure::INITIAL));
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if covers {
+            s.invalidate(K, ACK);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.in_tenure(Some(T1));
+        s.close_custody(publication, TIMED_OUT);
+        s.in_tenure(None);
+        republish(&mut s);
+        judges(
+            &format!("timed out in T1, covered {covers}"),
+            &s.finish(),
+            due,
+        );
+    }
 }
 
 /// A cut that two tenures activate from in turn. T1 dies ahead of a cut of
@@ -2469,6 +2526,12 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
 /// explains no restore of A there. Where T1 captured A into the cut again,
 /// that capture can hold the attempt: T2 owes A beside an attempt without
 /// the witness, and an end of A at T2 may report a cover of one with it.
+///
+/// A cover of version one that timed out in T0 may have removed A at both
+/// activations as well. T2 then acknowledges a cover of version one, retries
+/// A and reads it: the hit reads the retry and says nothing of T0's cover.
+/// Without T2's cover the hit reads version one, so T0's cover did not take
+/// hold, and without T0's cover nothing removed A below T1.
 #[test]
 fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
     use super::tenure_golden::{CUT, T1, T2};
@@ -2495,6 +2558,15 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
     };
     const COVERS: Rows = |s| invalidate_version(s, 1, ACK);
+    const MAY_COVER: Rows = |s| invalidate_version(s, 1, TIMED_OUT);
+    const RETRIES_AND_READS: Rows = |s| {
+        RETRIES(s);
+        hit(s, K, A);
+    };
+    const COVERS_RETRIES_AND_READS: Rows = |s| {
+        COVERS(s);
+        RETRIES_AND_READS(s);
+    };
     const DATED: Rows = |s| witnessed_attempt(s, Some(5));
     const WITNESSES_AGAIN: Rows = |s| {
         s.untrusted_next(K);
@@ -2511,6 +2583,30 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
     let live_only = Due::LiveOnly(ActionKind::Restore);
     for (case, published, t0, t1, t2, due) in [
         ("covered", PLAIN, COVERS, RETRIES, OMITS, Due::Passes),
+        (
+            "may be covered, covered in T2 ahead of a retry and a hit",
+            PLAIN,
+            MAY_COVER,
+            OMITS,
+            COVERS_RETRIES_AND_READS,
+            Due::Passes,
+        ),
+        (
+            "covered in T2 alone ahead of a retry and a hit",
+            PLAIN,
+            OMITS,
+            OMITS,
+            COVERS_RETRIES_AND_READS,
+            Due::Lost,
+        ),
+        (
+            "may be covered, a retry and a hit in T2",
+            PLAIN,
+            MAY_COVER,
+            OMITS,
+            RETRIES_AND_READS,
+            Due::Lost,
+        ),
         (
             "live-only, ended behind a cover of T1's attempt",
             DATED,
@@ -3587,9 +3683,10 @@ fn a_witnessed_attempt_that_fits_no_clock_makes_no_entry_live_only() {
 /// the attempt may have landed, and each history has its other verdict.
 ///
 /// In T0 it stands behind the attempt at A that the cut captured. At second
-/// one T1 owes A. A timed-out cover of A's version and of B's at version
-/// three, with a hit of B behind it, changes nothing: B's attempt at version
-/// three supplied the hit, so the cover took no hold.
+/// one T1 owes A, also where a witnessed attempt at A stands ahead of that
+/// one. A timed-out cover of A's version and of B's at version three, with a
+/// hit of B behind it, changes nothing: B's attempt at version three
+/// supplied the hit, so the cover took no hold.
 ///
 /// In T1 the same cover and hit stand ahead of an end of the live-only A by
 /// expiry. The cover took no hold there either, so the end reports nothing
@@ -3627,6 +3724,19 @@ fn an_attempt_at_another_label_that_fits_no_clock_removes_and_explains_nothing()
             s.activate(RECOVERED, Some(T1), Some(CUT));
             s.close_custody(ninth, TIMED_OUT);
             let case = format!("in T0 at {seconds}, covered {covered}");
+            judges(&case, &s.finish(), omitted);
+        }
+        for witnessed in [false, true] {
+            let mut s = Script::new();
+            if witnessed {
+                witnessed_attempt(&mut s, None);
+            }
+            attempt(&mut s, 2, None);
+            let ninth = open(&mut s, seconds);
+            s.captured(RECOVERED, (K, A), CUT, (0, 1));
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            s.close_custody(ninth, TIMED_OUT);
+            let case = format!("B's one attempt at {seconds}, witnessed {witnessed}");
             judges(&case, &s.finish(), omitted);
         }
         let in_t1 = live_only_beside_c(OMITS, |s| {
@@ -3736,8 +3846,16 @@ fn a_retry_the_cut_cannot_hold_dates_no_other_publication() {
 /// C's sample is all that rules out the plain publication of A, so A is
 /// live-only for certain. The hit of B, and the eviction that waits for B's
 /// fill to end, need B's timed-out publication, and a recorded effect
-/// removes A. In the last history the same hit stands behind 13 misses that
+/// removes A. In the fourth history the same hit stands behind 13 misses that
 /// overlap, and A is a member that T1 restores and serves.
+///
+/// In the last, an acknowledged unversioned cover opens ahead of B's
+/// publication and closes behind the invocation of A's plain one. The hit of
+/// B shows that it took hold ahead of B's publication, and so ahead of the
+/// fill of that A, which it left alone. Without B's row it could be what
+/// removed A. A cover of A's version behind the capture is then all that
+/// excludes A: known where it was acknowledged, and unknown where it timed
+/// out.
 #[test]
 fn a_row_that_the_reduced_view_drops_still_explains_what_rests_on_it() {
     use super::preservation::preserved;
@@ -3810,6 +3928,28 @@ fn a_row_that_the_reduced_view_drops_still_explains_what_rests_on_it() {
         },
     );
     assert_eq!(served, Ok((1, 1)), "a member restored and served");
+
+    const SWEPT: Rows = |s| {
+        let sweep = s.begin_invalidate(K);
+        attempt_b(s);
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(2);
+        s.close(sweep, Some(ACK));
+        hit(s, K, B);
+        s.close_custody(publication, TIMED_OUT);
+    };
+    const WITNESSED_AND_SWEPT: Rows = |s| {
+        witnessed_attempt(s, None);
+        SWEPT(s);
+    };
+    for (case, ahead) in [("alone", SWEPT), ("witnessed", WITNESSED_AND_SWEPT)] {
+        let covered = account(ahead, |s| invalidate_version(s, 2, ACK), OMITS);
+        assert_eq!(covered, Ok((0, 0)), "{case}, covered");
+        let unknown = account(ahead, |s| invalidate_version(s, 2, TIMED_OUT), OMITS);
+        let Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. })) = unknown else {
+            panic!("{case}, may be covered: {unknown:?}");
+        };
+    }
 }
 
 /// The reduced view of the preservation account can ask a search that the
