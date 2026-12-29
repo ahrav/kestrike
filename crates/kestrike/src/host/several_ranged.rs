@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use super::{Places, Ported, Ports, Several, ported};
-use crate::bind::{OwnerLock, Seating};
+use crate::bind::{BootMarkRefusal, OwnerLock, Seating};
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
@@ -84,6 +84,7 @@ pub struct Parts<'a, F, Q, S> {
     pub permitted: &'a [u32],
     pub standing: u32,
     pub controller: Option<&'a str>,
+    pub boot: Option<&'a str>,
     pub bind: &'a (dyn Fn(u32) -> io::Result<Option<io::Error>> + Sync),
     pub frames: &'a F,
     pub ports: &'a Q,
@@ -259,6 +260,13 @@ where
             report,
             ..
         } = held;
+        if let Err(unlent) = lock.lend_entry(seat.entry().clone()) {
+            say(format!(
+                "its lock takes no entry of the drive, since an owner of a range records an interface \
+                 alone: {unlent:?}"
+            ));
+            return unserved(Ended::Fault);
+        }
         let serve = |port: &mut Q::Up<'t>, registration: &mut ArenaRegistration<'t>| {
             self.parts.serves.serve(Frame {
                 owner,
@@ -278,14 +286,29 @@ where
                 report,
             })
         };
-        match ported(
-            self.parts.ports,
-            owner,
-            arena,
-            registration,
-            &self.serial,
-            serve,
-        ) {
+        let listed = plan.dataplane().dma.allow_no_iommu;
+        let port = || {
+            let (ports, serial) = (self.parts.ports, &self.serial);
+            let ported = ported(ports, owner, arena, registration, serial, serve);
+            let proven = match &ported {
+                Ok(ported) => ported.proven,
+                Err(_) => registration.devices() == 0,
+            };
+            (ported, proven)
+        };
+        let (ported, unlifted) = match under_mark(lock, self.parts.boot, listed, port) {
+            Ok(ran) => ran,
+            Err(marked) => {
+                say(format!(
+                    "the mark of the boot in its state directory: {marked}"
+                ));
+                return unserved(Ended::Fault);
+            }
+        };
+        if let Some(unlifted) = unlifted {
+            say(unlifted.to_string());
+        }
+        match ported {
             Err(refused) => {
                 say(format!("its port is refused: {refused:?}"));
                 unserved(Ended::Fault)
@@ -387,4 +410,45 @@ impl<H: Holding> Holding for Guarded<'_, H> {
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         self.holder.ended_proof(range)
     }
+}
+
+#[derive(Debug)]
+pub enum Marked {
+    Stands(BootMarkRefusal),
+    Unread,
+    Lay(BootMarkRefusal),
+}
+
+impl std::fmt::Display for Marked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stands(refused) => write!(f, "{refused}"),
+            Self::Unread => write!(
+                f,
+                "the host's boot id cannot be read, so no mark of the boot is laid, and this host may run \
+                 without an IOMMU"
+            ),
+            Self::Lay(refused) => write!(f, "{refused}"),
+        }
+    }
+}
+
+pub fn under_mark<T>(
+    lock: &OwnerLock,
+    boot: Option<&str>,
+    listed: bool,
+    port: impl FnOnce() -> (T, bool),
+) -> Result<(T, Option<BootMarkRefusal>), Marked> {
+    lock.admit_boot(boot).map_err(Marked::Stands)?;
+    let laid = match (listed, boot) {
+        (false, _) => None,
+        (true, Some(boot)) => Some(lock.lay_boot_mark(boot).map_err(Marked::Lay)?),
+        (true, None) => return Err(Marked::Unread),
+    };
+    let (served, proven) = port();
+    let unlifted = match (proven, laid) {
+        (true, Some(laid)) => lock.lift_boot_mark(laid).err(),
+        _ => None,
+    };
+    Ok((served, unlifted))
 }
