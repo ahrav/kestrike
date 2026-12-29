@@ -138,7 +138,7 @@ pub(super) struct Script {
     /// The next detach runs the callback before taking its result.
     pub(super) detaching: Option<Box<dyn FnOnce()>>,
     /// The next connect runs the callback once it has recorded its options, before it answers.
-    connecting: Option<Box<dyn FnOnce()>>,
+    pub(super) connecting: Option<Box<dyn FnOnce()>>,
     /// The next disconnect, the call that starts a controller's disable, runs the callback before it answers.
     disconnecting: Option<Box<dyn FnOnce()>>,
     /// The next call matching the stored `Call` waits on [`Paused`] after `record` logs it.
