@@ -8280,6 +8280,12 @@ mod admitted_layout;
 #[path = "suffix_lost_try_tests.rs"]
 mod lost_tries;
 
+#[path = "suffix_run_resend_tests.rs"]
+mod run_resends;
+
+#[path = "suffix_run_share_tests.rs"]
+mod run_share;
+
 fn of_hdd() -> super::super::super::volume_fixture::OfKind {
     super::super::super::volume_fixture::OfKind::hold(|facts| {
         facts.kind = crate::bind::DeviceKind::Hdd;
