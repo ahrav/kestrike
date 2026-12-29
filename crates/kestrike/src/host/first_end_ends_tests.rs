@@ -617,6 +617,75 @@ fn a_write_of_an_unlisted_writer_that_lands_over_a_filled_unit_returns_none_of_i
     }
 }
 
+#[test]
+fn a_fill_behind_a_damaged_read_replaces_the_object_and_the_next_get_returns_its_bytes() {
+    let earlier = first_start_ending(Behind::Bump, 2);
+    let blank = earlier.media.borrow().clone();
+    serves(&earlier, Behind::Bump, 2);
+    let units = filled_unit(&earlier, &blank);
+    let volume = first_start_ending(Behind::Bump, 2);
+    let media = Rc::clone(&volume.media);
+    let lands = move || {
+        let mut media = media.borrow_mut();
+        (units.iter()).for_each(|&at| media[at..at + IO_UNIT].fill(0xa5));
+    };
+    let contents = [content(1, 0x5c), content(1, 0x6d)];
+    let (filled, reads) = resumed_start(&volume, Behind::Bump, 2, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
+        let storage = stage.storage;
+        let (filled, read) = (Cell::new(0), Cell::new(0));
+        let mut filling: Filling<'_> = None;
+        let mut reads: Vec<(RequestId, Vec<u8>, Option<Fetched>)> = Vec::new();
+        let served = stage.serve(
+            |rounds, _, stop| {
+                let active = rounds.client.borrow().state() == SessionState::Active;
+                if active && filled.get() > reads.len() {
+                    if reads.is_empty() {
+                        lands();
+                    }
+                    reads.push((rounds.get(1), Vec::new(), None));
+                }
+                if let Some((id, bytes, outcome @ None)) = reads.last_mut() {
+                    *outcome = rounds.fetched(*id, bytes);
+                }
+                if reads.len() == 2 && reads[1].2.is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+                read.set(
+                    reads
+                        .iter()
+                        .filter(|(_, _, outcome)| outcome.is_some())
+                        .count(),
+                );
+            },
+            |owner, _| {
+                let at = filled.get();
+                if at == 2 || read.get() < at {
+                    return;
+                }
+                if let Some(result) = fill(owner, storage, &mut filling, (1, &contents[at])) {
+                    assert_eq!(result, Ok(()));
+                    filled.set(at + 1);
+                }
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        (filled.get(), reads)
+    });
+    let reads: Vec<_> = (reads.into_iter())
+        .map(|(_, bytes, end)| (end, bytes))
+        .collect();
+    let damaged = Fetched::Failed(crate::net::Status::IntegrityError);
+    assert_eq!(filled, 2);
+    assert_eq!(
+        reads,
+        [
+            (Some(damaged), Vec::new()),
+            (Some(Fetched::Complete), contents[1].clone()),
+        ]
+    );
+}
+
 fn activation_of(attempt: u32) -> [u8; RECORD_LEN] {
     let generation = fresh_tests::shard_record(0).generation.get();
     let session = crate::storage::session_at(generation, attempt - 1);
