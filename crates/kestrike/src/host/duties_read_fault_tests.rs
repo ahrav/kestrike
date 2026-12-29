@@ -1247,7 +1247,7 @@ fn refusal_of(inc: &Inc) -> &RecoveryReport {
 const BY_NEED: Plan = Plan {
     periodic: false,
     step: 16,
-    ..BUILD
+    ..Plan::of(3_000, 30)
 };
 
 const NEED_SEEDS: [u64; 3] = [1, 5, 6];
