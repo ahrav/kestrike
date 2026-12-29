@@ -1,7 +1,8 @@
-//! The lab build's words `supervise` and `status`: the supervisor of one volume's owner, and the read of its
-//! record. Each is a thin caller of the supervisor's shell and of its reader (`kestrike::bind::supervise`).
-//! `supervise` opens no device and starts `run` as its child; `status` reads the supervisor's record and
-//! opens no device. Neither takes the owner lock.
+//! The lab build's words `supervise`, `status` and `launch`: the supervisor of one volume's owner, the read of
+//! its record, and the read of three executables' digests beside that record. Each is a thin caller of the
+//! supervisor's shell and of its reader (`kestrike::bind::supervise`).
+//! `supervise` opens no device and starts `run` as its child; `status` and `launch` read the supervisor's
+//! record and open no device. None takes the owner lock.
 //!
 //! - `supervise --config FILE`, the command of one unit a volume (`kestrike-owner@.service`): it loads the
 //!   configuration through the admission the lab's other words pass (`lab_provision`), which holds the
@@ -25,6 +26,25 @@
 //!   of the last tenure that withdrew ahead of it, and the lines of another tag that the newest start's
 //!   child printed, the newest sixteen. It takes no lock, so it reads while a supervisor runs and
 //!   while an owner is parked.
+//! - `launch --config FILE`: it loads the configuration as `status` does and prints three lines on standard
+//!   output, each with a SHA-256 as 64 lowercase hexadecimal digits behind `executable-sha256=`, or with
+//!   `unread` there and `cause=` and the cause behind it:
+//!   - `answering`: the executable that answers the word, read from this process's own image, the
+//!     kernel's link `/proc/self/exe`;
+//!   - `newest-start`: the record's newest start with its volume, its incarnation and its process ID, and
+//!     the digest that start's line states, which its supervisor read from the started child's image.
+//!     `unread` where the record cannot be read, holds no start, or its newest `start` line states no
+//!     digest: a line of a build before the field, and one whose supervisor could not read the image;
+//!   - `would-start`: the file at this executable's path, which a supervisor of this program would start
+//!     as its next child, read anew from the file system, with that path behind `path=` to the line's end.
+//!
+//!   The word reads and nothing else: it takes no lock, makes no entry and no record, opens no device and
+//!   constructs no gate, so it answers beside a running supervisor. It reads no process but itself. The
+//!   first line is the digest of the lab executable that answered. It is the running supervisor's own
+//!   digest only where that supervisor was started from the same file and the file was not replaced since,
+//!   and the word shows neither. A file replaced at the path shows on the third line, as the digest of the
+//!   file that stands there now, while the second line keeps what the newest start recorded. A digest is
+//!   printed only for the thing it was read from.
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
@@ -32,7 +52,10 @@
 //! and behind a child that ended with the status of a refusal; and [`CYCLE`] behind a child whose store
 //! cycle ended. The unit restarts the supervisor behind every status but [`REFUSED`] and [`CYCLE`]. `status`
 //! ends with [`STOPPED`] where it read the record, whether or not its standard output took the lines,
-//! with [`FAILED`] where the record cannot be read, and with [`REFUSED`] as `supervise` does.
+//! with [`FAILED`] where the record cannot be read, and with [`REFUSED`] as `supervise` does. `launch` ends
+//! with [`STOPPED`] where it read all three digests and its standard output took the lines, with [`FAILED`]
+//! where one of the three reads `unread`, the record holds no start among them, or its standard output
+//! refused the lines, which it then says on standard error, and with [`REFUSED`] as `supervise` does.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
 //! each:
@@ -85,6 +108,7 @@ use std::time::Duration;
 use kestrike::bind::supervise::{Failed, POLICY, Program, Stopped, Supervision, newest, supervise};
 use kestrike::bind::{Host, Mappings, mappings_path};
 use kestrike::failover::records::VolumeId;
+use kestrike::failover::report::BuildIdentity;
 use kestrike::host::config::Config;
 use kestrike::host::lab::{LabStop, lab_provision};
 use kestrike::host::link::StatusCell;
@@ -94,7 +118,7 @@ use kestrike::native::Handoff;
 use crate::run::{Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its lines
-/// were handed to standard output.
+/// were handed to standard output; for `launch`, the three digests were read and printed.
 pub(crate) const STOPPED: u8 = 0;
 /// The command ended short behind a configuration it accepted.
 pub(crate) const FAILED: u8 = 1;
@@ -104,9 +128,9 @@ pub(crate) const REFUSED: u8 = 2;
 /// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset.
 pub(crate) const CYCLE: u8 = 9;
 
-/// The two command lines this module answers.
-const USAGE: &str =
-    "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE";
+/// The three command lines this module answers.
+const USAGE: &str = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
+                     kestrike-owner launch --config FILE";
 
 /// Lines the handoff in front of standard error holds at a time: the shell says a line where a record
 /// write, a start or a forward fails, and the word one line at its end.
@@ -122,17 +146,31 @@ fn said(err: &mut dyn Write, line: impl std::fmt::Display) {
     let _ = err.write_all(format!("kestrike-owner: {line}\n").as_bytes());
 }
 
-/// The process's own invocation, whose words behind its name are `words`: the status of `supervise` or of
-/// `status`, or `None` where the first word is neither. The binary's entry has set the write signals ignored
-/// ahead of it, so a write of the record at the file size limit fails as a write.
+/// The process's own invocation, whose words behind its name are `words`: the status of `supervise`, of
+/// `status` or of `launch`, or `None` where the first word is none of them. The binary's entry has set the
+/// write signals ignored
+/// ahead of it, so a write of the record at the file size limit fails as a write. `launch` prints through a
+/// duplicate of the standard output's descriptor, whose write returns the error that the process's own
+/// handle hides for a descriptor open for reading alone.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let (word, rest) = words.split_first()?;
     let (mut out, mut err) = (io::stdout(), io::stderr());
     match word.to_str()? {
         "status" => Some(status(rest, &mut out, &mut err)),
         "supervise" => Some(own(rest, &mut err)),
+        "launch" => {
+            let out = out.as_fd().try_clone_to_owned().map(File::from);
+            Some(launch(rest, out, &mut err))
+        }
         _ => None,
     }
+}
+
+/// The path of the program a supervisor of this process's executable starts as each child: this
+/// executable's path as the kernel names it at the call, which `supervise` reads once and keeps, and
+/// `launch` reads to name the file it hashes.
+fn program() -> io::Result<PathBuf> {
+    std::env::current_exe()
 }
 
 /// `supervise` of the process's own invocation: the command line and the configuration are judged first,
@@ -144,7 +182,7 @@ pub(crate) fn own(words: &[OsString], err: &mut dyn Write) -> u8 {
         Ok(configured) => configured,
         Err(status) => return status,
     };
-    let program = match std::env::current_exe() {
+    let program = match program() {
         Ok(program) => program,
         Err(error) => {
             said(
@@ -313,5 +351,83 @@ pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
             );
             FAILED
         }
+    }
+}
+
+/// The digest's field of a line of `launch`: the 64 lowercase hexadecimal digits of a digest that was read,
+/// or `unread` with the cause that kept it from being read.
+fn stated(digest: &Result<[u8; 32], String>) -> String {
+    match digest {
+        Ok(digest) => {
+            let digits: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("executable-sha256={digits}")
+        }
+        Err(cause) => format!("executable-sha256=unread cause={cause}"),
+    }
+}
+
+/// The word `launch`: three lines on `out`, the standard output's duplicate, each a digest that was read
+/// from the thing its line names or `unread` with the cause. The first is this process's own image; the
+/// second the newest start of the record in the configuration's state directory, with the digest its line
+/// states; the third the file at the path a supervisor of this executable would start. The word reads
+/// those three and writes nothing but its lines: it takes no lock and makes no entry.
+///
+/// The status is [`STOPPED`] where all three digests were read and `out` took the lines, and [`FAILED`]
+/// where one reads `unread`, a record with no start among them, or `out` refused the lines, with the line
+/// on `err` that names the stream.
+pub(crate) fn launch(words: &[OsString], out: io::Result<File>, err: &mut dyn Write) -> u8 {
+    let (_, config) = match configured("launch", words, err) {
+        Ok(configured) => configured,
+        Err(status) => return status,
+    };
+    let unread = |cause: &str| Err(cause.to_owned());
+    let answering = match BuildIdentity::running().digest {
+        Some(digest) => Ok(digest),
+        None => unread("/proc/self/exe could not be read"),
+    };
+    let (started, recorded) = match newest(&config.state).map(|reading| reading.start) {
+        Err(error) => (
+            String::new(),
+            Err(format!("the supervisor's record: {error}")),
+        ),
+        Ok(None) => (String::new(), unread("the record holds no start")),
+        Ok(Some(start)) => {
+            let (volume, incarnation) = (start.volume.as_str(), start.incarnation.get());
+            let named = format!(
+                " volume={volume} incarnation={incarnation} pid={}",
+                start.pid
+            );
+            let recorded = start
+                .image
+                .map_or_else(|| unread("the start's line states no digest"), Ok);
+            (named, recorded)
+        }
+    };
+    let (next, path) = match program() {
+        Err(error) => (
+            Err(format!("this executable's path: {error}")),
+            String::new(),
+        ),
+        Ok(path) => {
+            let next = match BuildIdentity::of(&path).digest {
+                Some(digest) => Ok(digest),
+                None => unread("no regular file there could be read"),
+            };
+            (next, format!(" path={}", path.display()))
+        }
+    };
+    let lines = format!(
+        "answering {}\nnewest-start{started} {}\nwould-start {}{path}\n",
+        stated(&answering),
+        stated(&recorded),
+        stated(&next)
+    );
+    if let Err(error) = out.and_then(|mut out| out.write_all(lines.as_bytes())) {
+        said(err, format_args!("launch: standard output: {error}"));
+        return FAILED;
+    }
+    match (answering, recorded, next) {
+        (Ok(_), Ok(_), Ok(_)) => STOPPED,
+        _ => FAILED,
     }
 }

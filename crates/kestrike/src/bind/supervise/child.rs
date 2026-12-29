@@ -41,7 +41,7 @@ use std::process::{Command, Stdio};
 
 use super::super::tool::nonblocking;
 use super::frames::{self, Next};
-use crate::failover::report::{Ended, Phase, Withdrawal};
+use crate::failover::report::{BuildIdentity, Ended, Phase, Withdrawal};
 use crate::host::link::{Incarnation, LinkError, Status};
 use crate::host::supervise::{SPACED_NAME, SPACED_WORDS};
 
@@ -59,7 +59,7 @@ pub(super) struct Child {
     pub(super) incarnation: Incarnation,
     /// The exit label the core's start carried, which an exit code that names none of its own keeps.
     pub(super) carried: Option<Ended>,
-    /// The process ID the spawn returned, for the record's `start` line alone.
+    /// The process ID the spawn returned, for the record's `start` line and the read of the child's image.
     pub(super) pid: u32,
     /// The process descriptor every wait and signal of the shell goes through.
     pub(super) descriptor: OwnedFd,
@@ -222,6 +222,17 @@ fn orphan_ends(starter: u32, term: &libc::sigset_t, asks: bool) -> io::Result<()
 }
 
 impl Child {
+    /// The SHA-256 of the executable this child runs, read from the child's own image: the kernel's link of
+    /// the process, `/proc/<pid>/exe`, opened once and read in one pass ([`BuildIdentity::of`]). The spawn
+    /// has returned behind the child's exec, so the link names the file the kernel executed, an interpreter
+    /// for a script, whatever the program's path names by now. `None` where the link does not open as a
+    /// regular file or a read of it fails: for a child that has ended, and for an executable the shell's
+    /// user may not read. The shell holds the child unreaped across the call, so the process ID names this
+    /// child.
+    pub(super) fn image(&self) -> Option<[u8; 32]> {
+        BuildIdentity::of(Path::new(&format!("/proc/{}/exe", self.pid))).digest
+    }
+
     /// Reads what the child's standard output holds, without a wait, and passes each whole line to `each`,
     /// without its line feed. An end of file or a failed read closes the stream; a read that would block
     /// leaves it open. `reads` bounds the reads of one call, so a writer that never stops cannot hold the

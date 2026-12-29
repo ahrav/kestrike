@@ -30,6 +30,11 @@
 //! - KEPT-LINES-OF-THE-NEWEST-START: the kept lines a reading returns are `line` lines that stand behind the
 //!   newest start and name its volume and its incarnation, the newest [`KEPT_LINES`] of them. A line of an
 //!   earlier start, and one that names another volume, is never returned.
+//! - IMAGE-BY-PLACE: a start's digest is the one its own line states in the field's one place, the word
+//!   behind `started=`, as 64 lowercase hexadecimal digits. A line with `unread` there, with another text
+//!   there, or with no such field, as an earlier build wrote it, is a start with no digest, and so is one
+//!   whose command line holds the field's text. The reader carries no digest from one `start` line to
+//!   another.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -41,6 +46,7 @@ use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, PHASES, Phase, WITHDRAWALS, Withdrawal};
 use crate::host::link::Incarnation;
+use crate::version::{DIGEST, digest};
 
 /// The most of a record's end that [`newest`] reads, 16 MiB.
 const TAIL_BYTES: u64 = 1 << 24;
@@ -55,6 +61,9 @@ pub struct Started {
     /// The boot clock's reading at which the shell wrote the line, in microseconds.
     pub at_us: u64,
     pub pid: u32,
+    /// The SHA-256 of the executable the child ran, as its line states it (IMAGE-BY-PLACE); `None` for a
+    /// line that states `unread` or holds no such field.
+    pub image: Option<[u8; 32]>,
 }
 
 /// An `end` line: the end of the child of `incarnation`, as the wait through its descriptor returned it.
@@ -234,16 +243,19 @@ pub fn read(record: &[u8]) -> Reading {
     reading
 }
 
-/// A `start` line from its head and its own fields. The fields behind the process ID, the tick the process
-/// started in and its command line, are not read.
+/// A `start` line from its head and its own fields: the process ID, and the digest where the line states
+/// one in its place (IMAGE-BY-PLACE). The tick the process started in and the command line are not read.
 fn started(head: &Head, own: &[u8]) -> Option<Started> {
     let mut words = own.split(|byte| *byte == b' ');
     let pid = value(&mut words, "pid=")?.parse().ok()?;
+    let ticked = value(&mut words, "started=");
+    let stated = ticked.and_then(|_| value(&mut words, DIGEST));
     Some(Started {
         volume: head.volume,
         incarnation: head.incarnation,
         at_us: head.at_us,
         pid,
+        image: stated.and_then(digest),
     })
 }
 

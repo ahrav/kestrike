@@ -9,7 +9,12 @@
 //! wait that returned the end, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
-//!   or `none` where the process table did not show it; `command=`, its command line to the line's end.
+//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256 of the executable
+//!   the child runs as 64 lowercase hexadecimal digits, read from the child's own image behind its spawn,
+//!   or `unread` where that image could not be read; `command=`, its command line to the line's end. The
+//!   digest's field stands in that one place, so a text of the command line that reads as the field is
+//!   none. A line that an earlier build wrote holds no such field, and reads as a start whose digest is
+//!   `unread`.
 //! - `status`: `phase=`, the phase of a status the child wrote to its status pipe, and for the phase
 //!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where it holds one. Each
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
@@ -79,6 +84,7 @@ use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
+use crate::version::DIGEST;
 
 /// The name of the supervisor's record in the state directory.
 pub const RECORD_NAME: &str = "supervisor";
@@ -232,7 +238,8 @@ impl Record {
     }
 
     /// The `start` line of the child `pid` the shell started as `incarnation` with `command`, whose process
-    /// started in the clock tick `started`.
+    /// started in the clock tick `started` and runs the executable of the SHA-256 `image`, `None` where the
+    /// shell could not read that image.
     ///
     /// # Errors
     ///
@@ -241,11 +248,16 @@ impl Record {
         &mut self,
         incarnation: Incarnation,
         at_us: u64,
-        (pid, started): (u32, Option<u64>),
+        (pid, started, image): (u32, Option<u64>, Option<[u8; 32]>),
         command: &[OsString],
     ) -> io::Result<()> {
         let started = started.map_or_else(|| "none".to_owned(), |tick| tick.to_string());
-        let mut fields = format!("pid={pid} started={started} command=").into_bytes();
+        let image = image.map_or_else(
+            || "unread".to_owned(),
+            |digest| digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        );
+        let mut fields =
+            format!("pid={pid} started={started} {DIGEST}{image} command=").into_bytes();
         for (at, word) in command.iter().enumerate() {
             if at > 0 {
                 fields.push(b' ');

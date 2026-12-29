@@ -444,9 +444,12 @@ impl Shell<'_> {
         }
     }
 
-    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child and writes
-    /// the record's `start` line, or answers a launch that made no child with that start's end
-    /// (ONE-END-A-START).
+    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child, reads the
+    /// digest of the image it runs and writes the record's `start` line, or answers a launch that made no
+    /// child with that start's end (ONE-END-A-START). A child whose image cannot be read is supervised as
+    /// every other: its line states `unread` in the digest's place. The read stands behind the spawn and
+    /// ahead of the clock's reading, so the line's time is that of its write; it takes one pass over one
+    /// executable at each start and holds the loop from its child for as long.
     ///
     /// # Errors
     ///
@@ -460,12 +463,13 @@ impl Shell<'_> {
         let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
+                let image = child.image();
                 let at_us = self.now_us();
                 let started = leader_start_tick(Path::new("/proc"), child.pid);
                 let mut command = vec![self.program.path.as_os_str().to_owned()];
                 command.extend(child.words.iter().cloned());
-                let written =
-                    (self.record).started(incarnation, at_us, (child.pid, started), &command);
+                let process = (child.pid, started, image);
+                let written = (self.record).started(incarnation, at_us, process, &command);
                 self.noted(written, "start");
                 self.child = Some(child);
                 Ok(None)

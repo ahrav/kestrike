@@ -4,6 +4,10 @@
 //! It prints a value only after the record's own decoder accepts it (`Record::decode` of the shard record, the volume
 //! record, the coverage page, the census and the replacement receipt), and only where the record names the key's
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
+//!
+//! `kestrike-record format-set` reads no key and no value: it prints the SHA-256 of the decoder's own executable
+//! and the format set its build declares, through the word every program of a build shares
+//! (`kestrike::failover::rollout::print::word`).
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -634,7 +638,15 @@ fn main() -> ExitCode {
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let mut args = words.into_iter();
+    let mut args = words.into_iter().peekable();
+    // The word `format-set` stands as the first argument and is no key of a store record.
+    if args.peek().is_some_and(|first| first == "format-set") {
+        args.next();
+        return match args.next() {
+            None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-record")),
+            Some(_) => usage("format-set takes no argument"),
+        };
+    }
     let (Some(first), None) = (args.next(), args.next()) else {
         return usage("give one key");
     };
