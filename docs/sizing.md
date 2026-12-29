@@ -1396,6 +1396,10 @@ that alternate between 2 s and a day keep 0.31 of it. A cursor for each span
 of deadlines would keep 0.56, and 0.66 with a join that holds a run a span,
 since two streams share a write command's bytes. One run each; no device ran.
 
+On a simulated `ebs` volume with no stated rate, objects of one lifetime of
+10 s kept 1.02 of the rate of objects that live a day, and lifetimes that
+alternate key by key between the two kept 0.63. One run each; no device ran.
+
 ## The delta region of a local volume
 
 A new volume on a device of the kind `nvme` or `hdd` lays out four delta
