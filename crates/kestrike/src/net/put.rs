@@ -4328,6 +4328,7 @@ impl Departed {
         }
     }
 
+    /// If an error leaves a `Kept::Fill`, the caller retracts its recorded departure.
     fn retract(&mut self, fill: (ShardIndex, u64)) {
         if let Some(slot) = self.fills.iter_mut().rev().find(|slot| slot.is_some())
             && *slot == Some(fill)
