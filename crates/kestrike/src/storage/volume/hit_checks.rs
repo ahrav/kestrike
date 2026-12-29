@@ -22,6 +22,10 @@ use super::super::prefetch::{LINE, hint_read};
 use super::super::record::Crc32c;
 
 pub(super) const HAND_LEAST: usize = 4096;
+/// `cut` returns `None` for commands shorter than `CUT_LEAST` bytes.
+pub(super) const CUT_LEAST: usize = 96 * 1024;
+/// `cut` rounds the absolute midpoint to the nearest multiple of `CUT_EDGE` and returns the offset from `at`.
+pub const CUT_EDGE: u64 = 8192;
 
 const DONE_BITS: u32 = 16;
 
@@ -62,6 +66,12 @@ pub(super) struct RawChunk {
 pub(super) fn hands(range: &Range<usize>) -> bool {
     let unit = UNIT_BYTES as usize;
     range.len() >= HAND_LEAST && range.start / unit != (range.end - 1) / unit
+}
+
+pub(super) fn cut(at: u64, len: usize) -> Option<usize> {
+    let middle = at + len as u64 / 2;
+    let edge = (middle + CUT_EDGE / 2) / CUT_EDGE * CUT_EDGE;
+    (len >= CUT_LEAST).then(|| (edge - at) as usize)
 }
 
 pub(super) trait Rules {
@@ -157,18 +167,33 @@ pub(super) struct Ticket {
     parts: u16,
     slot: u32,
     seq: u64,
+    cut: bool,
+}
+
+struct Rest {
+    ticket: Ticket,
+    tail: u32,
 }
 
 pub(super) struct Back<'h> {
     pub(super) sums: &'h [AtomicU32],
     pub(super) note: Option<&'h HitNote>,
     result: &'h [AtomicU64],
+    rest: Option<&'h [AtomicU64]>,
 }
 
 impl Back<'_> {
     pub(super) fn result(&self) -> HitResult {
-        std::array::from_fn(|at| self.result[at].load(Ordering::Relaxed))
+        read_result(self.result)
     }
+
+    pub(super) fn rest(&self) -> Option<HitResult> {
+        self.rest.map(read_result)
+    }
+}
+
+fn read_result(row: &[AtomicU64]) -> HitResult {
+    std::array::from_fn(|at| row[at].load(Ordering::Relaxed))
 }
 
 pub(super) enum Settled<'h> {
@@ -181,14 +206,17 @@ pub(super) enum Settled<'h> {
 struct Lane {
     ring: Arc<Ring>,
     told: u64,
+    last: (u32, u64),
     owed: u64,
     uploads: u64,
     free: Vec<u32>,
     notes: Box<[Option<HitNote>]>,
+    rests: Box<[Option<Rest>]>,
 }
 
 pub(super) struct HitChecks {
     lanes: Box<[Lane]>,
+    crc: Crc32c,
     out: u32,
     kept: Box<[(u64, Option<HitNote>)]>,
 }
@@ -201,6 +229,7 @@ impl Lane {
         let place = size_of::<Job>()
             + size_of::<u32>()
             + size_of::<Option<HitNote>>()
+            + size_of::<Option<Rest>>()
             + RESULT_WORDS * size_of::<AtomicU64>();
         size_of::<Ring>()
             .checked_add(order.checked_mul(size_of::<AtomicU32>())?)?
@@ -220,10 +249,12 @@ impl Lane {
         let lane = Self {
             ring,
             told: 0,
+            last: (0, 0),
             owed: 0,
             uploads: 0,
             free: (0..places).rev().collect(),
             notes: vec![None; places as usize].into_boxed_slice(),
+            rests: (0..places).map(|_| None).collect(),
         };
         (lane, taker)
     }
@@ -254,6 +285,7 @@ impl HitChecks {
             (0..threads).map(|_| Lane::start(share, parts, crc)).unzip();
         let checks = Self {
             lanes: lanes.into_boxed_slice(),
+            crc,
             out: 0,
             kept: vec![(0, None); reads as usize].into_boxed_slice(),
         };
@@ -265,13 +297,19 @@ impl HitChecks {
     }
 
     pub(super) fn owed(&self) -> impl Iterator<Item = u64> + '_ {
-        self.lanes.iter().map(|lane| lane.owed)
+        self.lanes.iter().map(Lane::owes)
     }
 
     pub(super) fn uploads_owe(&mut self, owed: impl Iterator<Item = u64>) {
         for (lane, owed) in self.lanes.iter_mut().zip(owed) {
             lane.uploads = owed;
         }
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    fn given_back(&self) -> u64 {
+        let told: u64 = self.lanes.iter().map(|lane| lane.told).sum();
+        told - u64::from(self.out)
     }
 
     pub(super) fn keep(&mut self, slot: u32, generation: u64, note: Option<HitNote>) {
@@ -308,7 +346,12 @@ impl HitChecks {
         noted: Option<Noted>,
     ) -> Option<Ticket> {
         let count = self.lanes.len();
-        let least = (0..count).min_by_key(|&at| self.lanes[at].owed + self.lanes[at].uploads)?;
+        let counted = |at: &usize| self.lanes[*at].owed + self.lanes[*at].uploads;
+        let owes = |at: &usize| self.lanes[*at].owes() + self.lanes[*at].uploads;
+        let mut least = (0..count).min_by_key(counted)?;
+        if counted(&least) > 0 {
+            least = (0..count).min_by_key(owes)?;
+        }
         let ticket = (least..least + count).find_map(|at| {
             let at = at % count;
             self.lanes[at].hand::<R>(at as u16, bytes, first, chunk, noted)
@@ -317,13 +360,108 @@ impl HitChecks {
         Some(ticket)
     }
 
-    fn give_back<R: Rules>(&mut self, ticket: Ticket) {
-        self.lanes[ticket.lane as usize].give_back::<R>(ticket);
+    /// `hand_two` checks both lanes with `takes` before it lays either job.
+    fn hand_two<R: Rules>(
+        &mut self,
+        bytes: &[u8],
+        first: u32,
+        chunk: u32,
+        noted: Option<Noted>,
+        cut: usize,
+    ) -> Option<Ticket> {
+        let (head, rest) = bytes.split_at_checked(cut)?;
+        if head.is_empty() || rest.is_empty() {
+            return None;
+        }
+        let idle = |lane: &Lane| lane.owes() + lane.uploads == 0 && lane.takes(bytes, first, chunk);
+        let mut idle = (0..self.lanes.len()).filter(|&at| idle(&self.lanes[at]));
+        let (one, two) = (idle.next()?, idle.next()?);
+        let edge = match cut.checked_sub(first as usize) {
+            Some(behind) => first as usize + behind.next_multiple_of(chunk as usize),
+            None => first as usize,
+        };
+        let tail = (edge.min(bytes.len()) - cut) as u32;
+        let behind = if tail == 0 { chunk } else { tail };
+        let later = noted.map(|noted| Noted {
+            at: noted.at + cut as u64,
+            ..noted
+        });
+        let mut ticket = self.lanes[one].lay::<R>(one as u16, head, first, chunk, noted);
+        ticket.cut = true;
+        let rest = self.lanes[two].lay::<R>(two as u16, rest, behind, chunk, later);
+        self.lanes[one].rests[ticket.slot as usize] = Some(Rest { ticket: rest, tail });
+        self.out += 2;
+        Some(ticket)
+    }
+
+    fn back(&self, ticket: &Ticket) -> Option<bool> {
+        let back = self.lanes[ticket.lane as usize].back(ticket);
+        let Some(rest) = self.rest(ticket) else {
+            return back;
+        };
+        let later = self.lanes[rest.ticket.lane as usize].back(&rest.ticket);
+        Some(back? & later?)
+    }
+
+    fn rest(&self, ticket: &Ticket) -> Option<&Rest> {
+        if !ticket.cut {
+            return None;
+        }
+        self.lanes[ticket.lane as usize].rests[ticket.slot as usize].as_ref()
+    }
+
+    fn give_back<R: Rules>(&mut self, ticket: &Ticket) {
+        if let Some(rest) = self.rest(ticket) {
+            let (lane, slot) = (rest.ticket.lane as usize, rest.ticket.slot);
+            self.lanes[lane].give_back::<R>(slot);
+            self.out -= 1;
+        }
+        self.lanes[ticket.lane as usize].give_back::<R>(ticket.slot);
         self.out -= 1;
+    }
+
+    fn read(&self, ticket: &Ticket) -> Back<'_> {
+        let Lane { ring, notes, .. } = &self.lanes[ticket.lane as usize];
+        let (slot, mut parts) = (ticket.slot as usize, ticket.parts as usize);
+        let row = &ring.sums[slot * ring.parts..][..ring.parts];
+        let rest = self.rest(ticket).map(|rest| {
+            let from = &self.lanes[rest.ticket.lane as usize].ring;
+            let at = rest.ticket.slot as usize;
+            let mut later = &from.sums[at * from.parts..][..rest.ticket.parts as usize];
+            if rest.tail > 0 {
+                let joint = &row[parts - 1];
+                let halves = [joint, &later[0]].map(|sum| sum.load(Ordering::Relaxed));
+                let tail = self.crc.zero_run(u64::from(rest.tail));
+                let whole = self.crc.combine(halves[0], &tail, halves[1]);
+                joint.store(whole, Ordering::Relaxed);
+                later = &later[1..];
+            }
+            for (to, sum) in row[parts..].iter().zip(later) {
+                to.store(sum.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+            parts += later.len();
+            &from.results[at * RESULT_WORDS..][..RESULT_WORDS]
+        });
+        Back {
+            sums: &row[..parts],
+            note: notes[slot].as_ref(),
+            result: &ring.results[slot * RESULT_WORDS..][..RESULT_WORDS],
+            rest,
+        }
     }
 }
 
 impl Lane {
+    fn takes(&self, bytes: &[u8], first: u32, chunk: u32) -> bool {
+        let ring = &*self.ring;
+        let total = u32::try_from(bytes.len()).unwrap_or(0);
+        total > 0
+            && chunk > 0
+            && parts_of(total, first, chunk) as usize <= ring.parts
+            && !self.free.is_empty()
+            && !ring.ended.load(Ordering::Acquire)
+    }
+
     fn hand<R: Rules>(
         &mut self,
         lane: u16,
@@ -332,13 +470,24 @@ impl Lane {
         chunk: u32,
         noted: Option<Noted>,
     ) -> Option<Ticket> {
+        self.takes(bytes, first, chunk)
+            .then(|| self.lay::<R>(lane, bytes, first, chunk, noted))
+    }
+
+    fn lay<R: Rules>(
+        &mut self,
+        lane: u16,
+        bytes: &[u8],
+        first: u32,
+        chunk: u32,
+        noted: Option<Noted>,
+    ) -> Ticket {
         let ring = &*self.ring;
-        let total = u32::try_from(bytes.len()).ok().filter(|&total| total > 0)?;
-        let parts = parts_of(total, first, chunk.max(1));
-        if chunk == 0 || parts as usize > ring.parts || ring.ended.load(Ordering::Acquire) {
-            return None;
-        }
-        let slot = *self.free.last()?;
+        let total = bytes.len() as u32;
+        let parts = parts_of(total, first, chunk);
+        let Some(&slot) = self.free.last() else {
+            unreachable!("a ring that takes a job has a place")
+        };
         if R::ONE_JOB {
             self.free.pop();
         }
@@ -359,14 +508,26 @@ impl Lane {
         self.notes[slot as usize] = noted.map(|noted| noted.note);
         ring.order[self.told as usize & (ring.order.len() - 1)].store(slot, Ordering::Relaxed);
         self.told += 1;
+        self.last = (slot, self.told << DONE_BITS | u64::from(parts));
         ring.told.0.store(self.told, Ordering::Release);
         self.owed += u64::from(total);
-        Some(Ticket {
+        Ticket {
             lane,
             parts: parts as u16,
             slot,
             seq: self.told,
-        })
+            cut: false,
+        }
+    }
+
+    fn owes(&self) -> u64 {
+        let (slot, back) = self.last;
+        let ended = || self.ring.jobs[slot as usize].done.load(Ordering::Relaxed) == back;
+        if self.owed == 0 || ended() {
+            0
+        } else {
+            self.owed
+        }
     }
 
     fn back(&self, ticket: &Ticket) -> Option<bool> {
@@ -382,11 +543,11 @@ impl Lane {
         }
     }
 
-    fn give_back<R: Rules>(&mut self, ticket: Ticket) {
+    fn give_back<R: Rules>(&mut self, slot: u32) {
         if R::ONE_JOB {
-            self.free.push(ticket.slot);
+            self.free.push(slot);
         }
-        let job = &self.ring.jobs[ticket.slot as usize];
+        let job = &self.ring.jobs[slot as usize];
         self.owed -= u64::from(job.total.load(Ordering::Relaxed));
     }
 }
@@ -519,6 +680,13 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
         out
     }
 
+    pub(super) fn is_back(&self, hits: &HitChecks) -> bool {
+        let ticket = self.ticket.take();
+        let back = ticket.as_ref().and_then(|job| hits.back(job));
+        self.ticket.set(ticket);
+        back == Some(true)
+    }
+
     pub(super) fn hand(
         &self,
         hits: &mut HitChecks,
@@ -527,11 +695,28 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
         chunk: u32,
         noted: Option<Noted>,
     ) -> bool {
+        self.lend(range, |bytes| hits.hand::<R>(bytes, first, chunk, noted))
+    }
+
+    pub(super) fn hand_two(
+        &self,
+        hits: &mut HitChecks,
+        range: Range<usize>,
+        first: u32,
+        chunk: u32,
+        noted: Option<Noted>,
+        cut: usize,
+    ) -> bool {
+        self.lend(range, |bytes| {
+            hits.hand_two::<R>(bytes, first, chunk, noted, cut)
+        })
+    }
+
+    fn lend(&self, range: Range<usize>, lay: impl FnOnce(&[u8]) -> Option<Ticket>) -> bool {
         if self.is_out() {
             return false;
         }
-        let ticket = (self.held.arrived().get(range))
-            .and_then(|bytes| hits.hand::<R>(bytes, first, chunk, noted));
+        let ticket = self.held.arrived().get(range).and_then(lay);
         let handed = ticket.is_some();
         self.ticket.set(ticket);
         handed
@@ -541,20 +726,13 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
         let Some(ticket) = self.ticket.take() else {
             return Settled::Free;
         };
-        let lane = ticket.lane as usize;
-        let Some(back) = hits.lanes[lane].back(&ticket) else {
+        let Some(back) = hits.back(&ticket) else {
             self.ticket.set(Some(ticket));
             return Settled::Out;
         };
-        let (slot, parts) = (ticket.slot as usize, ticket.parts as usize);
-        hits.give_back::<R>(ticket);
+        hits.give_back::<R>(&ticket);
         if back {
-            let Lane { ring, notes, .. } = &hits.lanes[lane];
-            Settled::Back(Back {
-                sums: &ring.sums[slot * ring.parts..][..parts],
-                note: notes[slot].as_ref(),
-                result: &ring.results[slot * RESULT_WORDS..][..RESULT_WORDS],
-            })
+            Settled::Back(hits.read(&ticket))
         } else {
             Settled::Ended
         }
@@ -662,6 +840,12 @@ impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume
 
     pub fn hit_jobs_out(&self) -> u32 {
         self.hits.as_ref().map_or(0, HitChecks::out)
+    }
+
+    /// The jobs of hits whose verdict the volume took back from the checking thread.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn hit_verdicts(&self) -> u64 {
+        self.hits.as_ref().map_or(0, HitChecks::given_back)
     }
 }
 

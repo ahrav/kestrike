@@ -589,7 +589,7 @@ impl KeyRing {
 
     /// The 16-byte POLYVAL of `body` under the data key of the session whose boot nonces are `nonces`, owner then client, between owner `endpoint` and `peer`: the covered body of that session's DATA frames. `peer`'s key keeps the data key for the session's next frame. `None` for a peer outside the ring.
     #[inline]
-    pub(super) fn data_digest(
+    pub(crate) fn data_digest(
         &self,
         peer: PeerId,
         endpoint: u32,
@@ -616,7 +616,7 @@ impl KeyRing {
 
     /// When [`digest_direction`] returns `None` for the frame kind, this method returns [`mac_input_for`]'s result. When [`digest_direction`] returns `Some(travels)`, the method returns `None` if `direction != travels`, `peer` is outside the ring, or the combined payload length differs from the header's datagram body length. On success, the method writes the header session's [`data_digest`](Self::data_digest) of `payload` to `digest` and returns an input that holds `encoded[..176]` with `digest` as its covered body.
     #[inline]
-    pub(super) fn mac_input<'s>(
+    pub(crate) fn mac_input<'s>(
         &self,
         peer: PeerId,
         encoded: &'s [u8; HEADER_LEN],
@@ -642,7 +642,7 @@ impl KeyRing {
 
     /// Returns the same input as [`mac_input`](Self::mac_input) using the supplied body digest. The caller must compute `digest` with [`data_digest`](Self::data_digest) over the same payload bytes under the session named by the header, which also confirmed the peer is in the ring. Returns `None` when [`digest_direction`] returns a value other than `Some(direction)` for the frame kind, or `payload_len` differs from the header's datagram body length.
     #[inline]
-    pub(super) fn mac_input_digested<'s>(
+    pub(crate) fn mac_input_digested<'s>(
         &self,
         encoded: &'s [u8; HEADER_LEN],
         payload_len: usize,
