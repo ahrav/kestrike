@@ -302,6 +302,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         wake: None,
         spaced: false,
         forward: false,
+        ended_by_signal: false,
         last: None,
     };
     shell.run(stop)
@@ -340,6 +341,7 @@ struct Shell<'s> {
     spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
+    ended_by_signal: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
 }
@@ -355,7 +357,10 @@ impl Shell<'_> {
                         incarnation,
                         ended,
                         unsettled,
-                    } => self.start(incarnation, ended, unsettled)?,
+                    } => {
+                        let fault = self.ended_by_signal.then_some(Ended::Fault);
+                        self.start(incarnation, ended.or(fault), unsettled)?
+                    }
                     // HAND-OVER-BY-THE-KEEPER: the keeper says which status the publish carries, and a
                     // publish it names none for is a refused try. A cell refuses a publication only while
                     // its other side holds it for a take, so the thread yields behind a refused try, ahead
@@ -696,6 +701,7 @@ impl Shell<'_> {
             .ended(child.incarnation, now_us, waited, ended.0);
         self.noted(written, "end");
         self.forward = false;
+        self.ended_by_signal = matches!(waited, Waited::Signal(_));
         self.end(child.incarnation, now_us, ended, unpublished)
     }
 }

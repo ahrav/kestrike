@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-owner-ends",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one passage, behind the clause on the restarts that an install ends, and the record gains seven tests. The gate watched a restart until its first checkpoint and compared the shard record's owner and generation, never its attempts, so an owner that a signal ended behind basic evidence was started again in place and no rule read it: a build whose owners ended every five minutes read Done on every color, and one whose owners ended ahead of their first checkpoint took a whole color behind a good canary. Gate::read_ends now counts each tenure behind a restart whose owner entry reads the exit label fault, and the gate halts OwnerEnded at the second behind one release. The new passage opens \"the gate counts the ends by a fault behind the installed release's restarts\" and ends \"with no counted end counted again\". Five of the seven cases fail on the earlier code at a halt that never comes. The other two, the_label_of_the_restart_s_own_first_tenure_is_no_end_of_the_release and an_end_on_another_build_or_behind_the_last_color_counts_for_no_release, state what halts nothing and pass on both.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states each reading that halts the gate. Its new passage names the one reading that spans tenures of one shard: what counts as an end, from which evidence on, where the count starts, what it goes with and what ends it."
+  }
+}
