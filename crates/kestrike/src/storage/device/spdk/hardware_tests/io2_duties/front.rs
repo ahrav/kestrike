@@ -28,10 +28,10 @@
 use std::collections::VecDeque;
 
 use super::super::cell::ops::{Op, Outcome, Request};
-use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
 use super::client::{Flight, Objects, TapeClient};
+use crate::storage::device::spdk::hardware_tests::cell::owner::Cut;
 
 /// The request that a front sends behind `request`, which ended as `outcome`: a load's refused fill again, and a fill of
 /// the object that a tape's get missed. A tape's refused or failed request is sent once.

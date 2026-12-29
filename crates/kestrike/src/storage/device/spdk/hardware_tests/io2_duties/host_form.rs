@@ -9,7 +9,6 @@ use std::thread::Scope;
 
 use super::super::cell::binding::Rated;
 use super::super::cell::ops::Outcome;
-use super::super::cell::owner::Shape;
 use super::super::cell::shape::{Record, Values};
 use super::sizing::{Asked, Host, Places};
 use crate::bind::DeviceKind;
@@ -21,6 +20,7 @@ use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
 use crate::net::{Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, RequestId};
+use crate::storage::device::spdk::hardware_tests::cell::owner::Shape;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{

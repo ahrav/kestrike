@@ -30,7 +30,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::super::cell::ops::{Class, Op, Outcome, Pattern, Request, content, key_bytes};
-use super::super::cell::owner::Cut;
 use super::{host_form, sizing};
 use crate::entropy::os_entropy;
 use crate::net::link::{LinkEnd, Net};
@@ -40,6 +39,7 @@ use crate::net::{
     OwnerConfig, PacketPool, PutRefused, Releases, RequestId, SessionState, ShardRoutes,
     SupplyRefused, UploadConfig, UploadOutcome,
 };
+use crate::storage::device::spdk::hardware_tests::cell::owner::Cut;
 use crate::storage::owner_fixture::{TestPlatform, arena};
 use crate::storage::{BufferArena, CacheVersion, EXTENT_PAYLOAD, EngineBudget, PoolKind, contain};
 
@@ -346,7 +346,7 @@ impl<'m> TapeClient<'m> {
     pub(super) fn new(
         (memory, pool): (&'m Memory, &'m PacketPool<'m>),
         (link, net): (LinkEnd<'m>, Rc<RefCell<Net<'m>>>),
-    ) -> Result<Self, Cut> {
+    ) -> Result<TapeClient<'m>, Cut> {
         let mut budget = EngineBudget::unlimited();
         let routes = ShardRoutes::new(NonZeroU32::MIN, &mut budget)
             .map_err(|error| Cut::new(format!("client: routes {error:?}")))?;

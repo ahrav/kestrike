@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::super::cell::ops::{Class, Op, Outcome, Request, key_bytes};
-use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
 use super::client::{Objects, TapeClient, WAIT_US};
@@ -15,6 +14,7 @@ use super::front::{Front, answered};
 use super::host_form;
 use crate::net::link::Net;
 use crate::net::{Header, Kind, Status};
+use crate::storage::device::spdk::hardware_tests::cell::owner::Cut;
 
 const FLIGHTS: usize = 8;
 /// The class beside those of `mixed`, and its index.

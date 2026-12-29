@@ -6,7 +6,6 @@ use std::ops::Range;
 use std::thread::Scope;
 
 use super::super::cell::ops::Outcome;
-use super::super::cell::owner::Shape;
 use super::super::cell::shape::Values;
 use super::client::PACKET_LEN;
 use super::sizing::{Asked, Host, Places};
@@ -21,6 +20,7 @@ use crate::net::{
     BUFFERS_PER_READ, Datagrams, FragmentGeometry, Keys, Kind, MAX_REQUEST_SLOTS, OwnerConfig,
     PacketPool, RequestId,
 };
+use crate::storage::device::spdk::hardware_tests::cell::owner::Shape;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::volume_fixture::TICK;
