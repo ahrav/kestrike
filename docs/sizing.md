@@ -1064,7 +1064,9 @@ end, one part in 16 of the payload. That part is the whole reserve of a table
 under 112,256 slots on `nvme`, 74,848 on `ebs` and 10,096 on `hdd`, and of a
 payload under 1,874,992, 1,250,000 and 168,736 units. A larger volume keeps
 what its kind's rate retires in 80 ms: 7,016, 4,678 and 631 slots and 117,187,
-78,125 and 10,546 units. The mark falls with `object_bytes`,
+78,125 and 10,546 units. An `ebs` volume whose file states its bytes keeps what
+that rate fills in 120 ms in place of its kind's figure
+([Under a stated rate](#under-a-stated-rate)). The mark falls with `object_bytes`,
 since the plan builds it from the units of the largest object. So fewer
 objects rest on the volume than the table above gives, and the plan refuses a
 volume whose units do not hold the mark and one largest object beside it.
