@@ -845,22 +845,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(work),
-        [1, 4, 1],
+        [1, 1, 1],
         "a turn's maintenance work on each kind, in multiples of the storage's least"
     );
+    page.states(
+        "Maintenance runs once in each turn of the owner, and a turn's call takes at most the storage's least \
+         work on `nvme`, on `ebs` and on `hdd`.",
+    );
     page.states(&format!(
-        "Maintenance runs once in each turn of the owner, and a turn's call takes at most {} times the \
-         storage's least work on `nvme` and the least on `ebs` and `hdd`.",
-        work(DeviceKind::Nvme)
-    ));
-    page.states(&format!(
-        "On a simulated device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500 puts a \
-         second while its gets read each object soon after its put met such a run each time the hand came \
-         round. At the least work a turn it made no room for 178 ms at a turn of 20 microseconds, past the \
-         {} ms a put waits; at {} times the least it made none for 9 ms and refused 508 of 2,200,000 puts \
-         in 80 s, and at a turn of 10 microseconds it refused none.",
-        put.run_wait_us / 1_000,
-        work(DeviceKind::Nvme)
+        "In the plan's case on a simulated device, a full owner of 1,000,000 objects of 4,096 bytes that were \
+         each read once took 27,500 puts a second at a turn of 20 microseconds: at the least work a turn it \
+         made room on `nvme` and on `ebs` inside the {} ms a put waits.",
+        put.run_wait_us / 1_000
     ));
     let on = |kind| {
         let mapped = crate::host::recover_reach_tests::mapped(kind);

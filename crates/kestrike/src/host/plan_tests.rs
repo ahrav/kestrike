@@ -9642,77 +9642,85 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
     use crate::storage::{Maintained, WorkBudget};
     const TURN_US: u64 = 20;
     const TURNS: u64 = 12_000;
-    let sized = |volume_bytes| Config {
-        keys_max: 1_000_000,
-        volume_bytes,
-        ..configured()
-    };
-    let prefix = planned_on(&sized(1 << 30), DeviceKind::Nvme)
-        .expect("the keys plan")
-        .layout()
-        .units;
-    let config = sized((prefix + 2_200_000) * IO_UNIT as u64);
-    let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
-    let storage = plan.storage(TestPlatform::heap(4096));
-    let storage = storage.expect("the storage initializes");
-    set_clock(&storage, &[Some(1)]);
-    let caps = plan.owner(&storage).expect("the plan's owner");
-    let wait_turns = caps.put.run_wait_us / TURN_US;
-    assert_eq!(wait_turns, 3_000, "premise: a put waits 60 ms for its room");
-    let work = || WorkBudget::new(1 << 16);
-    let laid = Cell::new(0_u64);
-    let fill = || {
-        let Ok(reserved) = storage.reserve(Some(4), Some(4_096), &mut work()) else {
-            return false;
+    for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
+        let sized = |volume_bytes| Config {
+            keys_max: 1_000_000,
+            volume_bytes,
+            ..configured()
         };
-        let Ok(completed) = reserved.complete(numbered(laid.get()), u64::MAX, &mut work()) else {
-            panic!("object {} binds", laid.get());
+        let prefix = planned_on(&sized(1 << 30), kind)
+            .expect("the keys plan")
+            .layout()
+            .units;
+        let config = sized((prefix + 2_200_000) * IO_UNIT as u64);
+        let plan = planned_on(&config, kind).expect("the sizing plans");
+        let storage = plan.storage(TestPlatform::heap(4096));
+        let storage = storage.expect("the storage initializes");
+        set_clock(&storage, &[Some(1)]);
+        let caps = plan.owner(&storage).expect("the plan's owner");
+        assert_eq!(
+            caps.maintain_work,
+            storage.maintain_minimum(),
+            "premise: an owner on {kind:?} funds a turn's maintenance with its storage's least"
+        );
+        let wait_turns = caps.put.run_wait_us / TURN_US;
+        assert_eq!(wait_turns, 3_000, "premise: a put waits 60 ms for its room");
+        let work = || WorkBudget::new(1 << 16);
+        let laid = Cell::new(0_u64);
+        let fill = || {
+            let Ok(reserved) = storage.reserve(Some(4), Some(4_096), &mut work()) else {
+                return false;
+            };
+            let Ok(completed) = reserved.complete(numbered(laid.get()), u64::MAX, &mut work())
+            else {
+                panic!("object {} binds", laid.get());
+            };
+            assert!(completed.publish(4, &mut work()).is_ok());
+            laid.set(laid.get() + 1);
+            true
         };
-        assert!(completed.publish(4, &mut work()).is_ok());
-        laid.set(laid.get() + 1);
-        true
-    };
-    while fill() {}
-    for _ in 0..4_000 {
-        let rested = storage.maintain(&mut WorkBudget::new(caps.maintain_work));
-        assert!(rested.is_ok(), "{rested:?}");
-    }
-    let mut reader = storage.register().expect("a reader registers");
-    let read = (0..laid.get())
-        .filter(|key| reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
-        .count();
-    assert!(
-        read >= 990_000,
-        "premise: {read} residents, each read once since the hand last passed it"
-    );
-    let (mut waiting, mut stop, mut longest, mut evicted) = (0_u64, 0_u64, 0_u64, 0_u64);
-    for turn in 0..TURNS {
-        waiting += (turn + 1) * 11 / 20 - turn * 11 / 20;
-        let before = waiting;
-        while waiting > 0 && fill() {
-            waiting -= 1;
+        while fill() {}
+        for _ in 0..4_000 {
+            let rested = storage.maintain(&mut WorkBudget::new(caps.maintain_work));
+            assert!(rested.is_ok(), "{rested:?}");
         }
-        stop = if waiting > 0 && waiting == before {
-            stop + 1
-        } else {
-            0
-        };
-        longest = longest.max(stop);
-        match storage.maintain(&mut WorkBudget::new(caps.maintain_work)) {
-            Ok(Maintained::Open(report)) => evicted += report.evicted as u64,
-            other => panic!("an open report: {other:?}"),
+        let mut reader = storage.register().expect("a reader registers");
+        let read = (0..laid.get())
+            .filter(|key| reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
+            .count();
+        assert!(
+            read >= 990_000,
+            "premise: {read} residents, each read once since the hand last passed it"
+        );
+        let (mut waiting, mut stop, mut longest, mut evicted) = (0_u64, 0_u64, 0_u64, 0_u64);
+        for turn in 0..TURNS {
+            waiting += (turn + 1) * 11 / 20 - turn * 11 / 20;
+            let before = waiting;
+            while waiting > 0 && fill() {
+                waiting -= 1;
+            }
+            stop = if waiting > 0 && waiting == before {
+                stop + 1
+            } else {
+                0
+            };
+            longest = longest.max(stop);
+            match storage.maintain(&mut WorkBudget::new(caps.maintain_work)) {
+                Ok(Maintained::Open(report)) => evicted += report.evicted as u64,
+                other => panic!("an open report: {other:?}"),
+            }
         }
+        assert!(
+            evicted > 0,
+            "premise: the hand comes through the run of read residents within {TURNS} turns"
+        );
+        assert!(
+            longest < wait_turns,
+            "{kind:?}: 27,500 fills a second found no room for {longest} turns of {TURN_US} microseconds in a \
+             row, at {} steps a turn, while the hand passed residents that a read had marked; a put waits \
+             {wait_turns} turns. The wrong form charges each read resident behind the first of its run a \
+             whole visit, at which the hand needs more turns for the run than a put waits",
+            caps.maintain_work
+        );
     }
-    assert!(
-        evicted > 0,
-        "premise: the hand comes through the run of read residents within {TURNS} turns"
-    );
-    assert!(
-        longest < wait_turns,
-        "27,500 fills a second found no room for {longest} turns of {TURN_US} microseconds in a row, at {} \
-         steps a turn, while the hand passed residents that a read had marked; a put waits {wait_turns} \
-         turns. The wrong form funds a turn's maintenance with the storage's least, at which the hand \
-         needs more turns for the run than a put waits",
-        caps.maintain_work
-    );
 }

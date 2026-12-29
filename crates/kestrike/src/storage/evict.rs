@@ -77,7 +77,9 @@
 //! Budget. Policy selection spends only the portion of the call's allowance above
 //! [`Storage::commit_bundle`], which prepays the commit (hash, gate tries, the
 //! chain walk's bound, the fill-table scan) and the final mark try, so a
-//! chosen commit has sufficient budget. A window step reads up to [`PASS`]
+//! chosen commit has sufficient budget. A read resident that the walk meets
+//! behind another of the same run costs [`SELECT_PER_RUN_VISIT`] where the
+//! run's first costs a whole visit. A window step reads up to [`PASS`]
 //! slot records under the pool gate, outside the allowance. [`SELECT_MIN`] plus that
 //! bundle is the least allowance that makes one decision; less does nothing
 //! beyond the refusal.
@@ -120,6 +122,12 @@ const VISIT_UPDATES: usize = 1;
 /// One visit: the visit, three validations (flag, count, visited bit) and
 /// one possible update (a detach or a visited clear).
 pub(crate) const SELECT_PER_VISIT: usize = VISIT_VISITS + VISIT_VALIDATIONS + VISIT_UPDATES;
+
+/// One visit of a read resident behind another of its run: the walk loads
+/// the member's word, one mask decides it, and the clear follows, so the
+/// visit is one step. At a whole visit a member, the least allowance crosses
+/// a queue of read residents in more turns than a put waits for its room.
+pub(crate) const SELECT_PER_RUN_VISIT: usize = VISIT_VISITS;
 
 /// The selection part of the least allowance that makes one decision.
 pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
@@ -226,6 +234,9 @@ pub(crate) struct EvictReport {
     /// leaves in this step. Each keeps its place in the queue and its clear
     /// visited bit, and costs the step one visit.
     pub passed_over: usize,
+    /// Of `visited`, the read residents the walk cleared behind another of
+    /// their run. Each costs [`SELECT_PER_RUN_VISIT`].
+    pub run: usize,
     /// Members the step priced against the retired allowance behind its
     /// first refused candidate. Each costs one comparison.
     pub priced: usize,
@@ -374,7 +385,8 @@ impl<P: Platform> Storage<P> {
                 &mut ahead,
             );
             counted = chosen.is_some_and(|victim| newest.counts(tables.domain, victim.id));
-            pay_visits(budget, report.visited);
+            pay_visits(budget, report.visited - report.run);
+            pay_run_visits(budget, report.run);
             let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
             if report.passed_over > 0 {
@@ -692,10 +704,11 @@ impl Victim {
 fn select(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, newest): (usize, Newest<'_>),
+    (steps, newest): (usize, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
+    let visits = steps / SELECT_PER_VISIT;
     if tables.domain.hand == POLICY_NONE {
         newest.restart(&mut tables.queue());
     }
@@ -739,9 +752,10 @@ fn select(
             }
         }
     }
-    let walked = walk(tables.queue(), live.records(), (visits, ordered), newest);
+    let walked = walk(tables.queue(), live.records(), (steps, ordered), newest);
     let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
+    report.run += walked.run;
     report.cleared += walked.visited - kept - usize::from(walked.found.is_some());
     report.held += walked.held;
     report.unpublished += walked.unpublished;
@@ -789,7 +803,8 @@ fn select_within_allowance(
         .zip(round.refused(room))
         .filter(|_| tables.domain.covered != POLICY_NONE);
     let left = round.rest.load(Ordering::Relaxed);
-    let funded = priced(visits * SELECT_PER_VISIT + spare);
+    let allowance = visits * SELECT_PER_VISIT + spare;
+    let funded = priced(allowance);
     let hand = tables.queue().start();
     let resumed = standing.filter(|_| {
         left > 0 && funded > 0 && round.at.load(Ordering::Relaxed) == tag(tables, hand)
@@ -798,7 +813,7 @@ fn select_within_allowance(
         let members = tables.queue().members_len();
         (None, left.min(members), funded, rooms)
     } else {
-        let chosen = select(tables, live, (visits, newest), report, ahead)?;
+        let chosen = select(tables, live, (allowance, newest), report, ahead)?;
         let units = tables.held_units(chosen.id.slot().0);
         if fits(units) {
             report.units = units as usize;
@@ -817,7 +832,9 @@ fn select_within_allowance(
             *ahead = first;
             return None;
         };
-        let steps = (visits - report.visited) * SELECT_PER_VISIT + spare;
+        let steps = allowance
+            - (report.visited - report.run) * SELECT_PER_VISIT
+            - report.run * SELECT_PER_RUN_VISIT;
         match whole {
             Some(rooms) => (Some(first), 0, priced(steps), rooms),
             None => {
@@ -1218,6 +1235,7 @@ impl AllowanceRound {
 struct Walked {
     found: Option<(usize, u32, u32)>,
     visited: usize,
+    run: usize,
     held: usize,
     unpublished: usize,
     detached_seen: usize,
@@ -1226,14 +1244,15 @@ struct Walked {
     passes_spent: bool,
 }
 
-/// The SIEVE walk over the domain for at most `visits` visits, the
-/// number the allowance funds; the caller debits the visits made as one
-/// total when the walk ends.
+/// The SIEVE walk over the domain within `steps`, the steps the allowance
+/// funds: a member costs [`SELECT_PER_VISIT`], and a read resident behind
+/// another of its run [`SELECT_PER_RUN_VISIT`]. The caller debits the
+/// visits made as two totals when the walk ends.
 #[inline(never)]
 fn walk(
     mut queue: Queue<'_>,
     records: &[Record],
-    (visits, ordered): (usize, bool),
+    (mut steps, ordered): (usize, bool),
     newest: Newest<'_>,
 ) -> Walked {
     let mut at = queue.start();
@@ -1241,10 +1260,11 @@ fn walk(
     let (mut whole, mut wholes, mut moved) = (at == queue.tail(), 0, false);
     let mut visited = 0;
     while at != POLICY_NONE {
-        if visited == visits {
+        if steps < SELECT_PER_VISIT {
             walked.budget_exhausted = true;
             break;
         }
+        steps -= SELECT_PER_VISIT;
         visited += 1;
         let slot = at as usize;
         let record = &records[slot];
@@ -1269,7 +1289,7 @@ fn walk(
             Visit::Kept(Kept::Retain(Retained::Held)) => {
                 walked.held += 1;
                 at = newer;
-                while at != POLICY_NONE && visited < visits {
+                while at != POLICY_NONE && steps >= SELECT_PER_VISIT {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
                     if current & (ABANDONED | RESERVED | WRITE_MARKS | STATE)
@@ -1278,6 +1298,7 @@ fn walk(
                     {
                         break;
                     }
+                    steps -= SELECT_PER_VISIT;
                     visited += 1;
                     walked.held += 1;
                     at = record.prev();
@@ -1287,13 +1308,15 @@ fn walk(
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
                 moved = true;
                 at = newer;
-                while at != POLICY_NONE && visited < visits {
+                while at != POLICY_NONE && steps >= SELECT_PER_RUN_VISIT {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
                     if !clearable(current) {
                         break;
                     }
+                    steps -= SELECT_PER_RUN_VISIT;
                     visited += 1;
+                    walked.run += 1;
                     record.ident.fetch_and(!VISITED, Ordering::Relaxed);
                     at = record.prev();
                 }
@@ -1398,6 +1421,15 @@ pub(super) fn pay_visits(budget: &mut WorkBudget, visits: usize) {
         .and_then(|()| budget.debit_n(WorkKind::Update, VISIT_UPDATES * visits));
     debug_assert!(paid.is_ok(), "visits were bounded by the allowance");
     probe::note_n(Primitive::Load, visits);
+}
+
+/// Debits `run` visits of read residents behind another of their run; the
+/// walk bounded them by the allowance, so the debit succeeds. Each is
+/// observed as one load.
+fn pay_run_visits(budget: &mut WorkBudget, run: usize) {
+    let paid = budget.debit_n(WorkKind::Visit, SELECT_PER_RUN_VISIT * run);
+    debug_assert!(paid.is_ok(), "the walk bounded its run by the allowance");
+    probe::note_n(Primitive::Load, run);
 }
 
 /// `read_bits` masks a member's word for a visit. On an ordered volume the mask clears the visited bit, so the

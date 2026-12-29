@@ -28,7 +28,7 @@ use super::config::StorageConfig;
 use super::device::BufferArena;
 use super::evict::{
     COMMIT_TRIES, Commit, EvictError, EvictReport, INTERPOSE_BEFORE_COMMIT, SELECT_CONTROLS,
-    SELECT_MIN, SELECT_PER_VISIT,
+    SELECT_MIN, SELECT_PER_RUN_VISIT, SELECT_PER_VISIT,
 };
 use super::gate::GateError;
 use super::lookup_tests::hit_key;
@@ -1131,7 +1131,16 @@ fn an_allowance_ending_inside_a_run_stops_the_walk_at_its_last_funded_visit() {
         let live = storage.live_pool().unwrap();
         let visited =
             |slot: usize| live.records()[slot].ident.load(Ordering::Relaxed) & VISITED != 0;
-        let funded = SELECT_CONTROLS + storage.commit_bundle() + 3 * SELECT_PER_VISIT;
+        // Three members: a held member costs a whole visit, and a read
+        // resident behind the first of its run costs the run's visit. The
+        // wrong form pays each read resident a whole visit and stops the
+        // unleased walk at its first member.
+        let visits = if leased {
+            3 * SELECT_PER_VISIT
+        } else {
+            SELECT_PER_VISIT + 2 * SELECT_PER_RUN_VISIT
+        };
+        let funded = SELECT_CONTROLS + storage.commit_bundle() + visits;
         let report = storage
             .evict_step(&mut WorkBudget::new(funded), |_, _| true)
             .unwrap();
@@ -1139,8 +1148,8 @@ fn an_allowance_ending_inside_a_run_stops_the_walk_at_its_last_funded_visit() {
         assert!(report.budget_exhausted && !report.blocked_by_readers_or_io);
         let (cleared, held) = if leased { (0, 3) } else { (3, 0) };
         assert_eq!(
-            (report.visited, report.cleared, report.held),
-            (3, cleared, held)
+            (report.visited, report.cleared, report.held, report.run),
+            (3, cleared, held, if leased { 0 } else { 2 })
         );
         assert_eq!(domain(&storage).1, slots[3] as u32);
         for (oldest, &slot) in slots.iter().enumerate() {
