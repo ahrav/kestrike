@@ -1154,6 +1154,8 @@ fn outside_the_start_form(path: &str) -> bool {
             | "owner_tests/reach.rs"
             | "replace_tests/act.rs"
             | "counted.rs"
+            | "owners.rs"
+            | "owners_tests.rs"
             | "shipped.rs"
             | "shipped_tests.rs"
             | "shipped_hdd_tests.rs"

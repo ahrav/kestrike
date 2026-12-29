@@ -43,6 +43,7 @@ use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, Si
 use crate::storage::device::sim::{Origin, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::store::sim::MemLog;
 use crate::storage::store::{Client as Stored, Key};
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
@@ -163,10 +164,10 @@ fn ground() -> Ground {
         setup.lock = OwnerLock::acquire(&beside).unwrap();
         Range {
             setup: Mutex::new(setup),
+            marks: Marks::laid(&state).unwrap(),
             state,
             name,
             store: store.clone(),
-            marks: Marks::default(),
             medium: Mutex::default(),
             budget: Mutex::default(),
             lives: Mutex::default(),
@@ -765,7 +766,7 @@ fn two_shipped_owners_under_the_loop_serve_the_product_s_client_and_one_stops_an
     let began = |owner: usize| ground.ranges[owner].began.load(Ordering::Acquire);
     let (clock, mut late) = (Instant::now(), false);
     let first = Shard::new(1).unwrap();
-    let mut looks = Stored::open(ground.ranges[0].store.clone(), Marks::default()).unwrap();
+    let mut looks = Stored::open(ground.ranges[0].store.clone(), MemLog::default()).unwrap();
     let mut named = || {
         let read = looks.read::<ShardRecord>(Key::Shard(first));
         read.is_ok_and(|read| read.value().checkpoint.is_some())
@@ -929,6 +930,7 @@ fn asked(op: Op, at: u64) -> Planned {
         key: [0; 32],
         body: (0, 0),
         compare: Compare::Whole,
+        behind: false,
     }
 }
 
@@ -946,6 +948,7 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
 fn offered<'p>(begin: u64, sends: &'p [Planned], answers: &'p [Answer]) -> Offered<'p> {
     Offered {
         begin,
+        late_ns: super::counted::late_ns(DeviceKind::Nvme),
         lead: 0,
         sends,
         answers,
@@ -1060,6 +1063,7 @@ fn placed(
         recovery: CpuSet::from_cpus(threads.0).unwrap(),
         node: Some(0),
         peers: threads.1.to_vec(),
+        ahead: true,
     };
     let at = (setup.state.as_path(), instance);
     Plan::of_owner(&SIZES, &ground.drive, at, seats, 0, (owners, index)).unwrap()

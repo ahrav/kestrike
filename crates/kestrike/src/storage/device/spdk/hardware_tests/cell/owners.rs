@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::loads::{Answer, End, Flags, LATE_NS, Planned, Times};
+use super::loads::{Answer, End, Flags, Planned, Times};
 use super::ops::Op;
 use super::shipped::{Control, Plan, Report};
 use crate::bind::supervise::POLICY;
@@ -155,6 +155,7 @@ pub(super) fn record(
 
 pub(super) struct Offered<'p> {
     pub(super) begin: u64,
+    pub(super) late_ns: u64,
     pub(super) lead: usize,
     pub(super) sends: &'p [Planned],
     pub(super) answers: &'p [Answer],
@@ -206,13 +207,15 @@ fn fell(op: Op, paced: bool, owner: &Offered<'_>) -> (u64, u64) {
     for (send, answer) in owner.counted().filter(|(send, _)| send.op == op) {
         refused += u64::from(matches!(answer.end_kind, End::Refused(_)));
         let due = owner.begin.saturating_add(send.at);
-        late += u64::from(paced && answer.sent != 0 && answer.sent.saturating_sub(due) > LATE_NS);
+        let behind = answer.sent.saturating_sub(due);
+        late += u64::from(paced && answer.sent != 0 && behind > owner.late_ns);
     }
     (refused, late)
 }
 
 fn shared(op: Op, paced: bool, (begin, end): (u64, u64), owners: &[Offered<'_>]) -> Option<Value> {
     let mut each = Vec::with_capacity(owners.len());
+    let mut pooled = Times::default();
     for owner in owners {
         let mut times = Times::default();
         let inside = |(send, answer): &(&Planned, &Answer)| {
@@ -220,11 +223,11 @@ fn shared(op: Op, paced: bool, (begin, end): (u64, u64), owners: &[Offered<'_>])
         };
         for (send, answer) in owner.counted().filter(inside) {
             let from = owner.from(paced, send, answer);
-            times.take(answer.end.saturating_sub(from)).then_some(())?;
+            let ns = answer.end.saturating_sub(from);
+            (times.take(ns) && pooled.take(ns)).then_some(())?;
         }
         each.push(times);
     }
-    let mut pooled = Times::pooled(&each.iter().collect::<Vec<_>>())?;
     let span = end - begin;
     let (mut refused, mut late) = (0_u64, 0_u64);
     let mut stated = Vec::with_capacity(owners.len());

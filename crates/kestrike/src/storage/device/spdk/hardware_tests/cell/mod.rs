@@ -27,6 +27,17 @@ mod clocked_tests;
 pub(super) mod commands;
 binding::head_form! {
     pub(super) mod counted;
+    #[cfg(any(test, kestrike_lab))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the command names no count of owners at this commit"
+        )
+    )]
+    pub(super) mod owners;
+    #[cfg(test)]
+    mod owners_tests;
     pub(super) mod shipped;
     #[cfg(test)]
     mod shipped_tests;
@@ -78,10 +89,6 @@ pub(super) mod ops;
 pub(super) mod owner;
 #[cfg(test)]
 mod owner_tests;
-#[cfg(test)]
-mod owners;
-#[cfg(test)]
-mod owners_tests;
 pub(super) mod pattern;
 pub(super) mod peer;
 #[cfg(test)]
