@@ -154,3 +154,55 @@ fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_se
         );
     }
 }
+
+#[test]
+fn the_plan_states_the_journal_blocks_a_second_that_a_pressed_pass_of_its_whole_slot_carries() {
+    let pressed = |keys_max: u64, kind: Option<crate::bind::DeviceKind>| {
+        let config = Config {
+            keys_max,
+            volume_bytes: 1 << 30,
+            object_bytes: 1 << 10,
+            ..configured()
+        };
+        let plan = match kind {
+            Some(kind) => super::planned_on(&config, kind),
+            None => planned(&config),
+        };
+        let plan = plan.expect("the sizing plans");
+        let layout = plan.layout();
+        (
+            delta_blocks(&layout),
+            layout.slot_units,
+            plan.pressed_blocks_a_second(),
+        )
+    };
+    let quarter = 16_387 / 4 * 1_000_000_000_u64;
+    assert_eq!(
+        (
+            quarter / (23_611 * 61_036),
+            quarter / (23_611 * 30_518),
+            quarter / (5_052 * 61_036),
+            quarter / (5_052 * 30_518)
+        ),
+        (2_842, 5_684, 13_283, 26_566)
+    );
+    for kind in [None, Some(crate::bind::DeviceKind::Ebs)] {
+        assert_eq!(
+            pressed(960_920, kind),
+            (REGION, UNITS, Some(2_842 + 5_684)),
+            "{kind:?}: a quarter of the region at 61,036 ns a unit and a quarter at 30,518 ns"
+        );
+        assert_eq!(
+            pressed(200_000, kind),
+            (REGION, 5_052, Some(13_283 + 26_566)),
+            "{kind:?}: a slot of 5,052 units"
+        );
+    }
+    for kind in [crate::bind::DeviceKind::Nvme, crate::bind::DeviceKind::Hdd] {
+        let (_, _, rate) = pressed(200_000, Some(kind));
+        assert_eq!(
+            rate, None,
+            "{kind}: a policy with no interval between its paced and its fast one"
+        );
+    }
+}

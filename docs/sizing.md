@@ -1206,7 +1206,13 @@ a second. On a rotating disk the pressed rate is the paced one. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
-pass lets in. A
+pass lets in. Where one pass follows another, a pressed pass over the whole
+slot carries a journal of 8,526 blocks a second for a table of 968,000 slots
+and of 39,849 for one of 207,080: a quarter of the region of 16,387 blocks at
+each of the two pressed rates, over the 23,611 and the 5,052 units of the
+slot. The walk of the slots and the store's calls come on top of the units,
+so an owner carries fewer
+(`Plan::pressed_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
 go on. A tenure that opens with its capacity more than 128 blocks under its
 last block, because its predecessor's roll took a checkpoint that far

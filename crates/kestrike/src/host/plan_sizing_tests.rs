@@ -2023,6 +2023,30 @@ fn the_sizing_page_states_the_plan_s_figures() {
         [DeviceKind::Ebs, DeviceKind::Hdd].map(crate::storage::AttachShape::pass_share),
         [(64 << 20, 256 << 20), (64 << 20, 64 << 20)]
     );
+    let carried = |keys: u64| {
+        let config = configured(GIB, keys, 1024, ENGINE_BYTES).unwrap();
+        let plan = Plan::of(&config, CpuSet::empty(), None).expect("the sizing plans");
+        let layout = plan.layout();
+        let rate = plan.pressed_blocks_a_second();
+        (
+            u64::from(layout.entries),
+            u64::from(layout.slot_units),
+            rate.expect("a volume's pass has a middle interval"),
+        )
+    };
+    let (large, small) = (carried(960_920), carried(200_000));
+    page.states(&format!(
+        "Where one pass follows another, a pressed pass over the whole slot carries a journal of {} blocks a \
+         second for a table of {} slots and of {} for one of {}: a quarter of the region of {} blocks at each \
+         of the two pressed rates, over the {} and the {} units of the slot.",
+        grouped(large.2),
+        grouped(large.0),
+        grouped(small.2),
+        grouped(small.0),
+        grouped(delta),
+        grouped(large.1),
+        grouped(small.1)
+    ));
     page.states(&format!(
         "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \
          at 4,096 keys or more, runs the pass itself",

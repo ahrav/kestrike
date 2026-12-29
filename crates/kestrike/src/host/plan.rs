@@ -1600,6 +1600,21 @@ impl Plan {
         self.headroom
     }
 
+    /// The pressed journal rate, in blocks per second, sums two whole-slot rate budgets, each based on a quarter
+    /// of the delta region: one at twice the fast unit interval and one at the fast unit interval. Returns `None`
+    /// when the fast unit interval is at least half the paced one.
+    pub fn pressed_blocks_a_second(&self) -> Option<u64> {
+        let (paced, fast) = (self.capture.paced_unit_ns, self.capture.fast_unit_ns);
+        let middle = fast.checked_mul(2).filter(|middle| *middle < paced)?;
+        let quarter = delta_blocks(&self.layout) / 4;
+        let units = u64::from(self.layout.slot_units);
+        let carried = |interval: u64| {
+            let pass_ns = units.checked_mul(interval).filter(|pass_ns| *pass_ns > 0)?;
+            quarter.checked_mul(1_000_000_000).map(|blocks| blocks / pass_ns)
+        };
+        carried(middle)?.checked_add(carried(fast)?)
+    }
+
     pub fn body_check_cpus(&self) -> &[usize] {
         &self.checks.cpus
     }
