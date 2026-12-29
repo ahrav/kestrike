@@ -459,6 +459,13 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
     let marked = Some(rig.boot.clone());
     let first = rig.record(&[(0, &[("arena", 8192), (LIBRARY, 4096)])]);
     let second = rig.record(&[(0, &[("arena", 4096), (LIBRARY, 4096)])]);
+    let attached = (
+        (marked.clone(), Some(second.clone())),
+        vec![(
+            "0".to_owned(),
+            vec![("arena".to_owned(), 4096), (LIBRARY.to_owned(), 4096)],
+        )],
+    );
     assert_eq!(
         seen.take(),
         [(marked.clone(), Some(first)), (marked, Some(second))],
@@ -469,7 +476,13 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
         Ok(()),
         "an attached start ends with nothing done"
     );
-    assert_eq!(rig.held().len(), 1, "and its directory stands");
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        attached,
+        "(the mark and the record; the start's files with their lengths) behind the end of a start \
+         whose controller is attached. An end that removes a file, the record or the mark there gives \
+         out memory a device can write, or leaves it unrecorded"
+    );
     start.unattached();
     assert_eq!(start.ended(), Ok(()));
     assert_eq!((rig.stands(), rig.held()), ((None, None), Vec::new()));
@@ -915,4 +928,67 @@ fn the_soak_run_ends_a_held_memory_refusal_at_status_1_with_the_refusal_s_own_li
     );
     let (status, _) = soak_status(Err(SoakError::Error("arena".to_owned())), receipt);
     assert_eq!(status, 2, "every other error");
+}
+
+#[test]
+fn both_soak_sources_lay_the_mark_ahead_of_the_native_environment_s_start() {
+    use crate::oracle::guard_tests::tokens;
+    let rows = [
+        (
+            include_str!("bound.rs"),
+            "\nfn bound_run<",
+            "steps.held.as_deref_mut().map(Start::mark)",
+            "Environment::initialize_reserved(",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\nfn inspected(",
+            "start.mark()",
+            "Environment::initialize_held(",
+        ),
+    ];
+    for (source, head, marks, starts) in rows {
+        let text = &source[source.find(head).unwrap()..];
+        let body = tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+        let ahead = body.find(marks) < body.find(starts);
+        assert_eq!(
+            (
+                body.matches(marks).count(),
+                body.matches(starts).count(),
+                ahead
+            ),
+            (1, 1, true),
+            "{head}: (the calls that lay the mark; the starts of the environment; whether the mark's \
+             call stands ahead). A body that starts the environment first lets the library open the \
+             allowed functions on a state directory that no mark names"
+        );
+    }
+}
+
+#[test]
+fn a_record_of_an_earlier_boot_is_removed_at_the_start_and_refuses_nothing() {
+    let rig = Rig::new("0000:6a:1b.1");
+    let this_boot = rig.record(&[(0, &FILES)]);
+    let earlier = this_boot.replace(&rig.boot, "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d");
+    assert_ne!(earlier, this_boot, "premise: the record names another boot");
+    fs::write(rig.setup.state.join(HELD_RECORD_NAME), &earlier).unwrap();
+    let admitted = rig.admitted(1);
+    let went_on = match &admitted {
+        Ok(_) => Ok(()),
+        Err(Unadmitted::Refused(refusal)) => Err(refusal.to_string()),
+        Err(Unadmitted::Error(error)) => Err(error.clone()),
+    };
+    assert_eq!(
+        (went_on, rig.entry(HELD_RECORD_NAME)),
+        (Ok(()), None),
+        "(the start beside a record of an earlier boot, whose files the boot emptied; the record \
+         behind the admission). A start that reads such a record as this boot's refuses every run \
+         behind a reboot for a missing file"
+    );
+    let Ok(mut start) = admitted else {
+        return;
+    };
+    let ran = ran(&rig, &mut start);
+    assert_eq!((ran.judged, ran.ended), (Ok(Judged::Accepted), Ok(())));
+    assert_eq!((rig.stands(), rig.held()), ((None, None), Vec::new()));
 }

@@ -2613,7 +2613,15 @@ fn a_receipt_naming_an_absent_reserved_name_is_refused_and_creates_no_file() {
 
 fn reserved_names() -> Vec<String> {
     let mut names = Vec::new();
-    for record in ["mappings", "host.key", "assignment", "authority", REFUSAL] {
+    let records = [
+        "mappings",
+        "host.key",
+        "assignment",
+        "authority",
+        "held-memory",
+        REFUSAL,
+    ];
+    for record in records {
         names.extend([record.to_owned(), format!("{record}.tmp")]);
     }
     names.extend([
