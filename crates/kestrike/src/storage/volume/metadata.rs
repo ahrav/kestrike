@@ -38,6 +38,8 @@ use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
 use super::tick::{busy, lost};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
+use crate::failover::records::{Label, LabelState, ShardRecord};
+use crate::storage::store::Read;
 
 /// The root cell: the bootstrap's probes and RESET writes.
 pub(super) const ROOT: usize = 0;
@@ -718,10 +720,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Once the attempt is withheld, `format` returns the current outcome and leaves the slots as they are.
     /// Outside the `Unformatted` phase, `format` preserves the slots and returns the current outcome. If the entropy draw fails or returns all zeros, `format` returns `EntropyUnavailable`, sets the outcome to `EntropyUnavailable`, and closes admission.
+    /// Labeled volumes format through [`format_under`](Self::format_under). For these volumes, `format` preserves the volume state and returns `Err(self.metadata.outcome)`.
     pub(crate) fn format(&mut self) -> Result<(), MetadataOutcome> {
-        if self.label() != Labeled::Shared {
-            return Err(self.metadata.outcome);
-        }
         self.format_from(os_entropy)
     }
 
@@ -733,33 +733,85 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.authority.label()
     }
 
+    pub(super) fn shared(&self) -> bool {
+        #[cfg(test)]
+        if PLANT.get() == Some(Plant::LabelUnread) {
+            return true;
+        }
+        self.label() == Labeled::Shared
+    }
+
     /// When admission fails, [`format_from`](Self::format_from) returns `Err(self.metadata.outcome)` before calling
     /// `fill`.
     pub(crate) fn format_admitted(&self) -> bool {
         matches!(self.metadata.phase, Phase::Unformatted) && !self.readiness().stops_metadata()
     }
 
-    /// [`format`](Self::format), drawing the format ID from `fill`.
+    fn format_due(&mut self) -> bool {
+        !self.observe_loss_between_ticks()
+            && self.format_admitted()
+            && self.first_format_check().is_none()
+    }
+
+    /// `stated` returns the label of `read`'s record when the volume's label differs from `Labeled::Shared` and the record names the volume's tenure by shard, `(g, owner, E)` and active volume. For every other volume and record, `stated` returns `None`.
+    ///
+    /// LABEL-UNDER-READ: `format_under` stages a RESET only under the pending label that `stated(read)` obtains from the volume's tenure record.
+    pub(super) fn stated(&self, read: &Read<ShardRecord>) -> Option<Label> {
+        let labeled = self.label() != Labeled::Shared && read.names_tenure(self.tenure());
+        read.value().label.filter(|_| labeled)
+    }
+
+    /// `format_from` formats `Labeled::Shared` volumes using `fill` as the entropy source for the format ID.
+    ///
+    /// # Errors
+    ///
+    /// As [`format`](Self::format). Under a label other than `Labeled::Shared`, `format_from` returns `Err(self.metadata.outcome)` before calling `fill`.
     pub(crate) fn format_from(
         &mut self,
         fill: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<(), MetadataOutcome> {
-        if self.observe_loss_between_ticks()
-            || !self.format_admitted()
-            || self.first_format_check().is_some()
-        {
+        if !self.shared() || !self.format_due() {
             return Err(self.metadata.outcome);
         }
         let Ok(format) = nonce_from(fill) else {
             self.end(MetadataOutcome::EntropyUnavailable);
             return Err(self.metadata.outcome);
         };
-        let format = FormatId(format);
+        self.reset_under(FormatId(format));
+        Ok(())
+    }
+
+    /// `format_under` formats a volume whose label differs from `Labeled::Shared`. The format ID is the ID of the pending label that [`stated`](Self::stated) returns for `read`.
+    ///
+    /// # Errors
+    ///
+    /// `format_under` returns `Err(self.metadata.outcome)` before any state change when `stated(read)` returns `None` or a committed label. After that check, `format_under` returns the errors that [`format`](Self::format) returns for a withheld attempt and for a phase other than `Unformatted`.
+    pub(crate) fn format_under(&mut self, read: &Read<ShardRecord>) -> Result<(), MetadataOutcome> {
+        let pending = self
+            .stated(read)
+            .filter(|label| label.state == LabelState::Pending);
+        match pending {
+            Some(Label { id, .. }) if self.format_due() => {
+                self.reset_under(id);
+                Ok(())
+            }
+            _ => Err(self.metadata.outcome),
+        }
+    }
+
+    /// `format_undrawn` handles the caller's failed format ID draw in volume metadata. If `format_due()` returns true, `format_undrawn` sets the outcome to `EntropyUnavailable` and closes admission. It always returns `self.metadata.outcome`.
+    pub(crate) fn format_undrawn(&mut self) -> MetadataOutcome {
+        if self.format_due() {
+            self.end(MetadataOutcome::EntropyUnavailable);
+        }
+        self.metadata.outcome
+    }
+
+    fn reset_under(&mut self, format: FormatId) {
         self.metadata.format = Some(format);
         self.metadata.outcome = MetadataOutcome::Bootstrapping;
         let session = self.authority.session().get();
         self.metadata.phase = self.reset_from(Slot::A, format, session);
-        Ok(())
     }
 
     fn reset_from(&mut self, first: Slot, format: FormatId, session: u64) -> Phase {
@@ -2334,6 +2386,8 @@ pub(crate) enum Plant {
     InvalidAsUnread,
     /// A warm bootstrap forwards a root slot's first verdict as `ForeignLayout` where the read decoded `Invalid`.
     InvalidAsOtherLayout,
+    /// With `Plant::LabelUnread` armed, `Volume::shared` returns `true` for every label.
+    LabelUnread,
 }
 
 /// `Forwarded` tells whether `Volume::probed` took zero, one or several verdicts for one root slot during one

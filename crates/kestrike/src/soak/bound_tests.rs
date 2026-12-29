@@ -3386,11 +3386,11 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     stamp(other);
     let pair = SpdkAttachError::Identity(IdentityPart::Pci { read: Some(other) });
     assert_eq!(
-        claimed(&host, &nvme, None).err(),
+        claimed(&host, &nvme, None, None).err(),
         Some(format!("attach: {pair}"))
     );
     stamp(nvme.pci);
-    let claim = claimed(&host, &nvme, None).unwrap_or_else(|refused| panic!("{refused}"));
+    let claim = claimed(&host, &nvme, None, None).unwrap_or_else(|refused| panic!("{refused}"));
     assert!(
         matches!(
             DeviceClaim::acquire(&host, &nvme),
@@ -3398,7 +3398,7 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         ),
         "the run holds the device lock from its claim"
     );
-    let kept = claimed(&host, &nvme, Some(claim));
+    let kept = claimed(&host, &nvme, None, Some(claim));
     assert!(kept.is_ok(), "the open's claim is the run's");
     assert!(
         matches!(
@@ -3412,6 +3412,100 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         DeviceClaim::acquire(&host, &nvme).is_ok(),
         "the lock is free behind the claim's drop"
     );
+    let shows = |mark: &str| fs::write(function.join(crate::bind::INSTANCE_MARK), mark).unwrap();
+    let recorded = Some(crate::bind::InstanceMark::of(41));
+    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+    for (shown, what) in [
+        ("7\n", "another volume of the recorded pair"),
+        ("none\n", "no mark"),
+    ] {
+        shows(shown);
+        assert_eq!(
+            claimed(&host, &nvme, recorded, None).err(),
+            Some(format!("attach: {instance}")),
+            "{what}"
+        );
+        assert!(
+            DeviceClaim::acquire(&host, &nvme).is_ok(),
+            "{what}: the lock is free behind the refusal"
+        );
+        let unmarked = claimed(&host, &nvme, None, None);
+        assert!(unmarked.is_ok(), "{what}: a record that states no mark");
+    }
+    shows("41\n");
+    let own = claimed(&host, &nvme, recorded, None);
+    assert!(own.is_ok(), "the function of the recorded mark");
+}
+
+#[test]
+fn a_run_takes_the_mark_of_its_claim_from_the_record_it_read_for_a_single_and_a_shared_reach() {
+    use super::bound::{claimed, receipted};
+    use super::policy::tests::mapped;
+    use crate::bind::InstanceMark;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::storage::IdentityPart;
+    use crate::storage::device::DeviceClaim;
+    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+    let refusal = format!("attach: {instance}");
+    let recorded = Some(InstanceMark::of(41));
+    let rows = [
+        (recorded, "7\n", true, "another volume of the recorded pair"),
+        (recorded, "41\n", false, "the function of the recorded mark"),
+        (None, "7\n", false, "a record of format 4"),
+    ];
+    for (kind, device, reach) in [
+        (DeviceKind::Ebs, 0x8061, Reach::Shared),
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+    ] {
+        for (mark, shown, refused, what) in rows {
+            let at = format!("{kind}, {what}");
+            let mut setup = Setup::new();
+            let host = setup.host().clone();
+            let nvme = mapped(&setup, kind, (0x1d0f, device));
+            let file = setup.state.join("mappings");
+            let mut record = setup.lock.mappings().unwrap();
+            record.marks.nvme = mark;
+            record.write(&file).unwrap();
+            let format = match mark {
+                Some(_) => "format=5\n",
+                None => "format=4\n",
+            };
+            assert!(
+                fs::read_to_string(&file).unwrap().starts_with(format),
+                "premise: {at}: the record's format"
+            );
+            fs::write(host.pci(&nvme.bdf).join(crate::bind::INSTANCE_MARK), shown).unwrap();
+            let read = receipted(&host, &mut setup.lock, |_| Ok(()));
+            if refused && reach != Reach::Shared {
+                assert_eq!(store_files(&setup.state), None, "{at}: no soak store");
+            }
+            let ended = read.and_then(|((), run, (entry, opened, prepared, claim))| {
+                assert_eq!((opened, run.mark), (reach, mark), "{at}");
+                assert_eq!(claim.is_some(), reach != Reach::Shared, "{at}");
+                let claim = claimed(&host, &entry, run.mark, claim);
+                drop(prepared);
+                claim
+            });
+            if refused {
+                assert_eq!(ended.err(), Some(refusal.clone()), "{at}");
+                assert!(
+                    DeviceClaim::acquire(&host, &nvme).is_ok(),
+                    "{at}: the lock is free behind the refusal"
+                );
+            } else {
+                let claim = ended.unwrap_or_else(|refused| panic!("{at}: {refused}"));
+                assert!(
+                    matches!(
+                        DeviceClaim::acquire(&host, &nvme),
+                        Err(SpdkAttachError::DeviceLock(_))
+                    ),
+                    "{at}: the run holds the device lock from its claim"
+                );
+                drop(claim);
+            }
+        }
+    }
 }
 
 /// `receipted` must return the `hdd` refusal before the callback can truncate an existing receipt.
@@ -4080,7 +4174,7 @@ fn refused_runs_behind_a_receipt() {
             open
         })
         .and_then(|(open, _, (nvme, _, _, claim))| {
-            let claim = claimed(&host, &nvme, claim);
+            let claim = claimed(&host, &nvme, None, claim);
             drop(open);
             claim
         })
@@ -4755,6 +4849,7 @@ fn a_passed_receipt_names_the_bytes_of_the_volume_that_the_run_occupied() {
     let host = RecordedHost {
         instance: "i-0a".to_owned(),
         boot: "8d3c1b2a-0000-4000-8000-000000000001".to_owned(),
+        mark: None,
     };
     let line = run_line(
         &SMOKE,

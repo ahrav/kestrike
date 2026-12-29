@@ -1659,7 +1659,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   cause names the record's format and the formats this build reads and
   writes, and its remedy clears no release and no bind
   and names step 9 of RB-wave, in which the build that wrote the record
-  releases it; at a bind with no `--earlier-boot`, where the record is
+  releases it; at a release and at a bind with `--earlier-boot` the
+  remedy says that this build did not write the record and that the
+  step withholds a host whose installed build is not the writer:
+  release nothing, install nothing and escalate with the output and a
+  listing of the state directory; at a bind with no `--earlier-boot`, where the record is
   another owner's, the remedy withholds the host and escalates, since
   that step crosses one state directory; a release that names a volume
   with `--volume` is sent to the escalation, since this build could not
