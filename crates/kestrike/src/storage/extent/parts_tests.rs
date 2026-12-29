@@ -204,7 +204,7 @@ fn counted_history(
         }
     }
     assert!(
-        !exact || turned > 0,
+        !exact || turned > steps / 100,
         "premise: {turned} placements took a run that the volume's lowest run of the shortest length is not"
     );
     let dropped = index_capacity(slots) < 1024;
@@ -290,31 +290,6 @@ fn a_window_s_turn_names_a_part_on_several_parts_whose_runs_are_short() {
     );
     assert_eq!(allocator.part_longest(2), (range(2), Some((2 * STRIDE, 1))));
     assert_eq!(allocator.part_longest(3), (range(3), None));
-    allocator.check(METADATA_UNITS);
-}
-
-#[test]
-fn beside_a_long_run_a_tree_of_one_leaf_gives_its_best_length_and_asks_no_part() {
-    let (wide, best, long) = ((100, 70), (5 * STRIDE + 100, 59), (7 * STRIDE + 100, 1000));
-    for (free, start) in [(vec![wide, best, long], best.0), (vec![wide, best], wide.0)] {
-        let mut tables = Tables::new(UNITS, 4096);
-        tables.parted(8);
-        let mut allocator = tables.restored(&held_around(UNITS, &free));
-        assert_eq!(reserve(&mut allocator, 59), Some(start), "{free:?}");
-        allocator.check(METADATA_UNITS);
-    }
-}
-
-#[test]
-fn beside_a_long_run_a_tree_of_two_leaves_asks_the_parts() {
-    let runs = |part: u64, count: u64| (0..count).map(move |run| (part * STRIDE + 100 * run, 59));
-    let long = (7 * STRIDE + 100, 1000);
-    let free: Vec<(u64, u64)> = runs(0, 20).chain(runs(2, 3)).chain([long]).collect();
-    let mut tables = Tables::new(UNITS, 4096);
-    tables.parted(8);
-    let mut allocator = tables.restored(&held_around(UNITS, &free));
-    assert_eq!(reserve(&mut allocator, 59), Some(0));
-    assert_eq!(reserve(&mut allocator, 59), Some(2 * STRIDE));
     allocator.check(METADATA_UNITS);
 }
 

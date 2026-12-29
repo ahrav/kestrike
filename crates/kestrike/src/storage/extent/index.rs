@@ -338,16 +338,14 @@ impl ExtentAllocator<'_> {
         self.long_fit(n)
     }
 
-    /// For `n < TREES` with a nonempty exact tree at or above `n`, the lookup selects the lowest such tree. If `by_count` is set and either tree 0 is empty or the selected tree has multiple leaves, the lookup tries [`part_first`](Self::part_first) and returns any match. On a miss or a skipped call, the lookup visits the selected tree's first leaf once and [`fewest_out`](Self::fewest_out) chooses among its runs.
+    /// For `n < TREES` with a nonempty exact tree at or above `n`, a reservation with `by_count` set tries [`part_first`](Self::part_first). When that returns `None` or `by_count` is clear, the lookup reads the first leaf of the lowest such tree, one visit, and [`fewest_out`](Self::fewest_out) chooses among its runs.
     #[inline(always)]
     pub(super) fn index_part_fit(&mut self, n: u64) -> Option<Found> {
         let mask = &self.root.index.mask;
         if n < TREES as u64
             && let Some(tree) = exact_at_or_above(mask, n as usize)
         {
-            let asked = mask[0] & 1 == 0 || self.root.index.heights[tree] != 0;
             if self.by_count
-                && asked
                 && let Some(found) = self.part_first(tree)
             {
                 return Some(found);
