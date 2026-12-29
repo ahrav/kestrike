@@ -514,9 +514,8 @@ each takes:
   recovery helpers and its store lane; an owner of a local `nvme` drive
   asks three permitted CPUs more, one for each of its body-check threads
   ([On a local NVMe device](#on-a-local-nvme-device)), and an owner of an
-  `ebs` volume with stated rates above 2,980,000,000 bytes and of at least
-  100,000 operations a second asks one more
-  ([Under a stated rate](#under-a-stated-rate));
+  `ebs` volume with a stated rate above 2,980,000,000 bytes a second asks
+  one more ([Under a stated rate](#under-a-stated-rate));
 - an attachment of the shard's volume, a Multi-Attach io2 volume that both
   hosts attach;
 - memory: an engine charge inside the engine budget; a start budget of
@@ -819,23 +818,22 @@ table's shares, the gets and the puts are those of whole buffers at each
 count, so a read's further commands take read commands that stand free and
 wait where none does.
 
-An owner whose file states more than 2,980,000,000 bytes and at least 100,000
-operations a second checks the bodies of its uploads and of its hits on one
-thread beside its own, bound to
+An owner whose file states more than 2,980,000,000 bytes a second checks the
+bodies of its uploads and of its hits on one thread beside its own, bound to
 a CPU on which it polls without rest (`AttachShape::body_checkers` in
 `crates/kestrike/src/storage/device/shape.rs`). An owner's thread that checks
 each body itself was read to carry 2,980 MB of fills a second on a full
 volume, so a lower rate asks no thread. One thread checks 10,600 MB a second,
 and 4,194,304,000 bytes a second take 0.40 of it. Permit such an owner three
-CPUs: its own, one for recovery and one for the checks. An owner with two
-checks each body on its own thread, starts as before, and its plan names what
-it lacks, as on `nvme` ([On a local NVMe device](#on-a-local-nvme-device)).
-An `io2` volume of 16,000 operations a second can state the same bytes, and a
-host can hold several owners of such volumes under one set of permitted CPUs.
-They ask no thread, since the host's table of owner budgets names no check CPU
-and owners under one set plan their check threads on the same one. So two
-owners on one host that do ask it need a permitted set each, which no other
-owner is permitted.
+CPUs: its own, one for recovery and one for the checks. The start takes the
+thread's CPU in the host's table of owner budgets, as on `nvme`
+([On a local NVMe device](#on-a-local-nvme-device)): one that no running
+owner polls on and no running owner's check file names. So owners of such
+volumes that start under one set of permitted CPUs take CPUs for their
+checks that do not meet, while the set holds them. An owner that finds none,
+with two CPUs or where other owners hold the rest, runs no body-check thread
+and shares no CPU: it checks each body on its own thread and starts as
+before, and its start and its plan name what it lacks.
 
 It keeps free what its stated bytes fill in 120 ms: 40 ms until a step of the
 store is asked and four calls of a store of 20 ms. Three calls can pass before
