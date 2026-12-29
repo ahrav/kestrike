@@ -16,15 +16,15 @@ const PEER: usize = 1;
 const OTHER: usize = 0;
 
 #[derive(Clone, Copy)]
-struct Upload {
-    peer: usize,
-    at: u64,
-    serial: u64,
+pub(super) struct Upload {
+    pub(super) peer: usize,
+    pub(super) at: u64,
+    pub(super) serial: u64,
     name: u8,
     first: usize,
 }
 
-fn ready(
+pub(super) fn ready(
     scene: &mut Scene<'_, '_>,
     peer: usize,
     at: u64,
@@ -53,7 +53,7 @@ fn ready(
     (upload, ready.count)
 }
 
-fn piece(
+pub(super) fn piece(
     scene: &mut Scene<'_, '_>,
     upload: Upload,
     object: &[u8],
@@ -150,7 +150,7 @@ fn a_fill_whose_last_write_ended_publishes_ahead_of_the_receive_step_and_the_hit
     });
 }
 
-const THREE: OwnerConfig = OwnerConfig {
+pub(super) const THREE: OwnerConfig = OwnerConfig {
     request_slots: 6,
     peer_requests: 3,
     serve: ServeConfig {
@@ -292,7 +292,7 @@ impl Drop for Held {
     }
 }
 
-fn free(scene: &Scene<'_, '_>) -> u32 {
+pub(super) fn free(scene: &Scene<'_, '_>) -> u32 {
     scene.owner.receive_pool().report().free
 }
 
