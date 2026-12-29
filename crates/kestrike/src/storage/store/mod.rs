@@ -45,4 +45,4 @@ pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO, SIZED, in_own_group
 pub use watermark::{
     FileLog, LogReading, Regression, Unloaded, UnreadFormat, Watermark, WatermarkLog,
 };
-pub(crate) use watermark::{Linked, unshared};
+pub(crate) use watermark::{Linked, private, unshared};

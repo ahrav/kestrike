@@ -1759,7 +1759,7 @@ fn unstated(error: io::Error) -> io::Error {
 /// or a sticky bit. The admission of a file the log loads, reloads or reads for its sweep holds the file to
 /// this rule, and so does the look behind a whole record (`written`); the record writer holds its own file
 /// to the same mode ahead of the file's link.
-fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
+pub(crate) fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o7777 == 0o600 && meta.uid() == owner
 }
 

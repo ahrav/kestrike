@@ -105,7 +105,8 @@ use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::Admitted;
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, LogReading, Outcome, Read, Refusal,
-    Regression, Store, StoreError, Unavailable, Version, Watermark, WatermarkLog, Write, unshared,
+    Regression, Store, StoreError, Unavailable, Version, Watermark, WatermarkLog, Write, private,
+    unshared,
 };
 use crate::storage::{FormatId, OpenReason, Session, StoreLabel};
 
@@ -481,8 +482,7 @@ impl LocalStore {
 
     fn admitted(owner: u32, name: &OsStr, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
-        let private = meta.mode() & 0o777 == 0o600 && meta.uid() == owner;
-        if !private {
+        if !private(&meta, owner) {
             return Err(unfit(name, UnfitRecord::Shared));
         }
         if meta.len() > RECORD_LIMIT {
