@@ -768,8 +768,10 @@ pub(super) fn storage_indexed<P: Platform>(
 /// at an unregistration or detach refused inside that watchdog's
 /// deadline, return their error directly and drop the storage
 /// unfinalized, so the storage's mappings stay mapped until the process
-/// exits. Three ends return nothing. An attach refusal that left its
-/// controller attached parks the owner thread behind a notice that holds
+/// exits. An end of the run that parks a thread returns nothing; the
+/// three that follow are examples of such ends, and not all of them. An
+/// attach refusal that left its controller attached parks the owner
+/// thread behind a notice that holds
 /// the refusal, and the process keeps the controller's custody. A stop
 /// whose controller disable stayed unproven past the patience, or gave no
 /// stop proof, parks the owner thread as well. A teardown that outlasts
