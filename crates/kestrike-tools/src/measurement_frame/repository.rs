@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -13,8 +14,7 @@ use super::child::{Ended, command_within, startable};
 use super::lister::Listed;
 use super::vocabulary::{KINDS, RECORDS_PATH};
 use crate::environ::{self, Environ, first_of_each};
-use crate::git::{self, GitError};
-use crate::hit_gate::{self, READ_LIMIT, Refusal, found_no_room};
+use crate::hit_gate::{self, READ_LIMIT, Refusal};
 use crate::json::{Integer, Value};
 use crate::python::{int, returncode};
 use crate::text::{Text, text};
@@ -329,6 +329,18 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
     Text::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
+const NO_DEADLINE: &str = "git: a read of Git has no deadline, and the runner stopped it at one";
+
+/// `shown` returns the exit status and both streams of
+/// `git --no-replace-objects -C <root> <args> <last>`, whatever the status. It runs Git through
+/// [`command_within`] with a limit that sets no deadline, so a read waits for Git with no bound and
+/// the limit of `sources` is not read. The caller keeps the conditions of [`command_within`].
+///
+/// # Errors
+///
+/// `shown` returns the fault `git: <error>` for a variable name that holds `=` behind its first
+/// byte and for a Git that does not start. A fault of [`command_within`] passes through as it
+/// came, [`Refusal::unfit`] for output that finds no room among them.
 fn shown(sources: &Sources, args: &[&str], last: &OsStr) -> Result<Output, Refusal> {
     let mut full = vec![
         OsStr::new("--no-replace-objects"),
@@ -337,18 +349,17 @@ fn shown(sources: &Sources, args: &[&str], last: &OsStr) -> Result<Output, Refus
     ];
     full.extend(args.iter().map(OsStr::new));
     full.push(last);
-    environ::check(&sources.environ)
-        .map_err(|error| Refusal::fault(text!("git: ", error.to_string())))?;
-    git::output(&sources.environ, &full).map_err(unshown)
+    environ::check(&sources.environ).map_err(|error| unshown(&error))?;
+    match command_within(&sources.environ, &full, Duration::MAX)? {
+        Ended::Exited(output) => Ok(output),
+        Ended::Unstarted(error) => Err(unshown(&error)),
+        Ended::Passed(_) => Err(Refusal::fault(Text::from(NO_DEADLINE))),
+    }
 }
 
-/// `unshown` is the fault of a Git command whose output [`git::output`] did not return: the error's
-/// text, or [`Refusal::unfit`], which builds no text, where a buffer for the output found no room.
-fn unshown(error: GitError) -> Refusal {
-    match &error {
-        GitError::Start(cause) if found_no_room(cause) => Refusal::unfit(),
-        _ => Refusal::fault(Text::from(error.to_string())),
-    }
+/// `unshown` is the fault of a Git command that did not start: `git: ` and the error's text.
+fn unshown(error: &io::Error) -> Refusal {
+    Refusal::fault(text!("git: ", error.to_string()))
 }
 
 fn argument(text: &Text) -> Result<OsString, Refusal> {

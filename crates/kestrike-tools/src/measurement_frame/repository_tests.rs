@@ -1016,43 +1016,30 @@ fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_direct
     );
 }
 
+/// Under a disposition of SIGCHLD that the runner refuses, each of the three reads faults ahead of
+/// its start: the two reads of a blob through the runner's own check, and the listing through the
+/// check it makes ahead of the runner.
 #[test]
 fn the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads() {
-    let unwaited = "Fault: git: No child processes (os error 10)";
-    let unstarted = |reason: &str| format!("listing: Fault: `git` is not started: {reason}");
+    let unstarted = |reason: &str| {
+        let fault = format!("Fault: `git` is not started: {reason}");
+        [
+            format!("show: {fault}"),
+            format!("log: {fault}"),
+            format!("listing: {fault}"),
+        ]
+    };
     for (mode, expected) in [
         (
             "ignored-searched",
-            [
-                format!("show: {unwaited}"),
-                format!("log: {unwaited}"),
-                unstarted(crate::process::SIGCHLD_IGNORED),
-            ],
+            unstarted(crate::process::SIGCHLD_IGNORED),
         ),
         (
             "nocldwait-searched",
-            [
-                format!("show: {unwaited}"),
-                format!("log: {unwaited}"),
-                unstarted(crate::process::SIGCHLD_NOCLDWAIT),
-            ],
+            unstarted(crate::process::SIGCHLD_NOCLDWAIT),
         ),
-        (
-            "ignored",
-            [
-                format!("show: {unwaited}"),
-                format!("log: {unwaited}"),
-                unstarted(crate::process::SIGCHLD_IGNORED),
-            ],
-        ),
-        (
-            "nocldwait",
-            [
-                format!("show: {unwaited}"),
-                format!("log: {unwaited}"),
-                unstarted(crate::process::SIGCHLD_NOCLDWAIT),
-            ],
-        ),
+        ("ignored", unstarted(crate::process::SIGCHLD_IGNORED)),
+        ("nocldwait", unstarted(crate::process::SIGCHLD_NOCLDWAIT)),
         (
             "default",
             [
@@ -1306,38 +1293,15 @@ fn a_fresh_value_holds_the_defaults_and_a_setting_drops_the_kept_listing() {
     }
 }
 
-/// A buffer for a Git command's output that finds no room reaches `shown` as `GitError::Start`
-/// around an error of kind `OutOfMemory` with no system error number, here the one `git.rs` builds
-/// from the reservation's own error: its fault is the marked one, made with no request of the
-/// allocator. A system's `ENOMEM`, another error of the start and another variant keep their
-/// sentences.
+/// A Git that does not start keeps the system's sentence behind `git: `, also where the system's
+/// error is `ENOMEM`: the mark stands for a reservation of this process alone.
 #[test]
-fn a_git_output_that_finds_no_room_is_the_marked_fault_and_other_errors_keep_their_sentences() {
-    let reserve = Vec::<u8>::new()
-        .try_reserve(usize::MAX)
-        .expect_err("no such room");
-    let unreserved = GitError::Start(std::io::Error::new(
-        std::io::ErrorKind::OutOfMemory,
-        reserve,
-    ));
-    let (fault, bytes) = crate::heap::limited(0, || crate::heap::asked(|| unshown(unreserved)));
-    assert!(fault.is_unfit());
-    assert_eq!(bytes, 0, "bytes asked");
-    for (error, sentence) in [
-        (
-            GitError::Start(std::io::Error::from_raw_os_error(libc::ENOMEM)),
-            "git: Cannot allocate memory (os error 12)",
-        ),
-        (
-            GitError::Start(std::io::Error::from_raw_os_error(libc::ENOENT)),
-            "git: No such file or directory (os error 2)",
-        ),
-        (
-            GitError::Failed("git show: fatal".to_owned()),
-            "git show: fatal",
-        ),
+fn a_git_that_does_not_start_keeps_the_system_s_sentence_also_for_enomem() {
+    for (number, sentence) in [
+        (libc::ENOMEM, "git: Cannot allocate memory (os error 12)"),
+        (libc::ENOENT, "git: No such file or directory (os error 2)"),
     ] {
-        let fault = unshown(error);
+        let fault = unshown(&std::io::Error::from_raw_os_error(number));
         assert_eq!(
             (
                 fault.kind(),
@@ -1346,5 +1310,101 @@ fn a_git_output_that_finds_no_room_is_the_marked_fault_and_other_errors_keep_the
             ),
             (Kind::Fault, false, sentence)
         );
+    }
+}
+
+/// `answering` is a stand-in Git that logs its start as [`git_stand_in`] does and runs `answer`
+/// for every read.
+fn answering(bin: &Path, answer: &str) -> Environ {
+    git_stand_in(bin, &bin.join("git.log"), &format!("*) {answer};;"))
+}
+
+/// A Git that ran and wrote one byte more than the limit to one stream, and nothing to the other,
+/// gives `shown` the marked fault behind exactly one refused request, for each stream. The look
+/// hook saw that Git at the stop, and the Git is reaped: the read runs through the frame's runner,
+/// which stops its child behind output that found no room. A reader that asks the hook nothing
+/// can return the same mark behind the same count.
+#[test]
+fn a_git_whose_output_finds_no_room_is_the_marked_fault_with_its_git_stopped_and_reaped() {
+    use crate::hit_gate::test_support::UNFIT_LIMIT;
+    use crate::measurement_frame::child::tests::{Looking, status_of};
+    let scratch = repository("show-flood", &[("file", b"bytes\n")]);
+    let flood = format!("/usr/bin/head -c {} /dev/zero", UNFIT_LIMIT + 1);
+    for (stream, answer) in [
+        (
+            "standard output",
+            format!("{flood}; exec /usr/bin/sleep 60"),
+        ),
+        (
+            "standard error",
+            format!("{flood} >&2; exec /usr/bin/sleep 60"),
+        ),
+    ] {
+        let bin = Scratch::new("show-flood-bin");
+        let reader = Sources::new(
+            scratch.0.clone(),
+            scratch.0.clone(),
+            answering(&bin.0, &answer),
+        );
+        let last = OsString::from("HEAD");
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+        let recorded = std::rc::Rc::clone(&seen);
+        let looking = Looking::with(move |child| {
+            recorded.set(Some(child));
+            None
+        });
+        let (outcome, refused) = crate::heap::limited(UNFIT_LIMIT, || {
+            crate::heap::refusals(|| shown(&reader, &["rev-parse"], &last))
+        });
+        drop(looking);
+        let fault = outcome.expect_err("the output finds no room");
+        assert_eq!(
+            (fault.is_unfit(), fault.kind(), fault.sentence().to_string()),
+            (true, Kind::Fault, String::new()),
+            "{stream}"
+        );
+        assert_eq!(refused, 1, "{stream}: refused requests");
+        let child = seen.get().expect("the runner looked at its Git");
+        assert_eq!(status_of(child), None, "{stream}: the Git is reaped");
+        assert_eq!(starts(&bin.0.join("git.log")).len(), 1, "{stream}");
+    }
+}
+
+/// A read of Git has no deadline: under a limit of its sources of 100 milliseconds, a Git that
+/// sleeps half a second in each of its five reads is read to its end. A read that hands the
+/// runner the limit of its sources faults at the first of them.
+#[test]
+fn a_read_of_git_outlives_the_limit_of_its_sources() {
+    let scratch = repository("show-slow", &[("file", b"bytes\n")]);
+    commit(&scratch.0, "Hold one file");
+    let bin = Scratch::new("show-slow-bin");
+    let log = bin.0.join("git.log");
+    let slow = git_stand_in(&bin.0, &log, "*) /usr/bin/sleep 0.5;;");
+    let reader = Sources::new(scratch.0.clone(), scratch.0.clone(), slow)
+        .with_limit(Duration::from_millis(100));
+    assert_eq!(
+        git_show(&reader, &Text::from("HEAD"), &Text::from("file")),
+        Ok(Some(b"bytes\n".to_vec()))
+    );
+    assert_eq!(logged(&log).len(), 5, "five reads");
+}
+
+/// `shown` returns what Git wrote and how it ended, whatever the exit: both streams byte for byte
+/// and the code, at exit 1, at exit 128 and at exit 0.
+#[test]
+fn a_git_that_exits_1_128_or_0_reads_with_both_streams_as_written() {
+    let scratch = repository("show-exits", &[("file", b"bytes\n")]);
+    for code in [1, 128, 0] {
+        let bin = Scratch::new("show-exits-bin");
+        let answer = format!("printf 'out\\377\\n'; printf 'err\\n\\n' >&2; exit {code}");
+        let reader = Sources::new(
+            scratch.0.clone(),
+            scratch.0.clone(),
+            answering(&bin.0, &answer),
+        );
+        let output = shown(&reader, &["cat-file", "-t"], OsStr::new("HEAD")).expect("read");
+        assert_eq!(output.status.code(), Some(code));
+        assert_eq!(output.stdout, b"out\xff\n", "exit {code}");
+        assert_eq!(output.stderr, b"err\n\n", "exit {code}");
     }
 }
