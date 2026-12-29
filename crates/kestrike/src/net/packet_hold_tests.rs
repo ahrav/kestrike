@@ -53,6 +53,33 @@ fn a_hold_names_the_body_on_its_unit_and_zeroes_the_unit_s_tail() {
 }
 
 #[test]
+fn a_check_s_hold_and_an_edged_hold_leave_the_bytes_behind_a_body_and_pad_back_zeroes_them() {
+    let pool = test_pool(4, 1).unwrap();
+    let mut lease = pool.acquire(PacketUse::Data).unwrap();
+    let frame = FRAME_OVERHEAD + LEAD + BODY;
+    lease.buffer_mut().fill(0xEE);
+    lease.set_len(frame);
+    lease.keep(FRAME_OVERHEAD..frame);
+    let behind = |lease: &mut super::packet::PacketLease<'_>| {
+        lease.buffer_mut()[LEAD + BODY..][..3193].to_vec()
+    };
+    for padded in [false, true] {
+        let check = pool.hold_inner(&mut lease, LEAD..LEAD + BODY).unwrap();
+        // SAFETY: The test reads the lease's bytes through fresh references created after both holds are dropped.
+        let mut piece = unsafe { pool.hold_edged(&mut lease, LEAD..LEAD + BODY, 0) }.unwrap();
+        if padded {
+            assert!(piece.pad_back(), "the piece and the check inside it");
+            assert_eq!(piece.bytes().len(), 8192);
+        }
+        drop((check, piece));
+        let bytes = behind(&mut lease);
+        let tail = if padded { 0 } else { 0xEE };
+        assert_eq!(bytes[..3192], [tail; 3192], "padded {padded}");
+        assert_eq!(bytes[3192], 0xEE, "byte 12,288 of the buffer");
+    }
+}
+
+#[test]
 fn each_hold_of_a_body_leaves_its_unit_s_tail_zero_and_a_rewritten_tail_is_zeroed_again() {
     let pool = test_pool(4, 1).unwrap();
     let mut lease = pool.acquire(PacketUse::Data).unwrap();
@@ -60,10 +87,7 @@ fn each_hold_of_a_body_leaves_its_unit_s_tail_zero_and_a_rewritten_tail_is_zeroe
     lease.buffer_mut().fill(0xEE);
     lease.set_len(frame);
     lease.keep(FRAME_OVERHEAD..frame);
-    let check = pool.hold_inner(&mut lease, LEAD..LEAD + BODY).unwrap();
-    // SAFETY: The test reads the lease's bytes through fresh references after both holds are dropped.
-    let piece = unsafe { pool.hold_edged(&mut lease, LEAD..LEAD + BODY, 0) }.unwrap();
-    drop((check, piece));
+    drop(pool.hold(&mut lease, LEAD..LEAD + BODY).unwrap());
     let tail = |lease: &mut super::packet::PacketLease<'_>| {
         let room = lease.buffer_mut();
         room[end - FRAME_OVERHEAD..end - FRAME_OVERHEAD + 3192].to_vec()
