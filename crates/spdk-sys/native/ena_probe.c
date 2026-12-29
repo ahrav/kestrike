@@ -49,7 +49,8 @@
  * port, stop it and close it beside the running stand-in, the second with a
  * reset through `spdk_sys_eth_register_write` ahead of the close. The
  * program prints the addresses that the device holds behind the close and
- * how many of them name no reserved zone.
+ * how many of them name no reserved zone. `start-stop-refused-deletes`
+ * resets as the second does, and its stand-in refuses the stop's deletes.
  *
  * The register offsets and the admin entries' layouts are the device's
  * interface. The exit status is 2 where the program could not start the
@@ -647,6 +648,7 @@ static const struct {
 	{"start-refused-deletes", 3, 0, true},
 	{"start-stop-close", 0, 0, false},
 	{"start-stop-reset-close", 0, 0, false},
+	{"start-stop-refused-deletes", 0, 0, true},
 };
 
 struct started {
@@ -724,6 +726,9 @@ static void report(const struct device *d, const struct started *started)
 	printf("stop: %d\n", rte_eth_dev_stop(started->port));
 	printf("zones-kept-behind-the-stop: %d\n", (int)(zones() - started->zones));
 	printf("buffers-out-behind-the-stop: %u\n", rte_mempool_in_use_count(started->pool));
+	printf("close: %d\n", rte_eth_dev_close(started->port));
+	rings = io_rings(d, &freed);
+	printf("rings-kept-behind-the-close: %u\n", rings - freed);
 }
 
 int spdk_sys_eth_register_read(uint16_t port_id, uint64_t offset, uint32_t *value);
@@ -780,6 +785,7 @@ static int stopped(const struct device *d, const struct started *started, bool r
 	printf("start: %d\n", started->rc);
 	printf("stop: %d\n", rte_eth_dev_stop(started->port));
 	printf("rings-behind-the-stop: %u\n", io_rings(d, &freed));
+	printf("rings-freed-behind-the-stop: %u\n", freed);
 	if (resets) {
 		if (spdk_sys_eth_register_write(started->port, REG_DEV_CTL, DEV_CTL_RESET) != 0 ||
 		    awaited(started->port, DEV_STS_RESET_IN_PROGRESS) != 0 ||
@@ -960,7 +966,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (rc == 0 && strncmp(argv[1], "start-stop-", 11) == 0) {
-		rc = stopped(&device, &started, strcmp(argv[1], "start-stop-reset-close") == 0);
+		rc = stopped(&device, &started, strcmp(argv[1], "start-stop-close") != 0);
 		fflush(stdout);
 		_exit(rc);
 	}
