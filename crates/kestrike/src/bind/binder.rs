@@ -1161,7 +1161,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             private(levels[depth + 1])?;
         }
         match fs::DirBuilder::new().mode(0o700).create(levels[depth]) {
-            Ok(()) => {}
+            Ok(()) => named(levels[depth]).map_err(|error| unmade(levels[depth], error))?,
             Err(_) if levels[depth].is_dir() => {}
             Err(error) => return Err(unmade(levels[depth], error)),
         }
@@ -1202,15 +1202,25 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             error,
         )));
     }
-    match fs::DirBuilder::new().mode(0o700).create(state_dir) {
-        Ok(()) => {}
-        Err(_) if state_dir.is_dir() => {}
-        Err(error) => {
-            let fault = StateDirFault::Create(error);
-            return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
-        }
+    let made = match fs::DirBuilder::new().mode(0o700).create(state_dir) {
+        Ok(()) => named(state_dir),
+        Err(_) if state_dir.is_dir() => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = made {
+        let fault = StateDirFault::Create(error);
+        return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
     }
     private_to(trusted, state_dir)
+}
+
+/// `named` syncs the parent of `made`, a directory its caller created, so that a power cut keeps the name ahead
+/// of the first record in it. Where the sync fails it removes the empty directory, and the next call creates
+/// and syncs it again.
+fn named(made: &Path) -> io::Result<()> {
+    Mappings::sync_directory_of(made).inspect_err(|_| {
+        let _ = fs::remove_dir(made);
+    })
 }
 
 fn private_to(trusted: Trusted, path: &Path) -> io::Result<()> {

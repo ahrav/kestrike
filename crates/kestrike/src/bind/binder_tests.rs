@@ -9396,3 +9396,40 @@ fn a_make_whose_lookup_of_the_state_directory_answers_eio_is_refused_ahead_of_th
          the directory stands behind it) of {refused:?}"
     );
 }
+
+/// Rejects a maker of the state directory that asks no sync of the directory's parent: a power cut behind the
+/// first bind can then take the directory with every record in it.
+#[test]
+fn a_state_directory_that_a_call_makes_is_synced_into_its_parent_and_one_that_stands_asks_no_sync()
+{
+    use super::record_step::{Reached, Scripted, scripted_run};
+    let scratch = private_scratch("state-dir-sync");
+    let (root, owner) = (scratch.path().to_owned(), euid());
+    let steps = |reached: Reached| -> Vec<RecordStep> {
+        reached.into_iter().map(|(step, _)| step).collect()
+    };
+    let synced = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    let made = root.join("made");
+    let make = || super::binder::make_state_dir(&made, owner).map_err(|error| error.kind());
+    let (first, reached) = scripted_run(&[], |_| {}, make);
+    assert_eq!((first, steps(reached)), (Ok(()), synced.to_vec()));
+    let (again, reached) = scripted_run(&[], |_| {}, make);
+    assert_eq!((again, steps(reached)), (Ok(()), Vec::new()));
+
+    let fails = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let unsynced = root.join("unsynced");
+    let (refused, _) = scripted_run(
+        &fails,
+        |_| {},
+        || super::binder::make_state_dir(&unsynced, owner),
+    );
+    assert!(
+        refused.is_err() && !unsynced.exists(),
+        "a directory whose name no sync carried is taken back: {refused:?}"
+    );
+
+    let below = root.join("above").join("below");
+    let (levels, reached) = scripted_run(&[], |_| {}, || prepare_state_dir(&below, owner));
+    levels.expect("two missing levels");
+    assert_eq!(steps(reached), [synced, synced].concat(), "a sync a level");
+}
