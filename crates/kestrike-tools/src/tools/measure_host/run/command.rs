@@ -18,6 +18,10 @@ use crate::process::{self, INTERRUPT};
 use crate::tools::measure_raw;
 
 const SERIAL_MAX_BYTES: usize = 4096;
+const LIST: &str = "kestrike-measure: give one subcommand of ";
+const LISTED: i32 = 2;
+const LIST_MAX_BYTES: usize = 4096;
+const LISTED_WITHIN: Duration = Duration::from_secs(10);
 const USAGE: &str = "\
 usage: measure-host run --kind KIND --drive DEVICE=SERIAL@CPUS --ceiling FILE [--drive ... --ceiling ...]...
                         --metric hit|fill|mixed --load saturation|half|ninety --pairs N [--burst-s N]
@@ -108,8 +112,35 @@ impl Host for Real<'_> {
     }
 }
 
-fn worked(call: &Call, top: &Path) -> Result<Result<u8, String>, String> {
-    let mut admitted = Admitted::of(call, top)?;
+fn listed(measure: &Path) -> Result<(), String> {
+    let child = Command::new(measure)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{measure:?} does not start: {error}"))?;
+    let ended = process::kept_within(child, LISTED_WITHIN, LIST_MAX_BYTES, &INTERRUPT)
+        .map_err(|signal| format!("signal {} arrived", signal.0))?
+        .map_err(|error| format!("the end of {measure:?} --help is not read: {error}"))?;
+    let (output, _) = ended.ok_or_else(|| {
+        let limit = LISTED_WITHIN.as_secs();
+        format!("{measure:?} --help ran past {limit} s and was killed")
+    })?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    let words = said.trim_end().strip_prefix(LIST).unwrap_or_default();
+    let named = |own: &str| words.split(", ").any(|word| word == own);
+    if output.status.code() == Some(LISTED) && named("measure") && named("kinds-measure") {
+        return Ok(());
+    }
+    Err(format!(
+        "{measure:?} --help ended with {} and {said:?}, and not with the subcommands of \
+         kestrike-measure at exit {LISTED}",
+        output.status
+    ))
+}
+
+fn worked(call: &Call, mut admitted: Admitted, top: &Path) -> Result<Result<u8, String>, String> {
     process::install_handlers()
         .map_err(|error| format!("the signal handlers are not installed: {error}"))?;
     process::refuse_ignored_sigchld()?;
@@ -123,14 +154,9 @@ fn worked(call: &Call, top: &Path) -> Result<Result<u8, String>, String> {
     kept(&dir, "measure", &image)?;
     let (measure, executable) = (dir.join("measure"), sha256::hex(&image));
     drop(image);
-    let runs = fs::set_permissions(&measure, Permissions::from_mode(0o700));
-    let runs = runs.and_then(|()| {
-        Command::new(&measure)
-            .arg("--help")
-            .stdin(Stdio::null())
-            .output()
-    });
-    runs.map_err(|error| format!("{measure:?} does not start: {error}"))?;
+    fs::set_permissions(&measure, Permissions::from_mode(0o700))
+        .map_err(|error| format!("{measure:?} is made no program: {error}"))?;
+    listed(&measure)?;
     let copied = admitted.swept.iter_mut().enumerate();
     let copied = copied.map(|(at, own)| {
         let bytes = std::mem::take(&mut own.bytes);
@@ -175,10 +201,14 @@ pub(in super::super) fn run(top: &Path, args: &[OsString]) -> u8 {
     let call = input::admit(os, arch, args, arguments);
     let ended = call
         .map_err(|why| format!("{why}\n{USAGE}"))
-        .and_then(|call| worked(&call, top));
+        .and_then(|call| worked(&call, Admitted::of(&call, top)?, top));
     match ended {
         Ok(Ok(status)) => status,
         Ok(Err(why)) => said(&format!("the run ended: {why}"), 1),
         Err(why) => said(&why, 2),
     }
 }
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;
