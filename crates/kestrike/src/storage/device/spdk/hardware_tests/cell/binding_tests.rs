@@ -15960,7 +15960,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
 /// `UNREAD` supplies a zero-microsecond read offset for `Settled`.
 static UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-struct Settled<'s> {
+pub(crate) struct Settled<'s> {
     opened: std::time::Instant,
     waited: std::cell::Cell<std::time::Duration>,
     settles: std::cell::Cell<u32>,
@@ -15970,7 +15970,7 @@ struct Settled<'s> {
 }
 
 impl<'s> Settled<'s> {
-    fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
+    pub(crate) fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
         Self {
             opened: std::time::Instant::now(),
             waited: std::cell::Cell::new(std::time::Duration::ZERO),
