@@ -67,6 +67,19 @@ pub(super) struct HitSpan<'r> {
     cut: Option<Cut>,
 }
 
+/// Opens and closes at `at_us` the phases behind a span's own, which hold no row of it.
+pub(super) fn unplayed(samples: &mut Samples, at_us: u64) -> Result<(), Cut> {
+    for (phase, command_us) in [
+        ("saturation", None),
+        ("restart", Some(at_us)),
+        ("refill", Some(at_us)),
+    ] {
+        samples.begin(phase, at_us, command_us)?;
+        samples.end(at_us)?;
+    }
+    Ok(())
+}
+
 /// What a hit span left.
 pub(super) struct Left {
     pub(super) span: Spanned,
@@ -176,14 +189,7 @@ impl<'r> HitSpan<'r> {
                 Stage::Closed
             }
             Stage::Closed if self.passes.whole() => {
-                for (phase, command_us) in [
-                    ("saturation", None),
-                    ("restart", Some(at_us)),
-                    ("refill", Some(at_us)),
-                ] {
-                    self.samples.begin(phase, at_us, command_us)?;
-                    self.samples.end(at_us)?;
-                }
+                unplayed(&mut self.samples, at_us)?;
                 Stage::Over
             }
             stage => stage,
@@ -193,13 +199,19 @@ impl<'r> HitSpan<'r> {
 
     /// What the span leaves, over or not.
     pub(super) fn left(self) -> Left {
+        self.over().0
+    }
+
+    /// What the span leaves, with the reads of its passes for the next span of the tenure. The span's own share is read
+    /// ahead of any other span's.
+    pub(super) fn over(self) -> (Left, Passes) {
         let cut = match self.stage {
             Stage::Over => self.cut,
             stage => Some(Cut::new(format!(
                 "the tenure ended while the span {stage:?}"
             ))),
         };
-        Left {
+        let left = Left {
             span: Spanned {
                 row: HIT,
                 flight: self.passes.flight(),
@@ -209,6 +221,7 @@ impl<'r> HitSpan<'r> {
             samples: self.samples,
             used: self.passes.named(),
             waits: self.waits,
-        }
+        };
+        (left, self.passes)
     }
 }
