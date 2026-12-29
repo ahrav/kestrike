@@ -1,0 +1,15 @@
+{"form": 1, "kind": "io2-served",
+ "hosts": {"client": "c7g.2xlarge", "owner": "r8gb.4xlarge", "volume": "io2"},
+ "workload_sha256": "262ce707e4201d3b965dec504476678d4067674cc2aa451c4b7af2111a849f6a",
+ "seal": {"id": "seal-1", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+ "commit": "2222222222222222222222222222222222222222",
+ "runs": [
+  {"id": "candidate-1", "seed": 1, "values": {"io2-served.hit-latency-p50": 0.402, "io2-served.hit-throughput": 452000000}, "sizes": {}},
+  {"id": "candidate-2", "seed": 2, "values": {"io2-served.hit-latency-p50": 0.388, "io2-served.hit-throughput": 450500000}, "sizes": {}},
+  {"id": "candidate-3", "seed": 3, "values": {"io2-served.hit-latency-p50": 0.395, "io2-served.hit-throughput": 453250000}, "sizes": {}},
+  {"id": "candidate-4", "seed": 4, "values": {"io2-served.hit-latency-p50": 0.410, "io2-served.hit-throughput": 451000000}, "sizes": {}},
+  {"id": "candidate-5", "seed": 5, "values": {"io2-served.hit-latency-p50": 0.391, "io2-served.hit-throughput": 451750000}, "sizes": {}}],
+ "gate_runs": ["gate-1", "gate-2", "gate-3", "gate-4", "gate-5"],
+ "rows": [{"target": "io2-served.hit-latency-p50", "figure": 0.395, "spread": 0.022},
+  {"target": "io2-served.hit-throughput", "figure": 451750000, "spread": 2750000}],
+ "floors_read_on": "two builds of the start commit on the cell's hosts"}

@@ -82,6 +82,7 @@
 //! for each of its state directories returns its devices to their kernel
 //! drivers.
 
+mod end_to_end;
 mod hit_gate;
 mod lent;
 mod raw_wire;
