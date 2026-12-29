@@ -856,8 +856,8 @@ impl Fleet<'_> {
     /// settled refusal would read the same in every history. The limit leaves unshown what the product does
     /// behind a setup fault, which none of them reaches: the final status `host::serve::bring_up` hands over
     /// ahead of the settlement, which this arm does not build, and the drain of a volume or the teardown of an
-    /// owner that a refused registration, owner start or coverage install leaves in custody. A scenario that
-    /// reaches a setup fault brings that status and that release with it.
+    /// owner that a refused registration, owner start, start of the body checks or coverage install leaves in
+    /// custody. A scenario that reaches a setup fault brings that status and that release with it.
     ///
     /// # Panics
     ///
