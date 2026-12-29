@@ -3188,6 +3188,8 @@ fn the_membership_try_reads_a_poisoned_capture_as_it_stands_and_settles_it_for_t
     }));
     assert!(poisoned.is_err());
     for read in 0..2 {
+        let visited = s.capture_visit(1, 4, |_| panic!("the sink runs"));
+        assert_eq!(visited, Err(CaptureError::Poisoned), "read {read}");
         let found = pool.capture_membership_lock().unwrap();
         assert!(
             found.poisoned() && !Capture::poisoned(&found),
@@ -3195,7 +3197,7 @@ fn the_membership_try_reads_a_poisoned_capture_as_it_stands_and_settles_it_for_t
         );
         assert!(
             found.suffix.is_open() && !found.suffix.idle(),
-            "read {read}: the try leaves the log open with its record"
+            "read {read}: the visit and the try leave the log open with its record"
         );
     }
     let capture = pool.capture_membership_lock().unwrap().settle();
