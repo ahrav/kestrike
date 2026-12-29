@@ -554,6 +554,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_join > 0
     }
 
+    pub(crate) fn joined_segments(&self) -> u64 {
+        self.joins
+    }
+
     fn class_join(&self, small: bool) -> u32 {
         match (small, self.small_join) {
             (true, Some(small)) => small.min(self.write_join),
@@ -1098,6 +1102,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units,
             start: range.start(),
         };
+        self.joins += u64::from(joined.is_some());
         self.adjoining = joined.is_some() || self.segment_end == range.start();
         self.segment_end = range.end();
         if let Some(index) = joined {
