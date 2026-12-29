@@ -714,12 +714,10 @@ impl Fresh {
         let fencing = self
             .fence(client, confirmed.value(), session)
             .map_err(|check| Refused { check, flip: None })?;
-        if resume::resumes() {
-            close(client, &confirmed).map_err(|error| Refused {
-                check: Check::Confirm(error),
-                flip: None,
-            })?;
-        }
+        close(client, &confirmed).map_err(|error| Refused {
+            check: Check::Confirm(error),
+            flip: None,
+        })?;
         Ok(fencing)
     }
 
@@ -890,6 +888,10 @@ impl Fresh {
     }
 }
 
+/// Before returning a tenure, a start calls `close` to rewrite `written`'s value at `written`'s version.
+///
+/// Precondition: `written` is the start's own last write of the shard record, and `Fencing::fenced` has fenced
+/// every coverage page under the start's session.
 pub(super) fn close<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     written: &Read<ShardRecord>,

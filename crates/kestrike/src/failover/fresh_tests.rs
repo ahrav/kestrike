@@ -1127,11 +1127,12 @@ fn the_confirm_writes_on_the_bumped_version_without_a_read() {
             (false, page(1)),
             (true, page(0)),
             (true, page(1)),
+            (true, Key::Shard(shard())),
         ]
     );
     let confirmed = shard_now(&store);
     assert_eq!(Target::of(&confirmed), own_target());
-    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 3);
+    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 4);
 }
 
 /// A write that keeps the own `(g, owner, E)` between the bump and the Confirm fails the Confirm's condition on the
@@ -1175,7 +1176,11 @@ fn a_write_after_the_bump_moves_the_confirm_to_the_read_version() {
             assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 3);
         } else {
             assert!(result.unwrap().fencing().coverage().is_some());
-            assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 4);
+            assert_eq!(
+                store.0.borrow().commit_count(&Key::Shard(shard())),
+                5,
+                "the creation, the bump, the other write, the Confirm and the close"
+            );
         }
     }
 }
@@ -1311,8 +1316,8 @@ fn reaches_the_boundary_then_activates_in_order() {
     assert_eq!(shard_now(&store), shard_record(1));
     assert_eq!(
         store.0.borrow().commit_count(&Key::Shard(shard())),
-        3,
-        "the creation, the bump and the Confirm"
+        4,
+        "the creation, the bump, the Confirm and the close"
     );
     assert_eq!(
         Activation::decode(Crc32c::detect(), card.unit0.as_deref().unwrap()),
@@ -3138,14 +3143,12 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
         ["record", "bump"],
         "a pair recorded under a key no entry derives replays with no enrollment write"
     );
-    // Behind the seeding the passing run sends the store the bump and the Confirm of the shard record and the
-    // fence's one write of each coverage page, and each of them commits. Those commits account for every write
-    // the store received, so none of them is a write of the volume record, committed or refused.
     let (received, commits) = written(&store);
     assert_eq!(
         (received - seeded.0, commits - seeded.1),
-        (2 + u64::from(pages), 2 + usize::from(pages)),
-        "(the writes the store received behind the seeding, the commits of the shard record and its coverage pages)"
+        (3 + u64::from(pages), 3 + usize::from(pages)),
+        "the bump, the Confirm, one a coverage page and the close: each write that the store received behind the \
+         seeding is a commit of the shard record or of a coverage page, and none is a write of the volume record"
     );
     for commit in [false, true] {
         let store = self::store(shard_record(0), volume_record());
