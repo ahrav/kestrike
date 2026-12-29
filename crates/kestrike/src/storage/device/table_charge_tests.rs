@@ -278,8 +278,11 @@ impl<D> Spent<D> {
     }
 }
 
-// SAFETY: `Spent` forwards every call to the wrapped driver with the caller's arguments unchanged, so that
-// driver's contract holds; once spent it unwinds ahead of every call of the wrapped driver.
+// SAFETY: until it is spent, `Spent` forwards every call to the wrapped driver with the caller's arguments
+// unchanged, so that driver's contract holds. Once spent it unwinds ahead of every call of the wrapped driver,
+// its picks and its `quiesce` among them, so it does not stay usable behind an unwind as I10 and I12 ask. The
+// cases spend it with no command outstanding on it and submit none behind that, so the device holds no memory
+// and owes no completion when its methods stop answering.
 unsafe impl<D: Disk> Disk for Spent<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.live("geometry");
