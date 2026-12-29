@@ -22,7 +22,6 @@ use super::rung::{Block, Group, Job, Load, Side, groups, summed};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::spdk::{Seats, Stop};
 use super::split::Split;
-use crate::hardware_host;
 use crate::measure::input;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
@@ -1308,14 +1307,12 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
     let image = input::file(&host.root.join("proc/self/exe"), IMAGE_MAX_BYTES);
     let image = image.map(|image| sha256::hex(&image));
     let image = image.map_err(|error| format!("the tools' program does not read: {error}"))?;
-    let boot = hardware_host::boot_id(&host.root.join("proc/sys/kernel/random/boot_id"));
-    let boot = boot.as_ref().and_then(|boot| boot.to_str());
     let head = format!(
         "\"word\": {}, \"tools_sha256\": {}, \"instance_type\": {}, \"boot_id\": {}",
         quoted(word.name()),
         quoted(&image),
         quoted(&host.line("sys/devices/virtual/dmi/id/product_name")?),
-        quoted(boot.ok_or("the kernel's boot_id does not read")?)
+        quoted(&host.boot()?)
     );
     let named = |error: io::Error| format!("--record {:?}: {error}", asked.record);
     let parent = asked.record.parent();

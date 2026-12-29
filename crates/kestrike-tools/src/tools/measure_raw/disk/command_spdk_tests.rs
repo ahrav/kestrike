@@ -2,6 +2,7 @@ use std::os::unix::process::CommandExt;
 use std::process::ExitStatus;
 use std::time::Duration;
 
+use super::super::super::boot_mark::MARK;
 use super::super::super::drive::Drive;
 use super::super::super::spdk::{
     EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, SERIAL_MAX, Started,
@@ -851,6 +852,136 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
     );
     assert_eq!(*of(&record, "drives.0.spdk.stands"), text("bound"));
     assert_eq!(state_dirs(&cell), 1);
+}
+
+const NEXT_BOOT: &str = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a\n";
+
+#[test]
+fn an_fio_with_no_seen_stop_keeps_later_commands_off_the_host_until_its_next_boot() {
+    for behavior in [DEAF, "kill -KILL $$\n", "echo 'failed to start' >&2\n"] {
+        let cell = seated("measure-raw-marked");
+        cell.write("spdk-behavior", behavior);
+        let line = |minor| format!("{} --cpus 0 --limit-s 2 {POINT}", cell.drive(minor));
+        ran(&cell, Word::Point, "spdk", &line(0)).expect_err("no stop is seen");
+        let _deaf = (behavior == DEAF)
+            .then(|| Deaf(lines(&cell, "fio.pid")[0].parse().expect("fio's process")));
+        let record = cell.record();
+        assert_eq!(*of(&record, "spdk.mark_unwritten"), Value::Null);
+        let Value::Text(state) = of(&record, "drives.0.spdk.state_dir") else {
+            panic!("no directory: {record:?}");
+        };
+        let mark = Path::new(state).join(MARK);
+        let marked = fs::read_to_string(&mark).expect("the mark");
+        assert_eq!(marked, BOOT.trim_end());
+        fs::remove_file(cell.at("record")).expect("the record goes");
+        cell.write("spdk-behavior", "");
+        let order = lines(&cell, "order");
+        let refusal = ran(&cell, Word::Point, "spdk", &line(1)).expect_err("the same boot");
+        let expected = format!(
+            "{mark:?} holds this boot's ID: fio of an earlier run was not seen to stop, so a drive \
+             can still write to this host's memory: reboot the host ahead of the next bind"
+        );
+        assert_eq!(refusal, expected);
+        assert_eq!(lines(&cell, "order"), order);
+        assert!(!cell.at("record").exists() && state_dirs(&cell) == 1);
+        cell.write("proc/sys/kernel/random/boot_id", NEXT_BOOT);
+        ran(&cell, Word::Point, "spdk", &line(1)).expect("another boot");
+    }
+}
+
+#[test]
+fn a_mark_that_is_not_written_is_said_in_the_record_and_in_the_exit_s_text() {
+    let cell = seated("measure-raw-unwritten");
+    let taken = format!(
+        "for each in \"$dir\"/run/*; do mkdir \"$each/{MARK}\"; done\necho 'failed to start' >&2\n"
+    );
+    cell.write("spdk-behavior", &taken);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("no stop is seen");
+    let record = cell.record();
+    let Value::Text(state) = of(&record, "drives.0.spdk.state_dir") else {
+        panic!("no directory: {record:?}");
+    };
+    let unwritten = format!(
+        "{:?}, by which a later command refuses this host, is not written: File exists (os error 17)",
+        Path::new(state).join(MARK)
+    );
+    assert_eq!(*of(&record, "spdk.mark_unwritten"), text(&unwritten));
+    let told = format!("reboot the host ahead of the next bind; {unwritten}");
+    assert!(refusal.ends_with(&told), "{refusal}");
+}
+
+#[test]
+fn a_mark_that_does_not_read_refuses_the_command_and_an_entry_that_holds_none_does_not() {
+    type Edit = fn(&Cell);
+    let other = "run/kestrike-measure-raw-7-vol-0";
+    let cases: [(Edit, Option<&str>); 6] = [
+        (
+            |cell| cell.write(&format!("run/kestrike-measure-raw-7-vol-0/{MARK}"), ""),
+            Some("cell-unstopped\" holds no boot's ID: "),
+        ),
+        (
+            |cell| {
+                let mark = cell.at(&format!("run/kestrike-measure-raw-7-vol-0/{MARK}"));
+                fs::create_dir_all(mark).expect("a directory");
+            },
+            Some("cell-unstopped\" holds no boot's ID: "),
+        ),
+        (
+            |cell| fs::remove_dir(cell.at("run")).expect("the directory goes"),
+            Some("run\" does not read: No such file or directory"),
+        ),
+        (
+            |cell| {
+                let mark = format!("run/kestrike-measure-raw-7-vol-0/{MARK}");
+                cell.write(&mark, NEXT_BOOT.trim_end());
+            },
+            None,
+        ),
+        (
+            |cell| cell.write("run/kestrike-measure-raw-7.json", "{}"),
+            None,
+        ),
+        (
+            |cell| cell.write(&format!("run/another-program/{MARK}"), BOOT.trim_end()),
+            None,
+        ),
+    ];
+    for (edit, refused) in cases {
+        let cell = seated("measure-raw-mark-read");
+        edit(&cell);
+        let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+        let made = ran(&cell, Word::Point, "spdk", &line);
+        let Some(cause) = refused else {
+            made.expect("no mark of this boot");
+            continue;
+        };
+        let refusal = made.expect_err(cause);
+        assert!(refusal.contains(cause), "{refusal}");
+        assert!(lines(&cell, "order").is_empty() && !cell.at("record").exists());
+        let left = cell.at("run").exists().then(|| state_dirs(&cell));
+        assert_eq!(left, cell.at(other).exists().then_some(1));
+    }
+}
+
+#[test]
+fn a_mark_that_another_command_leaves_during_the_condition_keeps_the_drive_from_its_bind() {
+    let cell = seated("measure-raw-mark-later");
+    let other = "$dir/run/kestrike-measure-raw-7-vol-0";
+    let marked = format!(
+        "{ENGINE}mkdir -p \"{other}\"; printf %s {} > \"{other}/{MARK}\"\n",
+        BOOT.trim_end()
+    );
+    cell.write("behavior", &marked);
+    let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("another command's mark");
+    assert!(
+        refusal.contains("cell-unstopped\" holds this boot's ID"),
+        "{refusal}"
+    );
+    let order = lines(&cell, "order");
+    assert_eq!(order, ["fio discard", "fio fill"]);
+    assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("kernel"));
 }
 
 #[test]
@@ -2334,6 +2465,12 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
         &kind,
         ".all(|byte| (b'!'..=b'~').contains(&byte) && byte != b'=')",
     );
+    let mark = source("kestrike/src/bind/boot_mark.rs");
+    holds(
+        &mark,
+        &format!("pub const BOOT_MARK_NAME: &str = {MARK:?};"),
+    );
+    holds(&mark, "held == boot.as_bytes(),");
     let [in_use, open_file] = IN_USE;
     assert_eq!(open_file, "Identity(OpenFile(");
     holds(

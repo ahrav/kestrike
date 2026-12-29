@@ -16,6 +16,7 @@ use super::super::bounded::until;
 use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
 use super::settle::{Limits, OVERWRITE_S};
+use crate::hardware_host;
 use crate::measure::input;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
@@ -59,6 +60,13 @@ impl Host {
 
     pub(super) fn line(&self, name: &str) -> Result<String, String> {
         line(&self.root.join(name))
+    }
+
+    pub(super) fn boot(&self) -> Result<String, String> {
+        let boot = hardware_host::boot_id(&self.root.join("proc/sys/kernel/random/boot_id"));
+        let boot = boot.as_ref().and_then(|boot| boot.to_str());
+        boot.map(str::to_owned)
+            .ok_or_else(|| "the kernel's boot_id does not read".to_owned())
     }
 }
 

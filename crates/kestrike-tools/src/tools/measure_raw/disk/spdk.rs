@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use super::super::bounded::until;
 use super::super::state;
 use super::asked::{MIB, Spdk};
+use super::boot_mark::{self, REBOOT, STATES};
 use super::climb::ClimbLimits;
 use super::command::{own_s, stated};
 use super::drive::{Controller, Drive, Host};
@@ -50,7 +51,6 @@ const UNSTOPPED: [&str; 6] = [
     "Failed to read the CSTS register",
     "is still attached at shutdown",
 ];
-const REBOOT: &str = "reboot the host ahead of the next bind";
 pub(super) const NOTICES: [&str; 2] = ["owner lock: ", "identity: asked again "];
 pub(super) const IN_USE: [&str; 2] = ["identity: in-use ", "Identity(OpenFile("];
 pub(super) const REFUSALS: [&str; 3] = [
@@ -132,6 +132,8 @@ pub(super) struct Seats<'c> {
     overstayed: Option<u32>,
     killed_by: Option<i32>,
     unstopped: Option<String>,
+    boot: String,
+    mark_unwritten: Option<String>,
     interrupt: &'c Interrupt,
 }
 
@@ -270,7 +272,7 @@ impl Seat {
                 (volume, Some(serial.clone()))
             }
         };
-        let name = format!("kestrike-measure-raw-{}-{volume}", std::process::id());
+        let name = format!("{STATES}{}-{volume}", std::process::id());
         let state = host.root.join("run").join(name);
         let made = DirBuilder::new().mode(0o700).create(&state);
         made.map_err(|error| format!("the state directory {state:?} is not made: {error}"))?;
@@ -413,6 +415,8 @@ impl<'c> Seats<'c> {
         drives: &[Drive],
         interrupt: &'c Interrupt,
     ) -> Result<Seats<'c>, String> {
+        let boot = host.boot()?;
+        boot_mark::unmarked(host, &boot)?;
         let limit = (host.file_size)();
         let limit = limit.map_err(|error| format!("the limit on a file's size: {error}"))?;
         if limit < LOG_ROOM_BYTES {
@@ -446,6 +450,8 @@ impl<'c> Seats<'c> {
             overstayed: None,
             killed_by: None,
             unstopped: None,
+            boot,
+            mark_unwritten: None,
             interrupt,
         })
     }
@@ -500,6 +506,7 @@ impl<'c> Seats<'c> {
     }
 
     fn pages(&self, buffers: u64) -> Result<u64, Stop> {
+        boot_mark::unmarked(self.host, &self.boot)?;
         if self.asked.allow_no_iommu {
             pooled(self.host)?;
         }
@@ -554,6 +561,35 @@ impl<'c> Seats<'c> {
             let lost = "an earlier act left a drive on which no fio may start";
             return Err(Stop::Failed(lost.to_owned()));
         }
+        let ran = self.ran(drives, fio, jobs, buffers, allowed);
+        match (ran, self.unproven().then(|| self.mark())) {
+            (Err(stop), Some(Err(unwritten))) => {
+                let told = format!("{}; {unwritten}", String::from(stop));
+                self.mark_unwritten = Some(unwritten);
+                Err(Stop::Failed(told))
+            }
+            (ran, _) => ran,
+        }
+    }
+
+    fn mark(&self) -> Result<(), String> {
+        let laid = self.seats.iter();
+        let laid = laid.map(|seat| boot_mark::lay(&seat.state, &self.boot));
+        let failed: Vec<String> = laid.filter_map(Result::err).collect();
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(failed.join("; ")),
+        }
+    }
+
+    fn ran(
+        &mut self,
+        drives: &mut [Drive],
+        fio: &str,
+        jobs: &[Job],
+        buffers: u64,
+        allowed: impl Fn() -> Result<(Duration, String), String>,
+    ) -> Result<Vec<Group>, Stop> {
         self.pages(buffers)?;
         self.bind(drives, &|| allowed().map(drop))?;
         let memory_mib = self.pages(buffers)?;
@@ -719,12 +755,13 @@ impl<'c> Seats<'c> {
     pub(super) fn text(&self) -> String {
         format!(
             "{{\"kind\": {}, \"plugin_sha256\": {}, \"overstayed_fio\": {}, \
-             \"fio_killed_by\": {}, \"fio_unstopped\": {}}}",
+             \"fio_killed_by\": {}, \"fio_unstopped\": {}, \"mark_unwritten\": {}}}",
             quoted(&self.asked.kind),
             quoted(&self.plugin_sha256),
             stated(self.overstayed),
             stated(self.killed_by),
-            stated(self.unstopped.as_deref().map(quoted))
+            stated(self.unstopped.as_deref().map(quoted)),
+            stated(self.mark_unwritten.as_deref().map(quoted))
         )
     }
 }
