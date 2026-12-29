@@ -2118,6 +2118,10 @@ unsafe impl Disk for LateStore {
     fn loss_word(&self) -> Option<super::LossWord> {
         self.disk.loss_word()
     }
+
+    fn ring(&mut self) -> u32 {
+        Disk::ring(&mut self.disk)
+    }
 }
 
 fn late_store(

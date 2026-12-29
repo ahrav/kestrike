@@ -39,6 +39,8 @@ pub struct VolumeConfig {
     /// The most parts the allocator divides the payload into: with 8, a payload whose eighth holds 6 GiB takes eight parts and a smaller payload one. Each part's first unit stands at its own step of 2 GiB of device address. A placement reads one leaf of the free-run index, up to 16 runs, and takes among its runs that hold the record the run whose part has the fewest records out, then the longest; runs of `2^24 - 1` units and more take turns by part. The host's plan gives 8 for the kind `nvme` and 1 for `ebs` and `hdd`.
     /// Validation requires `payload_parts` to be 1 or 8, and exactly 1 when `write_join` is nonzero.
     pub payload_parts: u32,
+    pub best_fit: bool,
+    pub hold_full: bool,
     /// Each first-format clear command, RESET root write, and suffix block permits up to `metadata_retries` retries with identical bytes after failed results. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a clear or RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed clear or RESET write is staged again at once, and both run outside the recovery I/O share, so this count alone bounds the failed writes of one clear command or one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
     /// The feed whose coverage positions the storage takes and every root records.
@@ -51,6 +53,8 @@ pub struct VolumeConfig {
     pub nodes: super::super::placement::NodeMask,
     /// Roots of the sequence arena, 32 KiB each, whose blocks hold the extent sequences of promised objects of two or more extents; with zero roots every promise refuses `Blocks`. At most `u32::MAX / 1024`.
     pub block_roots: usize,
+    /// Places of the kept-bytes table; validation requires at most `slot_count`.
+    pub kept_tails: usize,
     /// Clean reserve `R` in [`IO_UNIT`](super::super::IO_UNIT)s: a claim of `C` charged units requires at least `C + R + U` free units, where `U` is the escrow of units promised to builders, and otherwise refuses `CleanReserve`, so every claim leaves `R` free beside the promised units. Validation requires `R >= 1`, `R + Cmax <= P` for the largest object's charged units `Cmax` and the payload units `P = V - metadata_units`, and with maintenance `R + Cmax <= low_units`.
     pub reserve_units: u64,
     /// Budgeted maintenance's headroom watermarks, or `None` for a storage that runs no maintenance, whose `maintain` refuses `NotConfigured` while admission is open and delegates to the close service after close.
@@ -346,10 +350,13 @@ pub(crate) fn test_volume_on(
         metadata_commands: 1,
         write_join: 0,
         payload_parts: 1,
+        best_fit: false,
+        hold_full: false,
         metadata_retries: 2,
         clock: TEST_CLOCK,
         feed: TEST_FEED,
         block_roots: 0,
+        kept_tails: 0,
         reserve_units: 1,
         record: super::super::record::RecordConfig { chunk_len: 8192 },
         nodes: super::super::placement::NodeMask::from_nodes(&[0]).expect("node zero fits"),
