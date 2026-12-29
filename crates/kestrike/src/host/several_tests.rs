@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::{
     Cost, Ground, Places, Planned, Ported, Ports, Road, Several, Unfit, Unplaced, Unplanned,
-    Unstarted, ported, road, stays, unwound,
+    Unstarted, gated, ported, road, stays, unwound,
 };
 use crate::bind::OwnerLock;
 use crate::bind::authority_tests::Setup;
@@ -21,6 +21,7 @@ use crate::host::plan::tests::{configured, cpus, shared_by};
 use crate::host::plan::{Plan, Refused};
 use crate::host::recover_reach_tests::mapped;
 use crate::native::{ArenaRegistration, DeviceLease, Environment, Watchdog, registration_tests};
+use crate::storage::device::assume_supplies;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, EngineBudget, HostShare, Slice, Storage};
 
@@ -81,7 +82,15 @@ fn several_owners_take_the_ranges_road_with_a_plan_a_state_directory_and_an_endp
         let several = ranges(owners);
         assert_eq!(several.owners().len(), usize::from(owners));
         let mut end = 0;
-        for (index, Planned { config, plan }) in several.owners().iter().enumerate() {
+        for (
+            index,
+            Planned {
+                config,
+                plan,
+                range,
+            },
+        ) in several.owners().iter().enumerate()
+        {
             let at = format!("{index} of {owners}");
             let own = Config {
                 state: base.state.join(format!("owner.{index}")),
@@ -90,6 +99,7 @@ fn several_owners_take_the_ranges_road_with_a_plan_a_state_directory_and_an_endp
                 ..base.clone()
             };
             assert_eq!(*config, own, "{at}");
+            assert_eq!(*range, format!("{DRIVE}{owners}{index}"), "{at}");
             assert_eq!(plan.range(), Split::new(owners, index as u8), "{at}");
             let Some(Slice { base, length }) = plan.spdk().slice else {
                 panic!("{at}: the plan covers a slice of the drive");
@@ -142,6 +152,23 @@ fn a_count_a_kind_or_a_name_that_plans_no_ranges_is_refused_with_the_first_owner
         (owner, keys),
         (0, &["volume_iops", "volume_bytes_per_sec"][..])
     );
+}
+
+#[test]
+fn the_gate_refuses_a_local_drive_by_its_kind_and_answers_for_the_kind_a_test_selects_alone() {
+    let drive = entry(DeviceKind::Nvme, DRIVE);
+    let refused = Err(
+        "this build's serving gate refuses a drive of kind nvme, so the run takes no lock and opens no \
+         device"
+            .to_owned(),
+    );
+    assert_eq!(gated(&drive), refused);
+    {
+        let _supplied = assume_supplies(DeviceKind::Nvme);
+        assert_eq!(gated(&drive), Ok(()));
+        assert!(gated(&entry(DeviceKind::Hdd, DRIVE)).is_err());
+    }
+    assert_eq!(gated(&drive), refused, "the selection ends with its guard");
 }
 
 fn cost_of(owners: u8) -> Cost {
@@ -987,6 +1014,7 @@ impl Owner for Crowd {
         Tenure {
             label: Some(Ended::Stopped),
             planned: proven,
+            done: false,
             unpublished: None,
             client: None,
             returned: None,

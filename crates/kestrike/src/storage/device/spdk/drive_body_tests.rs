@@ -1550,17 +1550,29 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         "each owner's port reads not stopped while it serves and stopped behind its proven end"
     );
     told.sort();
-    let seated = [
-        "owner 0: the owner takes processor 10,",
-        "owner 1: the owner takes processor 11,",
-    ];
+    let own = |owner: usize| {
+        let range = NAMES[owner];
+        let number = |line: &String| {
+            let behind = line.strip_prefix(&format!("owner {owner}: incarnation "))?;
+            behind.split_once(' ').map(|(number, _)| number.to_owned())
+        };
+        let number = told.iter().find_map(number).unwrap_or_default();
+        [
+            format!(
+                "owner {owner}: incarnation {number} on range {range} ended Stopped, as planned"
+            ),
+            format!("owner {owner}: incarnation {number} starts on range {range}"),
+            format!("owner {owner}: the owner takes processor {},", 10 + owner),
+        ]
+    };
+    let said = [own(0), own(1)].concat();
     assert!(
-        told.len() == 2
+        told.len() == said.len()
             && told
                 .iter()
-                .zip(seated)
-                .all(|(line, seat)| line.starts_with(seat)),
-        "each owner says its seat once and nothing else: {told:?}"
+                .zip(&said)
+                .all(|(line, said)| line.starts_with(said)),
+        "each owner says its seat, its start and its end once, by its index and its range: {told:?}"
     );
     seen.sort_by_key(|seen| seen.0);
     let own = |owner: u8| {
