@@ -13,8 +13,9 @@
 //! and less the live-only entries, which that module defines and which no
 //! account counts as a member.
 //! Retention removes an entry for an effect below the activated tenure, an
-//! expiry, an eviction or a visibility end counting when recorded before the
-//! activation, and for
+//! expiry, an eviction or a visibility end counting when recorded behind the
+//! capture and before the activation, a visibility end only where it reports
+//! no removal ahead of the capture, and for
 //! an invalidation in the activated tenure where that tenure never restores
 //! the entry. No
 //! other effect removes an entry: a member that an acknowledged

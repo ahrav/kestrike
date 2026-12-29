@@ -3042,7 +3042,8 @@ fn judge_cut(
 /// ([`lands_one_of_each`]). A label counts where it is live-only and used,
 /// and where the tenure restored it and a publication with the witness could
 /// have been its origin as well: the restore stands on a publication
-/// without it. Where every
+/// without it. Beside an acknowledged publication that the cut cannot hold,
+/// a restored label counts for nothing, since no witness does. Where every
 /// choice of the publications fails, the later of the two rows shows a
 /// live-only entry. A label that the tenure neither uses nor restores
 /// constrains nothing.
