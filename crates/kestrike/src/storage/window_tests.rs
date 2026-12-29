@@ -12,7 +12,7 @@ use super::evict::{Admit, Commit, HAND_PASS};
 use super::extent::HeldPhase;
 use super::layout::record_len;
 use super::lookup::LookupError;
-use super::lookup_tests::{key, lookup, publish, ticks};
+use super::lookup_tests::{key, lookup, publish, replace, ticks};
 use super::maintain::MaintainReport;
 use super::maintain_tests::{
     evicted_by, generous, maintain, resident, storage_arena, storage_capped, watermarks,
@@ -28,7 +28,7 @@ use super::reserve::{ReserveError, Restored};
 use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, release_extent};
 use super::test_platform::TestPlatform;
-use super::window::{PASS, REST_CALLS, ROUND, Stepped, rotor_span, span_around};
+use super::window::{Mover, PASS, REST_CALLS, ROUND, Stepped, rotor_span, span_around};
 use super::word;
 use super::{AllocationId, Maintained, VolumeWatermarks};
 use crate::index::{IndexConfig, KeyHasher, ShardIndex};
@@ -139,6 +139,137 @@ fn a_kept_run_evicts_the_window_of_the_fewest_residents_whatever_they_were_read(
     );
     assert_eq!(missing(&storage, 1..=29), [9, 10, 11, 19, 24]);
     assert_eq!(runs(&storage), (8, 5, 0), "units 8 to 12 are one run");
+}
+
+/// The volume of the first case with the resident at unit 30 freed as well, so a copy of one unit leaves the
+/// low-unit mark met: the window at unit 10 holds the read resident at unit 12 and the unread one at unit 13.
+fn moving() -> Storage<TestPlatform> {
+    let storage = filled(&[11, 12, 21, 26, 31]);
+    storage.window_moves(true);
+    read(&storage, &[9, 10, 13]);
+    assert_eq!(
+        runs(&storage),
+        (6, 2, 0),
+        "units 10 and 11, 20, 25, and 30 beside the reserve's 31"
+    );
+    refuse_four(&storage);
+    storage
+}
+
+/// The first mover the window lists within sixty calls, which take no victim ahead of it.
+fn listed(storage: &Storage<TestPlatform>) -> Mover {
+    for _ in 0..60 {
+        maintain(storage);
+        if let Some(mover) = storage.take_mover() {
+            let evicted = storage.maintain_totals().evicted;
+            assert_eq!(evicted, 0, "the step that lists a mover takes no victim");
+            return mover;
+        }
+    }
+    panic!("the window listed no mover in sixty calls");
+}
+
+/// MOVE: the window lists its read victim in place of taking it, and the copy the caller publishes as the key's
+/// replacement ends the listed incarnation, so the run stands with the read resident still answering. The wrong
+/// window this holds off evicts the listed resident beside the listing, or lists the unread one.
+#[test]
+fn a_window_that_moves_makes_its_run_behind_the_caller_s_copy_of_its_read_resident() {
+    let storage = moving();
+    let mover = listed(&storage);
+    assert_eq!(
+        (mover.fingerprint, mover.units, mover.position),
+        (fingerprints(&storage, &[13])[0], 1, (10, 14)),
+        "the read resident at unit 12 of the position at units 10 to 13"
+    );
+    let copy = replace(&storage, key(13), u64::MAX, &[13; 100]);
+    assert_eq!(
+        held_units(&storage, copy.id),
+        (20, 1),
+        "the fit rule gives one unit the lowest run of one unit, clear of units 10 to 13"
+    );
+    let ended = copy
+        .replaced
+        .map(|(id, _)| (id.slot_index() as u32, id.incarnation()));
+    assert_eq!(ended, Some((mover.slot, mover.incarnation)));
+    assert_eq!(
+        evicted_by(&storage, 60),
+        1,
+        "the unread resident at unit 13"
+    );
+    assert_eq!(missing(&storage, 1..=31), [11, 12, 14, 21, 26, 31]);
+    assert_eq!(
+        runs(&storage),
+        (7, 4, 0),
+        "units 10 to 13 are one run, and unit 20 holds the copy"
+    );
+    assert_eq!(storage.maintain_totals().placed, 1);
+    assert_eq!(storage.take_mover(), None);
+    assert_eq!(evicted_by(&storage, 60), 0, "the run stands");
+}
+
+/// MOVE: a holder is listed once, so a caller that copies nothing gets the two evictions of a window that moves
+/// nothing, one step later.
+#[test]
+fn a_window_that_moves_evicts_the_read_resident_it_listed_where_the_caller_copies_nothing() {
+    let storage = moving();
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the listed resident at unit 12 and the unread one at unit 13"
+    );
+    let listed = storage.take_mover().map(|mover| mover.fingerprint);
+    assert_eq!(listed, Some(fingerprints(&storage, &[13])[0]));
+    assert_eq!(
+        storage.take_mover(),
+        None,
+        "the window listed the holder once"
+    );
+    assert_eq!(missing(&storage, 1..=31), [11, 12, 13, 14, 21, 26, 31]);
+    assert_eq!(runs(&storage), (8, 4, 0), "units 10 to 13 are one run");
+    assert_eq!(storage.maintain_totals().placed, 2);
+}
+
+/// MOVE: a mover names the position its copy stands clear of, and a caller whose reservation lies inside it gives
+/// the reservation back and gets the eviction. The two-unit resident at units 12 and 13 is the one holder of the
+/// position at unit 10, and the fit rule gives two units the free run at units 10 and 11, inside that position. A
+/// window that named its span, units 8 to 14, or no position would pass the first comparison's wrong value.
+#[test]
+fn a_window_that_moves_names_the_position_a_copy_of_two_units_would_land_in() {
+    let storage = volume();
+    for n in 1..=30u8 {
+        let body = if n == 13 { resident(2) } else { vec![n; 100] };
+        let id = publish(&storage, key(n), u64::MAX, &body);
+        let at = match n {
+            1..=12 => (u64::from(n) - 1, 1),
+            13 => (12, 2),
+            _ => (u64::from(n), 1),
+        };
+        assert_eq!(held_units(&storage, id), at);
+    }
+    free(&storage, &[11, 12, 21, 26]);
+    storage.window_moves(true);
+    read(&storage, &[9, 10, 13]);
+    assert_eq!(runs(&storage), (5, 2, 0), "units 10 and 11, 21, 26 and 31");
+    refuse_four(&storage);
+    let mover = listed(&storage);
+    assert_eq!(
+        (mover.fingerprint, mover.units, mover.position),
+        (fingerprints(&storage, &[13])[0], 2, (10, 14))
+    );
+    let reserved = storage
+        .reserve(Some(0), Some(resident(2).len()), &mut generous())
+        .unwrap();
+    let at = reserved.locator();
+    assert_eq!(
+        (at.start_unit(), at.len_units()),
+        (10, 2),
+        "the one free run of two units lies in the position"
+    );
+    drop(reserved);
+    assert_eq!(evicted_by(&storage, 60), 1, "the listed resident, uncopied");
+    assert_eq!(storage.take_mover(), None);
+    assert_eq!(missing(&storage, 1..=30), [11, 12, 13, 21, 26]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
 }
 
 #[test]

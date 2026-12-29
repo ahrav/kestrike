@@ -1,4 +1,15 @@
 //! Headroom forms the kept run by evicting residents from one window.
+//!
+//! MOVE: a window whose storage's caller asked it to move ([`Window::moves`]), and no other window, leaves in place
+//! a victim whose word holds `VISITED`, the mark of a read, lists it as a [`Mover`] with the units of the position
+//! the window makes its run in, and ends the step [`Stepped::Moving`]. The caller copies the object: it reads it,
+//! writes it to a new extent clear of that position and publishes that as the key's replacement, which retires the
+//! listed incarnation, and the window then waits for the units as it waits for a victim's. The window lists a
+//! holder once: a holder that still stands evictable at the window's next step is its victim, read or not, so a
+//! caller that copies nothing gets the eviction one step later, and a window lists no holder while [`MOVERS`]
+//! stand untaken. The caller's copy is no part of this module. A copy inside the position is a new resident
+//! there, which the window that listed it does not hold, so the caller gives such a reservation back and copies
+//! nothing.
 
 use std::sync::atomic::Ordering;
 
@@ -28,10 +39,27 @@ const UNNAMED: u8 = u8::MAX;
 
 const FIXED: u8 = u8::MAX - 1;
 
+/// The movers a window lists at most while its caller has taken none (MOVE).
+pub(crate) const MOVERS: usize = 8;
+
+/// A read resident a window left to its caller's copy (MOVE): the slot and incarnation the window read, the
+/// fingerprint of its key, the units of its extent, and the window's position, its first unit and the unit behind
+/// its last, which the copy's extent stands clear of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mover {
+    pub slot: u32,
+    pub incarnation: u32,
+    pub fingerprint: u64,
+    pub units: u32,
+    pub position: (u64, u64),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stepped {
     Passing,
     Named,
+    /// The step listed a mover and took no victim (MOVE).
+    Moving,
     Waiting,
     Allowance,
     Resting,
@@ -115,6 +143,13 @@ pub(super) struct Window {
     begun: bool,
     barren: u64,
     goes: bool,
+    /// The first unit of the chosen position, counted from the span's start.
+    at: u32,
+    /// The holders of the chosen position that the window listed as movers.
+    offered: u128,
+    moves: bool,
+    movers: [Mover; MOVERS],
+    moving: usize,
     pub(super) ahead: Ahead,
 }
 
@@ -150,8 +185,35 @@ impl Window {
             begun: false,
             barren: 0,
             goes: false,
+            at: 0,
+            offered: 0,
+            moves: false,
+            movers: [Mover {
+                slot: 0,
+                incarnation: 0,
+                fingerprint: 0,
+                units: 0,
+                position: (0, 0),
+            }; MOVERS],
+            moving: 0,
             ahead: Ahead::none(),
         }
+    }
+
+    /// Whether the window lists read residents as movers (MOVE). A window lists none until a caller asks.
+    pub(super) fn moves(&mut self, on: bool) {
+        self.moves = on;
+    }
+
+    /// The mover the window listed first among those its caller has not taken.
+    pub(super) fn take_mover(&mut self) -> Option<Mover> {
+        if self.moving == 0 {
+            return None;
+        }
+        let first = self.movers[0];
+        self.movers.copy_within(1..self.moving, 0);
+        self.moving -= 1;
+        Some(first)
     }
 
     pub(super) fn begun(&self) -> bool {
@@ -210,6 +272,7 @@ impl Window {
         (self.start, self.len) = (start, len);
         self.origin = (0, 0);
         self.begun = false;
+        self.offered = 0;
         self.class = [UNNAMED; SPAN];
         (self.count, self.cursor, self.listed) = (0, 0, 0);
         self.phase = Phase::Pass;
@@ -521,6 +584,7 @@ impl Window {
             return;
         };
         (self.chosen, self.victims, self.tried) = (holders, holders & evictable, 0);
+        (self.at, self.offered) = (cost.3 as u32, 0);
         if ahead {
             self.rotor = self.start + (cost.3 + wide) as u64;
             self.barren = 0;
@@ -564,6 +628,19 @@ impl Window {
             match standing(current, holder.incarnation) {
                 Standing::Evictable => {
                     let units = tables.held_units(slot);
+                    if self.leaves(index, current) {
+                        let low = self.start + u64::from(self.at);
+                        self.offered |= 1 << index;
+                        self.movers[self.moving] = Mover {
+                            slot: holder.slot,
+                            incarnation: holder.incarnation,
+                            fingerprint: records[slot].fingerprint(),
+                            units,
+                            position: (low, low + u64::from(self.units)),
+                        };
+                        self.moving += 1;
+                        return Some((Stepped::Moving, None));
+                    }
                     let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
                     if room.is_none_or(|room| u64::from(units) > room) {
                         return Some((Stepped::Allowance, None));
@@ -578,6 +655,15 @@ impl Window {
         }
         self.phase = Phase::Wait;
         None
+    }
+
+    /// Whether the window lists the evictable holder `index` as a mover in place of naming it its victim (MOVE):
+    /// the holder was read, the window has not listed it, and fewer than [`MOVERS`] stand untaken.
+    fn leaves(&self, index: u32, current: u64) -> bool {
+        self.moves
+            && current & VISITED != 0
+            && self.offered >> index & 1 == 0
+            && self.moving < MOVERS
     }
 
     fn in_flight(&self, live: &Pool) -> bool {

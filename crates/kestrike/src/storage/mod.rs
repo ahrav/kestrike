@@ -1500,3 +1500,5 @@ pub use volume::{
     target_pointer_width = "64"
 ))]
 pub(crate) use volume::{test_volume_on, test_volume_with};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use window::Mover;

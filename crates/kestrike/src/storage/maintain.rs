@@ -151,7 +151,7 @@ use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
 use super::runs::{Reading, RunWords, takes};
 use super::volume::VolumeWatermarks;
-use super::window::{Stepped, Window};
+use super::window::{Mover, Stepped, Window};
 use crate::index::ShardIndex;
 
 /// Steps the headroom stage pays to read its predicate under the selection
@@ -1049,6 +1049,20 @@ impl<P: Platform> Storage<P> {
             .expect("validation bounds every stage minimum below usize::MAX")
     }
 
+    /// Whether the kept run's window lists the read residents of its position for the caller's copy in place of
+    /// evicting them (MOVE of the `window` module). A storage lists none until its caller asks.
+    pub fn window_moves(&self, on: bool) {
+        self.maintain.window().moves(on);
+    }
+
+    /// The next resident the kept run's window left to the caller's copy, in the order the window listed them.
+    /// The caller publishes a copy of the object, in an extent clear of the mover's position, as its key's
+    /// replacement, or copies nothing and leaves the resident to the window's
+    /// next step, which evicts it.
+    pub fn take_mover(&self) -> Option<Mover> {
+        self.maintain.window().take_mover()
+    }
+
     /// Victims evicted, residents expired, short headroom stages and the
     /// evicted victims' units over every call, saturating.
     pub fn maintain_totals(&self) -> MaintainTotals {
@@ -1708,11 +1722,11 @@ impl<P: Platform> Storage<P> {
         report.headroom.done = match stepped {
             Stepped::Passing => false,
             Stepped::Named => evicted.commit != Some(Commit::Contended),
-            Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
+            Stepped::Moving | Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
         };
         let refused = matches!(evicted.commit, Some(Commit::History | Commit::Replacing));
         report.more_work |= match stepped {
-            Stepped::Passing => true,
+            Stepped::Passing | Stepped::Moving => true,
             Stepped::Named => !refused,
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => false,
         };
