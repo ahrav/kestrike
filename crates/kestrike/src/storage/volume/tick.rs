@@ -38,7 +38,7 @@ use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
     Carried, ChunkFold, ChunkTables, Command, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
-    ReadStatus, Stage, Tail, VerifiedReadInfo, Verifying, hand_off,
+    ReadStatus, Stage, Tail, VerifiedReadInfo, Verifying, exposed,
 };
 use super::rewrite::Rewrite;
 use super::touches::Touches;
@@ -572,10 +572,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                                 })
                             },
                         );
-                        if !begun
-                            && let Stage::Rewrite(held) = &mut record.stage
-                            && let Some(buffer) = held.take()
-                        {
+                        if !begun && let Some(buffer) = record.rewrite_buffer() {
                             record.stage = Stage::Verified(buffer);
                         }
                     }
@@ -1505,13 +1502,11 @@ fn released<'a>(
         record.stage = Stage::Ending(ReadStatus::Quiesced);
         return;
     };
-    let Stage::Verified(buffer) =
-        mem::replace(&mut record.stage, Stage::Ending(ReadStatus::Complete))
-    else {
+    let Some(buffer) = record.verified_buffer() else {
         return;
     };
     let upto = layout.chunk_count();
-    if let Some((range, chunk)) = hand_off(
+    if let Some((range, chunk)) = exposed(
         buffer,
         &record.command,
         &layout,

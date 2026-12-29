@@ -202,10 +202,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let Some(record) = self.reads.get_mut(slot, entry.read.generation) else {
             return false;
         };
-        let Stage::Rewrite(held) = &mut record.stage else {
-            return false;
-        };
-        let Some(buffer) = held.take() else {
+        let Some(buffer) = record.rewrite_buffer() else {
             return false;
         };
         record.unmapped = true;
@@ -261,9 +258,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 touches.set_back(entry.object.slot().0, units, self.session);
             }
         }
-        if let Stage::Rewrite(held) = &mut record.stage
-            && let Some(buffer) = held.take()
-        {
+        if let Some(buffer) = record.rewrite_buffer() {
             record.stage = Stage::Verified(buffer);
             self.ready.set(slot, true);
         }
