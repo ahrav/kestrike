@@ -10,6 +10,7 @@ use crate::storage::NicHold;
 use super::checker::Checker;
 use super::job::{Held, Job, Refused, Verdict};
 use super::runtime::{Runtime, Std};
+use super::worker::Source;
 
 pub struct Checkers<H, P, R: Runtime = Std> {
     set: Vec<Checker<H, P, R>>,
@@ -26,6 +27,26 @@ impl<H: Held, P: Copy + Send + 'static> Checkers<H, P, Std> {
                 .map(|cpu| Checker::start(capacity, Some(*cpu), ring))
                 .collect::<std::io::Result<_>>()?,
         };
+        Ok(Self::over(set))
+    }
+
+    /// Only the checker for `cpus[0]` receives `source`. If `cpus` is empty, `start_with` delegates to [`start`](Self::start) and drops `source`.
+    pub(crate) fn start_with(
+        capacity: u32,
+        cpus: &[usize],
+        ring: &KeyRing,
+        source: impl Source + Send + 'static,
+    ) -> std::io::Result<Self> {
+        if cpus.is_empty() {
+            return Self::start(capacity, cpus, ring);
+        }
+        let mut source = Some(source);
+        let set = (cpus.iter())
+            .map(|cpu| match source.take() {
+                Some(source) => Checker::start_with(capacity, *cpu, ring, source),
+                None => Checker::start(capacity, Some(*cpu), ring),
+            })
+            .collect::<std::io::Result<_>>()?;
         Ok(Self::over(set))
     }
 }

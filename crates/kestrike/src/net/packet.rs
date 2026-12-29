@@ -45,6 +45,8 @@ use crate::storage::{
     SourceRange,
 };
 
+static ZEROS: [u8; IO_UNIT] = [0; IO_UNIT];
+
 /// Why a pool view was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketPoolError {
@@ -153,6 +155,8 @@ pub struct PacketLease<'p> {
     used: PacketUse,
     /// Bytes of the data room before the lease's first byte, a word like every other field so a receive's field-by-field build is read back whole.
     start: usize,
+    /// `padded` caches the last buffer end offset for which a hold verified or zeroed the padding up to the next `IO_UNIT` boundary. [`buffer_mut`](Self::buffer_mut) clears the cache to zero.
+    padded: usize,
 }
 
 impl<'a> PacketPool<'a> {
@@ -212,6 +216,7 @@ impl<'a> PacketPool<'a> {
             len: 0,
             used,
             start: 0,
+            padded: 0,
         })
     }
 
@@ -256,6 +261,7 @@ impl<'a> PacketPool<'a> {
             len: 0,
             used: PacketUse::Control,
             start: 0,
+            padded: 0,
         };
         lease.set_len(len);
         lease
@@ -350,12 +356,11 @@ impl<'a> PacketPool<'a> {
         let first = self.layout.data_offset + lease.start;
         let (start, end) = (first + range.start, first + range.end);
         let unit = end.next_multiple_of(IO_UNIT);
-        if end < unit
-            && lease.buffer.bytes()[end..unit]
-                .iter()
-                .any(|byte| *byte != 0)
-        {
-            lease.buffer.bytes_mut()[end..unit].fill(0);
+        if end < unit && lease.padded != end {
+            if lease.buffer.bytes()[end..unit] != ZEROS[..unit - end] {
+                lease.buffer.bytes_mut()[end..unit].fill(0);
+            }
+            lease.padded = end;
         }
         let source = self.pool.source(&lease.buffer, start..end);
         source.expect("the lease's buffer is this view's")
@@ -404,6 +409,7 @@ impl PacketLease<'_> {
     pub fn buffer_mut(&mut self) -> &mut [u8] {
         let layout = self.pool.layout;
         let start = layout.data_offset + self.start;
+        self.padded = 0;
         &mut self.buffer.bytes_mut()[start..layout.data_offset + layout.data_room]
     }
 
