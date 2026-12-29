@@ -894,8 +894,8 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
 ///
 /// # Errors
 ///
-/// `lowered` returns the message of [`Requests::of`] when `shaped` leaves a client's share of a nonzero count at
-/// zero.
+/// `lowered` returns the message of [`Requests::of`] when `shaped` leaves a client's share of the GETs or of
+/// nonzero small PUTs at zero, or holds no large PUT.
 pub(super) fn lowered(
     config: OwnerConfig,
     shaped: &Shaped,

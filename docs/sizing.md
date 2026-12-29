@@ -708,7 +708,9 @@ The most clients is a limit of this plan, which gives each get place to one
 client: get places shared between clients would lift it, and this plan
 shares the large puts alone. A client whose BEGIN finds every large put of
 the owner held, by whichever clients, ends `Failed` with status 7, as a
-BEGIN past a client's own puts does. The owner file's loader takes 862
+BEGIN past a client's own puts does. No rule orders the clients at a shared
+put: the place that a put frees goes to the next BEGIN the owner takes. The
+owner file's loader takes 862
 `client.<n>` lines, and the plan refuses a client past the table ahead of
 the owner's start:
 
