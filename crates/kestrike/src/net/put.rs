@@ -838,6 +838,7 @@ pub(super) struct PutCore<'m> {
     deadlines: Deadlines,
     released: bool,
     run_waiter: bool,
+    refused_run: u64,
     /// The fills that departed since the last take: published, failed or abandoned.
     departed: Departed,
     lost: bool,
@@ -1032,6 +1033,7 @@ impl<'m> PutCore<'m> {
             deadlines: Deadlines::new(config.puts, slots),
             released: false,
             run_waiter: false,
+            refused_run: 0,
             departed: Departed::default(),
             lost: false,
             acks: vec![0; words].into_boxed_slice(),
@@ -1080,6 +1082,17 @@ impl<'m> PutCore<'m> {
             }
         }
         self.acks_pending = 0;
+    }
+
+    pub(super) fn take_refused_run(&mut self) -> u64 {
+        std::mem::take(&mut self.refused_run)
+    }
+
+    pub(super) fn waits_for_runs(&self) -> u32 {
+        self.marked_waiters
+            .iter()
+            .map(|word| word.count_ones())
+            .sum()
     }
 
     pub(super) fn report(&self) -> PutReport {
@@ -3914,7 +3927,10 @@ impl<'m> PutCore<'m> {
                 self.report.reserve_refused_history_full += 1;
             }
             ReserveRefusal::Journal(_) => self.report.refused_journal += 1,
-            ReserveRefusal::Class => self.report.refused_class += 1,
+            ReserveRefusal::Class(units) => {
+                self.report.refused_class += 1;
+                self.refused_run = self.refused_run.max(units);
+            }
             ReserveRefusal::Before(_)
             | ReserveRefusal::Fill(
                 FillReserveError::TornDown
@@ -4321,7 +4337,11 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
         Some(room) => {
             let class = PutClass::of(admitted.units() * IO_UNIT as u64);
             if !room[class as usize] {
-                return Err(ReserveRefusal::Class);
+                let units = match class {
+                    PutClass::Large => admitted.units(),
+                    PutClass::Small => 0,
+                };
+                return Err(ReserveRefusal::Class(units));
             }
             class
         }
@@ -4457,7 +4477,7 @@ pub(super) enum ReserveRefusal {
     Fill(FillReserveError),
     /// The tenure's journal refused room for one widest-body record per grant-holding PUT plus one for the requesting PUT. A multi-extent PUT reports the refusal at PREPARE; a single-extent waiter reports the refusal from its latest claim check.
     Journal(SuffixShort),
-    Class,
+    Class(u64),
 }
 
 impl ReserveRefusal {
@@ -4467,7 +4487,7 @@ impl ReserveRefusal {
             Self::Fill(error) => reserve_status(error),
             Self::Journal(SuffixShort::Room) => Status::ObjectPressure,
             Self::Journal(SuffixShort::Unopened) => Status::Contended,
-            Self::Class => Status::RequestPressure,
+            Self::Class(_) => Status::RequestPressure,
         }
     }
 }

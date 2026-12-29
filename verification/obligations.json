@@ -22359,7 +22359,7 @@
         "storage::window_tests::an_object_published_while_expiry_defers_the_stage_s_first_reading_is_spared",
         "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_thirty_four_objects_of_twenty_units",
         "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_a_hundred_and_thirty_six_objects_of_five_units",
-        "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_eleven_objects_of_sixty_two_units",
+        "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_ten_objects_of_sixty_two_units",
         "host::plan::tests::a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_back",
         "storage::window_tests::a_window_s_victim_whose_key_a_live_put_replaces_leaves_the_call_with_no_more_work",
         "host::plan::tests::a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents_at_the_most",

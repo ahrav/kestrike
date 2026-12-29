@@ -70,28 +70,17 @@
 //! the block and the slot. Zero or less than the minimum refuses
 //! before the root gate with nothing debited and no cursor moved.
 //!
-//! Headroom, in units: a step evicts at most one victim, when the domain has a
-//! member and `low_short` holds (LOW-UNITS), `longest_run < kept_run`
-//! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
-//! (FREE-SLOTS).
-//! When `policy_keeps_runs` returns true, `low_short` uses `placeable_units`
-//! as its free-unit baseline.
 //! Held capacity never counts as headroom, promised units count as held,
 //! and in-flight evictions count as headroom for LOW-UNITS and FREE-SLOTS.
-//! While grace is blocked, eviction stops when `longest_run >= kept_run` and
-//! LOW-UNITS and FREE-SLOTS both meet their thresholds with in-flight credit.
 //!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
-//! storage's tables and lives in memory alone. Three operations raise it
+//! storage's tables and lives in memory alone. Operations that raise it
 //! under the pool gate: a claim of one extent that the allocator refuses for
 //! no fit raises it to the claim's units and returns `PayloadFull`, a
 //! builder's placement that finds no free run before moving any units raises
 //! it to the units of the extent it waits for, and a warm load's fold raises
 //! it to the units of the longest one-extent object it installed.
-//! Returned units satisfy KEPT-RUN when they form a
-//! contiguous free run at least as long as the target. After a claim,
-//! KEPT-RUN reads short only if the longest remaining free run is shorter
-//! than the target. Warm loading sets the target before the first claim.
+//! Warm loading sets the target before the first claim.
 //!
 //! FREE-SLOTS. A claim moves one slot from free to `Filling`, which leaves
 //! the reading unchanged, and its publication moves the slot out of the
@@ -158,7 +147,9 @@ use super::os::Platform;
 use super::owner::Storage;
 use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
+use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
+use super::runs::Reading;
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
@@ -264,6 +255,11 @@ pub(super) struct MaintainCursor {
     /// The expiry sweep's hand: the slot, in the high half, and the incarnation of the member that stood behind
     /// the sweep's last victim, or [`NO_HAND`].
     pub(super) expiry_hand: AtomicU64,
+    pub(super) run_waiters: std::sync::atomic::AtomicU32,
+    awaited_us: AtomicU64,
+    refused_run: AtomicU64,
+    pub(super) runs_pressed: std::sync::atomic::AtomicBool,
+    runs_taken: AtomicU64,
     window: std::sync::Mutex<Window>,
     /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.
     seen: Seen,
@@ -298,6 +294,11 @@ impl MaintainCursor {
             refused: AtomicU64::new(0),
             hand_backs: AtomicU64::new(0),
             expiry_hand: AtomicU64::new(NO_HAND),
+            run_waiters: std::sync::atomic::AtomicU32::new(0),
+            awaited_us: AtomicU64::new(0),
+            refused_run: AtomicU64::new(0),
+            runs_pressed: std::sync::atomic::AtomicBool::new(false),
+            runs_taken: AtomicU64::new(0),
             window: std::sync::Mutex::new(Window::idle()),
             seen: Seen::none(),
         }
@@ -305,6 +306,12 @@ impl MaintainCursor {
 
     pub(super) fn judged_under(&self, frontier: u64) {
         self.seen.under.store(frontier, Ordering::Relaxed);
+    }
+
+    pub(super) fn take_runs(&self, kept: u64, units: u64, extents: u64) {
+        if kept != 0 && 2 * units > kept {
+            self.runs_taken.fetch_add(extents, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn window(&self) -> std::sync::MutexGuard<'_, Window> {
@@ -458,6 +465,9 @@ pub struct DomainReport {
     pub late_units: u64,
     pub sweep_step: u64,
     pub sweep_taken: u32,
+    pub runs_free: u64,
+    pub runs_out: u64,
+    pub runs_wanted: u64,
 }
 
 impl DomainReport {
@@ -468,7 +478,7 @@ impl DomainReport {
     }
 
     fn counted_units(&self) -> u64 {
-        let free = match self.policy_keeps_runs() {
+        let free = match self.policy_keeps_runs() || self.runs_wanted > 1 {
             true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
             false => self.free_units.saturating_sub(self.unfit_units),
         };
@@ -491,7 +501,12 @@ impl DomainReport {
 
     /// LOW-UNITS treats `escrow_units` as consumed because builders have a claim on those units.
     fn units_short(&self) -> bool {
-        self.low_short() || self.longest_run < self.kept_run
+        self.low_short() || self.runs_short()
+    }
+
+    pub(super) fn runs_short(&self) -> bool {
+        let free = (self.runs_free).max(u64::from(self.longest_run >= self.kept_run));
+        self.kept_run != 0 && free + self.runs_out < self.runs_wanted.max(1)
     }
 
     /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
@@ -520,8 +535,10 @@ impl DomainReport {
         if !self.short() {
             return Admit::Rest;
         }
-        let counted = self.low_short() && (self.policy_keeps_runs() || !self.members_small());
-        if self.longest_run >= self.kept_run || self.slots_short() || counted {
+        let ahead = self.runs_wanted > 1 && self.runs_short();
+        let counted =
+            !ahead && self.low_short() && (self.policy_keeps_runs() || !self.members_small());
+        if !self.runs_short() || self.slots_short() || counted {
             return Admit::Policy;
         }
         Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX))
@@ -951,6 +968,14 @@ impl<P: Platform> Storage<P> {
         seen.marks.store(marks, Ordering::Relaxed);
         seen.owed
             .store(pool.sweep_owed.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {
+        self.maintain
+            .refused_run
+            .fetch_max(refused, Ordering::Relaxed);
+        self.maintain.awaited_us.store(now_us, Ordering::Relaxed);
+        self.maintain.run_waiters.store(waiting, Ordering::Relaxed);
     }
 
     pub fn maintain_due(&self) -> MaintainDue {
@@ -1414,7 +1439,7 @@ impl<P: Platform> Storage<P> {
                 if met {
                     tables.domain.bound_since = 0;
                 }
-                if read.kept_run != 0 && read.longest_run >= read.kept_run {
+                if read.kept_run != 0 && !read.runs_short() {
                     self.maintain.window().end();
                 } else if read.policy_keeps_runs() {
                     self.maintain.window().leave();
@@ -1476,6 +1501,13 @@ impl<P: Platform> Storage<P> {
                 .domain
                 .as_ref()
                 .expect("the selection hold read the domain");
+            if matches!(evicted.commit, Some(Commit::Evicted { .. }))
+                && domain.runs_wanted > 1
+                && evicted.units as u64 >= domain.kept_run
+            {
+                let tail = self.pool.suffix_tail.load(Ordering::Acquire);
+                self.maintain.window().ahead.named(tail);
+            }
             if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
                 let before = self.maintain.fit.load(Ordering::Relaxed);
@@ -1705,6 +1737,47 @@ impl<P: Platform> Storage<P> {
         let sweep = self.sweep();
         let ordered = tables.places() != 0;
         let late_units = tables.late_units();
+        let refused = self.maintain.refused_run.swap(0, Ordering::Relaxed);
+        (self.pool.telemetry()).keep_run(tables, refused.min(charge_units));
+        let kept_run = self.pool.telemetry().kept_run();
+        let charge = charge_units.max(1);
+        let runs_free = match kept_run {
+            0 => 0,
+            kept if kept >= charge_units => placeable_units / charge,
+            kept => {
+                let long = free_units.saturating_sub(tables.short_units(kept));
+                (long / (2 * kept - 1)).max(placeable_units / charge * (charge / kept))
+            }
+        };
+        let longest_run = tables.longest_part_run();
+        let taken = self.maintain.runs_taken.load(Ordering::Relaxed);
+        let most = marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1));
+        let waiting = u64::from(self.maintain.run_waiters.load(Ordering::Relaxed));
+        let waiting = waiting.max(u64::from(refused != 0));
+        let tail = self.pool.suffix_tail.load(Ordering::Acquire);
+        let certified = self.maintain.seen.under.load(Ordering::Relaxed);
+        let first = tables.ordered();
+        let first = first.map(|slot| tables.journal().position(slot) >> LSN_SHIFT);
+        let at = Reading {
+            tail,
+            under: first.map_or(certified, |block| block.min(certified)),
+            kept: kept_run,
+            taken,
+            free: runs_free,
+            waiting,
+            most,
+            now_us: self.maintain.awaited_us.load(Ordering::Relaxed),
+        };
+        let (runs_out, runs_wanted) = {
+            let mut window = self.maintain.window();
+            let (out, wanted) = window.ahead.read(&at);
+            match window.begun() {
+                true => (out, wanted.max(runs_free + out + 1)),
+                false => (out, wanted),
+            }
+        };
+        let pressed = runs_wanted > 1 && 2 * runs_free < runs_wanted;
+        (self.maintain.runs_pressed).store(pressed, Ordering::Relaxed);
         let unfit_units = match !ordered && self.maintain.fits() {
             true => tables.short_units(late_units),
             false => 0,
@@ -1732,12 +1805,15 @@ impl<P: Platform> Storage<P> {
             apart_units: domain.apart_units,
             apart_limit: marks.apart_units,
             read_limit: marks.read_units,
-            longest_run: tables.longest_part_run(),
-            kept_run: self.pool.telemetry().kept_run(),
+            longest_run,
+            kept_run,
             unfit_units,
             late_units,
             sweep_step: sweep.start,
             sweep_taken: sweep.victims,
+            runs_free,
+            runs_out,
+            runs_wanted,
         }
     }
 }
