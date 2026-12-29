@@ -1987,3 +1987,5 @@ mod decode_tests;
 #[cfg(test)]
 #[path = "watermark_formats_tests.rs"]
 mod formats_tests;
+#[cfg(test)]
+pub(crate) use formats_tests::in_own_group;

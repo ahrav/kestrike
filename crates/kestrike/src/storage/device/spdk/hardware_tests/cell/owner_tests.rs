@@ -6265,8 +6265,15 @@ fn a_store_cleanup_holds_each_record_and_the_state_directory_to_the_store_owners
     }
     let kept = || ["watermark", "shard-1"].map(|name| std::fs::read(store.join(name)).ok());
     let whole = [Some(b"kept".to_vec()), Some(b"kept".to_vec())];
-    for open in [0o644, 0o640, 0o700] {
+    crate::storage::store::in_own_group(&store.join("shard-1"));
+    for open in [0o644, 0o640, 0o700, 0o1600, 0o2600, 0o4600] {
         mode(&store.join("shard-1"), open);
+        let set = std::fs::metadata(store.join("shard-1")).unwrap();
+        assert_eq!(
+            set.permissions().mode() & 0o7777,
+            open,
+            "premise: the record's mode is set"
+        );
         let cut = remove_store_with(dir, &free).unwrap_err();
         let refused = "soak-store holds shard-1, which is no record of the store";
         assert_eq!(

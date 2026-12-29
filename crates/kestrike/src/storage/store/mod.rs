@@ -41,7 +41,7 @@ pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 pub(crate) use watermark::LOAD_LIMIT;
 pub(crate) use watermark::READS as WATERMARK_READS;
 #[cfg(test)]
-pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO, SIZED};
+pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO, SIZED, in_own_group};
 pub use watermark::{
     FileLog, LogReading, Regression, Unloaded, UnreadFormat, Watermark, WatermarkLog,
 };
