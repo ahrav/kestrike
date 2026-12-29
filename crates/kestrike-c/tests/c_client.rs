@@ -16,9 +16,10 @@
 //! contained. The two peers' case reads from the stand-in what the start of
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
-//! stand-in's script gives. The service's
-//! steps of a request and its threads run against a started runtime alone, on
-//! the lab's host pair.
+//! stand-in's script gives. A step of a request passes against a started
+//! runtime alone, and so run the service's threads, on the lab's host pair:
+//! over the stand-in the one `miss` of the peers' fact's case fails and
+//! leaves its fact.
 //!
 //! The cases need `cc`, `readelf`, `/bin/sh` with `flock`, `kill` and `sleep`
 //! on its default path, a procfs at `/proc`, and the native install, and a
@@ -386,15 +387,17 @@ fn held(scene: &Scene, service: &Path) -> Vec<String> {
 /// `scripts` as [`unit`] starts it and, once the service manager is told
 /// ready, sends it each line of `lines` on a connection of its own to the
 /// state directory's socket, reached through the open directory as the
-/// service binds it. It then stops the service and waits for its end.
+/// service binds it. It then stops the service and waits for its end, which
+/// is an exit of its own and no signal's, whatever its status.
 /// Returns each line's reply without its line feed, and the service's error
 /// stream.
 ///
 /// # Panics
 ///
-/// Panics where the service ends ahead of its first datagram or is still
-/// silent at [`LIMIT`], where it is still up at [`LIMIT`] behind its stop,
-/// either of which ends it, and where a line got no whole reply.
+/// Panics where the service ends ahead of its first datagram, with its
+/// status and its error stream, or is still silent at [`LIMIT`], where it
+/// is still up at [`LIMIT`] behind its stop, either of which ends it, where
+/// a signal ended it, and where a line got no whole reply.
 fn asked(
     scene: &Scene,
     words: &[String],
@@ -414,8 +417,11 @@ fn asked(
     };
     let (began, mut datagram) = (Instant::now(), [0; 64]);
     while manager.recv(&mut datagram).is_err() {
-        let ended = waited(&mut unit, began, "its start, with no datagram");
-        assert_eq!(ended, None, "the service ended ahead of its first datagram");
+        if let Some(status) = waited(&mut unit, began, "its start, with no datagram") {
+            let left = unit.wait_with_output().expect("the service's streams");
+            let said = String::from_utf8_lossy(&left.stderr);
+            panic!("the service ended ahead of its first datagram, at {status:?}: {said}");
+        }
     }
     let state = fs::File::open(&scene.state).expect("the state directory");
     let socket = format!("/proc/self/fd/{}/requests", state.as_raw_fd());
@@ -429,13 +435,21 @@ fn asked(
     let replies: Vec<io::Result<String>> = lines.iter().map(reply).collect();
     stopped(unit.id());
     let began = Instant::now();
-    while waited(&mut unit, began, "its stop").is_none() {
+    let status = loop {
+        if let Some(status) = waited(&mut unit, began, "its stop") {
+            break status;
+        }
         thread::sleep(TURN);
-    }
+    };
     let mut err = String::new();
     let mut stream = unit.stderr.take().expect("the error stream's pipe");
     let read = stream.read_to_string(&mut err);
     read.expect("the service's error stream is read");
+    let exited = status.code().is_some();
+    assert!(
+        exited,
+        "a signal ended the service: {status:?}, which said {err:?}"
+    );
     let whole = |(reply, line): (io::Result<String>, &&str)| match reply {
         Ok(reply) if reply.ends_with('\n') => reply[..reply.len() - 1].to_owned(),
         reply => panic!("`{line}` got no whole reply: {reply:?}, and the service said {err:?}"),
@@ -840,38 +854,74 @@ mod program {
 
     /// The word `--peer` stands once or twice: a second peer names the
     /// standby of the words' one slot. A whole line with a second peer
-    /// passes the closed table and reaches the library's start, which takes
-    /// the record of two peers, a client for each and both endpoints in the
-    /// one slot through every check of its load and answers, as it answers
-    /// the line of one peer, with the header's number for the mappings that
-    /// do not stand, 109. The line's first pool holds two buffers, one for
-    /// each client's puts, as the load asks of two clients. The line whose
-    /// second peer stands at the first one's address, on the eight ports
-    /// behind the first one's, reads the same: two ports of one address are
-    /// two peers. The reload host reads that number through both its loads.
-    /// A third peer and a peer named twice, by one address and one port,
-    /// end either program at status 2, as a line with no peer does, with a
-    /// usage line that states the second peer as a word that may stand,
-    /// nothing on standard output and the state directory as it stood.
+    /// passes the closed table and reaches the library's start, whose load
+    /// takes its record and answers, as it answers the line of one peer,
+    /// with the header's number for the mappings that do not stand, 109.
+    /// That line's first pool holds two buffers: the load asks a buffer for
+    /// each client's puts, and the same line with the scene's one buffer
+    /// reads 102, the number of the pools, so the load counted two clients.
+    /// A second peer at the first one's address passes the table on any
+    /// other port: two ports of one address are two peers. Eight ports
+    /// behind the first one's the line reads 109 as well, and one port
+    /// behind it 106, the number of the peers, by which the library
+    /// refuses two peers whose source ports meet. The reload host reads 109
+    /// through both its loads. The number 109 stands ahead of every native
+    /// step, so no line here reaches the start's driver stage, which holds
+    /// the receive pool to both clients' fetch boxes.
+    /// A third peer, a peer named twice by one address and one port, and a
+    /// second peer whose port is above a port's range end either program at
+    /// status 2, as a line with no peer does, with a usage line that states
+    /// the second peer as a word that may stand, nothing on standard output
+    /// and the state directory as it stood.
     ///
     /// The case rejects a table that takes one `--peer` alone, one that
-    /// takes a third, one that takes a peer twice, and one that tells two
-    /// peers apart by their addresses alone.
+    /// takes a third, one that takes a peer twice, one that drops a second
+    /// peer it cannot read, one that tells two peers apart by their
+    /// addresses alone or refuses two ports of one address, and a record
+    /// that holds one client for two peers.
     #[test]
     fn a_second_peer_reaches_the_start_and_a_third_or_one_named_twice_is_refused() {
         let scene = Scene::made();
         let whole = scene.words(&scene.key);
         let paired = valued(&whole, "--pool", "read-response:2x16384");
-        let with = |more: &str| {
+        let with = |line: &[String], more: &str| {
             let more = more.split(' ').map(str::to_owned);
-            paired.iter().cloned().chain(more).collect::<Vec<_>>()
+            line.iter().cloned().chain(more).collect::<Vec<_>>()
         };
+        let started = |number: u32| {
+            let said = format!("c_client: the start returned {number}\n");
+            (Some(1), String::new(), said)
+        };
+        let reloaded = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
+        let reloaded = (Some(1), reloaded.to_owned(), String::new());
+        for second in ["10.0.2.8:9000", "10.0.2.7:9008"] {
+            let line = with(&paired, &format!("--peer {second}"));
+            assert_eq!(
+                ran(client(), &line),
+                started(109),
+                "a second peer at {second}"
+            );
+            assert_eq!(ran(reload(), &line), reloaded, "a second peer at {second}");
+        }
+        let single = with(&whole, "--peer 10.0.2.8:9000");
+        assert_eq!(
+            ran(client(), &single),
+            started(102),
+            "one buffer for two clients"
+        );
+        let near = with(&paired, "--peer 10.0.2.7:9001");
+        assert_eq!(
+            ran(client(), &near),
+            started(106),
+            "a second peer one port on"
+        );
         let peer = whole.iter().position(|word| word == "--peer");
         let peer = peer.expect("its peer");
         let refused = [
             [&whole[..peer], &whole[peer + 2..]].concat(),
-            with("--peer 10.0.2.8:9000 --peer 10.0.2.9:9000"),
-            with("--peer 10.0.2.7:9000"),
+            with(&paired, "--peer 10.0.2.8:9000 --peer 10.0.2.9:9000"),
+            with(&paired, "--peer 10.0.2.7:9000"),
+            with(&paired, "--peer 10.0.2.8:65536"),
         ];
         let words = "--state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> ";
         scene.seeded();
@@ -881,17 +931,8 @@ mod program {
                 let usage = format!("usage: {name} serve {words}");
                 assert!(err.starts_with(&usage), "{name} {line:?}: {err}");
                 assert_eq!((status, out.as_str()), (Some(2), ""), "{name} {line:?}");
-                scene.kept(&["end"], &format!("{name} {line:?}"));
+                scene.kept(&["c_client.lock", "end"], &format!("{name} {line:?}"));
             }
-        }
-        let started = "c_client: the start returned 109\n".to_owned();
-        let started = (Some(1), String::new(), started);
-        let reloaded = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
-        let reloaded = (Some(1), reloaded.to_owned(), String::new());
-        for second in ["10.0.2.8:9000", "10.0.2.7:9008"] {
-            let line = with(&format!("--peer {second}"));
-            assert_eq!(ran(client(), &line), started, "a second peer at {second}");
-            assert_eq!(ran(reload(), &line), reloaded, "a second peer at {second}");
         }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
@@ -1091,7 +1132,7 @@ mod program {
             format!("ok peers={first}")
         );
         assert_eq!(answered(None, &["status"]), "ok peers=");
-        for script in ["refused", "2,refused", "3", "2,3"] {
+        for script in ["refused", "2,refused", "3", "3,2", "2,3"] {
             let failed = answered(Some(script), &["status"]);
             assert_eq!(failed, "failed code=check:peers", "under {script}");
         }

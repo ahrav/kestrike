@@ -10,7 +10,10 @@
  * Beside the hosted program's words `serve` takes a second `--peer`. The
  * first peer is the owner of the words' one slot and a second its standby:
  * the record holds the peers in the words' order, a client for each, and the
- * slot's endpoints as those clients' indexes.
+ * slot's endpoints as those clients' indexes. Each client's record asks fetch
+ * boxes of its own, WINDOW for each slot, and the library holds the receive
+ * pool to the clients' sum at its driver stage, so the words of two peers
+ * size that pool for both.
  *
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, takes its own, on the

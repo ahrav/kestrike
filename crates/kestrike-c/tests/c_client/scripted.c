@@ -16,7 +16,8 @@
  *
  * The start, the handle and the stop answer as a runtime does that came up
  * and stopped with nothing held. The nine calls of a request refuse: the
- * cases send no line of a request but `status`. Under the script `told`, the
+ * cases ask `status` and, in one run, a `miss`, which fails by them. Under
+ * the script `told`, the
  * word of KESTRIKE_SCRIPT_START, the start first writes what it was given on
  * the error stream, one line: `scripted: start`, then `peers=` with each peer
  * as `<address>:<port>`, `clients=` with each client record as its members
@@ -175,9 +176,9 @@ int32_t kestrike_now_us(kestrike_handle_token handle, uint64_t *now_us)
 /*
  * The rows a script's count gives. Each member of a row holds another number
  * than every other, so an answer that exchanges two members or two rows
- * differs. The first row's members of 16 bytes open with a zero byte, and the
- * second row holds each member's largest number, or one past 32 bits, and
- * bytes above 127.
+ * differs. The first row's members of 16 bytes open with a zero byte. The
+ * second row's numbers are the largest of 64 bits, the first past 32 bits and
+ * the eight largest of 32 bits, and its bytes stand above 127.
  */
 static const kestrike_peer_row ROWS[2] = {
 	{
@@ -236,7 +237,7 @@ int32_t kestrike_counters_peers(kestrike_handle_token handle, uint32_t size,
 	if (answer != NULL)
 		held = (uint32_t)strtoul(answer, NULL, 10);
 	*count = held;
-	for (at = 0; capacity >= held && at < held && at < 2; at++)
+	for (at = 0; held <= 2 && capacity >= held && at < held; at++)
 		rows[at] = ROWS[at];
 	return KESTRIKE_OK;
 }
