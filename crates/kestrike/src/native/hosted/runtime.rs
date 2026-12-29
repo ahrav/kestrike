@@ -607,11 +607,8 @@ pub(super) fn placed(limit: u32) -> Result<(), StartError> {
     if allowed.cpus().all(below) {
         return Ok(());
     }
-    let running = crate::soak::current_cpu().map(|cpu| cpu as usize);
-    let running = running.filter(|&cpu| below(cpu) && allowed.contains(cpu));
-    let bound = running
-        .or_else(|| allowed.cpus().find(|&cpu| below(cpu)))
-        .and_then(|core| CpuSet::from_cpus(&[core]))
+    let bound = crate::soak::cpu_below(&allowed, limit)
+        .and_then(|core| CpuSet::from_cpus(&[core as usize]))
         .is_some_and(|one| one.apply_current().is_ok());
     if bound {
         return Ok(());

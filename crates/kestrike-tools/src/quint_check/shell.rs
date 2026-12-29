@@ -4,9 +4,9 @@
 //!
 //! - EVERY-SCHEDULE-ENDS: the safety case's declared depth counts the initial state and the `LONGEST` steps
 //!   of the model's longest schedule. `BOUND` admits one additional step.
-//! - THE-CONTROL-FAILS: the mutant's stop and containment sections end the entry's request only where no
-//!   caller waits on it. Its recipe, a proven stop with one caller waiting, ends in a violation of
-//!   `noWaiterAfterStop`.
+//! - THE-CONTROL-FAILS: the mutant's stop and containment sections end no request. Their condition asks for
+//!   a held request that no caller waits on, and with one entry a held request always has its waiter. Its
+//!   recipe, a proven stop with one caller waiting, ends in a violation of `noWaiterAfterStop`.
 
 use super::dispatch::Module;
 use super::{Case, Depth, Family, Refusal, Traces, forms};
@@ -33,6 +33,7 @@ const WITNESSES: [&str; 16] = [
 ];
 
 /// The mutant requires an empty waiter set before a stop or containment section can end the entry's request.
+/// No state of the instance has one beside a held request, so the mutant's sections end none.
 const SKIPS_THE_WAITERS: (&str, &str, &[&str], forms::Mutation) = (
     "shell-mutant-stop-skips-the-waiters",
     "noWaiterAfterStop",
