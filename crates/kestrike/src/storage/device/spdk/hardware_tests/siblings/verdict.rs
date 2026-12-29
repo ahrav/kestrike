@@ -1,3 +1,9 @@
+//! [`judged`] reads the record of one exercise of several owners and answers `pass`, `fail` or `no evidence`.
+//!
+//! The JSON Lines record contains a `start` line per process, an `act` line per completed act, and a `kill` line
+//! ahead of each kill. If the record lacks evidence for a criterion, that criterion reads `no evidence`, and the
+//! verdict does too unless another criterion fails.
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;

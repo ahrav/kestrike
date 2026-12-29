@@ -1422,3 +1422,6 @@ fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
     assert_eq!(sibling.disk.witness().accepted, 0);
     assert_eq!(drive.turn(0), Turn::Closing);
 }
+
+#[path = "drive_acts_tests.rs"]
+mod acts;

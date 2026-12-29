@@ -10,7 +10,7 @@ const PACE: u64 = 250_000;
 const RATE: u64 = 500_000;
 const FIRST_US: u64 = 1_000_000_000;
 
-fn start(boot: &str, process: u64, open: &str) -> Value {
+pub(super) fn start(boot: &str, process: u64, open: &str) -> Value {
     let (records, compared) = match open {
         "first" => (0, 0),
         _ => (1_500_000u64, 4096u64),
@@ -66,7 +66,7 @@ fn act(boot: &str, process: u64, at: usize) -> Value {
     act
 }
 
-fn whole() -> Vec<Value> {
+pub(super) fn whole() -> Vec<Value> {
     let mut lines = Vec::new();
     for (boot, first, open) in [("boot-a", 1, "first"), ("boot-b", 3, "warm")] {
         for (process, open) in [(first, open), (first + 1, "warm")] {
@@ -81,7 +81,7 @@ fn whole() -> Vec<Value> {
     lines
 }
 
-fn text(lines: &[Value]) -> Vec<u8> {
+pub(super) fn text(lines: &[Value]) -> Vec<u8> {
     let lines: Vec<String> = lines.iter().map(|line| format!("{line}\n")).collect();
     lines.concat().into_bytes()
 }

@@ -70,12 +70,12 @@ mod io2;
 #[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
-mod pair;
+pub(super) mod pair;
 #[cfg(test)]
 mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
-mod siblings;
+pub(super) mod siblings;
 #[cfg(test)]
 mod warm_cycle;
 

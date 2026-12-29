@@ -1,7 +1,15 @@
-mod acts;
+pub(in crate::storage::device::spdk) mod acts;
 mod count;
 #[cfg(test)]
 mod count_tests;
+#[cfg(test)]
+pub(in crate::storage::device::spdk) mod director;
+#[cfg(test)]
+mod director_tests;
+#[cfg(test)]
+pub(in crate::storage::device::spdk) mod evidence;
+#[cfg(test)]
+mod evidence_tests;
 mod judge;
 #[cfg(test)]
 mod judge_tests;
@@ -18,7 +26,7 @@ mod record;
 mod record_tests;
 #[cfg(test)]
 mod refusals_tests;
-mod verdict;
+pub(in crate::storage::device::spdk) mod verdict;
 #[cfg(test)]
 mod verdict_tests;
 #[cfg(test)]

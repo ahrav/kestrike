@@ -62,6 +62,6 @@ mod inputs;
 mod lines;
 mod non_holder;
 mod non_holder_tests;
-mod seam;
+pub(in crate::storage::device::spdk) mod seam;
 mod seam_tests;
 mod station;
