@@ -2428,9 +2428,12 @@ fn answers_on(entry: &listing::Neighbor<'_>, netdev: &str) -> bool {
 /// alone, [`NO_PROXY_ENTRY`] and the tool's line for the hop's command,
 /// and that text holds those lines, in the hops' order, and nothing else.
 /// The first hop that is not shown absent refuses, for its entry where a
-/// run printed it. A run in which one command failed hands out no output,
-/// so that hop is asked once more alone; that second run admits nothing,
-/// and a not-found in it refuses as every other answer does.
+/// run printed it. A run whose every command succeeded printed one array
+/// for each hop, in the hops' order, and is read as it stands: each array
+/// holds its hop's one entry, and the read refuses for the first hop. A
+/// run in which one command failed hands out no output, so its first hop
+/// not shown absent is asked once more alone; that second run admits
+/// nothing, and a not-found in it refuses as every other answer does.
 ///
 /// Each run stays inside the tool runner's bounds (`LIMITS` in
 /// `tool.rs`): 30 seconds from its start and 1 MiB of each stream. A hop
@@ -2482,18 +2485,25 @@ pub(super) fn without_proxy(
     let Some(at) = unshown else {
         return Ok(());
     };
-    let printed = match answer {
-        Ok(printed) if asked.len() == 1 => printed,
-        _ => ask(&asked[at..=at]).map_err(|_| unreadable())?,
-    };
-    let [entries] = listing::arrays(&printed).map_err(|_| unreadable())?;
-    let entries = listing::proxies(&entries).map_err(|_| unreadable())?;
-    match &entries[..] {
-        [entry] if entry.address == hops[at] && answers_on(entry, netdev) => {
-            Err(EniError::Neighbor(hops[at]))
+    // A run whose every command succeeded printed one array a hop. One in which a command failed
+    // hands out no output, and its first hop not shown absent is asked once more alone.
+    let (printed, found) = match answer {
+        Ok(printed) => (printed, hops),
+        Err(_) => {
+            let again = ask(&asked[at..=at]).map_err(|_| unreadable())?;
+            (again, &hops[at..=at])
         }
-        _ => Err(unreadable()),
+    };
+    let arrays = listing::arrays_of(&printed, found.len()).map_err(|_| unreadable())?;
+    for (hop, entries) in found.iter().zip(&arrays) {
+        let entries = listing::proxies(entries).map_err(|_| unreadable())?;
+        let own =
+            |entry: &listing::Neighbor<'_>| entry.address == *hop && answers_on(entry, netdev);
+        if !matches!(&entries[..], [entry] if own(entry)) {
+            return Err(unreadable());
+        }
     }
+    Err(EniError::Neighbor(hops[at]))
 }
 
 /// The lines of `text`, each up to a newline or the text's end, from one

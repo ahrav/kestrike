@@ -152,14 +152,30 @@ fn a_lookup_that_ends_in_anything_but_the_hop_s_not_found_or_its_entry_refuses_t
 /// and the run with it, so neither the run's exit nor one not-found tells
 /// of the others: a read that took either for every hop would resolve all
 /// three. The found hop is looked up once more alone, since a failed run
-/// hands out no entry. In the last row that hop's entry is gone by the
-/// second lookup. No lookup showed the entry and the first one did not
-/// show it absent, so the read refuses with `neighbors`.
+/// hands out no entry. Where every hop has an entry no command fails, and
+/// the run's own output names the first hop with no second run: a read
+/// that asked once more there would refuse by the second run's answer.
+/// In the fifth row the found hop's entry is gone by the second lookup.
+/// No lookup showed the entry and the first one did not show it absent,
+/// so the read refuses with `neighbors`. The rows behind it are runs
+/// whose every command succeeded and whose output is not one array for
+/// each hop with that hop's own entry: an array too few, the entries in
+/// another order, an array of no entry, and an entry of another device.
+/// Each refuses with `neighbors` on that one run.
 #[test]
 fn a_lookup_of_several_hops_names_the_first_hop_with_an_entry() {
     let [_, second, third] = HOPS;
     let twice = [lookup(&HOPS), lookup(&[second])];
-    let gone = not_found(1) + &not_found(3);
+    let gone = Err(io::Error::other(not_found(1) + &not_found(3)));
+    let found = |hop: Ipv4Addr, netdev: &str| {
+        format!("[{{\"dst\":\"{hop}\",\"dev\":\"{netdev}\",\"proxy\":null}}]\n")
+    };
+    let printed = |entries: [(usize, &str); 3]| {
+        Ok((entries.iter())
+            .map(|&(hop, netdev)| found(HOPS[hop], netdev))
+            .collect::<String>())
+    };
+    let unreadable = || Err(EniError::Unverifiable("neighbors"));
     let rows = [
         (
             vec![second],
@@ -177,7 +193,7 @@ fn a_lookup_of_several_hops_names_the_first_hop_with_an_entry() {
             HOPS.to_vec(),
             None,
             Err(EniError::Neighbor(HOPS[0])),
-            &[lookup(&HOPS), lookup(&HOPS[..1])][..],
+            &twice[..1],
         ),
         (
             vec![],
@@ -185,18 +201,38 @@ fn a_lookup_of_several_hops_names_the_first_hop_with_an_entry() {
             Ok(HOPS.map(|hop| (hop, mac(hop).0)).to_vec()),
             &twice[..1],
         ),
+        (vec![], Some(gone), unreadable(), &twice[..]),
         (
             vec![],
-            Some(gone),
-            Err(EniError::Unverifiable("neighbors")),
-            &twice[..],
+            Some(Ok(found(HOPS[0], "ens6") + &found(second, "ens6"))),
+            unreadable(),
+            &twice[..1],
+        ),
+        (
+            vec![],
+            Some(printed([(1, "ens6"), (0, "ens6"), (2, "ens6")])),
+            unreadable(),
+            &twice[..1],
+        ),
+        (
+            vec![],
+            Some(Ok(found(HOPS[0], "ens6")
+                + "[]\n"
+                + &found(HOPS[2], "ens6"))),
+            unreadable(),
+            &twice[..1],
+        ),
+        (
+            vec![],
+            Some(printed([(0, "ens6"), (1, "ens7"), (2, "ens6")])),
+            unreadable(),
+            &twice[..1],
         ),
     ];
     for (held, scripted, answer, lookups) in rows {
         let (fixture, kernel, eni) = unlisted(&HOPS);
         proxied(&fixture.root, &held);
-        let end = scripted.map(|said| Err(io::Error::other(said)));
-        kernel.lookup_ends.borrow_mut().extend(end);
+        kernel.lookup_ends.borrow_mut().extend(scripted);
         assert_eq!(
             fixture.host.next_hops(&kernel, &eni, &HOPS),
             answer,
