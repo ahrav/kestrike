@@ -108,6 +108,10 @@ mod corruption_tests;
 #[cfg(test)]
 mod damaged_slot_tests;
 pub(crate) mod delta;
+#[cfg(test)]
+mod delta_dense;
+#[cfg(test)]
+mod delta_dense_tests;
 pub(crate) mod delta_replay;
 #[cfg(test)]
 pub(crate) mod delta_replay_tests;
