@@ -495,14 +495,18 @@ fn the_available_memory_bounds_the_condition_and_not_the_point_through_spdk() {
     let run = |condition: &str| {
         let cell = seated("measure-raw-spdk-memory");
         cell.write("proc/meminfo", "MemAvailable: 31 kB\n");
-        let line = format!("{}{condition} {COMMON} {POINT}", cell.drive(0));
+        let point = POINT.replace("--depth 2", "--depth 4");
+        let line = format!("{}{condition} {COMMON} {point}", cell.drive(0));
         let made = ran(&cell, Word::Point, "spdk", &line);
-        (made, lines(&cell, "order").is_empty())
+        let kernel = cell.run(Word::Point, &line).err();
+        (made, lines(&cell, "order").is_empty(), kernel)
     };
-    assert_eq!(run(""), (Ok(()), false));
+    let above = "fio's buffers take 16384 bytes at depth 4 on 1 queues of each drive, above 15872, \
+                 half of the memory that is available";
+    assert_eq!(run(""), (Ok(()), false, Some(above.to_owned())));
     let short = "fio's buffers take 4194304 bytes at depth 32 on 1 queues of each drive, above 15872, \
                  half of the memory that is available";
-    let refused = (Err(short.to_owned()), true);
+    let refused = (Err(short.to_owned()), true, Some(above.to_owned()));
     assert_eq!(run(" --condition fresh"), refused);
 }
 
