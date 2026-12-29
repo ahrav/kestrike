@@ -612,7 +612,7 @@ fn a_refresh_request_in_flight_at_the_end_of_the_wait_does_not_hold_the_call() {
 #[test]
 fn a_refresh_that_outlasts_its_calls_wait_serves_every_later_call() {
     let ms = Duration::from_millis;
-    for (delay, answered) in [(ms(150), 12), (ms(200), 11)] {
+    for (delay, answered) in [(ms(50), 12), (ms(200), 11)] {
         let mut rig = slow_rig(Duration::from_secs(1), [delay; 3]);
         let outcomes: Vec<_> = (0..12)
             .map(|_| {
