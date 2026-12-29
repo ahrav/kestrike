@@ -939,3 +939,39 @@ fn a_designation_waits_while_the_fenced_end_of_its_volume_stands_in_doubt() {
 fn a_designation_that_waited_on_a_doubt_commits_on_the_tick_whose_write_back_commits() {
     designation_behind_doubted_end(true);
 }
+
+#[test]
+fn a_designation_goes_on_beside_a_doubt_on_another_volume() {
+    use super::takeover_fence::{nomination, verdict_of};
+    let (mut cell, standby, successor) = stead();
+    let record = cell.shard(1);
+    let (owner, active) = (record.owner, record.active);
+    let designates =
+        |step: &Step| matches!(step, Step::Designate { host, .. } if *host == successor);
+    let ending = end_planned(&mut cell, standby, successor);
+    assert_eq!(verdict_of(&ending, owner), HostEvidence::Unknown);
+    cell.silent.retain(|&number| number != owner.get());
+    cell.now_us += 10 * S;
+    let entry = nomination(&cell, None);
+    let mut naming = cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    assert_eq!(verdict_of(&naming, owner), HostEvidence::Live);
+    naming.edit().plan.steps.retain(designates);
+    let planned = naming.plan().steps.len();
+    assert_eq!(
+        planned, 1,
+        "premise: the survey designates the reserved host"
+    );
+    let other = super::observe::volume(2);
+    assert_ne!(other, active);
+    cell.zone.doubts.volumes.insert(other);
+    let designated = cell.actuate(&naming);
+    assert!(
+        cell.zone.doubts.volumes.contains(&other),
+        "the other volume stays in doubt"
+    );
+    assert_eq!(verdicts(&designated), [Verdict::Advance]);
+    assert_eq!(cell.shard(1).standby, Some(successor));
+}
