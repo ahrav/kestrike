@@ -1411,8 +1411,8 @@ mod init {
         assert_eq!(fs::read_to_string(&log).unwrap(), full);
     }
 
-    /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names the seven operational commands, each on a line of its own.
+    /// `verdict` is a command, so the refusal names the missing `--config` by its place and no unknown command,
+    /// and the usage names the seven operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1420,7 +1420,27 @@ mod init {
         assert!(output.stdout.is_empty());
         assert_eq!(
             stderr(&output),
-            format!("kestrike-reconciler: expected `--config <file>` after the command\n{USAGE}")
+            format!(
+                "kestrike-reconciler: expected `--config` as word 2, where the command line ends\n{USAGE}"
+            )
+        );
+    }
+
+    /// A word that is no valid UTF-8 is refused by its place, with the opening of every refused word and the
+    /// usage, and no byte of the word stands in the line. The runbooks count a refused run's lines by that
+    /// opening, so a line that opened with the word's text would be counted as no refusal of the command line.
+    #[test]
+    fn a_word_that_is_no_valid_utf_8_exits_2_with_its_place_and_no_byte_of_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let word = std::ffi::OsStr::from_bytes(b"/etc/zone\xff.json");
+        let output = binary(&["check".as_ref(), "--config".as_ref(), word]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "kestrike-reconciler: expected valid UTF-8, and word 3 holds another byte\n{USAGE}"
+            )
         );
     }
 
@@ -1583,14 +1603,20 @@ mod marks {
                 "kestrike-reconciler: file watermark: the path is not absolute\n"
             )
         );
-        for words in [&["marks"][..], &["marks", "/a", "/b"]] {
+        let lines = [
+            (
+                &["marks"][..],
+                "expected a file as word 2, where the command line ends",
+            ),
+            (&["marks", "/a", "/b"], "expected no word 3"),
+        ];
+        for (words, line) in lines {
             let args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
             let refused = binary(&args);
             assert_eq!(refused.status.code(), Some(2), "{words:?}");
             assert!(refused.stdout.is_empty(), "{words:?}");
             assert!(
-                stderr(&refused)
-                    .starts_with("kestrike-reconciler: expected `<file>` after marks\n"),
+                stderr(&refused).starts_with(&format!("kestrike-reconciler: {line}\n")),
                 "{words:?}: {}",
                 stderr(&refused)
             );
@@ -1658,7 +1684,7 @@ mod format_set {
         assert!(output.stdout.is_empty());
         assert_eq!(
             stderr(&output),
-            "kestrike-reconciler: `format-set` takes no argument\n\
+            "kestrike-reconciler: expected no argument after `format-set`\n\
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
              kestrike-reconciler verdict --config <file>\n       \
@@ -1946,10 +1972,7 @@ mod check {
     fn check_without_a_candidate_exits_2_with_the_usage() {
         let scratch = Scratch::new("check-usage");
         let config = scratch.config(|_| {});
-        let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
-                     `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, and `--uncompared`, which excludes `--prior` after check\n\
-                     usage: kestrike-reconciler init --config <file>\n       \
+        let usage = "usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
                      kestrike-reconciler marks <file>\n       \
@@ -1962,16 +1985,29 @@ mod check {
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
-        let tails: [&[&std::ffi::OsStr]; 3] = [
-            &[],
-            &["--directory".as_ref(), candidate],
-            &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+        let tails: [(&[&std::ffi::OsStr], &str); 3] = [
+            (
+                &[],
+                "expected `--candidate` as word 4, where the command line ends",
+            ),
+            (
+                &["--directory".as_ref(), candidate],
+                "expected `--candidate` as word 4, where `--directory` stands",
+            ),
+            (
+                &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+                "expected a file as word 7, the value of `--prior`, where the command line ends",
+            ),
         ];
-        for tail in tails {
+        for (tail, line) in tails {
             let output = binary(&[&head[..], tail].concat());
             assert_eq!(output.status.code(), Some(2), "{tail:?}");
             assert!(output.stdout.is_empty(), "{tail:?}");
-            assert_eq!(stderr(&output), usage, "{tail:?}");
+            assert_eq!(
+                stderr(&output),
+                format!("kestrike-reconciler: {line}\n{usage}"),
+                "{tail:?}"
+            );
         }
     }
 }

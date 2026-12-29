@@ -73,10 +73,10 @@ fn main() -> ExitCode {
     if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
         return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
     }
-    let args: Result<Vec<String>, _> = words.into_iter().map(OsString::into_string).collect();
-    let parsed = args
-        .map_err(|arg| format!("argument {arg:?} is not valid UTF-8"))
-        .and_then(|args| cli::parse(&args));
+    let args: Result<Vec<String>, String> = (words.into_iter().enumerate())
+        .map(|(at, word)| word.into_string().map_err(|_| cli::not_text(at)))
+        .collect();
+    let parsed = args.and_then(|args| cli::parse(&args));
     let command = match parsed {
         Ok(command) => command,
         Err(error) => {

@@ -123,102 +123,159 @@ fn digest(text: &str) -> Option<String> {
     crate::file::key(text).map(|_| text.to_owned())
 }
 
-fn words(mut args: &[String]) -> Option<Words> {
+/// Every flag a command of this program takes. A refusal that opens `expected ` copies a word of the command
+/// line only where the word is one of these, `--help`, `-h` or `format-set`, and names every other word by its
+/// place, so such a line holds no text of a path, a digest or a flag given by mistake.
+const FLAGS: [&str; 9] = [
+    "--config",
+    "--candidate",
+    "--sha256",
+    "--lock",
+    "--directory",
+    "--prior",
+    "--prior-sha256",
+    "--retire",
+    "--uncompared",
+];
+
+const FILE: &str = "a file";
+const DIGEST: &str = "64 lowercase hexadecimal digits";
+const HOST: &str = "a host's number above zero in decimal digits";
+
+/// What stands at index `at` of `line`, as the end of a refusal: the command line's end, a flag of [`FLAGS`], or
+/// no text for any other word.
+fn stands(line: &[String], at: usize) -> String {
+    match line.get(at) {
+        None => ", where the command line ends".to_owned(),
+        Some(word) => match FLAGS.iter().find(|flag| *flag == word) {
+            Some(flag) => format!(", where `{flag}` stands"),
+            None => String::new(),
+        },
+    }
+}
+
+/// The refusal of the word at index `at` of `line`, where the value of `flag`, a word of `kind`, is expected.
+fn value_refused(line: &[String], at: usize, flag: &str, kind: &str) -> String {
+    let (place, stands) = (at + 1, stands(line, at));
+    format!("expected {kind} as word {place}, the value of `{flag}`{stands}")
+}
+
+/// The word behind `flag`, where `flag` stands at index `at` of `line` and a word follows it.
+fn value<'a>(line: &'a [String], at: usize, flag: &str, kind: &str) -> Result<&'a String, String> {
+    if line.get(at).map(String::as_str) != Some(flag) {
+        let (place, stands) = (at + 1, stands(line, at));
+        return Err(format!("expected `{flag}` as word {place}{stands}"));
+    }
+    line.get(at + 1)
+        .ok_or_else(|| value_refused(line, at + 1, flag, kind))
+}
+
+fn digest_value(line: &[String], at: usize, flag: &str) -> Result<String, String> {
+    let text = value(line, at, flag, DIGEST)?;
+    digest(text).ok_or_else(|| value_refused(line, at + 1, flag, DIGEST))
+}
+
+/// Refuses a word at index `at` of `line`, where the command line ends.
+fn ended(line: &[String], at: usize) -> Result<(), String> {
+    match line.get(at) {
+        None => Ok(()),
+        Some(_) => Err(format!("expected no word {}{}", at + 1, stands(line, at))),
+    }
+}
+
+/// The optional words of `check` and `install`, which stand from index `at` of `line` in any order.
+fn words(line: &[String], mut at: usize) -> Result<Words, String> {
     let mut words = Words::default();
     let (mut prior, mut sha256) = (None, None);
-    loop {
-        args = match args {
-            [] => break,
-            [flag, path, rest @ ..] if flag == "--prior" && prior.is_none() => {
-                prior = Some(PathBuf::from(path));
-                rest
+    while let Some(flag) = line.get(at) {
+        let once = |given: bool| {
+            if given {
+                let place = at + 1;
+                return Err(format!(
+                    "expected `{flag}` once, and word {place} gives it again"
+                ));
             }
-            [flag, text, rest @ ..] if flag == "--prior-sha256" && sha256.is_none() => {
-                sha256 = Some(digest(text)?);
-                rest
+            Ok(())
+        };
+        at = match flag.as_str() {
+            "--prior" => {
+                once(prior.is_some())?;
+                prior = Some(PathBuf::from(value(line, at, "--prior", FILE)?));
+                at + 2
             }
-            [flag, host, rest @ ..] if flag == "--retire" => {
+            "--prior-sha256" => {
+                once(sha256.is_some())?;
+                sha256 = Some(digest_value(line, at, "--prior-sha256")?);
+                at + 2
+            }
+            "--retire" => {
+                let host = value(line, at, "--retire", HOST)?;
                 let digits = !host.is_empty() && host.bytes().all(|digit| digit.is_ascii_digit());
-                let host = digits.then(|| host.parse().ok().and_then(Host::new))??;
+                let host = digits
+                    .then(|| host.parse().ok().and_then(Host::new))
+                    .flatten()
+                    .ok_or_else(|| value_refused(line, at + 1, "--retire", HOST))?;
                 if words.retire.contains(&host) {
-                    return None;
+                    let place = at + 2;
+                    return Err(format!(
+                        "expected each host of `--retire` once, and word {place} gives one again"
+                    ));
                 }
                 words.retire.push(host);
-                rest
+                at + 2
             }
-            [flag, rest @ ..] if flag == "--uncompared" && !words.uncompared => {
+            "--uncompared" => {
+                once(words.uncompared)?;
                 words.uncompared = true;
-                rest
+                at + 1
             }
-            _ => return None,
+            _ => {
+                let (place, stands) = (at + 1, stands(line, at));
+                return Err(format!(
+                    "expected `--prior`, `--prior-sha256`, `--retire` or `--uncompared` as word {place}{stands}"
+                ));
+            }
         };
     }
     words.prior = match (prior, sha256) {
-        (Some(path), Some(sha256)) if !words.uncompared => Some(Prior { path, sha256 }),
+        (Some(_), Some(_)) if words.uncompared => {
+            return Err("expected no `--prior` beside `--uncompared`".to_owned());
+        }
+        (Some(path), Some(sha256)) => Some(Prior { path, sha256 }),
         (None, None) => None,
-        _ => return None,
+        (Some(_), None) => {
+            return Err("expected `--prior-sha256 <digest>` beside `--prior`".to_owned());
+        }
+        (None, Some(_)) => {
+            return Err("expected `--prior <file>` beside `--prior-sha256`".to_owned());
+        }
     };
-    Some(words)
+    Ok(words)
 }
 
-const WORDS: &str = "optional `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, and `--uncompared`, which excludes `--prior`";
-
-fn check(args: &[String]) -> Result<Command, String> {
-    let parsed = match args {
-        [flag, config, second, candidate, rest @ ..]
-            if flag == "--config" && second == "--candidate" =>
-        {
-            words(rest).map(|words| (config, candidate, words))
-        }
-        _ => None,
-    };
-    let (config, candidate, words) = parsed.ok_or(format!(
-        "expected `--config <file> --candidate <file>` and then {WORDS} after check"
-    ))?;
+fn check(line: &[String]) -> Result<Command, String> {
+    let config = value(line, 1, "--config", FILE)?;
+    let candidate = value(line, 3, "--candidate", FILE)?;
     Ok(Command::Check {
         config: PathBuf::from(config),
         candidate: PathBuf::from(candidate),
-        words,
+        words: words(line, 5)?,
     })
 }
 
-fn install(args: &[String]) -> Result<Command, String> {
-    let parsed = match args {
-        [
-            flag,
-            config,
-            second,
-            candidate,
-            third,
-            sha256,
-            fourth,
-            lock,
-            fifth,
-            directory,
-            rest @ ..,
-        ] if flag == "--config"
-            && second == "--candidate"
-            && third == "--sha256"
-            && fourth == "--lock"
-            && fifth == "--directory" =>
-        {
-            let named = digest(sha256).zip(words(rest));
-            named.map(|(sha256, words)| (config, candidate, sha256, lock, directory, words))
-        }
-        _ => None,
-    };
-    let (config, candidate, sha256, lock, directory, words) = parsed.ok_or(format!(
-        "expected `--config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file>`, each \
-         digest as 64 lowercase hexadecimal digits, and then {WORDS} after install"
-    ))?;
+fn install(line: &[String]) -> Result<Command, String> {
+    let config = value(line, 1, "--config", FILE)?;
+    let candidate = value(line, 3, "--candidate", FILE)?;
+    let sha256 = digest_value(line, 5, "--sha256")?;
+    let lock = value(line, 7, "--lock", FILE)?;
+    let directory = value(line, 9, "--directory", FILE)?;
     Ok(Command::Install {
         config: PathBuf::from(config),
         candidate: PathBuf::from(candidate),
         sha256,
         lock: PathBuf::from(lock),
         directory: PathBuf::from(directory),
-        words,
+        words: words(line, 11)?,
     })
 }
 
@@ -226,31 +283,39 @@ fn install(args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
-/// no argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
-/// `--config <file>`. It forwards errors from `check`.
-/// If any argument contains a control character, `parse` returns the fixed error
-/// `an argument holds a control character`.
+/// A refusal opens `unknown command ` for a first word that names no command, which it quotes, and `expected `
+/// for every other cause, the two openings the runbooks count in a refused run's standard error. Behind
+/// `expected ` it names the first word that departs from the command's form by its place, word 1 being the
+/// command, with the word or the kind of value the form has there; where that word is a flag of [`FLAGS`] the
+/// refusal names it, and it copies no other text of an argument. A flag given twice, a `--retire` host given
+/// twice and a `--prior` that stands without `--prior-sha256`, without `--prior` or beside `--uncompared` are
+/// each named as such. An argument that holds a control character is refused ahead of every other check, by
+/// its place.
 pub fn parse(args: &[String]) -> Result<Command, String> {
-    if args.iter().any(|arg| arg.chars().any(char::is_control)) {
-        return Err("an argument holds a control character".to_owned());
+    let control = |arg: &String| arg.chars().any(char::is_control);
+    if let Some(at) = args.iter().position(control) {
+        let place = at + 1;
+        return Err(format!(
+            "expected no control character, and word {place} holds one"
+        ));
     }
     let Some(command) = args.first() else {
-        return Err("expected `--config <file>` after the command".to_owned());
+        return Err("expected a command as word 1, where the command line ends".to_owned());
     };
     let make: fn(PathBuf) -> Command = match command.as_str() {
         "init" => |config| Command::Init { config },
         "run" => |config| Command::Run { config },
         "verdict" => |config| Command::Verdict { config },
-        "check" => return check(&args[1..]),
-        "install" => return install(&args[1..]),
+        "check" => return check(args),
+        "install" => return install(args),
         "marks" => {
-            return match &args[1..] {
-                [file] => Ok(Command::Marks {
-                    file: PathBuf::from(file),
-                }),
-                _ => Err("expected `<file>` after marks".to_owned()),
-            };
+            let file = args
+                .get(1)
+                .ok_or("expected a file as word 2, where the command line ends")?;
+            ended(args, 2)?;
+            return Ok(Command::Marks {
+                file: PathBuf::from(file),
+            });
         }
         "--help" | "-h" => {
             return match &args[1..] {
@@ -261,15 +326,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "format-set" => {
             return match &args[1..] {
                 [] => Ok(Command::FormatSet),
-                _ => Err("`format-set` takes no argument".to_owned()),
+                _ => Err("expected no argument after `format-set`".to_owned()),
             };
         }
         other => return Err(format!("unknown command {other:?}")),
     };
-    match &args[1..] {
-        [flag, config] if flag == "--config" => Ok(make(PathBuf::from(config))),
-        _ => Err("expected `--config <file>` after the command".to_owned()),
-    }
+    let config = value(args, 1, "--config", FILE)?;
+    ended(args, 3)?;
+    Ok(make(PathBuf::from(config)))
+}
+
+/// The refusal of a command line whose word at index `at` of the words behind the program's name is no valid
+/// UTF-8. It opens as every refusal of [`parse`] does, names the word by its place and copies no byte of it.
+pub fn not_text(at: usize) -> String {
+    let place = at + 1;
+    format!("expected valid UTF-8, and word {place} holds another byte")
 }
 
 #[cfg(test)]

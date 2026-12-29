@@ -32,6 +32,26 @@ the text. A word behind either, other than `--version` or `-V`, is a
 refused command line: `--help --version` prints the version, since the
 version word is answered ahead of the parse.
 
+A refused command line exits 2 with one line on standard error and the
+usage behind it. The line opens `kestrike-reconciler: unknown command `
+for a first word that names no command, and
+`kestrike-reconciler: expected ` for every other cause. Behind `expected`
+it names the first word that departs from the command's form by its
+count on the command line, where word 1 is the command, and the word or
+the kind of value the form has at that place, as
+`` expected `--sha256` as word 6, where `--lock` stands ``,
+`` expected 64 lowercase hexadecimal digits as word 7, the value of `--sha256` ``,
+`` expected `--config` as word 2, where the command line ends `` and
+`expected no word 4`. A flag given twice reads
+`` expected `--prior` once, and word 10 gives it again ``, a host given to
+`--retire` twice
+`` expected each host of `--retire` once, and word 9 gives one again ``,
+and a `--prior` that stands without `--prior-sha256`, without `--prior`
+or beside `--uncompared` is named by that pair. An `expected` line copies
+a word of the command line only where the word is a flag of the usage: a
+path, a digest and a flag given by mistake stand in no such line. The
+`unknown command` line quotes its first word.
+
 `init`, `verdict`, `check` and `install` each print a report on standard
 output. Where standard output refuses the report, as `/dev/full`, a pipe
 whose reader has gone and a file at the process's file size limit do, the
@@ -586,8 +606,10 @@ name that holds a control character, such as a line feed, or that takes the
 text past 4,096 bytes, is not printed: the line reads
 `an unknown field at line L column C`. The command line is held to the
 same rule: an argument that holds a control character is refused with exit
-2 and `an argument holds a control character`, so no `--config`,
-`--candidate` or `--prior` path splits a line. A
+2 and `expected no control character, and word N holds one`, where N is
+the argument's count on the command line, so no `--config`,
+`--candidate` or `--prior` path splits a line, and an argument that is no
+valid UTF-8 with `expected valid UTF-8, and word N holds another byte`. A
 line that an earlier build wrote prints the parser's message, which can
 quote a value, as `invalid type: string "...", expected u64`, and a journal
 can hold such lines: the rule above stands for a line that carries the

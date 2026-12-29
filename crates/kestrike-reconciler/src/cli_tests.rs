@@ -255,35 +255,224 @@ fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
     let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";
     let digest = "ab".repeat(32);
     let lines = [
-        vec!["run", "--config", forged],
-        vec!["init", "--config", "/etc/kestrike\u{1b}[2K/config.json"],
-        vec!["check", "--config", "/etc/c.json", "--candidate", forged],
-        vec![
-            "check",
-            "--config",
-            "/etc/c.json",
-            "--candidate",
-            "/etc/d.json",
-            "--prior",
-            forged,
-        ],
-        vec![
-            "install",
-            "--config",
-            "/etc/c.json",
-            "--candidate",
-            "/etc/d.json",
-            "--sha256",
-            digest.as_str(),
-            "--lock",
-            forged,
-            "--directory",
-            "/etc/directory.json",
-        ],
+        (vec!["run", "--config", forged], 3),
+        (
+            vec!["init", "--config", "/etc/kestrike\u{1b}[2K/config.json"],
+            3,
+        ),
+        (
+            vec!["check", "--config", "/etc/c.json", "--candidate", forged],
+            5,
+        ),
+        (
+            vec![
+                "check",
+                "--config",
+                "/etc/c.json",
+                "--candidate",
+                "/etc/d.json",
+                "--prior",
+                forged,
+            ],
+            7,
+        ),
+        (
+            vec![
+                "install",
+                "--config",
+                "/etc/c.json",
+                "--candidate",
+                "/etc/d.json",
+                "--sha256",
+                digest.as_str(),
+                "--lock",
+                forged,
+                "--directory",
+                "/etc/directory.json",
+            ],
+            9,
+        ),
     ];
-    for line in lines {
+    for (line, place) in lines {
         let args: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
         let refused = parse(&args).expect_err("the command line is refused");
-        assert_eq!(refused, "an argument holds a control character", "{line:?}");
+        let expected = format!("expected no control character, and word {place} holds one");
+        assert_eq!(refused, expected, "{line:?}");
     }
+}
+
+/// The words of `line`, split at its spaces, with the word `DIGEST` standing for 64 lowercase hexadecimal digits
+/// and `UPPER` for the same digits in uppercase.
+fn spoken(line: &str) -> Vec<String> {
+    let digest = "ab".repeat(32);
+    let word = |word: &str| match word {
+        "DIGEST" => digest.clone(),
+        "UPPER" => digest.to_uppercase(),
+        word => word.to_owned(),
+    };
+    line.split(' ')
+        .filter(|word| !word.is_empty())
+        .map(word)
+        .collect()
+}
+
+/// Each refusal names the first word that departs from the command's form by its count on the command line,
+/// where word 1 is the command, and the word or the kind of value the form has at that place. The expected
+/// lines are written by hand from the usage. A parser that counted from the first word behind the command, one
+/// that named the last departing word in the first one's place, and one that answered each of these lines with
+/// one text for its command would each fail a row. `H` in a row stands for `--config /c --candidate /n`.
+#[test]
+fn a_refused_command_line_names_the_first_word_that_departs_from_the_form_by_its_place() {
+    let rows = [
+        (
+            "",
+            "expected a command as word 1, where the command line ends",
+        ),
+        (
+            "run",
+            "expected `--config` as word 2, where the command line ends",
+        ),
+        ("run --confg /c", "expected `--config` as word 2"),
+        ("run --config=/c", "expected `--config` as word 2"),
+        ("run -c /c", "expected `--config` as word 2"),
+        (
+            "init --candidate /n",
+            "expected `--config` as word 2, where `--candidate` stands",
+        ),
+        (
+            "verdict --config",
+            "expected a file as word 3, the value of `--config`, where the command line ends",
+        ),
+        ("run --config /c extra", "expected no word 4"),
+        (
+            "run --config /c --candidate /n",
+            "expected no word 4, where `--candidate` stands",
+        ),
+        (
+            "marks",
+            "expected a file as word 2, where the command line ends",
+        ),
+        ("marks /a /b", "expected no word 3"),
+        (
+            "check --candidate /n --config /c",
+            "expected `--config` as word 2, where `--candidate` stands",
+        ),
+        (
+            "check --config /c --directory /n",
+            "expected `--candidate` as word 4, where `--directory` stands",
+        ),
+        (
+            "check H --prior",
+            "expected a file as word 7, the value of `--prior`, where the command line ends",
+        ),
+        (
+            "check H --prior /k",
+            "expected `--prior-sha256 <digest>` beside `--prior`",
+        ),
+        (
+            "check H --prior-sha256 DIGEST",
+            "expected `--prior <file>` beside `--prior-sha256`",
+        ),
+        (
+            "check H --prior /k --prior-sha256 UPPER",
+            "expected 64 lowercase hexadecimal digits as word 9, the value of `--prior-sha256`",
+        ),
+        (
+            "check H --prior /k --prior-sha256 DIGEST --prior /k",
+            "expected `--prior` once, and word 10 gives it again",
+        ),
+        (
+            "check H --uncompared --prior /k --prior-sha256 DIGEST",
+            "expected no `--prior` beside `--uncompared`",
+        ),
+        (
+            "check H --retire",
+            "expected a host's number above zero in decimal digits as word 7, the value of \
+             `--retire`, where the command line ends",
+        ),
+        (
+            "check H --retire 0",
+            "expected a host's number above zero in decimal digits as word 7, the value of \
+             `--retire`",
+        ),
+        (
+            "check H --retire 13 --retire host-7",
+            "expected a host's number above zero in decimal digits as word 9, the value of \
+             `--retire`",
+        ),
+        (
+            "check H --retire 13 --retire 13",
+            "expected each host of `--retire` once, and word 9 gives one again",
+        ),
+        (
+            "check H --uncompared --uncompared",
+            "expected `--uncompared` once, and word 7 gives it again",
+        ),
+        (
+            "check H --retire 13 --sha256 DIGEST",
+            "expected `--prior`, `--prior-sha256`, `--retire` or `--uncompared` as word 8, where \
+             `--sha256` stands",
+        ),
+        (
+            "check H /k",
+            "expected `--prior`, `--prior-sha256`, `--retire` or `--uncompared` as word 6",
+        ),
+        (
+            "install H --lock /l --directory /d --sha256 DIGEST",
+            "expected `--sha256` as word 6, where `--lock` stands",
+        ),
+        (
+            "install H --sha256 UPPER --lock /l --directory /d",
+            "expected 64 lowercase hexadecimal digits as word 7, the value of `--sha256`",
+        ),
+        (
+            "install H --sha256 --lock /l --directory /d",
+            "expected 64 lowercase hexadecimal digits as word 7, the value of `--sha256`, where \
+             `--lock` stands",
+        ),
+        (
+            "install H --sha256 DIGEST --directory /d",
+            "expected `--lock` as word 8, where `--directory` stands",
+        ),
+        (
+            "install H --sha256 DIGEST --lock /l --directory",
+            "expected a file as word 11, the value of `--directory`, where the command line ends",
+        ),
+    ];
+    for (line, expected) in rows {
+        let args = spoken(&line.replace(" H", " --config /c --candidate /n"));
+        assert_eq!(parse(&args), Err(expected.to_owned()), "{line}");
+    }
+}
+
+/// A refusal opens with one of the two openings that the runbooks count in a refused run's standard error, and
+/// one that opens `expected ` copies a word of the command line only where the word is a flag: a path, a digest
+/// and a flag given by mistake stand in no such line. Each word here that is no flag holds `Q`, which no line
+/// of the program holds, and the one `unknown command` line quotes its first word.
+#[test]
+fn a_refusal_opens_expected_or_unknown_command_and_copies_no_word_that_is_no_flag() {
+    let lines = [
+        "Qrun --config /Qc",
+        "run --Qconfig /Qc",
+        "run --config /Qc Qextra",
+        "marks /Qa /Qb",
+        "--help Qinit",
+        "format-set /Qc",
+        "check --config /Qc --candidate /Qn --retire Q7",
+        "check --config /Qc --candidate /Qn --prior /Qk --prior-sha256 Qdigest",
+        "install --config /Qc --candidate /Qn --sha256 Qdigest --lock /Ql",
+    ];
+    for line in lines {
+        let refused = parse(&spoken(line)).expect_err("the command line is refused");
+        let unknown = refused == "unknown command \"Qrun\"";
+        assert!(
+            unknown || refused.starts_with("expected "),
+            "{line}: {refused}"
+        );
+        assert!(unknown || !refused.contains('Q'), "{line}: {refused}");
+    }
+    assert_eq!(
+        super::not_text(2),
+        "expected valid UTF-8, and word 3 holds another byte"
+    );
 }
