@@ -1165,7 +1165,7 @@ fn a_reset_write_at_the_largest_retry_count_takes_its_last_retry_and_ends_on_the
             let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
             for (token, _) in submitted(&control, Operation::Write).split_off(seen) {
                 if seen == 0 {
-                    let command = volume.metadata.commands[ROOT].as_mut();
+                    let command = volume.metadata.commands.command_mut(ROOT);
                     command.expect("the RESET write is outstanding").failures = u32::MAX - 1;
                 }
                 if seen < fail {

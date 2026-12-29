@@ -1644,7 +1644,7 @@
    "region": [],
    "in": ["        if (refusal.is_none() || absent)\n            && let Some(at) = self.metadata.copies.unsettled(from)\n        {\n            self.metadata.phase = Phase::Again { pair, at, found };",
           "        let absent = matches!(label, Labeled::Committed(_))\n            && matches!(\n                refusal,\n                Some(MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice)\n            );",
-          "                if !(metadata.copies).read(recorded.block, slot, self.crc.checksum(block)) {\n                    metadata.commands[cell] = None;\n                    return self.unprobed(slot);"]},
+          "                if !(metadata.copies).read(recorded.block, slot, self.crc.checksum(block)) {\n                    metadata.commands.clear(cell);\n                    return self.unprobed(slot);"]},
   {"case": "the_committed_blocker_runbook_states_the_data_unit_that_a_tenure_loses_and_what_holds_its_restored_entries",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A warm load held on a unit or block the device cannot read"}],
