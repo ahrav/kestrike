@@ -1327,8 +1327,8 @@ that its directory resolves a staging name to by a further rule of
 equal names, and lists under a spelling outside these, stays outside the
 run's listing as it stays outside every staging sweep's. The records
 are `mappings`, `authority`, `authority-refused-<digest>`,
-`authority-unconfirmed-<digest>`, `ready`, `end`, `host.key` and
-`assignment` in the state directory, and `shard-<n>`, `replacement-<n>`,
+`authority-unconfirmed-<digest>`, `ready`, `end`, `host.key`,
+`assignment` and `held-memory` in the state directory, and `shard-<n>`, `replacement-<n>`,
 `standbys-<n>`, `volume-<id>`, `page-<n>-<n>`, `label` and `watermark` in
 `soak-store`. The run takes every entry at such a name, an entry that the
 lock's sweep removes among them, so a record that an earlier build
