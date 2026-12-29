@@ -64,7 +64,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_charge);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 3852);
+    assert_eq!(units_bind.rest, 3852 - 1_638 / 63);
 }
 
 #[test]
@@ -320,7 +320,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         super::super::FREE_SLOTS_MOST as u64,
     );
     let spared = u64::from(super::super::SPARE);
-    let floor = |keys: u64| spared.max(((keys + spared) / share).min(most));
+    let rated = 1_638_u64;
+    let floor = |keys: u64| spared.max(((keys + spared) / share).min(most) + rated);
     let slots_leave = |keys: u64| keys + spared - floor(keys);
     let binding = |units: bool| {
         let rows = volumes
@@ -332,25 +333,30 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (binding(true), binding(false)),
         (vec![4, 16, 20], vec![64, 256, 1024])
     );
-    let fewer = most - spared;
+    let fewer = most + rated - spared;
     assert!((volumes.iter()).all(|(_, counts)| slots_leave(counts[0]) == counts[0] - fewer));
     page.states(&format!(
         "In the column of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From 64 GiB \
-         on the count is `keys_max` less {fewer}"
+         on the count is `keys_max` less {}",
+        grouped(fewer)
     ));
     page.states(&format!(
-        "On a full cache the floor's slots stay free: those {spared}, or one slot in {} of the entries where \
-         that is more, up to {}, so an owner of {} entries or more rests at most `keys_max` less {fewer} \
+        "On a full cache the floor's slots stay free: those {spared}, or where they are more one slot in {} of \
+         the entries, up to {}, with the slots that the plan rests for removals: 98 with no stated rate, and \
+         {} in a plan with small places. So an owner of {} entries or more rests at most `keys_max` less {} \
          objects.",
         grouped(share),
         grouped(most),
-        grouped(share * most)
+        grouped(rated),
+        grouped(share * most),
+        grouped(fewer)
     ));
     let allowance = |volume: u64| {
         let plan = planned(&configured(volume, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap());
         let marks = plan.storage.volume().maintenance.expect("watermarks");
         let largest = plan.storage.largest_geometry().total_units();
-        (marks.retired_units - 1, largest)
+        let rest = (plan.storage.geometry().payload_units() / 32).min(1_638);
+        (marks.retired_units - 1 - rest, largest)
     };
     let ((small, charge), (full, _)) = (allowance(32 << 20), allowance(1024 * GIB));
     assert_eq!((small % charge, full % charge), (0, 0));
@@ -366,12 +372,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(EXTENT_PAYLOAD - 64),
         grouped(super::super::ALLOWANCE_SHARE * (full + 1))
     ));
+    page.states(
+        "Above the allowance the plan holds the units that the volume's rate fills in 80 ms, 1,638 where the \
+         configuration states no rate, and at most one part in 32 of the payload.",
+    );
     let wide = planned(&configured(1024 * GIB, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap());
     let marks = wide.storage.volume().maintenance.expect("watermarks");
     page.states(&format!(
-        "At that value the mark is {} units, of which {} are the allowance",
+        "At that value the mark is {} units, of which {} are the allowance and 1,638 the units of the rate",
         grouped(marks.low_units),
-        grouped(marks.retired_units)
+        grouped(marks.retired_units - 1_638)
     ));
 
     let example = sized(64 * GIB, most_keys(64 * GIB, 20_000), 20_000);
@@ -794,6 +804,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(units / charge),
         grouped(wide_marks.min_free_slots as u64),
         grouped(slots as u64)
+    ));
+    let least = 320_u64 * 262_144;
+    page.states(&format!(
+        "A plan with no stated rate keeps what {} bytes a second fill in 80 ms, {} units and {} objects, under \
+         the same bound of one part in 32.",
+        grouped(least),
+        grouped(least * 80 / 1_000 / 4_096),
+        least * 80 / 1_000 / 68_400
     ));
     // The client host page states what such a session takes of a client: its slots, and its gets among them.
     let client_page = document("../../docs/client-host.md");
@@ -1356,7 +1374,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     // 16 of the lab volume's payload units; on `hdd` it is the 10,546 units its rate retires in 80 ms.
     let kept = plan.storage.geometry().payload_units() / 16;
     assert_eq!(kept, 16_119);
-    let rested = shared.map(|low| low + kept);
+    let rested = shared.map(|low| low + kept - 1_638);
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), rested));
     assert_eq!(
         (nvme.0, nvme.1, nvme.2),
@@ -3088,7 +3106,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let resting = rests[0];
     assert_eq!(
         (rests, small - resting),
-        ([resting; 2], 960),
+        ([resting; 2], 2_598),
         "the keys bind for both object sizes, less the slots that stay free"
     );
     let by_keys = |(objects, _): (u64, u64)| objects.div_ceil(resting);
@@ -3102,7 +3120,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(feature.1),
         by_keys(session),
         by_keys(feature),
-        small - resting
+        grouped(small - resting)
     ));
     let of_session = by_keys(session);
     let (hits, changes_in_ten_s) = (
