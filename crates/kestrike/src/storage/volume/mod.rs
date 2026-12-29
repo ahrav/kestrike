@@ -48,6 +48,8 @@ mod authority_tests;
 #[cfg(test)]
 mod reclaim_tests;
 #[cfg(test)]
+pub(crate) use authority::SAMPLE_ASKS;
+#[cfg(test)]
 pub(crate) use authority::fault_plant;
 #[cfg(test)]
 pub(crate) use authority::lapse_plant;

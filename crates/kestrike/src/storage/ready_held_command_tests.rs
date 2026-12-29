@@ -12,6 +12,7 @@ use super::owner::Storage;
 use super::owner_fixture::write_tokens;
 use super::publish_tests::{TRIES, budget, candidates, key, report};
 use super::test_platform::TestPlatform;
+use super::volume::SAMPLE_ASKS;
 use super::volume_fixture::{BUFFER, Device, ample_io, arena_with, settle, step};
 use super::writable_tests::{bytes, reserve, wide};
 use crate::index::Key;
@@ -260,4 +261,41 @@ fn the_same_fill_with_no_command_held_is_ready_and_publishes() {
         "settling changes nothing: {settled:?}"
     );
     published(shown.late);
+}
+
+#[test]
+fn a_fill_with_a_write_out_asks_no_authority_and_a_token_that_stops_behind_its_writes_ends_ready() {
+    let storage = wide(8, 8);
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::new(&storage, &buffers);
+    let time = std::rc::Rc::new(std::cell::Cell::new(0));
+    let clock = super::volume_fixture::ServingTime(std::rc::Rc::clone(&time));
+    dev.volume.set_serving_clock(Box::new(clock));
+    let k = key(1);
+    let mut fill = reserve(&storage, &k, 0, BODY).unwrap();
+    let before = write_tokens(&dev.control).len();
+    let received = fill.receive(&mut dev.volume, &bytes(BODY, 7), &mut ample_io());
+    assert_eq!(received, Ok(BODY));
+    let first = write_tokens(&dev.control)[before];
+    dev.control.hold(first);
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..STEPS {
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    let asked = |dev: &Device<'_, '_>, fill: &Fill<'_, '_>| {
+        SAMPLE_ASKS.set(0);
+        let ready = fill.is_ready(&dev.volume);
+        (ready, SAMPLE_ASKS.get())
+    };
+    assert_eq!(asked(&dev, &fill), (false, 0), "a write is out");
+    dev.control.release(first);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(asked(&dev, &fill), (true, 1), "every write ended");
+    time.set(u64::MAX);
+    dev.volume.authority_deadlines();
+    assert_eq!(asked(&dev, &fill), (false, 1), "the token admits no fill");
+    let late = publish(&storage, fill, &mut dev, &k);
+    assert_eq!(late.refusal, Some(FillPublishError::Closed));
+    assert_eq!((late.candidates, late.visible), (0, 0));
 }

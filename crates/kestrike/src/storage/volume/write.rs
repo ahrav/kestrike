@@ -1720,6 +1720,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         })
     }
 
+    pub(crate) fn write_ready(&self, set: WriteSet) -> bool {
+        let fills = crate::failover::serving::Operation::Fill;
+        (self.writes.get(set.slot, set.generation))
+            .filter(|record| record.progress.is_ready())
+            .is_some_and(|record| {
+                self.admit_authority_at_sample(fills, record.authority)
+                    .is_ok()
+            })
+    }
+
     /// A live set reports whether a device terminal of the set failed or a submit of it unwound. `write_progress` also
     /// counts authority refusal at a terminal.
     pub(crate) fn write_terminal_failed(&self, set: WriteSet) -> Option<bool> {
