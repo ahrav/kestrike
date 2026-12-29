@@ -49,7 +49,8 @@ fn vetted(plan: &Plan, name: &str) -> Result<(), String> {
 }
 
 #[test]
-fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_changes_nothing_else_of_the_plan() {
+fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_holds_a_third_of_the_drive_s_get_bytes()
+{
     let plan = ranged("vol-0123456789abcde32", 3, 2);
     let slice = Slice {
         base: 3_749_506_449_408,
@@ -75,12 +76,20 @@ fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_changes_nothing_else
         (
             plan.layout(),
             plan.depth(),
-            plan.shaped(),
+            crate::storage::Shaped {
+                get_bytes: None,
+                ..plan.shaped()
+            },
             plan.budgets(),
             driver,
         )
     };
     assert_eq!(rest(&plan), rest(&drive));
+    let bytes = |plan: &Plan| plan.shaped().get_bytes;
+    assert_eq!(
+        (bytes(&plan), bytes(&drive)),
+        (Some(2_433_333), Some(7_300_000))
+    );
 }
 
 #[test]

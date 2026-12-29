@@ -216,3 +216,21 @@ fn the_recovery_share_of_n_owners_is_n_times_the_kind_s_and_each_owner_s_part_is
         }
     }
 }
+
+#[test]
+fn the_get_bytes_of_n_owners_are_the_drive_s_7_300_000_over_n() {
+    let drive = entry(DeviceKind::Nvme, DRIVE);
+    let one = Plan::of_owner(&configured(), cpus(), Some(&drive), 0).expect("one owner plans");
+    assert_eq!(one.shaped().get_bytes, Some(7_300_000));
+    for (owners, part) in [(2_u8, 3_650_000_u64), (3, 2_433_333), (4, 1_825_000)] {
+        for index in 0..owners {
+            let plan = Plan::of_owner(&shared_by(owners), cpus(), Some(&drive), index);
+            let plan = plan.expect("a range plans");
+            assert_eq!(
+                (plan.grant().owners, plan.shaped().get_bytes),
+                (u16::from(owners), Some(part)),
+                "owner {index} of {owners}: the owners of one drive hold its 7,300,000 bytes of GET records together"
+            );
+        }
+    }
+}
