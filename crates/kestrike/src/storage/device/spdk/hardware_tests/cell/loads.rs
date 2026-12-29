@@ -19,6 +19,9 @@ const STANDSTILL_NS: u64 = 1_000_000;
 const MS: u64 = 1_000_000;
 /// A flood passes when at least `FLOOD_IN_100` per 100 judged gets are late. Judged fills can independently satisfy the same threshold when they equal or outnumber judged gets.
 pub(super) const FLOOD_IN_100: u64 = 99;
+/// By its second sign a flood passes where `FLOOD_IN_100` in 100 judged sends of its carrying class are late and the
+/// phase lasts at least this many hundredths of its tape.
+const FLOOD_LASTS: u64 = 110;
 const FLOOD_HEAD_NS: u64 = 8_000_000_000;
 /// In a mix, send `i` fills a new key when `i % MIX == MIX - 1` and issues a get otherwise.
 pub(super) const MIX: u64 = 20;
@@ -723,6 +726,10 @@ pub(super) struct Stated {
     /// Sends that began late behind a wait for a place in the owner. Their latency runs from the planned instant.
     pub(super) waited: u64,
     pub(super) flood: [(u64, u64); 2],
+    /// Of a flood's judged sends of each class: those late, and all.
+    flood_by: Vec<(u64, u64)>,
+    /// The class that carries more than half of a flood's planned bytes, and the last planned instant.
+    carries: Option<(usize, u64)>,
     pub(super) copied: u64,
     /// Fills whose whole body lay in the owner's posted buffers when the peer began them.
     pub(super) laid: u64,
@@ -744,6 +751,17 @@ pub(super) struct Stated {
 }
 
 pub(super) const ROW: usize = 48;
+
+/// The class that carries more than half of the bytes that `sends` plan, and the last planned instant.
+fn carrying(classes: usize, sends: &[Planned]) -> Option<(usize, u64)> {
+    let mut bytes = vec![0_u64; classes];
+    for send in sends {
+        *bytes.get_mut(usize::from(send.class))? += u64::from(send.body.1);
+    }
+    let all: u64 = bytes.iter().sum();
+    let class = bytes.iter().position(|&sum| sum > all / 2)?;
+    Some((class, sends.last()?.at))
+}
 
 fn flood_head(sends: &[Planned], answers: &[Answer]) -> u64 {
     let tenth = sends.last().map_or(0, |last| last.at / 10);
@@ -810,6 +828,8 @@ impl Stated {
             refused: BTreeMap::new(),
             late: 0,
             flood: [(0, 0); 2],
+            flood_by: vec![(0, 0); classes],
+            carries: None,
             waited: 0,
             over_1us: 0,
             longest_ns: 0,
@@ -883,6 +903,9 @@ impl Stated {
         self.lead = (self.lead).saturating_add(lead.min(sends.len()) as u64);
         self.begin.get_or_insert(begin);
         self.end = self.end.max(answers.iter().map(|answer| answer.end).max());
+        if self.pace == (Pace::Given { flood: true }) && self.carries.is_none() {
+            self.carries = carrying(self.flood_by.len(), sends);
+        }
         if paced {
             self.bunch = self.bunch.or_else(|| bunched(begin, sends, answers));
         }
@@ -973,9 +996,14 @@ impl Stated {
             self.waited += u64::from(late && answer.waited);
             self.laid += u64::from(fill && answer.first_data != 0 && !answer.copied);
             if self.pace == (Pace::Given { flood: true }) && began && send.at > head {
-                let (late, judged) = &mut self.flood[usize::from(fill)];
-                *late += u64::from(answer.sent - ready >= self.late_ns);
-                *judged += 1;
+                let begun_late = u64::from(answer.sent - ready >= self.late_ns);
+                for (late, judged) in [
+                    &mut self.flood[usize::from(fill)],
+                    &mut self.flood_by[class],
+                ] {
+                    *late += begun_late;
+                    *judged += 1;
+                }
             }
             let sent_data = fill && answer.first_data != 0;
             let mut kept = !sent_data || self.fills_own[class].take(answer.own);
@@ -1036,16 +1064,39 @@ impl Stated {
         }
     }
 
+    /// How long the phase lasted, from its begin to its last send's end.
+    fn lasted(&self) -> u64 {
+        (self.begin.zip(self.end)).map_or(0, |(begin, end)| end.saturating_sub(begin))
+    }
+
+    /// The sign by which a flood shows that the device was its limit. `all sends`: they waited, whatever their size.
+    /// `carrying class`: the sends of the class that carries more than half of the planned bytes waited, and the
+    /// phase outlasted its tape by a tenth. The second serves an owner that keeps apart its places for large and
+    /// for small uploads, where a flood makes the large ones wait alone.
+    fn flood_sign(&self) -> Option<&'static str> {
+        let bound = |&(late, judged): &(u64, u64)| {
+            judged > 0 && late.saturating_mul(100) >= judged.saturating_mul(FLOOD_IN_100)
+        };
+        let [gets, fills] = self.flood;
+        if bound(&gets) || fills.1 >= gets.1 && bound(&fills) {
+            return Some("all sends");
+        }
+        let (class, tape) = self.carries?;
+        let outlasts = self.lasted().saturating_mul(100) >= tape.saturating_mul(FLOOD_LASTS);
+        (outlasts && bound(&self.flood_by[class])).then_some("carrying class")
+    }
+
     pub(super) fn judge(&mut self) {
         let (late, offered, late_ns) = (self.late, self.offered, self.late_ns);
         if self.pace == (Pace::Given { flood: true }) {
-            let bound = |&(late, judged): &(u64, u64)| {
-                judged > 0 && late.saturating_mul(100) >= judged.saturating_mul(FLOOD_IN_100)
-            };
-            let [gets, fills] = self.flood;
-            if !(bound(&gets) || fills.1 >= gets.1 && bound(&fills)) {
+            if self.flood_sign().is_none() {
+                let [gets, fills] = self.flood;
+                let (large, tape) = self
+                    .carries
+                    .map_or(((0, 0), 0), |(class, tape)| (self.flood_by[class], tape));
+                let lasted = self.lasted();
                 self.fail(|| {
-                    format!("{} of {} gets and {} of {} fills of a flood began late behind its head, fewer than {FLOOD_IN_100} in 100 of either", gets.0, gets.1, fills.0, fills.1)
+                    format!("{} of {} gets and {} of {} fills of a flood began late behind its head, fewer than {FLOOD_IN_100} in 100 of either; of the class that carries its bytes {} of {}, and it lasted {lasted} ns for a tape of {tape}", gets.0, gets.1, fills.0, fills.1, large.0, large.1)
                 });
             }
         } else if late.saturating_mul(LATE_IN) > offered {
@@ -1134,7 +1185,15 @@ impl Stated {
         stated["thread"] = work;
         if self.pace == (Pace::Given { flood: true }) {
             let [gets, fills] = self.flood.map(|(late, judged)| json!([late, judged]));
-            stated["flood_late"] = json!({"gets": gets, "fills": fills});
+            stated["flood_late"] = json!({
+                "gets": gets,
+                "fills": fills,
+                "by_class": self.flood_by,
+                "carries": self.carries.map(|(class, _)| class),
+                "tape_ns": self.carries.map(|(_, tape)| tape),
+                "lasted_ns": self.lasted(),
+                "sign": self.flood_sign(),
+            });
         }
         if let Some((begin, end)) = self.begin.zip(self.end) {
             (stated["begin_ns"], stated["end_ns"]) = (json!(begin), json!(end));
