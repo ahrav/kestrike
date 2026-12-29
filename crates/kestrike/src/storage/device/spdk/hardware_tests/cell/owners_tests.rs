@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 
 use super::super::gated::ops::{Deadlines, Limits, Retire, Stage, limits};
 use super::cap::Capped;
+use super::loads::{Answer, End, Planned};
+use super::ops::Compare;
 use super::ops::{Class, Op, Outcome, Request, content};
 use super::owner::{CellRig, Cut};
-use super::owners::{Part, Served, Words, ending, record, run};
+use super::owners::{Offered, Part, Served, Words, ending, phase, record, run};
 use super::shipped::{Behind, Device, Marks, Parts, Plan, Report, Seats, Sizes, life};
 use super::sim::Sim;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
@@ -613,7 +615,6 @@ fn part(ground: &Ground, owner: usize) -> Part {
             "get_bytes": shaped.get_bytes,
             "puts": shaped.puts,
             "small_puts": shaped.small_puts,
-            "device_refused": load(&range.counts.device_refused),
         }),
         lives: range.lives.lock().unwrap().clone(),
         served: Served {
@@ -623,6 +624,7 @@ fn part(ground: &Ground, owner: usize) -> Part {
             other: load(&range.counts.other),
         },
         refused_as: range.counts.refused_as.lock().unwrap().clone(),
+        device_refused: load(&range.counts.device_refused),
     }
 }
 
@@ -807,4 +809,120 @@ fn the_cell_s_files_of_several_owners_call_no_part_of_an_owner_s_turn() {
     }
     let planted = ["owner", "poll(now);\nduties", "step(now)"].join(".");
     assert_eq!(turned(&planted), ["poll", "step"]);
+}
+
+fn asked(op: Op, at: u64) -> Planned {
+    Planned {
+        at,
+        class: 0,
+        op,
+        key: [0; 32],
+        body: (0, 0),
+        compare: Compare::Whole,
+    }
+}
+
+fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
+    Answer {
+        sent,
+        first_data: 0,
+        end,
+        own: 0,
+        copied: false,
+        end_kind,
+    }
+}
+
+fn offered<'p>(begin: u64, sends: &'p [Planned], answers: &'p [Answer]) -> Offered<'p> {
+    Offered {
+        begin,
+        lead: 0,
+        sends,
+        answers,
+    }
+}
+
+#[test]
+fn a_phase_s_sum_counts_each_owner_s_ends_inside_the_window_that_all_share() {
+    let gets = [asked(Op::Get, 0); 4];
+    let hit = |sent, end| answered(sent, end, End::Hit);
+    let first = [
+        hit(1_000, 2_000),
+        hit(2_000, 4_000),
+        hit(4_000, 7_000),
+        hit(7_000, 11_000),
+    ];
+    let second = [
+        hit(3_000, 5_000),
+        hit(5_000, 6_000),
+        hit(6_000, 9_000),
+        hit(9_000, 10_000),
+    ];
+    let owners = [offered(0, &gets, &first), offered(0, &gets, &second)];
+    let stated = phase("hits", false, &owners).unwrap();
+    assert_eq!(
+        stated["window"],
+        serde_json::json!({"begin_ns": 3_000, "end_ns": 10_000})
+    );
+    let figure = |count: u64, per_second: u64, p50: u64| {
+        serde_json::json!({
+            "count": count, "per_second": per_second,
+            "p50_ns": p50, "p90_ns": 3_000, "p99_ns": 3_000,
+        })
+    };
+    let hits = &stated["hits"];
+    assert_eq!(hits["owners"][0], figure(2, 285_714, 2_000));
+    assert_eq!(hits["owners"][1], figure(4, 571_428, 1_000));
+    assert_eq!(
+        hits["sum"],
+        figure(6, 857_142, 2_000),
+        "eight ends, six of them inside the window"
+    );
+    let least = serde_json::json!({"owner": 0, "per_second": 285_714, "p99_ns": 3_000});
+    assert_eq!(hits["least"], least);
+    assert_eq!(stated["fills"]["sum"]["count"], 0);
+}
+
+#[test]
+fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_end() {
+    let sends = [asked(Op::Fill, 0), asked(Op::Fill, 2_000)];
+    let stored = |sent, end| answered(sent, end, End::Stored);
+    let first = [stored(1_500, 2_500), stored(3_000, 6_000)];
+    let second = [
+        stored(2_000, 3_000),
+        answered(4_000, 5_000, End::Refused(9)),
+    ];
+    let owners = [
+        offered(1_000, &sends, &first),
+        offered(2_000, &sends, &second),
+    ];
+    let stated = phase("fills", true, &owners).unwrap();
+    assert_eq!(
+        stated["window"],
+        serde_json::json!({"begin_ns": 2_000, "end_ns": 5_000})
+    );
+    let fills = &stated["fills"];
+    let counts = |of: &serde_json::Value| (of["count"].clone(), of["per_second"].clone());
+    assert_eq!(counts(&fills["owners"][0]), (1.into(), 333_333.into()));
+    assert_eq!(counts(&fills["owners"][1]), (1.into(), 333_333.into()));
+    assert_eq!(
+        fills["owners"][0]["p99_ns"], 1_500,
+        "2,500 less the planned 1,000"
+    );
+    assert_eq!(fills["sum"]["count"], 2);
+    assert_eq!(fills["sum"]["p99_ns"], 1_500);
+}
+
+#[test]
+fn a_phase_whose_owners_share_no_window_or_answer_a_part_of_their_sends_gives_no_sum() {
+    let gets = [asked(Op::Get, 0); 2];
+    let hit = |sent, end| answered(sent, end, End::Hit);
+    let early = [hit(1_000, 2_000), hit(2_000, 3_000)];
+    let late = [hit(3_000, 4_000), hit(4_000, 5_000)];
+    let apart = [offered(0, &gets, &early), offered(0, &gets, &late)];
+    let refused = phase("hits", false, &apart).unwrap_err();
+    assert_eq!(refused, "hits: the owners share no window");
+    let short = [offered(0, &gets, &early), offered(0, &gets, &late[..1])];
+    let refused = phase("hits", false, &short).unwrap_err();
+    assert_eq!(refused, "hits: owner 1 holds 1 answers to 2 sends");
 }
