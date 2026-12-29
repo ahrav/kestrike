@@ -40,30 +40,36 @@ leave some free. Where KESTRIKE_CELL_KIND is set it also adds _SERIAL, the drive
 cache name made from that serial; an st1 volume gets its volume ID as _VOLUME and no _SERIAL.
 DIR is a new directory, which the command makes: an absolute path with no .. in it, below directories that no
 other user can write.
+DEVICE is the plain node of a whole NVMe namespace, as /dev/nvme0n1, and no partition, link or other path: the
+command finds a drive's holder by that name. The kind hdd is an attached volume here, and no local disk.
 CPUS is a list as 0-3,8 of two processors or more below 128, to which the owner is bound and no other owner of
 the call. Take them from node 0, where the pages are, and keep other work and this command off them and off
 their sibling threads. The measuring thread takes the one it starts on, and the others hold its helpers.
 No owner starts while a drive is held: the command asks every 200 ms, for 180 seconds at the most, whether a
 process has a drive open or udev holds events back, and starts all owners once two asks in a row find none.
+The asks read the open files of the host's processes ahead of the first start, so the command refuses to run
+in another PID namespace than the host's, and an owner's bind is the whole check. Each owner overwrites its
+drive ahead of load.
 udev opens a drive again behind a writer's close, and an owner refuses to bind a drive that anyone has open.
 An owner writes a phase's word when it is ready for the phase. The command writes the word back to all once
 every owner's stands, and load not before --load-at-us, microseconds of the host's CLOCK_MONOTONIC in this
 boot, which has to come ahead of the command's own end. The words are load, steady, saturation, restart and
 refill, or the first three where KESTRIKE_CELL_ENDS reads saturation.
 An owner that exits or ends its gate early or writes another word closes every gate, and so do SIGINT, SIGTERM
-and SIGHUP to this command: each owner then ends by itself at its next wait. PROGRAM leaves its gate's ends
+and SIGHUP to this command: each owner then ends by itself at its next wait. An owner that exits while a
+process it started holds its gate open is a fault as well. PROGRAM leaves its gate's ends
 open in no process that it starts. The command signals no owner. On a host with no IOMMU a killed owner leaves
 its drive able to write to memory. An owner's own limit ends it, and the command waits at most that limit and
-120 seconds more, beside the start of an owner that the kernel holds; it then ends, names the owner and leaves
+120 seconds more behind its asks, beside the start of an owner that the kernel holds; it then ends, names the owner and leaves
 it running. docs/agents/tools.md, section Owners in step, says when its drive may be bound again.
 DIR keeps each owner's state directory owner-N, its standard output owner-N.out and error owner-N.err, and
 start-record, one JSON object with the boot, the count of asks, the releases, each owner's exit or signal and the
 refusal, which ends with the first line of a failed owner's error. released_us of a phase is the clock's reading
 ahead of its first word, for a phase whose word every owner's pipe took. Under an owner whose exit and signal are
 null and whose pid is not, unread says what the last look found.
-Exit 0: every owner exited 0 behind its last phase, and no signal arrived. Exit 1: another end; start-record
+Exit 0: every owner exited 0 behind its last phase, and no signal arrived while an owner ran. Exit 1: another end; start-record
 holds the cause. Exit 2: a usage fault, too few pages, a variable, the boot or the host's clock that is not read,
-or an entry at DIR. Exit 3: a write failed, and start-record may stand; its text follows on standard error.
+a PID or time namespace other than the host's, or an entry at DIR. Exit 3: a write failed, and start-record may stand; its text follows on standard error.
 ";
 
 pub(in super::super) fn owner(flag: &str, word: Option<&OsString>) -> Result<Owner, String> {
@@ -252,12 +258,6 @@ pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
                    of a drive outside its own";
         return Err(why.to_owned());
     }
-    let dir = above.join(dir.file_name().unwrap_or_default());
-    match dir.to_str() {
-        Some(_) => Ok(dir),
-        None => Err(format!("--dir leads to {dir:?}, which is not UTF-8")),
-    }
-}
     if dir.symlink_metadata().is_ok() {
         return Err(format!("{dir:?}: an entry stands at --dir"));
     }
@@ -267,6 +267,12 @@ pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
     if !shared.is_empty() {
         return Err(format!("--dir: another user can write {shared:?}"));
     }
+    let dir = above.join(dir.file_name().unwrap_or_default());
+    match dir.to_str() {
+        Some(_) => Ok(dir),
+        None => Err(format!("--dir leads to {dir:?}, which is not UTF-8")),
+    }
+}
 
 fn prepared(args: &[OsString], environ: Environ) -> Result<Asked, String> {
     let mut asked = arguments(args, environ).map_err(|why| format!("{why}\n{USAGE}"))?;

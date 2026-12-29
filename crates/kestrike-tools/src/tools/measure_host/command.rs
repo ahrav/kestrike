@@ -46,7 +46,8 @@ A drive can serve a burst to the first load that asks for more than it holds. Be
 the record states under settled the rate behind the burst: behind --burst-s seconds of the shared window, 5
 to 86400 and 20 where unset, or for load behind the microsecond by which --burst-bytes bytes, one sum over
 all owners, had ended in it, where given. A completion at settled.begin_us itself counts behind seconds and
-is left out behind bytes. It is null where fewer than five seconds stand behind them. For saturation it
+is left out behind bytes. It is null where fewer than five seconds stand behind them, and where the bytes
+never come together. For saturation it
 counts the hits alone.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N, or an N of 0 (no unit); a directory that is absent or not

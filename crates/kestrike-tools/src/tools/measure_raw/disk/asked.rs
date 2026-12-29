@@ -446,10 +446,13 @@ of their own, and the rest starts at its end. Each queue takes whole MiB of the 
 runs the whole requests that they hold. Ahead of its condition the command refuses a burst or a rest that
 gives a queue under the least region of the workload's requests, and one whose whole requests differ from
 the bytes asked by over 1 percent. settled in the record sums the counted rates over the drives and is null where a drive
-counted for under five seconds; length and the burst repeat what was asked. A point whose drives counted for
-unlike times, the shortest under nine tenths of the longest, is refused.
---start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio does not start, and
-fio_start_us in the record is the clock's reading at fio's start as a process, ahead of its first request.
+counted for under five seconds; length repeats what was asked, and the burst stands inside settled, so a record
+whose settled is null holds no burst. A point whose drives counted for
+unlike times, the shortest under nine tenths of the longest, is refused. A point whose --seconds cannot end
+inside --limit-s is refused ahead of its condition, counted from --start-at-us where it is given.
+--start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio's load does not start; a
+condition that the point makes begins at once. fio_start_us in the record is the clock's reading at fio's
+start as a process, ahead of its first request, and null where fio did not start.
 --depth is a queue's, 1 to 256, and --queues each drive's; the drives share LIST in equal parts. The
 loads are random reads, sequential writes and a mix of 95 percent random reads and 5 percent
 sequential writes. --size is a multiple of 4 KiB up to 1 MiB, and --workload takes the object sizes
