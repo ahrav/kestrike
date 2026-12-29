@@ -595,12 +595,14 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
 /// holds the lock over it, and leaves the action as it is while the value is `true`.
 static PARKED: Mutex<bool> = Mutex::new(false);
 
+/// Locks [`PARKED`]. A caller that installs or restores the action of SIGINT or SIGHUP holds the returned lock across
+/// the change, and makes none while the value is `true`.
 pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
     PARKED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. A guard's drop and a later guard
-/// leave SIGINT and SIGHUP so.
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. SIGINT and SIGHUP stay so, since each caller
+/// of [`signals_ignored`] leaves their actions alone behind it.
 pub(crate) fn ignore_terminal_signals() {
     let mut parked = signals_ignored();
     *parked = true;
