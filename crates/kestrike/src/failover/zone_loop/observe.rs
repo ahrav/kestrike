@@ -252,14 +252,15 @@ pub struct ShardView {
 pub enum Exit {
     /// The survey holds a pending volume-loss receipt, or holds zero pending receipts.
     Outside,
-    /// The receipt's cause names another owner than the shard record, or page 0 reads [`PageZero::Fenced`].
+    /// `receipt.cause.names(&self.record)` returns `false`, page 0 reads [`PageZero::Fenced`], or the shard record
+    /// names a standby while page 0 reads [`PageZero::Unfenced`].
     Ended,
     /// The page read failed, the store holds zero bytes for page 0, the page reads [`PageZero::Unjudged`], or the
     /// survey skipped the read.
     Unread,
     /// Page 0 reads [`PageZero::Sealed`].
     Sealed,
-    /// Page 0 reads [`PageZero::Unfenced`].
+    /// Page 0 reads [`PageZero::Unfenced`], and the shard record names no standby.
     Unfenced,
 }
 
@@ -597,6 +598,7 @@ impl ShardRecords {
         match self.page_zero {
             Some(Ok(PageZero::Fenced)) => Exit::Ended,
             Some(Ok(PageZero::Sealed)) => Exit::Sealed,
+            Some(Ok(PageZero::Unfenced)) if self.record.standby.is_some() => Exit::Ended,
             Some(Ok(PageZero::Unfenced)) => Exit::Unfenced,
             Some(Ok(PageZero::Unjudged) | Err(_)) | None => Exit::Unread,
         }
