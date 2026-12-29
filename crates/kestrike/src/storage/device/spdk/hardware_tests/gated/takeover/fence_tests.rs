@@ -99,7 +99,8 @@ fn fence(commands: Vec<Command>) -> Fence {
 /// Each row takes one thing from a restart's fence, and the refusal names what the fence then lacks, with the first
 /// command that did not succeed. A rule that read the preempt's presence alone, any command with a listing, any Report
 /// in the place of the nearest, any holder or the pair that the record itself names would pass one of them. A refused
-/// command ahead of a whole sequence and a registrant that holds nothing are none of them.
+/// command ahead of a whole sequence and a registrant that holds nothing are none of them. Of two own preempts that
+/// succeeded the last one is judged: a rule that read the first would pass the second pair of rows the other way round.
 #[test]
 fn a_fence_is_a_result_only_with_an_own_preempt_that_succeeded_between_two_reports_of_the_own_hold()
 {
@@ -247,6 +248,19 @@ fn a_fence_is_a_result_only_with_an_own_preempt_that_succeeded_between_two_repor
         };
         assert_eq!(judged(&failed), ended(what, at + 1, "Report", "Nvme(262)"));
     }
+    // Two own preempts that succeeded, each with a Report ahead of it: the last one stands between the Reports that
+    // decide, whatever the Report ahead of the first one shows.
+    let twice = |first: &Vec<Row>, second: &Vec<Row>| {
+        judged(&|all| {
+            all[0] = report(first.clone());
+            all[2] = report(second.clone());
+            all.extend(restart().into_iter().skip(1));
+        })
+    };
+    assert_eq!(
+        [twice(&gone, &whole), twice(&whole, &gone)],
+        [Ok(()), refused(ahead)]
+    );
 }
 
 /// A Report shorter than its header of 64 bytes, or than the rows it declares, does not read. One that lists nothing
@@ -553,6 +567,13 @@ fn given_by(form: Form) -> Taking {
 /// report that stands behind it. A verdict is one `RESULT` line with one `CLOCK` line behind it, and a check with none
 /// prints nothing.
 fn checked(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) -> Checked {
+    reaching(exercise, arm, taking, ordinal).0
+}
+
+/// `reaching` is [`checked`] with whether the check reached a seam of the standing check: the look for a listening
+/// owner or the connection. A check that ends ahead of the standing check reaches neither, so it asks the owner for
+/// nothing and appends no row.
+fn reaching(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) -> (Checked, bool) {
     let mut exercise = exercise.clone();
     exercise.arm = arm;
     let dir = exercise.base.state.clone();
@@ -560,7 +581,16 @@ fn checked(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) ->
         boot: None,
         host_time: false,
     };
-    let seams = (commands::answering, commands::remote);
+    let reached = Cell::new(false);
+    let listening = |dir: &Path| {
+        reached.set(true);
+        commands::answering(dir)
+    };
+    let connect = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        reached.set(true);
+        commands::remote(exercise, pattern, opening)
+    };
+    let seams = (listening, connect);
     let mut out = Vec::new();
     let by = (own_euid(), taking.map(given_by));
     let exit = checking(exercise, by, &seen, seams, &mut clock_us, &mut out);
@@ -573,7 +603,7 @@ fn checked(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) ->
     let expected = if exit == 0 { &lines[..] } else { &[] };
     assert_eq!((tags.as_slice(), result.is_some()), (expected, exit == 0));
     let report = report.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap());
-    (exit, result, report)
+    ((exit, result, report), reached.get())
 }
 
 type Checked = (i32, Option<Value>, Value);
@@ -607,7 +637,8 @@ fn without<T>(
 /// check is a result whose one report holds the records. In the tenure of the restart each record is then taken
 /// away or changed in turn: the arm `event` withholds the result or fails it by the record's own rule, and the arm
 /// `control` keeps the standing verdict beside each. A pending record of the restart itself stands all along and
-/// takes the former's place in none of them. A failed record of an earlier start fails the later start's check. A record
+/// takes the former's place in none of them. A failed record of an earlier start, of either kind, fails the later
+/// start's check, and a verdict that a standing rule failed keeps that rule beside one. A record
 /// that is no evidence, of another session, short of an extent, unreadable or gone behind its listing, withholds the
 /// result by its name, and leaves a failure that another record proves as it is.
 #[test]
@@ -666,10 +697,15 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         Some(line(&fence))
     };
     let commands = |_: &AtomicBool| {
-        // The restart's form record alone is lost, ahead of any record of its disk: the former's shows the form.
-        let lost = || checked(exercise, Arm::Event, None, 2);
-        let lost = without(dir, ("takeover", 2), &gone, lost);
-        assert_eq!((lost.0, lost.2), (2, Value::Null), "a lost form record");
+        // The restart's form record alone is lost, ahead of any record of its disk: the former's shows the form, and
+        // the check ends ahead of the standing check.
+        let lost = || reaching(exercise, Arm::Event, None, 2);
+        let (lost, reached) = without(dir, ("takeover", 2), &gone, lost);
+        assert_eq!(
+            (lost.0, lost.2, reached),
+            (2, Value::Null, false),
+            "a lost form record"
+        );
         let first = succeeded(exercise);
         assert_eq!(first.0, 0, "{first:?} {:?}", standing(dir, "fence", 2));
         std::fs::remove_file(dir.join(record_name(ASK, 2))).unwrap();
@@ -720,10 +756,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         laid("pending", 2, as_start(text("pending", 1).unwrap(), 1, 2));
         let check = |arm| checked(exercise, arm, OWN.takeover, 2);
         let whole = check(Arm::Event);
+        let ((unworded, ..), reached) = reaching(exercise, Arm::Event, None, 2);
         assert_eq!(
-            checked(exercise, Arm::Event, None, 2).0,
-            2,
-            "a check with no word"
+            (unworded, reached),
+            (2, false),
+            "a check with no word ends ahead of the standing check"
         );
         type Change<'c> = &'c dyn Fn(&str) -> Option<String>;
         let unread = |_: &str| Some("{}\n".to_owned());
@@ -753,6 +790,17 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         let both = without(dir, ("overwrite", 2), &unequal, || {
             without(dir, ("readback", 2), &unequal, || check(Arm::Event))
         });
+        // A verdict that a standing rule failed keeps that rule beside a record of an unequal extent.
+        let kept = without(dir, ("overwrite", 2), &unequal, || {
+            let mut event = exercise.clone();
+            event.arm = Arm::Event;
+            let failed = json!({"ok": false, "reason_code": "check:3"});
+            let report = json!({"result": failed});
+            let taken = Taken::of(&event, 2, given_by(Form::Own));
+            let (_, verdict) = taken.ruled(report, Ok((failed, "{}".to_owned())));
+            verdict.map(|(result, _)| result["reason_code"].clone())
+        });
+        assert_eq!(kept, Ok(json!("check:3")), "a standing failure's rule");
         let beside =
             [("overwrite", "readback"), ("readback", "overwrite")].map(|(fails, reads)| {
                 without(dir, (fails, 2), &unequal, || {
@@ -771,10 +819,13 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             LISTED.set(None);
             given
         });
-        let earlier = unequal(&text("readback", 2).unwrap()).unwrap();
-        laid("readback", 1, as_start(earlier, 2, 1));
-        let earlier = check(Arm::Event);
-        std::fs::remove_file(dir.join(record_name("readback", 1))).unwrap();
+        let earlier = ["readback", "overwrite"].map(|kind| {
+            let failed = unequal(&text(kind, 2).unwrap()).unwrap();
+            laid(kind, 1, as_start(failed, 2, 1));
+            let given = check(Arm::Event);
+            std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+            given
+        });
         (fenced.1, whole, judged, both, (earlier, beside, vanished))
     };
     let rigs = (&mut rig, &mut doubled);
@@ -835,11 +886,13 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         .collect();
     assert_eq!(event, expected);
     assert_eq!(read(&both), (0, "check:overwrite".to_owned()));
-    assert_eq!(
-        read(&earlier),
-        (0, "check:readback".to_owned()),
-        "an earlier start's record"
-    );
+    for (given, rule) in earlier.iter().zip(["check:readback", "check:overwrite"]) {
+        assert_eq!(
+            read(given),
+            (0, rule.to_owned()),
+            "an earlier start's record"
+        );
+    }
     for (given, rule, refused) in [
         (&beside[0], "check:overwrite", "cell-readback.2"),
         (&beside[1], "check:readback", "cell-overwrite.2"),
