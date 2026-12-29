@@ -262,7 +262,7 @@
 //!   behind that time. The caller reads a survey's loop time at the survey's entry, ahead of its reads
 //!   (REQUEST-RETURNED in `zone_loop::actuate`), so the first absence's time follows the first listing's read
 //!   and the last survey's time precedes its own: the two reads stand the settle time apart, and the debt ends
-//!   one survey later, at the least, than the settle time behind its first omitting listing. A listing that
+//!   no earlier than the settle time behind the survey that followed its first omitting listing. A listing that
 //!   shows the instance starts that pair again, with or without its time, and so does a sighting of a refused
 //!   listing that holds the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in
 //!   `zone_loop::reclaim`). The replacement
@@ -4378,8 +4378,10 @@ enum Absence {
     Dated(u64),
 }
 
-/// One replacement volume's attachment debt (ATTACH-DEBT): the shard its receipt serves, the host its attach
-/// event names and the time it started, with the evidence the loop holds of the attachment.
+/// One replacement volume's attachment debt (ATTACH-DEBT): the shard its receipt serves, the host it charges
+/// and the time it started, with the evidence the loop holds of the attachment. The host is that of the loop's
+/// own attach record write (`Debts::wrote`), or of the attach event of a record that `debtor` admits, as a
+/// survey (`recorded`) or the restart read took it. The volume's record can name another host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Debt {
     shard: Shard,

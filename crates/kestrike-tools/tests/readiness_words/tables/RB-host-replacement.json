@@ -249,7 +249,7 @@
           "The loop starts the debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event alone",
           "the second of two reports of the host from one boot, the second of a later sequence, each with a known `headroom.attachments` gauge and an entry of the volume",
           "the second of two volume listings that both omit the host's instance on the volume, read by a survey whose time stands `detach_settle_us` or more behind the time of the first survey that started after the first of the two was read",
-          "The loop takes a survey's time once, ahead of the survey's reads, so the time the first listing counts from was taken after that listing was read, and the two listings stand `detach_settle_us` or more apart: a debt ends this way one survey later, at the least, than `detach_settle_us` after its first such listing",
+          "The loop takes a survey's time once, ahead of the survey's reads, so the time the first listing counts from was taken after that listing was read, and the two listings stand `detach_settle_us` or more apart: a debt ends this way no earlier than `detach_settle_us` after the survey that followed its first such listing",
           "a survey that reads the shard's records with no pending receipt that names the volume",
           "and `debt_max_us` after the debt started",
           "while that read is owed it charges every host every attachment slot",

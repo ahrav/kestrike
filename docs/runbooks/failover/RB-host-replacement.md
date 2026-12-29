@@ -779,7 +779,7 @@ For the shard of each role, the named host:
    shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. The
    loop takes a survey's time once, ahead of the survey's reads, so the time the first listing counts from was
    taken after that listing was read, and the two listings stand `detach_settle_us` or more apart: a debt ends
-   this way one survey later, at the least, than `detach_settle_us` after its first such listing. A
+   this way no earlier than `detach_settle_us` after the survey that followed its first such listing. A
    sighting of the instance on the volume between the two listings, in a whole listing or in the rows that a
    failed listing read, starts that pair again. The replacement step's own read of the volume's attachments
    starts it again where it shows the instance of the host the debt charges, and not where it shows another
