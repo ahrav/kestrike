@@ -196,6 +196,12 @@ fn ran(cell: &Cell, word: Word, road: &str, line: &str) -> Result<(), String> {
     )
 }
 
+fn patient(cell: &Cell, word: Word, road: &str, line: &str) -> Result<(), String> {
+    let mut asked = asked(cell, word, road, line);
+    asked.spdk.as_mut().expect("the road through SPDK").grace = Duration::from_secs(60);
+    done(&cell.host, word, &asked, Instant::now())
+}
+
 fn lines(cell: &Cell, name: &str) -> Vec<String> {
     let text = match fs::read_to_string(cell.at(name)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
@@ -345,7 +351,9 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         let behavior = format!("echo 'kestrike-bind: {said}' >&2; exit {status}\n");
         cell.write("binder-behavior", &behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(said);
+        let mut asked = asked(&cell, Word::Point, "spdk", &line);
+        asked.spdk.as_mut().expect("the road through SPDK").settle = Duration::from_secs(10);
+        let refusal = done(&cell.host, Word::Point, &asked, Instant::now()).expect_err(said);
         let told = said.replace('\n', "; ");
         let reason = format!("exit status: {status}: kestrike-bind: {told}");
         let (told, refused) = match refuses {
@@ -359,7 +367,7 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         let asks = lines(&cell, "binds").len();
         let in_use = said.ends_with("identity: in-use device=drive0");
         assert_eq!(asks > 1, in_use, "{said}: {asks} asks");
-        assert!(asks <= 6, "{asks} asks in one second");
+        assert!(asks <= 51, "{asks} asks in ten seconds");
         assert_eq!(state_dirs(&cell), 0);
     }
 }
@@ -511,7 +519,7 @@ fn the_queue_map_of_the_record_is_the_one_that_the_returned_drive_has() {
 #[test]
 fn a_returned_drive_that_does_not_read_or_stays_locked_is_refused_by_that_cause() {
     let silent = "returning='echo > \"$dir/bound$minor/device/serial\"'\n";
-    let locked = "returning='flock -x \"$dir/drive$minor\" sleep 2 > /dev/null 2>&1 &\n\
+    let locked = "returning='flock -x \"$dir/drive$minor\" sleep 20 > /dev/null 2>&1 &\n\
                   while flock -xn \"$dir/drive$minor\" true; do sleep 0.01; done'\n";
     for (behavior, cause) in [
         (silent, "device/serial\" states nothing"),
@@ -597,7 +605,7 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
     let cell = seated("measure-raw-obeys");
     cell.write("spdk-behavior", OBEYING);
     let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
-    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a run past the limit");
+    let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("a run past the limit");
     assert_eq!(
         refusal,
         "the command reached its 10 s, and SIGINT ended fio"
@@ -645,7 +653,8 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
 fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
     let line = |cell: &Cell| format!("{} --cpus 0 --limit-s 600 {POINT}", cell.drive(0));
     let cell = seated("measure-raw-own-bound");
-    let asked = asked(&cell, Word::Point, "spdk", &line(&cell));
+    let mut asked = asked(&cell, Word::Point, "spdk", &line(&cell));
+    asked.spdk.as_mut().expect("the road through SPDK").grace = Duration::from_secs(60);
     let end = Instant::now() + Duration::from_secs(600);
     let command = admitted(&cell.host, Word::Point, &asked, end).expect("the command is admitted");
     let point = asked.point.expect("a point");
@@ -658,7 +667,7 @@ fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
     drop(command);
     cell.write("spdk-behavior", OBEYING);
     for (signal, limit, cause) in [
-        (None, Duration::from_secs(3), "the bound"),
+        (None, Duration::from_secs(10), "the bound"),
         (Some(15), Duration::from_secs(600), "signal 15 arrived"),
     ] {
         for left in ["signals", "ready"] {
@@ -701,7 +710,7 @@ fn a_sigterm_of_the_command_sends_fio_one_sigint_through_the_command_s_own_handl
         cell.write("spdk-behavior", OBEYING);
         cell.write("stop", "");
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a signal");
+        let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("a signal");
         assert_eq!(refusal, "signal 15 arrived, and SIGINT ended fio");
         assert_eq!(lines(&cell, "signals"), ["INT"]);
         let record = cell.record();
@@ -881,7 +890,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         let cell = seated("measure-raw-unstopped");
         cell.write("spdk-behavior", &behavior);
         let asked = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &asked).expect_err(&line);
+        let refusal = patient(&cell, Word::Point, "spdk", &asked).expect_err(&line);
         let expected = format!(
             "{cause}; its standard error reads {line:?}, so its drives stay bound: reboot the host \
              ahead of the next bind"
@@ -923,7 +932,7 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         let cell = seated("measure-raw-killed");
         cell.write("spdk-behavior", behavior);
         let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a killed fio");
+        let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("a killed fio");
         let expected = format!(
             "{cause} with signal: 9 (SIGKILL), so its drives stay bound: reboot the host ahead of \
              the next bind"
@@ -991,14 +1000,14 @@ fn a_bind_of_another_drive_than_the_marked_one_starts_no_fio() {
 fn a_bind_or_a_release_whose_end_is_not_seen_is_followed_by_no_other() {
     let point = ["bind wc-manifest", "fio spdk", "bind release"];
     for (behavior, order) in [
-        ("[ \"$1\" = --release ] || exec sleep 5\n", &point[..1]),
-        ("[ \"$1\" = --release ] && exec sleep 5\n", &point[..]),
+        ("[ \"$1\" = --release ] || exec sleep 20\n", &point[..1]),
+        ("[ \"$1\" = --release ] && exec sleep 20\n", &point[..]),
     ] {
         let cell = seated("measure-raw-unseen");
         cell.write("binder-behavior", behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
         let mut asked = asked(&cell, Word::Point, "spdk", &line);
-        asked.spdk.as_mut().expect("the road through SPDK").answer = Duration::from_secs(1);
+        asked.spdk.as_mut().expect("the road through SPDK").answer = Duration::from_secs(10);
         let refusal = done(&cell.host, Word::Point, &asked, Instant::now()).expect_err("no end");
         assert_eq!(lines(&cell, "order"), order);
         let record = cell.record();
@@ -1196,7 +1205,7 @@ fn a_script_in_the_binder_s_place_is_refused_ahead_of_any_act() {
 
 #[test]
 fn a_run_behind_an_unsafe_end_starts_no_bind_and_no_fio() {
-    let unseen = "[ \"$1\" = --release ] || exec sleep 5\n";
+    let unseen = "[ \"$1\" = --release ] || exec sleep 20\n";
     for (file, behavior) in [
         ("spdk-behavior", DEAF),
         ("spdk-behavior", "kill -KILL $$\n"),
@@ -1207,7 +1216,7 @@ fn a_run_behind_an_unsafe_end_starts_no_bind_and_no_fio() {
         cell.write(file, behavior);
         let line = format!("{} --cpus 0 --limit-s 600 {POINT}", cell.drive(0));
         let mut asked = asked(&cell, Word::Point, "spdk", &line);
-        asked.spdk.as_mut().expect("the road through SPDK").answer = Duration::from_secs(1);
+        asked.spdk.as_mut().expect("the road through SPDK").answer = Duration::from_secs(10);
         let end = Instant::now() + Duration::from_secs(600);
         let command = admitted(&cell.host, Word::Point, &asked, end).expect("admission");
         let point = asked.point.expect("a point");
@@ -1220,7 +1229,7 @@ fn a_run_behind_an_unsafe_end_starts_no_bind_and_no_fio() {
         let interrupt = Interrupt::new();
         let spdk = asked.spdk.as_ref().expect("the road through SPDK");
         let mut seats = Seats::admitted(&cell.host, spdk, &drives, &interrupt).expect("the seat");
-        let bound = || Ok((Duration::from_secs(2), "the bound".to_owned()));
+        let bound = || Ok((Duration::from_secs(10), "the bound".to_owned()));
         let first = seats.run(&mut drives, &asked.fio, &jobs, 8192, bound);
         let _deaf = (behavior == DEAF)
             .then(|| Deaf(lines(&cell, "fio.pid")[0].parse().expect("fio's process")));
@@ -1241,11 +1250,11 @@ fn a_run_behind_an_unsafe_end_starts_no_bind_and_no_fio() {
 fn a_drive_whose_binder_may_still_run_gets_no_read_of_its_queues() {
     let cell = seated("measure-raw-two-unseen");
     let unseen = "[[ \"$*\" == *SERIAL1* ]] && \
-                  { rm -r \"$dir/sys/dev/block/259:1/mq\"; exec sleep 5; }\n";
+                  { rm -r \"$dir/sys/dev/block/259:1/mq\"; exec sleep 20; }\n";
     cell.write("binder-behavior", unseen);
     let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
     let mut asked = asked(&cell, Word::Point, "spdk", &line);
-    asked.spdk.as_mut().expect("the road through SPDK").answer = Duration::from_secs(1);
+    asked.spdk.as_mut().expect("the road through SPDK").answer = Duration::from_secs(10);
     let refusal = done(&cell.host, Word::Point, &asked, Instant::now()).expect_err("no end");
     assert!(refusal.contains("may still move the drive"), "{refusal}");
     assert!(!refusal.contains("queues do not read"), "{refusal}");

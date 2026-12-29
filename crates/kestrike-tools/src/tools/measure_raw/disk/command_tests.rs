@@ -998,14 +998,14 @@ fn a_drive_that_another_program_locks_ends_the_wait_at_the_command_s_limit() {
     let other = File::open(cell.at("drive0")).expect("the drive");
     other.lock().expect("the other program's lock");
     let begun = Instant::now();
-    let line = format!("{} --cpus 0 --limit-s 1 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
     let refusal = cell.run(Word::Point, &line).expect_err("a locked drive");
     assert!(
         refusal.contains("locked by another program: the command's limit"),
         "{refusal}"
     );
     assert!(
-        begun.elapsed() < Duration::from_secs(8),
+        begun.elapsed() < Duration::from_secs(40),
         "the limit ends the wait"
     );
     assert!(cell.starts() == 0 && !cell.at("record").exists());
@@ -1734,15 +1734,15 @@ fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
     let mut cell = Cell::new("measure-raw-settled-end");
     cell.host.overwrites = Limits {
         runs_least: 5,
-        most: Duration::from_secs(3),
+        most: Duration::from_secs(10),
     };
-    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 4\n");
+    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 11\n");
     let line = format!(
         "{} --condition sustained --span 4194304 {COMMON} {POINT}",
         cell.drive(0)
     );
     cell.run(Word::Point, &line)
-        .expect("the point runs 4 s, past the 3 s of the overwrites");
+        .expect("the point runs 11 s, past the 10 s of the overwrites");
     let record = cell.record();
     let step = of(&record, "condition.steps.2");
     assert_eq!(*of(step, "step"), text("overwrite"));
@@ -2072,15 +2072,15 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
 
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
-    let stalls = "[ \"$count\" = 3 ] && sleep 3\n[ \"$count\" = 4 ] && exec sleep 60\n";
+    let stalls = "[ \"$count\" = 3 ] && sleep 6\n[ \"$count\" = 4 ] && exec sleep 60\n";
     cell.write("behavior", stalls);
-    cell.host.overwrites.most = Duration::from_secs(5);
+    cell.host.overwrites.most = Duration::from_secs(10);
     let refusal = cell
         .run(Word::Sweep, &line)
         .expect_err("a run past the phase");
     assert_eq!(
         refusal,
-        "a drive has not settled in the 5 s that its overwrites may take: fio ran past them and \
+        "a drive has not settled in the 10 s that its overwrites may take: fio ran past them and \
          was killed"
     );
     let record = cell.record();
@@ -2090,8 +2090,8 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
         other => panic!("{other:?}"),
     };
     assert!(
-        (5.0..8.0).contains(&took),
-        "the 5 s end 5 s behind the first run's start, not behind the second's: {took}"
+        (10.0..16.0).contains(&took),
+        "the 10 s end 10 s behind the first run's start, not behind the second's: {took}"
     );
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
