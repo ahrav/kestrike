@@ -46,8 +46,7 @@ pub struct Shared {
     disabled: AtomicBool,
     /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
     phases: Box<[AtomicU64]>,
-    /// Each range retains its driver's `DeviceLease` after the driver drops.
-    leases: Box<[Mutex<Option<DeviceLease>>]>,
+    leases: Box<[Mutex<Vec<(u64, DeviceLease)>>]>,
 }
 
 impl Shared {
@@ -142,8 +141,9 @@ impl Holder for Lent {
     }
 
     fn left(&self, lease: DeviceLease) {
-        let slot = &self.shared.leases[self.range];
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
+        let kept = &self.shared.leases[self.range];
+        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.push((self.tenure, lease));
     }
 }
 
@@ -513,11 +513,13 @@ impl<'l, N: Native> Drive<'l, N> {
     }
 
     pub fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
-        let slot = self.shared.leases.get(range)?;
-        let ended =
-            self.disk.state == State::Stopped || self.shared.phase(range) == SeatPhase::Free;
-        let lease = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        ended.then_some(lease)?.take().map(DeviceLease::stopped)
+        let kept = self.shared.leases.get(range)?;
+        let word = self.shared.phases[range].load(Ordering::Acquire);
+        let ended = self.disk.state == State::Stopped || word & 7 == SeatPhase::Free as u64;
+        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let proven = |(tenure, _): &(u64, DeviceLease)| ended || *tenure < word >> 3;
+        let at = kept.iter().position(proven)?;
+        Some(kept.swap_remove(at).1.stopped())
     }
 }
 

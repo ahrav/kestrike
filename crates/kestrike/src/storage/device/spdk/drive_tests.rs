@@ -1259,3 +1259,81 @@ fn a_drive_dropped_ahead_of_its_proven_stop_tells_every_owner_the_controller_s_l
         );
     }
 }
+
+/// Returns each proof to the registration it names and answers how many came.
+fn returned(
+    drive: &mut Lender,
+    range: usize,
+    registrations: &mut [&mut ArenaRegistration<'static>],
+) -> usize {
+    let mut proofs = 0;
+    while let Some(proof) = drive.ended_proof(range) {
+        let named = proof.device().registration();
+        let own = registrations.iter_mut().find(|own| own.id() == named);
+        let own = own.expect("a proof names the registration that leased its driver");
+        own.device_stopped(proof).unwrap();
+        proofs += 1;
+    }
+    proofs
+}
+
+#[test]
+fn each_dropped_tenure_s_lease_comes_back_as_a_proof_where_the_next_tenure_is_lent_ahead_of_it() {
+    let mut drive = lender("two-drops");
+    let (first, sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
+    let first_registration = first.registration;
+    drop(first.disk);
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let second = owner(&mut drive, 0);
+    let second_registration = second.registration;
+    drop(second.disk);
+    assert_eq!(drive.turn(1), Turn::Lending);
+    assert_eq!(
+        drive.shared.phase(0),
+        SeatPhase::Free,
+        "premise: the holder drained both tenures"
+    );
+    let proofs = returned(
+        &mut drive,
+        0,
+        &mut [&mut *first_registration, &mut *second_registration],
+    );
+    assert_eq!(
+        (
+            proofs,
+            first_registration.devices(),
+            second_registration.devices()
+        ),
+        (2, 0, 0),
+        "each dropped driver's lease returns to its own registration"
+    );
+    assert_eq!(sibling.phase(), SeatPhase::Lent);
+    assert_eq!(controller_calls(), 0, "{:?}", calls());
+}
+
+#[test]
+fn a_stopped_driver_dropped_beside_its_range_s_next_tenure_gives_its_proof_while_that_tenure_serves()
+ {
+    let mut drive = lender("dropped-beside");
+    let mut old = owner(&mut drive, 0);
+    assert_eq!(old.submit(true, 0, 0), Ok(()));
+    assert_eq!(old.disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let mut next = owner(&mut drive, 0);
+    assert_eq!(next.submit(true, 0, 0), Ok(()));
+    let old_registration = old.registration;
+    drop(old.disk);
+    assert_eq!(next.phase(), SeatPhase::Lent);
+    let proofs = returned(&mut drive, 0, &mut [&mut *old_registration]);
+    assert_eq!(
+        (proofs, old_registration.devices()),
+        (1, 0),
+        "the drained tenure's proof waits for no later tenure's end"
+    );
+    assert_eq!(next.registration.devices(), 1);
+    assert_eq!(next.pick(4), [(0, 0)], "the next tenure serves on");
+    assert!(
+        drive.ended_proof(0).is_none(),
+        "the serving tenure's lease stays with its driver"
+    );
+}
