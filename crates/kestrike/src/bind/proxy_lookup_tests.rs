@@ -13,7 +13,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 
 use super::eni::{Eni, EniError, without_proxy};
-use super::fake_neighbors::{Entry, READ, json, not_found};
+use super::fake_neighbors::{Entry, READ, not_found};
 use super::fixture::{
     ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, neighbor_entry, not_run,
     spawn_quiet,
@@ -253,7 +253,11 @@ fn a_later_read_s_lookup_refuses_a_hop_that_an_earlier_read_resolved() {
 /// asked another device, whose not-found tells nothing of the ENI, and the
 /// read refuses with `neighbors`. A read that took the index once, on
 /// either side, would resolve the hop in one of the first two rows. The
-/// control changes nothing and resolves the hop.
+/// control changes nothing and resolves the hop. A name that sysfs does
+/// not show as a device when the read starts, as one the device holds as
+/// an alternative name alone, gives no index at the first reading: the
+/// read refuses behind its proxy listing, with no ordinary listing and no
+/// lookup made.
 #[test]
 fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_read() {
     let [hop, ..] = HOPS;
@@ -299,6 +303,16 @@ fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_re
         );
         assert_eq!(*kernel.lookups.borrow(), [lookup(&[hop])], "{what}");
     }
+    let (fixture, kernel, eni) = unlisted(&[hop]);
+    let device = fixture.host.sys.join("class/net").join(ENI_NETDEV);
+    fs::rename(&device, device.with_file_name("ens9")).unwrap();
+    let runs = kernel.runs.borrow().len();
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[hop]),
+        Err(EniError::Unverifiable("neighbors"))
+    );
+    assert_eq!(kernel.runs.borrow()[runs..], READ[..1]);
+    assert!(kernel.lookups.borrow().is_empty());
 }
 
 /// The lookup itself, through the system kernel and the host's own `ip`,
