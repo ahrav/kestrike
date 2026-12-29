@@ -961,11 +961,15 @@ fn a_key_under_unacknowledged_coverage_restarts_absent_or_at_the_value_of_its_pr
     }
 }
 
+/// The control is a tenure whose first journal write failed once, which ended its second use; a tenure with no
+/// failed write takes its blocks again and has no bound to roll at. A block that fails inside its retry budget
+/// persists, the tenure rolls as the control does, and it writes that block once more for each failure past the
+/// first.
 #[test]
 fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with_no_fault() {
     let mut clean = World::seeded(1);
     let warm = clean.held.clone();
-    let control = clean.run(Identity::owner(), ROLLS);
+    let control = clean.run(Identity::owner(), ROLLS.once());
     assert_eq!(control.exit, Exit::Rerun(Rerun::Planned));
     assert_eq!(control.rose, Some(State::Serving));
     assert!(control.applied() > 20, "{}", control.applied());
@@ -979,7 +983,7 @@ fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with
         assert_eq!(ran.applied(), control.applied(), "{results}");
         assert_eq!(ran.marks, NONE, "{results}");
         let journal = |ran: &Ran| ran.writes.get(&Class::Journal).copied();
-        let written = journal(&control).map(|writes| writes + results);
+        let written = journal(&control).map(|writes| writes + results - 1);
         assert_eq!(journal(&ran), written, "{results}");
         let (_, kept) = world
             .restart(Identity::owner(), (&ran, ran.durable), &warm)

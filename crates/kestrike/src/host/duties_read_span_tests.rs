@@ -1092,7 +1092,8 @@ fn each_failed_slot_read_whose_units_read_alone_loads_whole_and_a_unit_that_fail
 fn a_lost_unit_beside_a_unit_with_stable_damage_opens_warm_on_the_rest_behind_the_hold_on_each_host()
  {
     let _capturing = Capturing::set();
-    let base = roomy(1);
+    let once = |plan: Plan| Plan { once: true, ..plan };
+    let base = roomy_by(1, once(GROW));
     let held = base.world.held.clone();
     let [counts, lost, neighbour] = base.slot;
     let cost = damaged_at_rest(&base, lost);
@@ -1109,7 +1110,7 @@ fn a_lost_unit_beside_a_unit_with_stable_damage_opens_warm_on_the_rest_behind_th
                 world.take_over();
             }
             let (first, next) = with_reads(units, || {
-                let first = world.incarnate(identity, SETTLED, unreadable(lost));
+                let first = world.incarnate(identity, once(SETTLED), unreadable(lost));
                 (first, world.incarnate(identity, READ, None))
             });
             let ran = first.ran();

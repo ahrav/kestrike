@@ -15,7 +15,7 @@ use super::{
 use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::hardware_lane::ENVELOPE;
-use crate::heap::limited;
+use crate::heap::{asked, limited};
 use crate::hit_gate::run_support::{Arranged, EPISODE, client_named, text as gate_text};
 use crate::hit_gate::test_support::{
     CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, repeated, top,
@@ -36,7 +36,7 @@ use crate::measurement_frame::report::comparison_support::{
 };
 use crate::measurement_frame::report::{Judges, report_by};
 use crate::measurement_frame::report_support::{
-    Campaign, at, at_mut, held, holding, id_at, supported, word,
+    Campaign, at, at_mut, holding, id_at, pinned, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
 use crate::measurement_frame::test_support::{
@@ -1157,6 +1157,24 @@ fn a_top_that_does_not_resolve_is_refused_on_one_line() {
     assert!(line.ends_with("loop\n"), "{line}");
 }
 
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a marked
+/// refusal and returns 2, returns 120 where the stream refuses the write, and asks for no byte.
+#[test]
+fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
+    let mark = Refusal::unfit();
+    let mut err = Vec::with_capacity(64);
+    let ((taken, failed), bytes) = limited(0, || {
+        asked(|| (refused(&mut err, &mark), refused(&mut Full, &mark)))
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(
+        std::str::from_utf8(&err),
+        Ok("measurement-frame: refused: \n")
+    );
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(bytes, 0, "bytes asked");
+}
+
 #[test]
 fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
     let tree = tree(&[]);
@@ -1680,7 +1698,7 @@ impl Twin {
         let (campaign, records, log) = scored_campaign(value, None, &[&format!("{WARM}/{IDLE}")]);
         let scratch = Scratch::new("command-twin");
         let path = scratch.0.join("records");
-        for (file, bytes) in held(&records) {
+        for (file, bytes) in pinned(&records) {
             let file = file.to_string();
             let name = file.rsplit('/').next().expect("a record path names a file");
             written(&path.join(name), &bytes);

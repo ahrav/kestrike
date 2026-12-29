@@ -253,10 +253,21 @@
 //!   the volume, in any role. A host seals an attached volume's entry in the report that carries its gauges, and
 //!   takes the gauge of each seal after the boot's previous seal (`report::headroom`), so the second report's
 //!   gauge counts the attachment the first one listed. A report of another boot starts the pair again. A debt
-//!   ends when two listings `detach_settle_us` or more apart both omit the host's instance on the volume: a row
-//!   of the volume without the instance, or a whole listing with no row of the volume. A listing that shows the
-//!   instance, the step's read of the attachments that shows it, or an attach request answered `Accepted`,
-//!   `AlreadyListed` or `Unknown` starts that pair again, and a failed listing counts for neither. A debt ends
+//!   ends when the listings of two surveys `detach_settle_us` or more apart both omit the host's instance on the
+//!   volume: rows of the volume that `ZoneView::listing` reads, without the instance, or a whole listing with no
+//!   row of the volume. The surveys stand apart by the loop time each is given (`now_us`), which its caller
+//!   samples ahead of the survey's reads: the two listing reads stand closer than that where the first survey
+//!   ran long ahead of its volume read. A listing that shows the
+//!   instance starts that pair again, and so does a sighting of a refused listing that holds
+//!   the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in `zone_loop::reclaim`). The replacement
+//!   step starts the pair again by the volume alone (`Debts::sighted`), with no read of the debt's host: where
+//!   its read of the volume's attachments shows the instance of the host in the attach event of the volume
+//!   record it read, and where its attach request is answered
+//!   `Accepted`, `AlreadyListed` or `Unknown`. A refused listing
+//!   counts for neither of the two. By a listing the text means one that a survey read: no reply that a survey
+//!   read between the two may show the volume on the instance, and the listing and the sightings of a view that
+//!   `ZoneLoop::observe` returns to another caller reach no debt. A report that such a call accepted stays in the
+//!   loop's memory of reports, and a later survey's view hands it to `Debt::counted`. A debt ends
 //!   when a survey reads
 //!   the shard's records and the pending receipt no longer names the volume as created.
 //!   End, by bound: every debt ends at the latest `debt_max_us` after it started. A debt past its bound charges
@@ -508,7 +519,8 @@ impl ShardPlan {
                 | Blocker::Placement
                 | Blocker::PerHostCap
                 | Blocker::StandbySilent
-                | Blocker::StandbyStalled,
+                | Blocker::StandbyStalled
+                | Blocker::OwnerRetired,
             ) => true,
             Some(
                 Blocker::ControlPlaneUnavailable
@@ -2043,7 +2055,7 @@ impl<'a> Zone<'a> {
     }
 
     /// The blocker of a `Protected` shard: under QUORUM-PREMISE the standby's own `SelfSuspect`, else
-    /// `QuorumUnreachable`, so a lost owner's last held entry gives no label; otherwise the host-side blocker.
+    /// `QuorumUnreachable`.
     fn protected_blocker(
         &self,
         records: &ShardRecords,
@@ -2057,7 +2069,13 @@ impl<'a> Zone<'a> {
         if self.orphaned(records) {
             return Some(Blocker::StandbyStalled);
         }
-        host_side
+        host_side.or_else(|| self.owner_retired(record))
+    }
+
+    fn owner_retired(&self, record: &ShardRecord) -> Option<Blocker> {
+        let owner = self.hosts.get(&record.owner);
+        let retired = owner.is_some_and(|view| view.entry.state == DirectoryState::Retired);
+        (record.reach != Reach::Shared && retired).then_some(Blocker::OwnerRetired)
     }
 
     fn orphaned(&self, records: &ShardRecords) -> bool {
@@ -2174,7 +2192,7 @@ impl<'a> Zone<'a> {
         );
         let (state, blocker) = match (read, record.attempts) {
             (true, _) => (assessed.state, assessed.blocker),
-            (false, 0) => (ShardState::Initial, None),
+            (false, 0) => (ShardState::Initial, self.owner_retired(record)),
             (false, _) => {
                 let host_side = self.host_side(records, Self::owner_entry(records));
                 match protected {
@@ -2279,10 +2297,12 @@ impl<'a> Zone<'a> {
         let fresh_us = self.bounds.fresh_us();
         let answers = (self.hosts.get(&record.owner)).is_some_and(|view| fresh(view, fresh_us));
         if record.reach != Reach::Shared && !answers && !self.warming {
-            return done(ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+            let blocker = self.owner_retired(record);
+            let blocker = blocker.unwrap_or(Blocker::LossUnconfirmed);
+            return done(ShardState::LossUnconfirmed, Some(blocker));
         }
         if record.attempts == 0 {
-            return done(ShardState::Initial, None);
+            return done(ShardState::Initial, self.owner_retired(record));
         }
         let host_side = self.host_side(records, owner);
         let Some(need) = self.need(records) else {
@@ -4328,12 +4348,16 @@ fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
     debtor(made).map(|host| (made.volume, host))
 }
 
-/// A row of `volume` that lists `instance` shows the attachment, whatever else the volume's rows hold. A whole
-/// listing with no row of the volume, and rows of the volume that `ZoneView::listing` reads as one set of
-/// instance identifiers without the instance, show it absent. `None` for a failed listing, and for rows without
-/// the instance that disagree or hold an unreadable identifier.
+/// A row of `volume` that lists `instance` shows the attachment, whatever else the volume's rows hold, and so
+/// does a sighting of a refused listing that holds `instance` on `volume`. A whole listing with no row of the
+/// volume, and rows of the volume that `ZoneView::listing` reads as one set of instance identifiers without the
+/// instance, show it absent. `None` for a refused listing with no such sighting, and for rows without the
+/// instance that disagree, hold an unreadable identifier or read in use with no attachment entry.
 fn lists_attached(view: &ZoneView, volume: VolumeId, instance: InstanceId) -> Option<bool> {
-    let rows = view.volumes.as_ref().ok()?;
+    let Ok(rows) = &view.volumes else {
+        let sighted = rows_of(view, volume).any(|id| id == instance.as_str());
+        return sighted.then_some(true);
+    };
     let mut held = rows.iter().filter(|row| row.volume == volume).peekable();
     if held.peek().is_none() {
         return Some(false);
@@ -4356,7 +4380,7 @@ pub(crate) struct Debt {
     /// The boot and sequence of the first report of the host's latest boot that listed the volume under a known
     /// attachment gauge.
     listed: Option<([u8; 16], u64)>,
-    /// The time of the first listing that omitted the host's instance.
+    /// The loop time of the survey whose listing first omitted the host's instance.
     absent_us: Option<u64>,
     /// The evidence ended the debt. The entry stays in the memory while the attach record that started it can
     /// start it again, so one attach record starts one debt.
@@ -4410,8 +4434,9 @@ impl Debt {
         }
     }
 
-    /// True at the second of two listings that omit the host's instance on `volume`, `settle_us` or more after
-    /// the first. A listing that shows the instance starts the pair again.
+    /// True at the second of two surveys whose listings omit the host's instance on `volume`, where `now_us`,
+    /// the survey's loop time, is `settle_us` or more after the first survey's. A listing that shows the
+    /// instance, or a refused listing's sighting of it, starts the pair again.
     fn absent(&mut self, view: &ZoneView, volume: VolumeId, now_us: u64, settle_us: u64) -> bool {
         let seen = view.hosts.iter().find(|seen| seen.entry.host == self.host);
         let attached = seen.and_then(|seen| lists_attached(view, volume, seen.entry.instance));

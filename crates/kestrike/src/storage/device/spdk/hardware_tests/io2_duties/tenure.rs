@@ -165,12 +165,19 @@ pub(super) struct Turn<'t> {
     /// Set by a watch that asks the duties for a pass over a tenure that changed nothing ([`host_form::owe`]).
     pub(super) owed: &'t Cell<bool>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
+    stray: &'t dyn Fn(),
 }
 
 impl Turn<'_> {
     /// The checkpoint in the owner's report entry, which the last record view read. Each call builds an entry.
     pub(super) fn checkpoint(&self) -> Option<NamedCheckpoint> {
         (self.named)()
+    }
+
+    /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
+    /// that ends otherwise than written does.
+    pub(super) fn stray(&self) {
+        (self.stray)();
     }
 }
 
@@ -670,6 +677,7 @@ where
                         captures: duties.captures(),
                         owed: &owed,
                         named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
+                        stray: &|| storage.stray(),
                     });
                     if owed.get() {
                         host_form::owe(duties);
