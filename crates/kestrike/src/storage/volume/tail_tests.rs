@@ -11,13 +11,13 @@ use super::super::lookup_tests::lookup;
 use super::super::owner_fixture::{write_holds, write_tokens};
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key};
-use super::super::record::{Crc32c, RecordIdentity, header_bytes};
+use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
 use super::super::recovery::session_at;
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
     BUFFER, Device, OneBlock, ample_io, arena_classed, arena_with, attach_shaped, device_byte,
-    receive_all, record_bytes, settle as drive,
+    pools_on, receive_all, record_bytes, settle as drive,
 };
 use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_from};
 use super::super::{FillPublishError, FillReserveError, ReceiveError, Storage, WritableFill};
@@ -37,8 +37,8 @@ const BODY: usize = IO_UNIT;
 const UNIT: usize = IO_UNIT;
 /// The write joins of a drive's volume and of a volume whose commands carry runs.
 const JOINS: [u32; 2] = [0, 4 * IO_UNIT as u32];
-/// The header of a record of one or two chunks of 8,192 bytes, and what it moves past the first unit of a [`BODY`].
-const HEADER: usize = 116;
+/// A member's header of one chunk of 8,192 bytes, and what it moves past the first unit of a [`BODY`].
+const HEADER: usize = 84 + 4;
 const TAIL: usize = HEADER + BODY - UNIT;
 const CHUNK: u64 = 8192;
 const EVERY_HOLD: u8 = TAIL_ROWS + 1;
@@ -165,8 +165,17 @@ fn built(
     (n, id, session): (u8, AllocationId, u64),
     body: &[u8],
 ) -> Vec<u8> {
-    let mut record = record_bytes(storage, key(n), id, session, &[], body);
-    record.truncate(header_bytes(body.len() as u64, CHUNK) as usize + body.len());
+    let layout = storage.record.compact_layout(0, body.len() as u32).unwrap();
+    let identity = RecordIdentity {
+        key: key(n),
+        allocation: id.record_tag(),
+        session,
+        version: 0,
+    };
+    let mut record = vec![0; layout.header_bytes()];
+    record.extend_from_slice(body);
+    let crc = Crc32c::detect();
+    encode_header(crc, &layout, &identity, ExtentPosition::FIRST, &mut record).unwrap();
     record
 }
 
@@ -712,6 +721,15 @@ fn a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step() {
     assert_eq!(publish(&mut dev, fill), Ok(()));
 }
 
+/// 84 bytes, 4 for each chunk of 8,192 record bytes, and the body.
+fn member_len(body: u64) -> u64 {
+    (1..)
+        .map(|chunks| (chunks, 84 + 4 * chunks + body))
+        .find(|(chunks, len)| *len <= chunks * CHUNK)
+        .unwrap()
+        .1
+}
+
 /// The ways a payload reaches a fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Road {
@@ -727,9 +745,8 @@ fn a_member_of_any_length_lands_as_its_whole_record() {
     let mut lengths = Vec::new();
     for units in [1, 2, 4, 5] {
         lengths.extend([1, TAIL, 128].map(|tail| {
-            let record = (units * UNIT + tail) as u64;
-            let whole = |&body: &u64| header_bytes(body, CHUNK) + body <= record;
-            (1..=record).rev().find(whole).unwrap()
+            let least = (units * UNIT + tail) as u64;
+            (1..).find(|&body| member_len(body) >= least).unwrap()
         }));
     }
     for (join, granted) in [(0, BUFFER), (0, WIDE), (WIDE, WIDE)] {
@@ -744,9 +761,10 @@ fn a_member_of_any_length_lands_as_its_whole_record() {
                 let case = format!("{len} bytes, join {join}, transfer {granted}, {road:?}");
                 let body = bytes(len as usize, len);
                 let mut fill = reserve(&storage, &key(1), 0, body.len()).unwrap();
-                let record = header_bytes(len, CHUNK) + len;
+                let record = member_len(len);
                 assert_eq!(fill.layout().units() as u64, record / UNIT as u64, "{case}");
                 let mut packets = Vec::new();
+                let copied = dev.volume.report().write_lists_copied;
                 match (road, fill.lends(&dev.volume)) {
                     (Road::Lent, Some(first)) => {
                         let (held, pieces) = frames(&arena, &body, first, 0xEE);
@@ -773,6 +791,7 @@ fn a_member_of_any_length_lands_as_its_whole_record() {
                 dev.volume.flush_writes();
                 drive(&mut dev.volume, &dev.control);
                 assert!(fill.is_ready(&dev.volume), "{case}");
+                assert_eq!(dev.volume.report().write_lists_copied, copied, "{case}");
                 let named = (1, fill.id(), dev.volume.session());
                 let tail = (record % UNIT as u64) as u8;
                 let whole = built(&storage, named, &body);
@@ -824,18 +843,18 @@ fn a_run_carries_its_members_and_their_page_in_one_command() {
     assert_eq!(free(&storage), whole);
 }
 
-/// 31 rows of 10 and 116 bytes fill the 3,978 bytes behind a page's header and count.
+/// 40 rows of 10 and 88 bytes fit the 3,978 bytes behind a page's header of 116 and its count.
 #[test]
 fn a_full_page_leaves_and_the_next_member_opens_another() {
-    const FILLS: usize = 33;
-    const ROWS: usize = (UNIT - HEADER - 2) / (10 + TAIL);
-    assert_eq!(ROWS, 31);
+    const FILLS: usize = 42;
+    const ROWS: usize = (UNIT - 116 - 2) / (10 + TAIL);
+    assert_eq!(ROWS, 40);
     let storage = storage_with_fills(FILLS, |config| {
         config.body_cap = 5 * IO_UNIT;
         config.lease_limit = 2 * FILLS + 8;
         config.volume.shared_tails = true;
     });
-    let arena = arena_with(4, 80);
+    let arena = arena_with(4, 90);
     let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
     let mut dev = Device { volume, control };
     let whole = free(&storage);
@@ -866,4 +885,66 @@ fn a_full_page_leaves_and_the_next_member_opens_another() {
         serve(&storage);
     }
     assert_eq!((free(&storage), escrow(&storage)), (whole, 0));
+}
+
+/// An older build reads version 3 alone, and it meets no other version where no entry names a shared page.
+#[test]
+fn a_header_of_version_4_stands_on_members_alone() {
+    let bodies = [
+        (4_010, 1),
+        (4_008, 0),
+        (5_000, 0),
+        (3_000, 0),
+        (61_440, 1),
+        (65_426, 0),
+    ];
+    let mut config = wide_config(8, 128);
+    config.body_cap = 80_000;
+    config.volume.shared_tails = true;
+    let storage = wide_from(bodies.len(), &config);
+    let arena = pools_on(TestPlatform::heap(4096), (4, BUFFER), (16, 65_536), 4096);
+    let mut dev = Device::granting(&storage, &arena, (65_536, 16));
+    let mut fills = Vec::new();
+    for (n, (len, member)) in (1..).zip(bodies) {
+        let body = bytes(len, n);
+        let mut fill = reserve(&storage, &key(n as u8), 0, len).unwrap();
+        assert_eq!(
+            usize::from(fill.layout().is_member()),
+            member,
+            "{len} bytes"
+        );
+        if n > 2 {
+            receive_all(&mut fill, &mut dev.volume, &dev.control, &body, len);
+        } else {
+            let taken = fill.receive(&mut dev.volume, &body, &mut ample_io());
+            assert_eq!((taken, fill.submit_refused()), (Ok(len), false));
+        }
+        fills.push((fill, body, member));
+    }
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    for (n, (fill, body, member)) in (1..).zip(fills) {
+        let len = body.len();
+        let start = first_byte(&storage, &fill);
+        let word = dev.control.device(start + 8, 4);
+        let expected: u32 = if member == 1 { 4 | 2 << 16 } else { 3 };
+        assert_eq!(word, expected.to_le_bytes(), "{len} bytes");
+        let place = storage.pool().tail_places().get(fill.id().slot_index());
+        assert_eq!(usize::from(place.is_some()), member, "{len} bytes");
+        if member == 0 {
+            let whole = record_bytes(
+                &storage,
+                key(n),
+                fill.id(),
+                dev.volume.session(),
+                &[],
+                &body,
+            );
+            assert!(
+                dev.control.device(start, whole.len()) == whole,
+                "{len} bytes"
+            );
+        }
+        assert_eq!(publish(&mut dev, fill), Ok(()), "{len} bytes");
+    }
 }

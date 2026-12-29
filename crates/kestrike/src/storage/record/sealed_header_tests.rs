@@ -174,7 +174,7 @@ fn produce(producer: Producer, layout: &RecordLayout, record: &mut [u8]) -> u32 
             for index in 0..layout.chunk_count() {
                 let range = layout.chunk(index).expect("a chunk below the count");
                 let chunk = &payload[range.start as usize..range.end as usize];
-                put_chunk_crc(header, index, crc.checksum(chunk));
+                put_chunk_crc(header, layout, index, crc.checksum(chunk));
             }
             seal_header(crc, layout, &IDENTITY, ExtentPosition::FIRST, header)
         }

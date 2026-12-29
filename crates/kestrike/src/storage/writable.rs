@@ -415,9 +415,9 @@ impl<'a> Staging<'a> {
     }
 
     /// Sealing the header segment preserves its CRC32C for `chunk` so the fill can verify an outstanding piece.
-    fn sum(&self, chunk: u32) -> u32 {
+    fn sum(&self, layout: &RecordLayout, chunk: u32) -> u32 {
         match &self.first {
-            First::Filling(first) => stored_chunk_crc(first.bytes(), chunk),
+            First::Filling(first) => stored_chunk_crc(first.bytes(), layout, chunk),
             First::Sealed(_) | First::Submitted => self.sums[chunk as usize],
         }
     }
@@ -653,7 +653,10 @@ fn revalidated<'s, 'a, P: Platform>(
         // The owner is built once, in the caller's slot, only for a reservation that succeeds.
         Ok(()) => {
             let object = Object::of(&reservation.layout(), &storage.record);
-            let extent = object.extent(&storage.record, 0);
+            let mut extent = object.extent(&storage.record, 0);
+            if layout.is_member() {
+                extent.layout = *layout.record();
+            }
             let kept = match object.geometry.extents() {
                 1 => KeptTail::of(extent.layout.record_len(), object.units()),
                 _ => KeptTail::of(0, 0),
@@ -1228,12 +1231,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 later[n] = Some((piece, checksum));
                 break;
             }
-            put_chunk_crc(sums, chunk + n as u32, checksum);
+            put_chunk_crc(sums, &layout, chunk + n as u32, checksum);
             (bytes, payload) = (bytes + span.next_multiple_of(unit), payload + span);
         }
         if later.iter().any(Option::is_some) {
             for (n, hold) in run.drain().enumerate() {
-                let checksum = stored_chunk_crc(first.bytes(), chunk + n as u32);
+                let checksum = stored_chunk_crc(first.bytes(), &layout, chunk + n as u32);
                 later[n] = Some((hold, checksum));
             }
             return false;
@@ -1306,7 +1309,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             if let Err((piece, _)) = lent.list(piece) {
                 break Some((piece, checksum));
             }
-            put_chunk_crc(sums, chunk, checksum);
+            put_chunk_crc(sums, &layout, chunk, checksum);
             chunk += 1;
             (received, chunk_end) = (chunk_end, (chunk_end + full).min(payload));
             debug_assert_eq!(
@@ -1402,7 +1405,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if self.stated == self.checked {
             self.check = staging.chunk;
         }
-        put_chunk_crc(first.bytes_mut(), staging.chunk, checksum);
+        put_chunk_crc(first.bytes_mut(), layout, staging.chunk, checksum);
         staging.chunk += 1;
         if let Some(range) = layout.chunk(staging.chunk) {
             staging.chunk_end = range.end;
@@ -1454,7 +1457,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return false;
         }
         let stored = match self.staging.as_ref() {
-            Some(staging) => staging.sum(self.check),
+            Some(staging) => staging.sum(&self.extent.layout, self.check),
             None => unreachable!("a piece owed was lent to a staged fill"),
         };
         if stored != checksum {
@@ -1713,7 +1716,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             taken += count;
             if let Some(Given::Stated(word)) = checksum
                 && input.len() < DERIVE_MIN
-                && staging.sum(staging.chunk.saturating_sub(1)) != word
+                && staging.sum(layout, staging.chunk.saturating_sub(1)) != word
             {
                 self.refuted = true;
                 return Err(ReceiveError::Refuted);
@@ -1990,8 +1993,8 @@ fn fold(
         if at == *chunk_end {
             let finished = std::mem::replace(running, crc.start()).finish();
             match &mut table {
-                Some(first) => put_chunk_crc(first.bytes_mut(), *chunk, finished),
-                None => put_chunk_crc(target, *chunk, finished),
+                Some(first) => put_chunk_crc(first.bytes_mut(), layout, *chunk, finished),
+                None => put_chunk_crc(target, layout, *chunk, finished),
             }
             *chunk += 1;
             if let Some(range) = layout.chunk(*chunk) {
@@ -2138,7 +2141,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
             seal_header(volume.crc(), layout, &identity, position, first.bytes_mut());
             if owed {
                 for (chunk, sum) in (0..layout.chunk_count()).zip(&mut staging.sums) {
-                    *sum = stored_chunk_crc(first.bytes(), chunk);
+                    *sum = stored_chunk_crc(first.bytes(), layout, chunk);
                 }
             }
             // When `volume.front` succeeds, the lent run starts at offset zero and includes the sealed header in the pad before its first piece. Otherwise, the run starts after the buffered header.
@@ -2333,7 +2336,7 @@ fn claim<'s, P: Platform>(
     )
     .map_err(FillReserveError::Layout)?;
     let layout = match live.image.tables.shares_tails() {
-        true => layout.sharing(),
+        true => layout.sharing(&storage.record),
         false => layout,
     };
     Ok(storage.reserve_layout(live, layout, Some(fingerprint), budget)?)

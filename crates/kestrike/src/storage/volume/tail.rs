@@ -270,7 +270,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unjoined: TAIL_ROWS - page.rows.rows(),
             failed: ending == Ending::Device,
         });
-        self.settle_tails(false);
     }
 
     pub(super) fn settle_tails(&mut self, waits: bool) {

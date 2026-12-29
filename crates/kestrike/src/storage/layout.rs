@@ -27,9 +27,8 @@ use super::geometry::{
     EXTENT_LIMIT, EXTENT_PAYLOAD, OBJECT_LIMIT, extent_count, extent_span, extent_units,
     object_units,
 };
-use super::kept::kept_len;
 use super::record::{RecordLayout, ValidRecordConfig};
-use super::tail_page::member_tail;
+use super::tail_page::{member_tail, shares_tail};
 
 /// Device transfer unit and the extent allocator's granule; every buffer
 /// length and every allocation charge is a multiple of 4096 bytes.
@@ -304,11 +303,11 @@ impl AllocationLayout {
         self.units as usize
     }
 
-    pub(crate) fn sharing(self) -> Self {
-        let apart = kept_len(self.record.record_len(), self.units).is_some();
-        Self {
-            units: self.units - u32::from(apart),
-            ..self
+    pub(crate) fn sharing(self, record: &ValidRecordConfig) -> Self {
+        let lengths = (self.record.metadata_len(), self.record.body_len());
+        match shares_tail(record, lengths) {
+            Some((record, units)) => Self { record, units },
+            None => self,
         }
     }
 

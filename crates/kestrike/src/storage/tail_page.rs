@@ -21,6 +21,21 @@ use super::tables::{Tables, release_extent};
 
 pub(crate) const TAIL_ROWS: u8 = 64;
 
+/// A hit reads a member's units and its last bytes into one buffer.
+pub(crate) const MEMBER_UNITS: u32 = 15;
+
+pub(crate) fn shares_tail(
+    record: &ValidRecordConfig,
+    (metadata_len, body_len): (u32, u32),
+) -> Option<(RecordLayout, u32)> {
+    let layout = record.compact_layout(metadata_len, body_len)?;
+    let units = u32::try_from(layout.record_units()).ok()?;
+    super::kept::kept_len(layout.record_len(), units)?;
+    let chunk_units = layout.chunk_len() / IO_UNIT as u32;
+    let fits = units - 1 <= MEMBER_UNITS && chunk_units <= u32::from(u16::MAX);
+    fits.then_some((layout, units - 1))
+}
+
 /// A member's tail field is [`IO_UNIT`] above the `len` bytes its row holds.
 pub(crate) fn member_tail(len: u8) -> u16 {
     IO_UNIT as u16 + u16::from(len)
@@ -609,7 +624,7 @@ impl OpenPage {
         page[start..start + COUNT].copy_from_slice(&u16::from(self.rows).to_le_bytes());
         page[end..IO_UNIT].fill(0);
         let sum = crc.checksum(&page[start..end]);
-        put_chunk_crc(page, 0, sum);
+        put_chunk_crc(page, &layout, 0, sum);
         seal_header(crc, &layout, identity, ExtentPosition::FIRST, page);
     }
 }
@@ -640,7 +655,7 @@ pub(crate) fn open_row<'p>(
     let layout = (record.claimed_layout(page, 0, 1, None)).map_err(RowMismatch::Header)?;
     let end = layout.record_len() as usize;
     let payload = (page.get(layout.header_bytes()..end)).ok_or(RowMismatch::Rows)?;
-    if layout.chunk_count() != 1 || crc.checksum(payload) != stored_chunk_crc(page, 0) {
+    if layout.chunk_count() != 1 || crc.checksum(payload) != stored_chunk_crc(page, &layout, 0) {
         return Err(RowMismatch::Chunk);
     }
     let (&count, mut rest) = payload.split_first_chunk().ok_or(RowMismatch::Rows)?;

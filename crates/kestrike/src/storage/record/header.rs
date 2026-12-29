@@ -221,23 +221,22 @@ pub(crate) fn encode_header(
     for index in 0..layout.chunk_count() {
         let range = layout.chunks(index, index + 1);
         let chunk_crc = crc.checksum(&payload[range.start as usize..range.end as usize]);
-        put_chunk_crc(header, index, chunk_crc);
+        put_chunk_crc(header, layout, index, chunk_crc);
     }
     Ok(seal_header(crc, layout, identity, position, header))
 }
 
 /// Stores chunk `index`'s crc32c in the chunk table of `header`, a record's first bytes through its header.
-pub(crate) fn put_chunk_crc(header: &mut [u8], index: u32, chunk_crc: u32) {
-    put(
-        header,
-        CHUNK_TABLE + index as usize * CRC_BYTES,
-        &chunk_crc.to_le_bytes(),
-    );
+#[inline]
+pub(crate) fn put_chunk_crc(header: &mut [u8], layout: &RecordLayout, index: u32, chunk_crc: u32) {
+    let at = layout.chunk_table() + index as usize * CRC_BYTES;
+    put(header, at, &chunk_crc.to_le_bytes());
 }
 
 /// The stored CRC32C covers the payload bytes for chunk `index`.
-pub(crate) fn stored_chunk_crc(header: &[u8], index: u32) -> u32 {
-    read_u32(header, CHUNK_TABLE + index as usize * CRC_BYTES)
+#[inline]
+pub(crate) fn stored_chunk_crc(header: &[u8], layout: &RecordLayout, index: u32) -> u32 {
+    read_u32(header, layout.chunk_table() + index as usize * CRC_BYTES)
 }
 
 /// Writes every fixed field of the header of the extent at `position` of a record with `layout` and `identity` into `header`, its first `layout.header_bytes()` bytes, zeroes the chunk-table entries past `chunk_count`, stores the context crc32c over the fields and the table, and stores and returns the header crc32c.
@@ -255,6 +254,9 @@ pub(crate) fn seal_header(
     header: &mut [u8],
 ) -> u32 {
     let header = &mut header[..layout.header_bytes()];
+    if layout.compact() {
+        return seal_compact(crc, layout, identity, position, header);
+    }
     put(header, MAGIC, &HEADER_MAGIC.to_le_bytes());
     put(header, VERSION, &HEADER_VERSION.to_le_bytes());
     put(header, HEADER_CRC, &[0; CRC_BYTES]);
@@ -278,6 +280,38 @@ pub(crate) fn seal_header(
         &context_crc(crc, layout, header).to_le_bytes(),
     );
     // The header crc32c covers the entire header with `HEADER_CRC` set to zero.
+    let header_crc = crc.checksum(header);
+    put(header, HEADER_CRC, &header_crc.to_le_bytes());
+    header_crc
+}
+
+#[inline(never)]
+fn seal_compact(
+    crc: Crc32c,
+    layout: &RecordLayout,
+    identity: &RecordIdentity,
+    position: ExtentPosition,
+    header: &mut [u8],
+) -> u32 {
+    assert_eq!(
+        position,
+        ExtentPosition::FIRST,
+        "a compact header names no extent but the first"
+    );
+    let units = u16::try_from(layout.chunk_len() / IO_UNIT as u32)
+        .expect("a compact layout's chunk length fits its version word");
+    let word = COMPACT_VERSION | u32::from(units) << 16;
+    put(header, MAGIC, &HEADER_MAGIC.to_le_bytes());
+    put(header, VERSION, &word.to_le_bytes());
+    put(header, HEADER_CRC, &[0; CRC_BYTES]);
+    put(header, KEY, &identity.key);
+    put(header, ALLOCATION, &identity.allocation.to_le_bytes());
+    put(header, SESSION, &identity.session.to_le_bytes());
+    put(header, CACHE_VERSION, &identity.version.to_le_bytes());
+    put(header, METADATA_LEN, &layout.metadata_len().to_le_bytes());
+    put(header, BODY_LEN, &layout.body_len().to_le_bytes());
+    let context = compact_context_crc(crc, layout, header);
+    put(header, COMPACT_CONTEXT, &context.to_le_bytes());
     let header_crc = crc.checksum(header);
     put(header, HEADER_CRC, &header_crc.to_le_bytes());
     header_crc
