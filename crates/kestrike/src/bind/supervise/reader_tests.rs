@@ -374,9 +374,9 @@ fn a_volume_with_no_owner_shows_the_checkpoint_line_of_its_ended_start_and_none_
 /// the later start's. The same record without the later start prints the line once, among the kept lines.
 /// A reader that kept the lines of the newest start alone would print status 10 with no line here, which
 /// reads the same as the status 10 of a start whose proofs were refused. The line of an earlier child is
-/// not the line of a later end: behind the kill, whose child printed none, the reading holds none, and a
-/// reader that carried the last tagged line across a start would print the first child's short end beside
-/// the kill.
+/// not the line of a later end: behind the kill, whose child printed none, the reading holds none, also
+/// where the earlier child's own end is missing from the record, and a reader that carried the last tagged
+/// line across a start would print that child's short end beside the kill.
 #[test]
 fn the_reader_returns_the_last_line_of_the_newest_end_s_child_and_prints_it_behind_a_later_start() {
     let kept = |at_us: u64, text: &str| Kept {
@@ -403,6 +403,15 @@ fn the_reader_returns_the_last_line_of_the_newest_end_s_child_and_prints_it_behi
         "the killed child printed no last line"
     );
     assert!(!behind_kill.to_string().contains(short));
+    // A child whose end the record lacks, as behind a supervisor that ended ahead of that line, leaves its
+    // last line to no later child's end.
+    let unended = format!(
+        "start volume=vol-0a incarnation=5 at_us=90 pid=39 started=7 command=run\n\
+         line volume=vol-0a incarnation=5 at_us=91 text={short}\n"
+    );
+    let behind_unended = read(format!("{unended}{killed}").as_bytes());
+    assert_eq!(behind_unended.said, None, "the line is another child's");
+    assert!(!behind_unended.to_string().contains(short));
 
     let proved = format!(
         "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=10 command=run\n\
