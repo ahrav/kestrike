@@ -16,8 +16,9 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use super::{
-    BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Reader, Refused, SUFFIX, SUFFIX_SMALL, TICK,
-    checking, coverage_ceiling, recovery_cpus, recovery_cpus_below,
+    BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, PutConfig, RECEIVE, Reader, Refused, SUFFIX,
+    SUFFIX_SMALL, Shaped, TICK, checking, coverage_ceiling, receive, recovery_cpus,
+    recovery_cpus_below,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -551,6 +552,40 @@ fn the_plan_of_a_local_nvme_disk_holds_the_data_buffers_its_puts_lend_from() {
         put.lent_packets() <= u64::from(data) && put.lends(data, 8192),
         "{data} data buffers for {} PUTs",
         put.puts
+    );
+}
+
+#[test]
+fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_lends_none() {
+    let rotating = planned_on(&configured(), DeviceKind::Hdd).expect("the configuration plans");
+    let joining = Shaped {
+        puts: 32,
+        ..rotating.shaped()
+    };
+    assert!(joining.shape.write_join > 0, "the volume joins its writes");
+    assert_eq!(
+        (super::WINDOW, receive(&joining), RECEIVE.1),
+        (16, 1_112, 600),
+        "a window of data buffers for each of 32 PUTs beside the reserve"
+    );
+    let data = receive(&joining) - RECEIVE.1;
+    let put = PutConfig {
+        puts: 32,
+        ..rotating.owner.put
+    };
+    assert!(
+        !put.lends(data, 8192),
+        "an owner over {data} data buffers lends none of its 32 PUTs' fragments"
+    );
+    let local = planned_on(&configured(), DeviceKind::Nvme).expect("the configuration plans");
+    let lending = Shaped {
+        puts: 32,
+        ..local.shaped()
+    };
+    assert_eq!(
+        (lending.shape.write_join, receive(&lending)),
+        (0, 1_624),
+        "the lending share of data buffers for 32 PUTs beside the reserve"
     );
 }
 

@@ -331,14 +331,11 @@ struct Route {
     headers: [u8; FRAME_OVERHEAD],
 }
 
-/// Consecutive DATA fragments of one request that leave from one source port
-/// before the request moves to the next port: 512 KiB of payload. A path that
-/// bounds the rate of each flow carries a longer request over the host's
-/// source ports in turn, so the request's rate can exceed one flow's bound.
-/// A request of at most one stripe leaves on one flow, in order; a longer one
-/// changes flows once per stripe, so its fragments can pass each other only
-/// where two stripes meet.
-pub(super) const STRIPE_FRAGMENTS: u32 = 64;
+/// DATA fragments of one request that leave from one source port before the
+/// request moves to the next port. A request of `n` fragments leaves over
+/// `min(n, ports)` flows, and the sum of those flows' rate limits bounds the
+/// request's rate.
+pub(super) const STRIPE_FRAGMENTS: u32 = 1;
 
 /// The offset from the base port of the source port a datagram leaves from,
 /// modulo the host's `ports`: its first frame's wire slot, the high 16 bits of
@@ -359,8 +356,8 @@ fn source_offset(header: &[u8], ports: u16) -> u16 {
         }
         _ => 0,
     };
-    // A slot is below 2^16 and a stripe below 2^26, so the sum stays inside a `u32`.
-    ((u32::from(slot) + stripe) % u32::from(ports.max(1))) as u16
+    // A slot is below 2^16 and a stripe below 2^32, so the sum stays inside a `u64`.
+    ((u64::from(slot) + u64::from(stripe)) % u64::from(ports.max(1))) as u16
 }
 
 /// Writes the source port and the IPv4 and UDP lengths of a datagram of `payload_len` UDP payload bytes into a [`Route`]'s headers; `build` bounds the payload below the IPv4 limit.
@@ -1506,40 +1503,44 @@ mod tests {
     /// stripe `ports` later returns to the first. The index field moves a frame of another kind nowhere, and
     /// neither does a DATA header that ends before its index.
     #[test]
-    fn a_data_fragment_leaves_one_port_further_for_each_stripe_before_it() {
+    fn a_data_fragment_leaves_one_port_further_for_each_fragment_before_it() {
         const SLOT: u16 = 6;
         let offset = |index: u32| source_offset(&header(HEADER_LEN, Kind::Data, SLOT, index), 8);
-        let stripe = STRIPE_FRAGMENTS;
+        assert_eq!(STRIPE_FRAGMENTS, 1, "each fragment is a stripe");
         let own = SLOT % 8;
         assert_eq!(
-            [0, 1, stripe - 1].map(offset),
-            [own; 3],
-            "the first stripe leaves from the request's own port"
+            [0, 1, 2, 7, 8, 9].map(offset),
+            [own, own + 1, 0, own - 1, own, own + 1],
+            "each fragment leaves one port further, wrapping at eight ports"
+        );
+        let mut left = [0u32; 8];
+        for index in 0..31 {
+            left[usize::from(offset(index))] += 1;
+        }
+        assert_eq!(
+            left,
+            [4, 4, 4, 4, 4, 3, 4, 4],
+            "the 31 fragments of 253,888 bytes by source port, from the port of slot 6 on"
         );
         assert_eq!(
-            [stripe, 2 * stripe - 1, 2 * stripe, 7 * stripe].map(offset),
-            [own + 1, own + 1, (own + 2) % 8, (own + 7) % 8],
-            "each later stripe leaves one port further, wrapping at eight ports"
+            offset(u32::MAX),
+            ((u64::from(SLOT) + u64::from(u32::MAX)) % 8) as u16,
+            "the last index a header can carry wraps too"
         );
         assert_eq!(
-            [8 * stripe, u32::MAX].map(offset),
-            [own, (own + ((u32::MAX / stripe) % 8) as u16) % 8],
-            "the stripe eight later shares the first one's port, and the last index a header can carry wraps too"
-        );
-        assert_eq!(
-            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5 * stripe), 1),
+            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5), 1),
             0,
             "a host with one source port has one flow"
         );
         for kind in [Kind::Start, Kind::Ack, Kind::Complete, Kind::PutData] {
             assert_eq!(
-                source_offset(&header(HEADER_LEN, kind, SLOT, 3 * stripe), 8),
+                source_offset(&header(HEADER_LEN, kind, SLOT, 3), 8),
                 own,
                 "{kind:?} leaves from its request's port whatever its index field holds"
             );
         }
         assert_eq!(
-            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3 * stripe), 8),
+            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3), 8),
             own,
             "a DATA header one byte short of its index leaves from its request's port"
         );
