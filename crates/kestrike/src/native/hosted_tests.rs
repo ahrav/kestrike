@@ -159,17 +159,11 @@ const POOLS: [&str; 3] = [
     "packet-receive:18x16384",
     "packet-header:8x4096",
 ];
-/// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
-/// over the packet pools of the bring-up cases' configuration, which the
-/// scripted stages hold their ring's bound and their mocks to: 1,024
-/// response buffers of 16,384 bytes are eight pages, and the packet pools
-/// behind them reach into a ninth.
 const NINE_PAGES: [&str; 3] = [
     "read-response:1024x16384",
     "packet-receive:18x16384",
     "packet-header:8x4096",
 ];
-/// The budget of the unit's words, which covers a backing of nine pages.
 const UNIT_BUDGET: (&str, &str) = ("--engine-bytes", "67108864");
 
 /// A mappings' directory of a case's own: a fresh entry of the checked
@@ -2902,17 +2896,8 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
     }
 }
 
-/// The size words a client host's unit is started with back the arena with
-/// nine pages of 2 MiB: 1,024 receive buffers of 16,384 bytes, 508
-/// header buffers of 4,096 bytes and one response buffer of 16,384 bytes
-/// are 18,874,368 bytes, and 18,874,368 over
-/// 2,097,152 is 9 with nothing left. Those words pass the hosted
-/// configuration's checks, which a start runs ahead of every stage. The pools the scripted starts read a
-/// nine-page drop over back nine pages too. The cases' own pools
-/// back one page, the same pools on 1 GiB pages one page of that size, and
-/// words that give the arena no valid configuration back none.
 #[test]
-fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
+fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
     let page = std::fs::read_to_string(&page)
@@ -2933,16 +2918,17 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         .collect();
     pools.sort_by_key(|(_, count, _)| *count);
     let stated = [
-        (PoolKind::ReadResponse, 1, 16_384),
+        (PoolKind::ReadResponse, 8, 16_384),
         (PoolKind::PacketHeader, 508, 4096),
         (PoolKind::PacketReceive, 1024, 16_384),
     ];
     assert_eq!(pools, stated, "the pools the page's prose gives");
     assert!(!start.dma.allow_no_iommu, "the unit's example refuses");
     let arena = start.config().arena.validate().expect("a valid arena");
-    assert_eq!(arena.backing_len(), 18_874_368);
+    assert_eq!(1_024 * 16_384 + 508 * 4_096 + 8 * 16_384, 18_989_056);
+    assert_eq!(arena.backing_len(), 20_971_520);
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
-    assert_eq!(start.backing(), Some(9));
+    assert_eq!(start.backing(), Some(10));
     let valid = start.hosted(&credential()).validate();
     assert!(
         valid.is_ok(),
@@ -2974,7 +2960,8 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     );
     for stated in [
         "its gets may hold 16 receive buffers for each of the `--slots` at once: 32",
-        "here, 524,288 bytes of the nine pages",
+        "bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and",
+        "here, 524,288 bytes of the ten pages",
         "that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
