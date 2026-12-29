@@ -16263,3 +16263,142 @@ fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_disk_takes_its_read
         scene.turns(20);
     });
 }
+
+#[derive(Debug, Clone, Copy)]
+enum Way {
+    Published,
+    Refused,
+    Cancelled,
+    Expired,
+    Refuted,
+}
+
+fn recorded_and_ended(scene: &mut Scene<'_, '_>, end: Way) -> [(Header, Vec<u8>); 3] {
+    let at = request(1, 1);
+    let object = payload(1_000, 9);
+    let other = matches!(end, Way::Refused).then(|| scene.begin(1, request(0, 1), 5));
+    let begin = scene.frame(1, Kind::PutBegin, at, 5, |header| header.remaining_ms = 10);
+    let answer = scene.one(1, &begin);
+    let serial = match (end, answer.kind) {
+        (Way::Refused, Kind::PutError) => 77,
+        (_, Kind::PutAuthority) => answer.allocation,
+        found => panic!("{found:?}: {answer:?}"),
+    };
+    if let Some(other) = other {
+        let header = scene.frame(1, Kind::PutCancel, request(0, 1), 5, cancel(other));
+        assert_eq!(error(&scene.one(1, &header)), Some(Status::Cancelled));
+    }
+    let prepare = scene.frame(1, Kind::PutPrepare, at, 5, prepare(serial, 1_000, 60_000));
+    let (data, body) = scene.fragment(at, serial, &object, 0);
+    let sent = |scene: &mut Scene<'_, '_>, header: &Header, body: &[u8]| {
+        scene.inject_edited(1, header, body, |_| {});
+        scene.turns(8);
+        scene.replies(1)
+    };
+    let kinds = |replies: Vec<Header>| replies.iter().map(|reply| reply.kind).collect::<Vec<_>>();
+    if !matches!(end, Way::Refused) {
+        assert_eq!(kinds(sent(scene, &prepare, &[])), [Kind::PutReady]);
+    }
+    match end {
+        Way::Published => {
+            let replies = kinds(sent(scene, &data, &body));
+            assert_eq!(replies.last(), Some(&Kind::PutResult), "{replies:?}");
+            assert!(scene.visible(5), "the upload published");
+        }
+        Way::Refused => {}
+        Way::Cancelled => {
+            let header = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
+            assert_eq!(error(&scene.one(1, &header)), Some(Status::Cancelled));
+        }
+        Way::Expired => {
+            scene.turns(120);
+            let replies = scene.replies(1);
+            assert_eq!(
+                replies.last().and_then(error),
+                Some(Status::TimedOut),
+                "{replies:?}"
+            );
+        }
+        Way::Refuted => {
+            let mut other = body.clone();
+            other[0] ^= 1;
+            let (changed, _) = scene.fragment(at, serial, &object, 0);
+            let crc = Crc32c::detect();
+            let datagram = scene.sealed(1, &changed, &body, |encoded| {
+                let mut summed = [0u8; HEADER_LEN];
+                encode(crc, &changed, [&other[..], &[]], &mut summed).unwrap();
+                encoded.copy_from_slice(&summed);
+            });
+            scene.nets[1].borrow_mut().inject(1, &datagram);
+            scene.turns(8);
+            let replies = scene.replies(1);
+            assert!(
+                replies.last().and_then(error).is_some(),
+                "a body that fails its check ends the upload: {replies:?}"
+            );
+        }
+    }
+    assert_eq!(scene.live(), 0, "{end:?} ended the upload");
+    [(begin, Vec::new()), (prepare, Vec::new()), (data, body)]
+}
+
+#[test]
+fn a_recorded_upload_replayed_in_every_order_behind_each_end_begins_nothing_and_lists_nothing() {
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let ends = [
+        Way::Published,
+        Way::Refused,
+        Way::Cancelled,
+        Way::Expired,
+        Way::Refuted,
+    ];
+    for end in ends {
+        for order in ORDERS {
+            for resealed in [false, true] {
+                scene(&PRINCIPALS, |mut scene| {
+                    let recorded = recorded_and_ended(&mut scene, end);
+                    let datagrams = recorded
+                        .each_ref()
+                        .map(|(header, body)| scene.sealed(1, header, body, |_| {}));
+                    scene.turns((OWNER.serve.linger_us + 10_000) / 100 + 1);
+                    let mut budget = WorkBudget::new(1 << 12);
+                    let _ = scene.owner.invalidate(&key(5), 4, &mut budget);
+                    assert!(!scene.visible(5), "{end:?}: the key is invalidated");
+                    let begun = scene.owner.put_report().begun;
+                    for at in order {
+                        if resealed {
+                            scene.sequences[1] += 1;
+                            let header = Header {
+                                sequence: scene.sequences[1],
+                                ..recorded[at].0
+                            };
+                            scene.inject_edited(1, &header, &recorded[at].1, |_| {});
+                        } else {
+                            scene.nets[1].borrow_mut().inject(1, &datagrams[at]);
+                        }
+                    }
+                    scene.turns(40);
+                    let told = (end, order, resealed);
+                    assert_eq!(
+                        (scene.owner.put_report().begun, scene.live()),
+                        (begun, 0),
+                        "{told:?}: the replay begins no upload"
+                    );
+                    assert!(!scene.visible(5), "{told:?}: nothing is listed");
+                    assert_eq!(
+                        scene.read(0, 5, 0).0,
+                        Some(super::fetch::Outcome::Missing),
+                        "{told:?}: a GET misses"
+                    );
+                });
+            }
+        }
+    }
+}
