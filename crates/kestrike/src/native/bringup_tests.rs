@@ -4711,12 +4711,20 @@ fn a_short_pool_s_words_come_for_a_held_start_whose_arena_s_mapping_ended_for_wa
         super::short_pool(&config, &ended(libc::EINVAL), Some(&start), &free),
         None
     );
-    let served = Ended::<(), ()> {
-        body: Ok(()),
+    let ended = |body| Ended::<(), ()> {
+        body,
         release: Ok(super::ReleaseReport::default()),
     };
-    assert_eq!(
-        super::short_pool(&config, &served, Some(&start), &free),
-        None
-    );
+    let words = |ended| super::short_pool(&config, &ended, Some(&start), &free);
+    assert_eq!(words(ended(Ok(()))), None);
+    let code = -libc::EACCES;
+    let library = |refused| words(ended(Err(StartError::Environment(refused))));
+    assert_eq!(library(EnvError::Init(code)), None);
+    let count = library(EnvError::Unprobed {
+        code,
+        words: String::new(),
+    });
+    let count = count.expect("the pool's count");
+    let named = " pages of 2097152 bytes are free in the hugepage pool ";
+    assert!(count.contains(named), "{count}");
 }
