@@ -774,6 +774,10 @@ fn a_lift_keeps_the_files_of_a_start_whose_lock_is_held_and_of_one_that_made_non
     let dead = place.held(2, 4096);
     let living = place.rig.setup.lock.held_memory(&place.pool()).unwrap();
     living.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let library = fs::File::open(living.path()).unwrap();
+    (library.try_lock())
+        .expect("the native library locks the directory of its huge pages in its start");
+    drop(library);
     let older = place.held(1, 4096);
     fs::set_permissions(&older, fs::Permissions::from_mode(0o700)).unwrap();
     let unfilled = place.rig.setup.lock.held_memory(&place.pool()).unwrap();
