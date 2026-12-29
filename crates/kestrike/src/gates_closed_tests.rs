@@ -443,7 +443,7 @@ const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
 /// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
 /// ahead of its handle for the same reason.
-const LAB_ITEMS: [(&str, &str); 12] = [
+const LAB_ITEMS: [(&str, &str); 13] = [
     ("lab_client", STORE),
     ("LabListing", CONFIG),
     ("lab_provision", PROVISION),
@@ -456,6 +456,7 @@ const LAB_ITEMS: [(&str, &str); 12] = [
     ("LabHanded", WITHHELD),
     ("LabStopped", WITHHELD),
     ("LabHeldDrive", HELD),
+    ("LabRangesStore", STORE),
 ];
 
 /// The lab clock's provider, which is private to its file.
@@ -475,7 +476,7 @@ const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
 /// The withheld attach's three types are
 /// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
 /// is theirs alone.
-const LAB_DECLARED: [(&str, &str, &str); 17] = [
+const LAB_DECLARED: [(&str, &str, &str); 18] = [
     (STORE, "fn", "lab_client"),
     (CONFIG, "struct", "LabListing"),
     (CONFIG, "fn", "listing"),
@@ -493,6 +494,7 @@ const LAB_DECLARED: [(&str, &str, &str); 17] = [
     (WITHHELD, "type", "LabHanded"),
     (WITHHELD, "type", "LabStopped"),
     (HELD, "type", "LabHeldDrive"),
+    (STORE, "type", "LabRangesStore"),
 ];
 
 /// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
@@ -3155,7 +3157,13 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 168] = [
+    let plants: [(&str, &str, &str, &str); 169] = [
+        (
+            STORE,
+            "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
+            "#[cfg(any(test, kestrike_lab))]\npub type LabRangesStore<'l> = RangesStore<'l>;",
+            "clause 7: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles LabRangesStore",
+        ),
         (
             HELD,
             "#[cfg(kestrike_lab)]\npub type LabHeldDrive<'l> = HeldDrive<'l, Spdk>;",

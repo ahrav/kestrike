@@ -122,7 +122,7 @@ fn by_owners(refused: Result<Road, Unplanned>) -> Option<(u8, bool)> {
 fn a_count_a_kind_or_a_name_that_plans_no_ranges_is_refused_with_the_first_owner_and_its_key() {
     let drive = entry(DeviceKind::Nvme, DRIVE);
     assert_eq!(
-        by_owners(road(&shared_by(5), cpus(), &drive)),
+        by_owners(road(&shared_by(9), cpus(), &drive)),
         Some((0, true))
     );
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
