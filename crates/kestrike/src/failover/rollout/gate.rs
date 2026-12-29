@@ -1645,6 +1645,7 @@ pub struct Gate {
     /// A tick refused at the bound graded a takeover on a row of `omitted`. The first fitting tick latches
     /// [`Reason::Takeover`] for it and clears the flag.
     ended_taken: bool,
+    outran: BTreeSet<Shard>,
     last_read: BTreeMap<Shard, Host>,
     rolls: BTreeMap<(Shard, Option<(ShardGeneration, ActivatedEpoch)>), u64>,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
@@ -1869,6 +1870,7 @@ impl Gate {
             unsupplied: false,
             omitted: BTreeSet::new(),
             ended_taken: false,
+            outran: BTreeSet::new(),
             last_read: BTreeMap::new(),
             rolls: BTreeMap::new(),
             changed: false,
@@ -2597,7 +2599,9 @@ impl Gate {
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
-        self.began.stepped |= admitted.iter().any(|action| action.release().is_some());
+        for action in admitted.iter().filter(|action| action.release().is_some()) {
+            self.began.stepped |= !self.outran.remove(&action.shard.0);
+        }
         if self.rebuilt && self.halt.is_none() && self.hold(observation).is_none() {
             let earlier = |row: &&mut Admitted| {
                 row.progress == Progress::Unverified
@@ -3382,6 +3386,7 @@ impl Gate {
                     past: true,
                     spent: true,
                 };
+                self.outran.insert(row.action.shard.0);
             }
         }
     }
