@@ -273,7 +273,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             suffix_tails: 4,
             suffix_dropped: 3,
             suffix_unread: 0,
-            suffix_wide: None,
+            suffix_wide: Some(5),
             slot_superseded: 4,
             slot_withheld: 0,
         }),
@@ -305,6 +305,15 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         reports_late: Some(2),
         read_errors: Some(3),
         write_errors: Some(1),
+        read_failed: Some(3),
+        write_failed: Some(1),
+        holds_refused: Some(2),
+        holdings: Holdings {
+            members: Some(1_200),
+            free_slots: Some(88),
+            free_units: known(5_000, 262_144),
+            slots_floor: Some(false),
+        },
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -686,6 +695,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "disputed_units": k.disputed_units, "disputed_blocks": k.disputed_blocks,
             "suffix_damage": k.suffix_damage, "suffix_tails": k.suffix_tails,
             "suffix_dropped": k.suffix_dropped, "suffix_unread": k.suffix_unread,
+            "suffix_wide": k.suffix_wide,
             "slot_superseded": k.slot_superseded, "slot_withheld": k.slot_withheld,
         })
     });
@@ -708,6 +718,13 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "reports_late": e.reports_late,
         "read_errors": e.read_errors,
         "write_errors": e.write_errors,
+        "read_failed": e.read_failed,
+        "write_failed": e.write_failed,
+        "holds_refused": e.holds_refused,
+        "holdings": {
+            "members": e.holdings.members, "free_slots": e.holdings.free_slots,
+            "free_units": gauge(e.holdings.free_units), "slots_floor": e.holdings.slots_floor,
+        },
     });
     let mut view = authority;
     for part in [recovery, counts] {
@@ -982,7 +999,7 @@ fn assert_labels_match(
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 21] = [
+const COUNTS: [(&str, &str); 24] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("other_version_frames", "writer.boot"),
@@ -1004,6 +1021,9 @@ const COUNTS: [(&str, &str); 21] = [
     ("entries.reports_late", "tenure"),
     ("entries.read_errors", "tenure"),
     ("entries.write_errors", "tenure"),
+    ("entries.read_failed", "tenure"),
+    ("entries.write_failed", "tenure"),
+    ("entries.holds_refused", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1480,6 +1500,7 @@ fn fields_and_fixtures() {
         ("entry_ended_exit", ENDED_EXIT),
         ("entry_disputed", DISPUTED),
         ("entry_counts", OWNER_COUNTS),
+        ("entry_volume", VOLUME_COUNTS),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
         ("max_len", report_len(MAX_ENTRIES, SCHEMA).unwrap()),
@@ -1958,6 +1979,16 @@ fn fields_and_fixtures() {
             reports_late: Some(0),
             read_errors: Some(0),
             write_errors: Some(0),
+            read_failed: Some(0),
+            write_failed: Some(0),
+            // The object uses one of the fixture's eight slots and one of its 128 units. The seven free slots
+            // exceed `min_free_slots` (1).
+            holdings: Holdings {
+                members: Some(1),
+                free_slots: Some(7),
+                free_units: known(127, 128),
+                slots_floor: Some(false),
+            },
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
@@ -2531,9 +2562,7 @@ mod field_by_field {
                 let mut rest = Bytes(&rest);
                 let first_damage = optional(&mut rest, DAMAGES)?;
                 let (installed, omitted, expired) = (rest.u32()?, rest.u32()?, rest.u32()?);
-                if rest.u32()? != 0 {
-                    return Err(ReportError::Flag);
-                }
+                let suffix_wide = counted(rest.u32()?);
                 let retention = Retention {
                     first_damage,
                     installed: counted(installed),
@@ -2548,7 +2577,7 @@ mod field_by_field {
                     suffix_tails: rest.u32()?,
                     suffix_dropped: rest.u64()?,
                     suffix_unread: rest.u64()?,
-                    suffix_wide: None,
+                    suffix_wide,
                     slot_superseded: rest.u64()?,
                     slot_withheld: rest.u64()?,
                 };
@@ -2617,6 +2646,24 @@ mod field_by_field {
         let reports_late = flagged(r.u8()?, r.u32()?)?;
         let known = |count: u8| (count != u8::MAX).then_some(count);
         let (read_errors, write_errors) = (known(r.u8()?), known(r.u8()?));
+        let wide = |count: u32| (count != u32::MAX).then_some(count);
+        let (read_failed, write_failed) = (wide(r.u32()?), wide(r.u32()?));
+        let holds_refused = wide(r.u32()?);
+        let (members, free_slots) = (wide(r.u32()?), wide(r.u32()?));
+        let level = |byte: Option<u8>, count: Option<u32>| match (byte, count) {
+            (Some(byte), Some(count)) => u32::from(byte) == count.min(254),
+            _ => true,
+        };
+        if !(level(read_errors, read_failed) && level(write_errors, write_failed)) {
+            return Err(ReportError::Field);
+        }
+        let free_units = take_gauge(r)?;
+        let slots_floor = match r.u8()? {
+            0x00 => None,
+            0x10 => Some(false),
+            0x11 => Some(true),
+            _ => return Err(ReportError::Flag),
+        };
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2671,10 +2718,15 @@ mod field_by_field {
             reports_late,
             read_errors,
             write_errors,
-            read_failed: None,
-            write_failed: None,
-            holds_refused: None,
-            holdings: crate::failover::report::Holdings::UNAVAILABLE,
+            read_failed,
+            write_failed,
+            holds_refused,
+            holdings: Holdings {
+                members,
+                free_slots,
+                free_units,
+                slots_floor,
+            },
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -2776,7 +2828,7 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x010c },
+            4 => ReportError::Schema { found: 0x010d },
             5 => ReportError::Length,
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
@@ -3013,7 +3065,7 @@ fn mac_and_bounds() {
     };
     let checked = LABELS.iter().chain(&[
         0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 266, 270, 274, 275, 278,
-        343, 351, 412, 508, 510, 525, 529, 533,
+        343, 351, 412, 508, 510, 525, 529, 533, 576, 580, 593, 610,
     ]);
     // Three more edits write the flip bit and the codes of `unverified` and `suspend`. Each kind then pairs each
     // label with every serving, flag and refusal byte, and the withdrawn kind pairs it with the flip bit.
@@ -6814,7 +6866,7 @@ fn the_two_earlier_forms_carry_no_disputed_count_and_read_each_as_unknown() {
         ..bare("vol-0a", RecordedRole::Owner)
     };
     let unknown = entry(None, None);
-    let sealed = unknown.encode().unwrap();
+    let sealed = unknown.encode_as::<ENTRY_12>().unwrap();
     assert_eq!(sealed[ENTRY_10..ENTRY_11], [0xFF; 4]);
     let ten = unknown.encode_as::<ENTRY_10>().unwrap();
     let nine = unknown.encode_as::<ENTRY_9>().unwrap();
@@ -6848,6 +6900,10 @@ fn the_withdrawal_suspend_stands_in_the_schema_11_table_alone() {
         reports_late: None,
         read_errors: None,
         write_errors: None,
+        read_failed: None,
+        write_failed: None,
+        holds_refused: None,
+        holdings: Holdings::UNAVAILABLE,
         ..owner_serving().1[0]
     };
     let suspended = withdrawn(Withdrawal::Suspend);
@@ -6983,10 +7039,10 @@ fn answers() -> (String, [usize; 3]) {
 }
 
 const ANSWERS: (u16, u16, u16, &str) = (
-    12,
     13,
     13,
-    "95ba584d711920b7fa4abc0d8dfa4b20fb47fd8e26589babc6627646b2d2b626",
+    14,
+    "7d6b7c352dbdcb665ec4e6d8bdf2865e9c0c6054b7b8e9697ce977c925bd1993",
 );
 
 #[test]
@@ -7060,8 +7116,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    12,
-    "df945395322640ae41354817ac4ca21b849d09aa0315f18afca4b68a5b5a12c9",
+    13,
+    "30133227875291255ea9c715a0eb7581b2d66528f566e557a65f1f25c49ac4bb",
 );
 
 #[test]
@@ -7186,7 +7242,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 13), 12, (10, 14), 13),
+        ((9, 13), 13, (10, 14), 14),
         "HELD states schemas 9 to 13, which statuses of link versions 10 to 14 carry"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
@@ -7309,9 +7365,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let mut planted = contract.clone();
         let labels = planted["labels"][table].as_array_mut().unwrap();
         labels.push("a-later-label".into());
-        let (held, found) = (pins[3].0, pins[3].0 + 1);
+        let (held, found) = (pins[4].0, pins[4].0 + 1);
         let refusal = format!(
-            "`{table}` lists {found} labels where schema 12 holds {held}; a label joins a table under a new number \
+            "`{table}` lists {found} labels where schema 13 holds {held}; a label joins a table under a new number \
              alone: the report takes schema 14 and the link version 15, and `Tables::at` and `HELD` state each \
              table at that schema"
         );

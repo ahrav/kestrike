@@ -2748,8 +2748,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ) -> Option<crate::failover::report::VolumeEntry> {
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
-            Backlog, Coverage, ExitTracker, Gauge, Hold, Metadata, Pressure, Recovery, RecoveryIo,
-            RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
+            Backlog, Coverage, ExitTracker, Gauge, Hold, Holdings, Metadata, Pressure, Recovery,
+            RecoveryIo, RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark,
+            Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -2867,10 +2868,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             reports_late: Some(u32::try_from(late).unwrap_or(u32::MAX)),
             read_errors: Some(crate::failover::report::command_errors(reads.read_errors)),
             write_errors: Some(crate::failover::report::command_errors(reads.write_errors)),
-            read_failed: None,
-            write_failed: None,
+            read_failed: Some(crate::failover::report::wide_count(reads.read_errors)),
+            write_failed: Some(crate::failover::report::wide_count(reads.write_errors)),
             holds_refused: None,
-            holdings: crate::failover::report::Holdings::UNAVAILABLE,
+            holdings: (self.volume.storage().domain_report())
+                .map_or(Holdings::UNAVAILABLE, |domain| Holdings::of(&domain)),
         })
     }
 
