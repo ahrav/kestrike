@@ -169,34 +169,28 @@ fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_
     let rows = [
         (
             "closed fills",
-            95_000,
-            LAID_AT,
-            1_300,
-            2,
-            (7_300, 4_180),
-            2_250,
+            (95_000, LAID_AT, 1_500),
+            (1, 1_000_000),
+            (5_500, 4_180),
+            9_770,
         ),
         (
             "the first pass beside evictions grows",
-            93_300,
-            81_000,
-            1_100,
-            2,
-            (6_200, 4_110),
-            7_280,
+            (93_300, 81_000, 1_100),
+            (2, 400_000),
+            (5_000, 4_110),
+            12_200,
         ),
         (
             "a later pass grows",
-            93_300,
-            118_000,
-            1_100,
-            3,
-            (6_200, 4_110),
-            7_280,
+            (93_300, 118_000, 1_100),
+            (3, 2_000_000),
+            (5_000, 4_110),
+            12_200,
         ),
     ];
     let runs = rows.map(
-        |(name, fills_a_second, slow_from, slow_us, grown, most, floor)| {
+        |(name, (fills_a_second, slow_from, slow_us), grown, most, floor)| {
             let load = Load {
                 fills_a_second,
                 slow_from,
@@ -206,7 +200,7 @@ fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_
             (name, run, grown, most, floor)
         },
     );
-    for (name, run, grown, (most_ms, blocks_a_second), floor) in runs {
+    for (name, run, (grown, by_us), (most_ms, blocks_a_second), floor) in runs {
         let laid = run.join().expect("the tenure ends");
         assert_eq!(laid.exit, Exit::Stopped, "{name}: {laid:?}");
         let passes = &laid.passes;
@@ -214,9 +208,9 @@ fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_
             passes.len() >= 5
                 && passes[1].cut < LAID_AT
                 && LAID_AT < passes[0].cut + REGION - passes[1].free
-                && passes[grown].took_us > passes[grown - 1].took_us + 900_000,
+                && passes[grown].took_us > passes[grown - 1].took_us + by_us,
             "premise, {name}: the second pass begins where the table has doubled, ahead of the first eviction, and \
-             ends behind it, and pass {grown} takes a second longer than the one before it: {laid:?}"
+             ends behind it, and pass {grown} takes {by_us} us longer than the one before it: {laid:?}"
         );
         assert_eq!(
             (laid.first_refused_at, laid.refused, laid.other),
@@ -231,9 +225,9 @@ fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_
              {blocks_a_second} a second of them: {laid:?}"
         );
         assert!(
-            passes[grown + 1..].iter().all(|pass| pass.left <= 32_769),
-            "{name}: a pass that lets in less than half of the region begins no earlier than with that half left: \
-             {laid:?}"
+            passes[3..].iter().all(|pass| pass.left <= 32_769),
+            "{name}: behind the first pass beside evictions, one that lets in less than half of the region begins no \
+             earlier than with that half left: {laid:?}"
         );
     }
 }

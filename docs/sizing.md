@@ -1753,7 +1753,8 @@ share, once it has less than a quarter left or at most the blocks a paced
 pass lets in. At either rate the write of each run goes beside the read-back
 of the run ahead of it, so the pass has two commands out: where a command
 takes 2.2 ms, the 584 runs of 1,532,000 objects take 1.3 seconds, and 2.6
-one command at a time. The second command takes a place of the fills' writes
+one command at a time. A pressed pass on an NVMe device has two commands out as
+well. The second command takes a place of the fills' writes
 while it is out. Where one pass follows another, a pressed pass over the whole
 slot carries a journal of 8,526 blocks a second for a table of 968,000 slots
 and of 39,849 for one of 207,080: a quarter of the region of 16,387 blocks at
