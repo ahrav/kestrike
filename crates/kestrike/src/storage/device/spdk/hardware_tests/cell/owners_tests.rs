@@ -12,7 +12,7 @@ use super::loads::{Answer, End, Planned};
 use super::ops::Compare;
 use super::ops::{Class, Op, Outcome, Request, content};
 use super::owner::{CellRig, Cut};
-use super::owners::{Offered, Part, Served, Words, ending, phase, record, run};
+use super::owners::{Offered, Part, Served, Words, ending, phase, record, run, seated};
 use super::shipped::{Behind, Device, Marks, Parts, Plan, Report, Seats, Sizes, life};
 use super::sim::Sim;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
@@ -42,7 +42,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::{Client as Stored, Key};
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
-    AttachFacts, AttachShape, BootClock, BufferArena, EngineBudget, HeadSlots, QueueGrant,
+    AttachFacts, AttachShape, BootClock, BufferArena, CpuSet, EngineBudget, HeadSlots, QueueGrant,
     SpdkAttachError, SpdkConfig, Turn,
 };
 
@@ -925,4 +925,78 @@ fn a_phase_whose_owners_share_no_window_or_answer_a_part_of_their_sends_gives_no
     let short = [offered(0, &gets, &early), offered(0, &gets, &late[..1])];
     let refused = phase("hits", false, &short).unwrap_err();
     assert_eq!(refused, "hits: owner 1 holds 1 answers to 2 sends");
+}
+
+fn placed(
+    ground: &Ground,
+    owners: u8,
+    index: u8,
+    turn: u32,
+    threads: (&[usize], &[usize]),
+) -> Plan {
+    let setup = ground.ranges[0].setup.lock().unwrap();
+    let local = owner_records(&setup);
+    let instance = InstanceId::new(&local.binding.instance).unwrap();
+    let seats = Seats {
+        owner: Some(turn),
+        recovery: CpuSet::from_cpus(threads.0).unwrap(),
+        node: Some(0),
+        peers: threads.1.to_vec(),
+    };
+    let at = (setup.state.as_path(), instance);
+    Plan::of_owner(&SIZES, &ground.drive, at, seats, 0, (owners, index)).unwrap()
+}
+
+#[test]
+fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_processor_for_the_custody()
+ {
+    let ground = ground();
+    let two = [
+        placed(&ground, 2, 0, 4, (&[5, 6, 7, 8, 9], &[10, 11])),
+        placed(&ground, 2, 1, 12, (&[13, 14, 15, 16, 17], &[18, 19])),
+    ];
+    let stated = seated(&two.iter().collect::<Vec<_>>(), 20).unwrap();
+    let owner = |turn: u32, lane: &[usize], checks: [usize; 2], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "node": 0});
+    let eight = serde_json::json!({
+        "custody": 20,
+        "processors": 17,
+        "owners": [
+            owner(4, &[5, 6, 7], [8, 9], &[10, 11]),
+            owner(12, &[13, 14, 15], [16, 17], &[18, 19]),
+        ],
+    });
+    assert_eq!(stated, eight);
+    let four: Vec<Plan> = (0..4_u8)
+        .map(|index| {
+            let first = 4 + 5 * usize::from(index);
+            let lane = [first + 1, first + 2, first + 3];
+            placed(&ground, 4, index, first as u32, (&lane, &[first + 4]))
+        })
+        .collect();
+    let stated = seated(&four.iter().collect::<Vec<_>>(), 24).unwrap();
+    let five = serde_json::json!({
+        "custody": 24,
+        "processors": 21,
+        "owners": [
+            owner(4, &[5], [6, 7], &[8]),
+            owner(9, &[10], [11, 12], &[13]),
+            owner(14, &[15], [16, 17], &[18]),
+            owner(19, &[20], [21, 22], &[23]),
+        ],
+    });
+    assert_eq!(stated, five);
+    let both = two.iter().collect::<Vec<_>>();
+    assert_eq!(
+        seated(&both, 12).unwrap_err(),
+        "processor 12 is named for the custody thread and for the turn of owner 1"
+    );
+    assert_eq!(
+        seated(&both, 128).unwrap_err(),
+        "the custody thread stands on processor 128, and the environment's core lies below 128"
+    );
+    let high = [placed(&ground, 2, 0, 128, (&[5, 6, 7], &[10]))];
+    assert_eq!(
+        seated(&high.iter().collect::<Vec<_>>(), 20).unwrap_err(),
+        "owner 0 names no turn below processor 128"
+    );
 }
