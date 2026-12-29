@@ -72,7 +72,7 @@ use super::blocks::{Block, BlockArena};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::extent::{ExtentAllocator, ExtentLocator, ExtentRefusal, HeldPhase};
 use super::failed_writes::ReadFault;
-use super::free::window_of;
+use super::free::{FreeSlots, window_of};
 use super::gate::GateError;
 use super::held::Held;
 use super::layout::{AllocationLayout, IO_UNIT, LayoutError};
@@ -328,23 +328,22 @@ impl<P: Platform> Storage<P> {
             return Err(refusal);
         }
         budget.debit(WorkKind::Update)?;
-        // Under the gate, so a gate exchange that waits for hints has
-        // completed; the claim's record exchange, the revalidation's shard-gate
-        // exchange and the bind's gate exchange then wait once for every line
-        // the claim, the place claim and the bind store through, the window's
-        // records and tables and the bucket's summary and both bucket lines,
-        // in parallel.
-        if let Some(fingerprint) = fingerprint {
-            live.prefetch_claim(fingerprint);
-            self.prefetch_bucket(fingerprint, true);
-        }
+        // The prefetches target the lines that claim and bind will write: the selected slot's record and table entries, the bucket summary, and both bucket lines.
+        let mut access = access.poison_on_unwind();
         let window = fingerprint
             .and_then(|fingerprint| window_of(fingerprint, live.descriptor().slot_count));
+        if let Some(fingerprint) = fingerprint {
+            if let Some(slot) =
+                window.and_then(|start| placed_slot(&access.tables().free_slots(), start))
+            {
+                live.prefetch_slot_claim(slot);
+            }
+            self.prefetch_bucket(fingerprint, true);
+        }
         // Both outcomes of the claim end the hold through `release`, one
         // release store, so from here the hold's drop is a panic of the
         // claim, and that drop poisons the gate also in a reservation made by
         // a thread that was already unwinding.
-        let mut access = access.poison_on_unwind();
         let claimed = claim(&mut access, live, &layout, window, budget);
         if claimed.is_ok() {
             let kept = live.telemetry().kept_run();
@@ -620,6 +619,12 @@ pub(crate) enum RestoreRefusal {
 
 /// Steps one slot take needs affordable before it runs: the take and the give-back that restores the slot when its extent is refused.
 pub(crate) const TAKE_BUNDLE: usize = 2;
+#[inline(always)]
+fn placed_slot(free: &FreeSlots<'_>, start: usize) -> Option<usize> {
+    free.first_in_window(start)
+        .or_else(|| free.next_from(start))
+}
+
 /// Takes free slots from the set, the lowest free slot of `window` or the
 /// first free slot after it, or the first at or after the claim cursor
 /// without a window, until one can advance its incarnation, quarantining
@@ -650,9 +655,7 @@ pub(super) fn take_slot(
         let cursor = tables.state.cursor_claim;
         let free = tables.free_slots();
         let found = match window {
-            Some(start) => free
-                .first_in_window(start)
-                .or_else(|| free.next_from(start)),
+            Some(start) => placed_slot(&free, start),
             None => free.next_from(cursor),
         };
         let Some(slot) = found else {
@@ -1936,7 +1939,7 @@ mod tests {
     fn a_placed_claim_hints_the_lines_its_claim_and_bind_store_through() {
         use super::super::prefetch::WRITE_HINTS;
         use super::super::publish_tests::{index_config, storage as indexed};
-        const CLAIM_HINTS: usize = 5;
+        const CLAIM_HINTS: usize = 4;
         const BUCKET_HINTS: usize = 3;
         let limits = [8usize];
         let storage = indexed(16, &index_config(&limits, (1, 1), 1));
