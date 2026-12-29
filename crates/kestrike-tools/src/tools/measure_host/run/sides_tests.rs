@@ -14,9 +14,14 @@ use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
+use crate::tools::measure_raw::made;
 
 const PER_S: u64 = 6_825_550_000;
 const SPAN: u64 = 64 << 30;
+
+thread_local! {
+    static NOW_US: Cell<u64> = const { Cell::new(0) };
+}
 
 struct StandIn {
     now_us: Cell<u64>,
@@ -30,6 +35,8 @@ struct StandIn {
     limits: RefCell<Vec<(String, u64)>>,
     fault: Cell<(&'static str, &'static str)>,
     span: Cell<u64>,
+    per_s: Cell<u64>,
+    producer: Option<made::Cell>,
 }
 
 fn given(args: &[OsString]) -> HashMap<String, Vec<String>> {
@@ -62,6 +69,43 @@ impl StandIn {
             limits: RefCell::default(),
             fault: Cell::new(("", "")),
             span: Cell::new(SPAN),
+            per_s: Cell::new(PER_S),
+            producer: None,
+        }
+    }
+
+    fn producing(per_s: u64, behavior: &str) -> StandIn {
+        let mut producer = made::Cell::new("measure-host-run-produced");
+        producer.write("behavior", behavior);
+        let pause = |length: Duration| NOW_US.set(NOW_US.get() + length.as_micros() as u64);
+        producer.timed(|| Ok(NOW_US.get()), pause);
+        let host = StandIn {
+            producer: Some(producer),
+            ..StandIn::new()
+        };
+        host.span.set(2 << 30);
+        host.per_s.set(per_s);
+        host
+    }
+
+    fn produced(&self, producer: &made::Cell, args: &[OsString]) -> u8 {
+        NOW_US.set(self.now_us.get() + 1_000);
+        let word = args[0].to_str().expect("a word");
+        self.log.borrow_mut().push(word.to_owned());
+        let ran = producer.worded(args);
+        let load_us = if word == "point" { 60_000_000 } else { 0 };
+        self.now_us.set(NOW_US.get() + load_us);
+        assert_eq!(ran, Ok(()), "{args:?}");
+        0
+    }
+
+    fn place(&self, serial: &str, turn: usize) -> String {
+        match &self.producer {
+            Some(producer) => {
+                let drive = serial.replace("SERIAL", "drive");
+                producer.at(&drive).display().to_string()
+            }
+            None => format!("/dev/{serial}-{turn}"),
         }
     }
 
@@ -91,8 +135,10 @@ fn machine(word: &str, serials: &[String], span: u64) -> String {
     });
     let drives = drives.collect::<Vec<_>>().join(", ");
     format!(
-        "\"form\": 1, \"word\": \"{word}\", \"instance_type\": \"made\", \"boot_id\": \"boot\", \"drives\": [{drives}], \
-         \"refusal\": null, \"exit\": 0"
+        "\"form\": 1, \"word\": \"{word}\", \"instance_type\": \"{}\", \"boot_id\": \"{}\", \"drives\": [{drives}], \
+         \"refusal\": null, \"exit\": 0",
+        made::PRODUCT.trim(),
+        made::BOOT.trim()
     )
 }
 
@@ -118,6 +164,9 @@ impl Host for StandIn {
     }
 
     fn raw(&self, args: &[OsString]) -> u8 {
+        if let Some(producer) = &self.producer {
+            return self.produced(producer, args);
+        }
         let (word, given) = (args[0].to_str().expect("a word"), given(args));
         let serials = given["--drive"].iter();
         let serials: Vec<String> = serials
@@ -245,7 +294,8 @@ impl Host for StandIn {
         let count = read.requests_per_second() * 30 * serials.len() as u64;
         let split =
             format!("{{\"count\": {count}, \"submit_us\": {ranks}, \"intended_us\": {ranks}}}");
-        let own = |serial: &&str| format!("{{\"serial\": \"{serial}\", \"bytes_per_s\": {PER_S}}}");
+        let per_s = self.per_s.get();
+        let own = |serial: &&str| format!("{{\"serial\": \"{serial}\", \"bytes_per_s\": {per_s}}}");
         let own = serials.iter().map(own).collect::<Vec<_>>().join(", ");
         let own = format!("\"settled\": {{\"owners\": [{own}], ");
         let phase = |name: &str| {
@@ -255,17 +305,19 @@ impl Host for StandIn {
                  \"owners\": [{shares}], \"requests\": {{\"all\": 9000, \"refused\": 0, \
                  \"failed\": 0}}, {}}}",
                 begin + 30_000_000,
-                settled(&given, PER_S * serials.len() as u64, begin + 20_000_000)
+                settled(&given, per_s * serials.len() as u64, begin + 20_000_000)
                     .replace("\"settled\": {", &own)
             )
         };
         let phases = ["load", "steady", "saturation"].map(phase).join(", ");
         let text = format!(
-            "{{\"form\": 1, \"instance_type\": \"made\", \"boot_id\": \"boot\", \"seed\": {}, \
+            "{{\"form\": 1, \"instance_type\": \"{}\", \"boot_id\": \"{}\", \"seed\": {}, \
              \"bytes\": {}, \"commit\": \"{}\", \"executable_sha256\": \"{}\", \
              \"workload_sha256\": \"{}\", \"shape\": null, \"journal\": \"closed\", \
              \"owners\": [{}], \"phases\": [{phases}], \"latency\": {{\"count\": {count}}}, \
              \"refusal\": null, \"exit\": 0}}",
+            made::PRODUCT.trim(),
+            made::BOOT.trim(),
             given["--cycle"][0],
             self.span.get(),
             given["--commit"][0],
@@ -297,7 +349,7 @@ impl Host for StandIn {
         self.words.borrow_mut().extend(owners.args.iter().cloned());
         let turn = self.log.borrow().len() - 2;
         for owner in &owners.owners {
-            assert_eq!(owner.device, format!("/dev/{}-{turn}", owner.serial));
+            assert_eq!(owner.device, self.place(&owner.serial, turn));
         }
         fs::create_dir(&owners.dir).expect("a new directory");
         let name = owners.dir.file_name().and_then(|name| name.to_str());
@@ -370,7 +422,7 @@ impl Host for StandIn {
 
     fn node(&self, serial: &str) -> Option<String> {
         let turn = self.log.borrow().len();
-        (!self.away.get()).then(|| format!("/dev/{serial}-{turn}"))
+        (!self.away.get()).then(|| self.place(serial, turn))
     }
 
     fn signal(&self) -> Option<i32> {
@@ -387,14 +439,14 @@ fn kind(word: &str) -> Vec<u8> {
     fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).expect("the sealed workload")
 }
 
-fn sweep(serial: &str, load: &str, sizes: &[u8], span: u64) -> String {
+fn sweep(serial: &str, load: &str, sizes: &[u8], (span, per_s): (u64, u64)) -> String {
     format!(
         "{{{}, \"split\": {{\"workload_sha256\": \"{}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
          \"climbs\": [{{\"load\": \"{load}\", \"size\": \"workload\", \"bound\": \"drive\", \
-         \"ceiling\": {{\"payload_bytes_per_s\": {PER_S}}}, \"held_rung\": 0, \
+         \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}, \"held_rung\": 0, \
          \"least_in_flight\": 64, \"rungs\": [{{\"road\": \"kernel\", \"serial\": \"{serial}\", \
          \"load_ahead_s\": 50, \"depth\": 32, \
-         \"queues\": 2, \"payload_bytes_per_s\": {PER_S}}}]}}]}}",
+         \"queues\": 2, \"payload_bytes_per_s\": {per_s}}}]}}]}}",
         machine("sweep", &[serial.to_owned()], span),
         sha256::hex(sizes)
     )
@@ -414,18 +466,27 @@ fn ran_of(
     let bytes = kind(host.kind.get());
     let kind = Workload::read(&bytes).expect("a workload");
     let sizes = kept(dir, "sizes", &bytes).expect("the sizes");
+    let made = host.producer.as_ref();
+    let serial = |at: u64| match made {
+        Some(_) => format!("SERIAL{at}"),
+        None => format!("DRIVE{at}"),
+    };
     let drive = |at: u64| Owner {
-        device: format!("/dev/nvme{at}n1"),
-        serial: format!("DRIVE{at}"),
+        device: match made {
+            Some(_) => host.place(&serial(at), 0),
+            None => format!("/dev/nvme{at}n1"),
+        },
+        serial: serial(at),
         cpus: vec![0, 1],
     };
+    let per_s = host.per_s.get();
     let sweeps = (0..drives).map(|at| {
         let name = format!("ceiling-{at}");
         let text = sweep(
-            &format!("DRIVE{at}"),
+            &serial(at),
             share::pattern(metric),
             &bytes,
-            host.span.get(),
+            (host.span.get(), per_s),
         );
         kept(dir, &name, text.as_bytes()).expect("the ceiling")
     });
@@ -439,7 +500,7 @@ fn ran_of(
         read_ops: 64,
     };
     let ceiling = Ceiling {
-        per_s: (PER_S * drives) as f64,
+        per_s: (per_s * drives) as f64,
         drives,
         in_flight: 64,
         queues: 2,
@@ -452,8 +513,10 @@ fn ran_of(
         drives: (0..drives).map(drive).collect(),
         condition: "fresh".to_owned(),
         shape: (32, 2),
-        raw_cpus: "2-5".to_owned(),
-        fio: "/fio".to_owned(),
+        raw_cpus: if made.is_some() { "0-3" } else { "2-5" }.to_owned(),
+        fio: made.map_or("/fio".to_owned(), |made| {
+            made.at("fio").display().to_string()
+        }),
         measure: "/measure".into(),
         environ: Vec::new(),
         commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
@@ -517,6 +580,56 @@ fn four_series_run_over_stand_ins_are_whole_to_the_judge() {
         assert_eq!(log[0], "condition");
         let turns = vec![mirrored; 5].concat();
         assert_eq!(log[ahead..], turns);
+    }
+}
+
+#[test]
+fn share_reads_rows_from_the_records_that_measure_raw_itself_wrote() {
+    let whole = "(\"pairs\", Integer(10)), (\"voids\", Array([]))";
+    let hit = [
+        whole,
+        "(\"row\", Text(\"hit.saturation.rate\"))",
+        "(\"ceiling_bytes_per_s\", Integer(65199284))",
+        "(\"ratio\", Decimal(\"0.500000\"))",
+    ];
+    let fill = [
+        whole,
+        "(\"row\", Text(\"fill.saturation.rate\"))",
+        "(\"ceiling_bytes_per_s\", Integer(50000000))",
+    ];
+    let (seconds, bytes) = (
+        "\"length\": {\"seconds\": 50, \"bytes\": null}",
+        "\"length\": {\"seconds\": null, \"bytes\": ",
+    );
+    for (metric, drives, (per_s, behavior), burst_s, expected, length) in [
+        (Metric::Hit, 2, (16_299_821, ""), 20, &hit[..], seconds),
+        (
+            Metric::Fill,
+            1,
+            (50_000_000, "pass_s=30\n"),
+            5,
+            &fill,
+            bytes,
+        ),
+    ] {
+        let scratch = Scratch::new("measure-host-run-produced");
+        let host = StandIn::producing(per_s, behavior);
+        let asked = (metric, Load::Saturation);
+        ran_of(&host, &scratch.0, asked, drives, (10, burst_s)).expect("the run ends");
+        let (status, record) = judged(&scratch.0);
+        let record = format!("{record:?}");
+        assert_eq!(status, 0, "{metric:?}: {record}");
+        for own in expected {
+            assert!(record.contains(own), "{own}: {record}");
+        }
+        for (name, own) in [
+            ("raw-1", length),
+            ("raw-1-condition", "\"conditioned_us\": "),
+        ] {
+            let text = fs::read_to_string(scratch.0.join(name)).expect(name);
+            assert!(text.contains(own), "{own}: {text}");
+        }
+        assert_eq!(scratch.0.join("ceiling-point").exists(), drives > 1);
     }
 }
 

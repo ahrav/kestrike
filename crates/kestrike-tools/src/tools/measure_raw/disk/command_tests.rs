@@ -1,4 +1,4 @@
-use super::super::drive::elf;
+use super::super::drive::{elf, now_us};
 use super::*;
 use crate::measure::reader::{Value, parse};
 use crate::paths::tests::Scratch;
@@ -84,10 +84,11 @@ echo "{\"fio version\": \"fio-3.32\", \"jobs\": [${entries[*]}]}"
 
 const DRIVE_BYTES: u64 = 1 << 31;
 const STAT: &str = "9 0 72 1 9 0 72 1 0 1 1 9 0 72 1 0 0\n";
-const BOOT: &str = "0277bb5b-068b-4665-a6c7-dd39ec48f1cc\n";
+pub(in crate::tools) const BOOT: &str = "0277bb5b-068b-4665-a6c7-dd39ec48f1cc\n";
+pub(in crate::tools) const PRODUCT: &str = "made.large\n";
 const COMMON: &str = "--cpus 0-1 --limit-s 600";
 
-struct Cell {
+pub(in crate::tools) struct Cell {
     scratch: Scratch,
     host: Host,
 }
@@ -120,7 +121,7 @@ fn twenty_seconds(begun: Instant, _: Duration) -> Duration {
 }
 
 impl Cell {
-    fn new(label: &str) -> Cell {
+    pub(in crate::tools) fn new(label: &str) -> Cell {
         let scratch = Scratch::new(label);
         let host = Host {
             root: scratch.0.clone(),
@@ -134,9 +135,11 @@ impl Cell {
                 most: Duration::from_secs(5_400),
             },
             clock: |begun, asked| begun.elapsed().max(asked).max(Duration::from_secs(1)),
+            now_us,
+            pause: std::thread::sleep,
         };
         let cell = Cell { scratch, host };
-        cell.write("sys/devices/virtual/dmi/id/product_name", "made.large\n");
+        cell.write("sys/devices/virtual/dmi/id/product_name", PRODUCT);
         cell.write("proc/sys/kernel/random/boot_id", BOOT);
         cell.write("proc/self/io", "read_bytes: 0\n");
         cell.write(
@@ -177,11 +180,11 @@ impl Cell {
         cell
     }
 
-    fn at(&self, name: &str) -> std::path::PathBuf {
+    pub(in crate::tools) fn at(&self, name: &str) -> std::path::PathBuf {
         self.scratch.0.join(name)
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(in crate::tools) fn write(&self, name: &str, text: &str) {
         let path = self.at(name);
         fs::create_dir_all(path.parent().expect("a parent")).expect("the directory");
         fs::write(path, text).expect("the file");
@@ -204,6 +207,29 @@ impl Cell {
         format!(
             "--drive {}=SERIAL{minor}",
             self.at(&format!("drive{minor}")).display()
+        )
+    }
+
+    pub(in crate::tools) fn timed(
+        &mut self,
+        now_us: fn() -> Result<u64, String>,
+        pause: fn(Duration),
+    ) {
+        (self.host.now_us, self.host.pause) = (now_us, pause);
+        self.host.clock = |begun, asked| match asked.is_zero() {
+            true => begun.elapsed().max(Duration::from_secs(60)),
+            false => begun.elapsed().max(asked),
+        };
+    }
+
+    pub(in crate::tools) fn worded(&self, args: &[OsString]) -> Result<(), String> {
+        let word = Word::ALL.into_iter().find(|word| args[0] == word.name());
+        let word = word.expect("a word of the tool");
+        done(
+            &self.host,
+            word,
+            &asked::read(word, &args[1..])?,
+            Instant::now(),
         )
     }
 

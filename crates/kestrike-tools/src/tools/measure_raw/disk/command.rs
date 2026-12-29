@@ -23,7 +23,7 @@ use super::drive::{Counts, Drive, Host, held_name};
 use super::rung::{Behind, Block, Group, Job, Load, ROUNDING_MS, Side, groups};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::split::Split;
-use crate::hardware_host::{self, Clocks, System};
+use crate::hardware_host;
 use crate::measure::input;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
@@ -140,12 +140,6 @@ fn runs(jobs: u64) -> Result<(), String> {
         )),
         false => Ok(()),
     }
-}
-
-fn now_us() -> Result<u64, String> {
-    let now = System.monotonic_ns();
-    let now = now.map_err(|error| format!("the monotonic clock is not read: {error}"))?;
-    Ok(now / 1_000)
 }
 
 fn paced(point: Point, share: u64) -> Result<Option<[u64; 3]>, String> {
@@ -310,7 +304,7 @@ impl Command<'_> {
         if self.asked.condition != Condition::AsFound {
             self.buffers(PASS, 1)?;
         }
-        let end_us = now_us()?.saturating_add(self.left().as_micros() as u64);
+        let end_us = (self.host.now_us)()?.saturating_add(self.left().as_micros() as u64);
         let start_us = self.asked.point.and_then(|point| point.start_at_us);
         if start_us.is_some_and(|start| start >= end_us) {
             return Err("--start-at-us stands at or behind the end of --limit-s".to_owned());
@@ -378,7 +372,7 @@ impl Command<'_> {
         self.going()?;
         let mut child = measure_judge::launch(&self.fio, arguments)?;
         child.stdout(Stdio::piped()).stderr(Stdio::piped());
-        self.spawned_us.set(now_us().ok());
+        self.spawned_us.set((self.host.now_us)().ok());
         let mut child = child
             .spawn()
             .map_err(|error| format!("fio does not start: {error}"))?;
@@ -618,11 +612,11 @@ impl Command<'_> {
     fn waited(&self, start_us: u64) -> Result<(), String> {
         loop {
             self.going()?;
-            let left = start_us.saturating_sub(now_us()?);
+            let left = start_us.saturating_sub((self.host.now_us)()?);
             if left == 0 {
                 return Ok(());
             }
-            std::thread::sleep(LOOK.min(Duration::from_micros(left)));
+            (self.host.pause)(LOOK.min(Duration::from_micros(left)));
         }
     }
 
@@ -844,7 +838,7 @@ impl Command<'_> {
         self.released()?;
         self.conditioned(log, None)?;
         if !log.steps.is_empty() {
-            log.conditioned_us = Some(now_us()?);
+            log.conditioned_us = Some((self.host.now_us)()?);
         }
         if let Some(point) = self.asked.point {
             let timed = match point.length {
@@ -1254,4 +1248,4 @@ pub(in super::super) fn run(word: Word, args: &[OsString], begun: Instant) -> u8
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
-mod tests;
+pub(in crate::tools) mod tests;
