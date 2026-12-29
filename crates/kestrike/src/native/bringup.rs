@@ -195,7 +195,7 @@
 //!   environment's finish behind that proof. A stop that gives no proof
 //!   holds the release there, with the environment live, the ring standing
 //!   and the arena mapped.
-//! - With [`MarkKeeper::Start`], `run` writes the boot mark before the arena stage maps device memory. After a successful release, `lifted` attempts removal if the report records [`ReleaseStage::PortStop`], the arena stage failed, or the environment refused the start before probing. A start that claimed the network function alone beside a recorded controller keeps its mark where the registration or the caller's attach refuses it. A retained mark blocks later starts in the same directory during the same boot.
+//! - With [`MarkKeeper::Start`], `run` writes the boot mark before the arena stage maps device memory. After a successful release, `lifted` attempts removal if the report records [`ReleaseStage::PortStop`], the arena stage failed, or the environment refused the start before probing. A start that claimed the network function alone beside a recorded controller keeps its mark where the registration or the caller's attach refuses it, and where a refused page hold left its environment live and not ready. A retained mark blocks later starts in the same directory during the same boot.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
