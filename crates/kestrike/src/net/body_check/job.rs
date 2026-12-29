@@ -4,8 +4,8 @@ use std::ptr::NonNull;
 
 use crate::net::auth::{BodyChecked, BodyKeys};
 use crate::net::datagram::{HEADER_LEN, PeerId};
-use crate::net::frame::{Frame, parse_apart};
-use crate::storage::{Crc32c, NicHold};
+use crate::net::frame::{Frame, accepted_put_data};
+use crate::storage::NicHold;
 
 /// # Safety
 ///
@@ -94,9 +94,9 @@ impl<P> Verdict<P> {
         &self.header
     }
 
-    /// Datagrams shorter than `HEADER_LEN` yield `None`. Otherwise, [`parse_apart`] parses [`header`](Self::header) with `datagram[HEADER_LEN..]` as the bytes after the header.
-    pub fn frame<'v>(&'v self, crc: Crc32c, datagram: &'v [u8]) -> Option<Frame<'v>> {
-        parse_apart(crc, &self.header, datagram.get(HEADER_LEN..)?)
+    /// The frame of [`header`](Self::header) and of `datagram[HEADER_LEN..]`. The owner parsed the datagram ahead of the job, and the checker authenticated this copy of its header, so [`accepted_put_data`] repeats no check of that parse. `None` where `datagram` ends ahead of its body.
+    pub fn frame<'v>(&'v self, datagram: &'v [u8]) -> Option<Frame<'v>> {
+        accepted_put_data(&self.header, datagram.get(HEADER_LEN..)?)
     }
 }
 
