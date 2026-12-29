@@ -222,8 +222,7 @@ impl<'a> Device<'a, TestPlatform> for Range<'_> {
         let index = self.control.phase.load(Ordering::Acquire);
         match self.ranges.plant {
             Plant::Killed(at, phase) if (at, phase) == (self.at, index) => {
-                self.control.kill.store(true, Ordering::Release);
-                self.control.stop.store(true, Ordering::Release);
+                self.control.fault.store(true, Ordering::Release);
             }
             Plant::Unwinds(at, phase) if at == self.at && index >= phase => {
                 panic!("planted in a turn of the owner");

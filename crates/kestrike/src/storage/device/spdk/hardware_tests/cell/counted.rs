@@ -550,10 +550,9 @@ impl Turned {
             let rule = format!("at most the {laid} keys that the workload lays");
             Reader::held(YOUNG, young, &rule, young <= laid)?;
         }
-        let whole = (crate::host::config::OWNERS, 0);
-        let of = (self.several.as_ref()).map_or(whole, |several| (several.seats.len() as u8, 0));
+        let first = (self.several.as_ref()).map(|several| (several.seats.len() as u8, 0));
         let mut names = vec![STORE, ENGINE, ABOVE];
-        names.extend((of != whole).then_some(OWNERS));
+        names.extend(first.map(|_| OWNERS));
         let names = names.into_iter().map(Reader::name).collect::<Vec<_>>();
         let refused = |why: String| format!("{}: {why}", names.join(", "));
         let planned = NvmeBinding {
@@ -583,7 +582,10 @@ impl Turned {
         };
         let sizes = self.sizes(phases, volume_bytes).map_err(refused)?;
         let at = (Path::new("/"), instance);
-        let plan = Plan::of_owner(&sizes, &planned, at, seats, self.store_ms, of);
+        let plan = match first {
+            Some(of) => Plan::of_owner(&sizes, &planned, at, seats, self.store_ms, of),
+            None => Plan::of(&sizes, &planned, at, seats, self.store_ms),
+        };
         plan.map(drop).map_err(refused)
     }
 }
