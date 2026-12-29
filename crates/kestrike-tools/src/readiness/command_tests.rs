@@ -3606,6 +3606,31 @@ fn listed_as_differing(judging: &mut Judging, case: &Case, path: &str) {
     );
 }
 
+#[test]
+fn judge_refuses_a_clone_that_leaves_files_out_by_their_count_and_names_none() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    let (root, left) = (judging.root(), "scripts/judge-kani.py");
+    git(&root, &["update-index", "--skip-worktree", left]);
+    fs::remove_file(root.join(left)).expect("the file leaves the work tree");
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let sentence = |shown: &str, head: &str| {
+        refusal(&format!(
+            "tracked files of this checkout differ from commit {head} or are hidden from git's \
+             comparison: {shown}: judge reads the revision's own bytes"
+        ))
+    };
+    let judge = ["judge", "--inputs", &inputs];
+    let (code, out, err) = judging.judge(&judge);
+    let shown = sentence("1 left out of the work tree", &judging.head);
+    assert_eq!((code, out, err), (2, String::new(), shown));
+    fs::write(root.join(RECORD), "{}\n").expect("the record is edited");
+    let (code, out, err) = judging.judge(&judge);
+    let shown = format!("['{RECORD}'] and 1 left out of the work tree");
+    let shown = sentence(&shown, &judging.head);
+    assert_eq!((code, out, err), (2, String::new(), shown));
+}
+
 fn unstored(judging: &mut Judging, case: &Case, path: &str, [read, stored]: &[String; 2]) {
     let inputs = case.inputs(&judging.head.clone(), true);
     let output = case.path("refused.json");

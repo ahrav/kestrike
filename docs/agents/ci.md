@@ -3559,7 +3559,11 @@ starts `judge-genmc` from the shared binary
 under `target/tools`, which no fresh build binds. The plain form below serves a look at
 the record.
 
-`bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
+`bash scripts/tool.sh readiness judge --inputs F [--output F]` runs in a full
+checkout of the revision it judges. It refuses a tracked file that differs from
+that commit, or that an index flag hides from Git's comparison, by name. The
+files that a sparse clone leaves out it refuses by their count, with no name.
+It runs `check`,
 then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
 `crates/kestrike-tools/src/acceptance/` (recovery package
