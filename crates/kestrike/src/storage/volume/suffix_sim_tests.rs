@@ -5215,7 +5215,17 @@ fn a_crash_behind_three_calls_that_evicted_five_members_revives_none_of_them() {
 
 #[test]
 fn a_crash_behind_an_object_that_left_for_two_failed_reads_revives_it_not() {
-    use super::super::super::failed_read_leaves_tests::{UNRECOVERED, held, reads, run};
+    a_crash_behind_an_object_that_left(crate::bind::DeviceKind::Nvme, false);
+}
+
+#[test]
+fn a_crash_behind_an_object_that_left_for_a_body_wrong_twice_on_ebs_revives_it_not() {
+    a_crash_behind_an_object_that_left(crate::bind::DeviceKind::Ebs, true);
+}
+
+fn a_crash_behind_an_object_that_left(kind: crate::bind::DeviceKind, changed: bool) {
+    use super::super::super::failed_read_leaves_tests::{UNRECOVERED, held, reads, run, start};
+    use super::super::super::record::HeaderMismatch;
     use super::super::super::recovery::delta::Identity;
     const LEFT: u8 = 3;
     let marks = super::super::config::VolumeWatermarks {
@@ -5226,7 +5236,7 @@ fn a_crash_behind_an_object_that_left_for_two_failed_reads_revives_it_not() {
         read_units: 0,
         spare_rights: 0,
     };
-    let _kind = held(crate::bind::DeviceKind::Nvme);
+    let _kind = held(kind);
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -5274,9 +5284,21 @@ fn a_crash_behind_an_object_that_left_for_two_failed_reads_revives_it_not() {
             .map(|(_, id)| *id)
     );
     let from = reads(&dev.control).len();
+    if changed {
+        (dev.control).damage(start(&storage, object.slot_index()), 512);
+    }
     dev.volume.read(lease, u64::MAX).unwrap();
-    let ends = run(&mut dev, from, |_| Some(Fault::Status(UNRECOVERED)));
-    assert_eq!(ends, [ReadStatus::DeviceError]);
+    let ends = run(&mut dev, from, |_| {
+        (!changed).then_some(Fault::Status(UNRECOVERED))
+    });
+    if changed {
+        assert!(
+            matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+            "{ends:?}"
+        );
+    } else {
+        assert_eq!(ends, [ReadStatus::DeviceError]);
+    }
     assert_eq!(reads(&dev.control).len() - from, 2);
     drop(reader);
     let mut removed = Vec::new();

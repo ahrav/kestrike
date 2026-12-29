@@ -2786,6 +2786,7 @@ fn sampled(
         .read::<VolumeRecord>(Key::Volume(record.active))
         .expect("the volume record");
     let (coverage_entries, page_bytes) = coverage_of(&world.records);
+    let evicted = serving.storage.maintain_totals().evicted;
     let in_flight = |pass: &Pass| {
         use crate::storage::CaptureError;
         !matches!(
@@ -2815,7 +2816,7 @@ fn sampled(
         suffixes: record.ancestry.as_slice().len() as u64,
         attachments: volume.value().live_hosts().count() as u64,
         accounted: Accounted {
-            resident_slots: restored + u64::from(fills) - removed,
+            resident_slots: restored + u64::from(fills) - removed - evicted,
             coverage_entries: run.covered.len() as u64,
             suffixes: run.suffixes,
         },

@@ -6,7 +6,7 @@ use super::lookup_tests::lookup;
 use super::maintain::{MaintainReport, Maintained};
 use super::maintain_tests::{generous, storage_arena, watermarks};
 use super::owner::Storage;
-use super::owner_fixture::{held_units, write_holds};
+use super::owner_fixture::{held_units, invalidate, write_holds};
 use super::publish_tests::{TRIES, budget, key};
 use super::record::HeaderMismatch;
 use super::seeded::SplitMix64;
@@ -89,7 +89,7 @@ fn missing(storage: &Storage<TestPlatform>, n: u8) -> bool {
     matches!(lookup(&mut reader, &key(n), 3), Err(LookupError::Missing))
 }
 
-fn start(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
+pub(crate) fn start(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
     device_byte(
         storage,
         storage.live_pool().unwrap().records()[slot].locator(),
@@ -154,10 +154,15 @@ enum Wrong {
 
 #[test]
 fn a_mismatch_that_a_second_read_repeats_removes_the_object_and_one_it_does_not_repeat_keeps_it() {
-    for wrong in [Wrong::Chunk, Wrong::Header, Wrong::Once, Wrong::OtherKey] {
+    let kinds = [DeviceKind::Nvme, DeviceKind::Hdd, DeviceKind::Ebs];
+    let wrongs = [Wrong::Chunk, Wrong::Header, Wrong::Once, Wrong::OtherKey];
+    for (kind, wrong) in kinds
+        .into_iter()
+        .flat_map(|kind| wrongs.map(|wrong| (kind, wrong)))
+    {
         let storage = storage();
         let buffers = arena();
-        let _kind = held(DeviceKind::Nvme);
+        let _kind = held(kind);
         let mut dev = Device::new(&storage, &buffers);
         let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
         let other = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
@@ -201,19 +206,24 @@ fn a_mismatch_that_a_second_read_repeats_removes_the_object_and_one_it_does_not_
                 (1, false)
             }
         };
-        assert_eq!(reads(&dev.control).len() - from, commands, "{wrong:?}");
-        assert_eq!(dev.volume.report().read_errors, 0, "{wrong:?}");
+        assert_eq!(
+            reads(&dev.control).len() - from,
+            commands,
+            "{kind} {wrong:?}"
+        );
+        assert_eq!(dev.volume.report().read_errors, 0, "{kind} {wrong:?}");
         drop(lease);
-        assert_eq!(maintain(&storage).evicted, usize::from(left), "{wrong:?}");
-        assert_eq!(missing(&storage, 1), left, "{wrong:?}");
-        assert!(!missing(&storage, 2), "{wrong:?}");
+        let evicted = maintain(&storage).evicted;
+        assert_eq!(evicted, usize::from(left), "{kind} {wrong:?}");
+        assert_eq!(missing(&storage, 1), left, "{kind} {wrong:?}");
+        assert!(!missing(&storage, 2), "{kind} {wrong:?}");
         drop(other);
         settle(&mut dev.volume, &dev.control);
     }
 }
 
 #[test]
-fn a_spell_of_failed_and_damaged_reads_on_ebs_reads_nothing_twice_and_removes_nothing() {
+fn on_ebs_a_spell_of_failed_reads_removes_nothing_and_a_damaged_read_behind_it_is_read_twice() {
     let storage = storage();
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
@@ -235,14 +245,11 @@ fn a_spell_of_failed_and_damaged_reads_on_ebs_reads_nothing_twice_and_removes_no
         matches!(ends[..], [ReadStatus::HeaderMismatch(_)]),
         "{ends:?}"
     );
-    assert_eq!(reads(&dev.control).len() - from, 5);
+    assert_eq!(reads(&dev.control).len() - from, 6);
     assert_eq!(dev.volume.report().read_errors, 4);
     drop(lease);
-    for _ in 0..8 {
-        assert_eq!(maintain(&storage).evicted, 0);
-    }
-    assert!(!missing(&storage, 1));
-    assert_eq!(write_holds(&storage), (Vec::new(), 0));
+    assert_eq!(maintain(&storage).evicted, 1);
+    assert!(missing(&storage, 1));
     settle(&mut dev.volume, &dev.control);
 }
 
@@ -316,7 +323,7 @@ fn afflict(control: &SimControl, sectors: &[u64], struck: &mut Vec<usize>) {
     control.clear_capture();
 }
 
-fn pool(kind: DeviceKind, planted: usize) -> Pool {
+fn pool(kind: DeviceKind, planted: usize, changed: bool) -> Pool {
     const KEYS: u64 = 100;
     const WARM: u64 = 1000;
     const REQUESTS: u64 = 7000;
@@ -341,6 +348,9 @@ fn pool(kind: DeviceKind, planted: usize) -> Pool {
                 }
             }
             assert_eq!(sectors.len(), planted);
+            for sector in sectors.iter().filter(|_| changed) {
+                dev.control.damage(*sector, 512);
+            }
             dev.control.clear_capture();
         }
         let n = draws.next_u64() % KEYS;
@@ -348,10 +358,13 @@ fn pool(kind: DeviceKind, planted: usize) -> Pool {
         gets += counted;
         match lookup(&mut reader, &pool_key(n), 3) {
             Ok(lease) => {
+                let record = start(&storage, lease.id().slot_index());
                 dev.volume.read(lease, u64::MAX).unwrap();
                 let (mut struck, mut end) = (Vec::new(), None);
                 for _ in 0..64 {
-                    afflict(&dev.control, &sectors, &mut struck);
+                    if !changed {
+                        afflict(&dev.control, &sectors, &mut struck);
+                    }
                     step(&mut dev.volume, &dev.control, &mut out);
                     for event in out.drain(..) {
                         if let ReadEvent::Done { status, .. } = event {
@@ -368,6 +381,12 @@ fn pool(kind: DeviceKind, planted: usize) -> Pool {
                         struck.sort_unstable();
                         struck.dedup();
                         struck.iter().for_each(|at| failed[*at] += 1);
+                    }
+                    ReadStatus::HeaderMismatch(found)
+                        if changed && found != HeaderMismatch::Key =>
+                    {
+                        let at = sectors.iter().position(|sector| *sector == record);
+                        failed[at.expect("a changed sector")] += 1;
                     }
                     other => panic!("request {request}: {other:?}"),
                 }
@@ -389,8 +408,8 @@ fn pool(kind: DeviceKind, planted: usize) -> Pool {
 
 #[test]
 fn each_planted_sector_fails_one_get_and_the_hit_share_stays_within_four_thousandths() {
-    let clean = pool(DeviceKind::Nvme, 0);
-    let planted = pool(DeviceKind::Nvme, 4);
+    let clean = pool(DeviceKind::Nvme, 0, false);
+    let planted = pool(DeviceKind::Nvme, 4, false);
     assert_eq!(planted.failed, [1; 4]);
     assert_eq!((clean.gets, planted.gets), (6000, 6000));
     let share = |pool: &Pool| pool.hits as f64 / pool.gets as f64;
@@ -401,11 +420,524 @@ fn each_planted_sector_fails_one_get_and_the_hit_share_stays_within_four_thousan
         planted.hits
     );
     assert!(clean.hits - planted.hits >= 4);
-    let kept = pool(DeviceKind::Ebs, 4);
+    let kept = pool(DeviceKind::Ebs, 4, false);
     assert!(
         kept.failed.iter().all(|failed| *failed > 1) && share(&clean) - share(&kept) > 0.004,
         "on ebs the object stays: {:?} failed GETs a sector, {} hits",
         kept.failed,
         kept.hits
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Header,
+    Chunk(u32),
+    Padding,
+}
+
+fn change(storage: &Storage<TestPlatform>, control: &SimControl, slot: usize, place: Place) {
+    let layout = storage.record.layout(0, PAYLOAD as u32);
+    let header = layout.header_bytes() as u64;
+    let at = match place {
+        Place::Header => 0,
+        Place::Chunk(index) => {
+            let chunk = layout.chunk(index).unwrap();
+            let at = (header + chunk.start).next_multiple_of(512);
+            assert!(at < header + chunk.end, "{place:?}");
+            at
+        }
+        Place::Padding => {
+            let at = layout.record_len().next_multiple_of(512);
+            assert!(at + 512 <= layout.record_units() * 4096, "{place:?}");
+            at
+        }
+    };
+    control.damage(start(storage, slot) + at, 512);
+}
+
+fn defects(dev: &Device<'_, '_>) -> u64 {
+    let report = dev.volume.report();
+    report.header_mismatch + report.chunk_mismatch
+}
+
+fn granted(dev: &mut Device<'_, '_>) -> Vec<ReadStatus> {
+    let mut out = Vec::with_capacity(16);
+    let mut ends = Vec::new();
+    for _ in 0..64 {
+        let seen = reads(&dev.control).len();
+        step(&mut dev.volume, &dev.control, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { op, .. } => {
+                    let _ = dev.volume.grant_read(op);
+                }
+                ReadEvent::Done { status, .. } => ends.push(status),
+            }
+        }
+        if dev.control.outstanding() == 0 && reads(&dev.control).len() == seen {
+            break;
+        }
+    }
+    ends
+}
+
+fn first_end(dev: &mut Device<'_, '_>) -> ReadStatus {
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..64 {
+        step(&mut dev.volume, &dev.control, &mut out);
+        let end = out.drain(..).find_map(|event| match event {
+            ReadEvent::Done { status, .. } => Some(status),
+            ReadEvent::Chunk { .. } => None,
+        });
+        if let Some(status) = end {
+            return status;
+        }
+    }
+    panic!("the read ends");
+}
+
+#[test]
+fn a_changed_sector_at_rest_fails_one_get_and_the_object_leaves_on_every_kind() {
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+        for place in [
+            Place::Header,
+            Place::Chunk(0),
+            Place::Chunk(1),
+            Place::Chunk(3),
+        ] {
+            let storage = storage();
+            let buffers = arena();
+            let _kind = held(kind);
+            let mut dev = Device::new(&storage, &buffers);
+            let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+            let other = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+            let extent = held_units(&storage, lease.id());
+            change(&storage, &dev.control, lease.id().slot_index(), place);
+            drop(lease);
+            let mut failed = 0;
+            for _ in 0..4 {
+                let mut reader = storage.register().unwrap();
+                let Ok(lease) = lookup(&mut reader, &key(1), 3) else {
+                    break;
+                };
+                dev.volume.read(lease, u64::MAX).unwrap();
+                let ends = granted(&mut dev);
+                match place {
+                    Place::Chunk(index) => {
+                        assert_eq!(ends, [ReadStatus::ChunkMismatch { index }], "{kind}");
+                    }
+                    _ => assert!(
+                        matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+                        "{kind} {place:?}: {ends:?}"
+                    ),
+                }
+                failed += 1;
+                maintain(&storage);
+            }
+            assert_eq!(
+                failed, 1,
+                "{kind} {place:?}: GETs the changed sector failed"
+            );
+            assert_eq!(defects(&dev), 1, "{kind} {place:?}");
+            assert_eq!(dev.volume.report().read_errors, 0, "{kind} {place:?}");
+            assert!(missing(&storage, 1), "{kind} {place:?}");
+            assert_eq!(dev.read(&other), bytes(PAYLOAD, 2), "{kind} {place:?}");
+            settle(&mut dev.volume, &dev.control);
+            for _ in 0..8 {
+                maintain(&storage);
+            }
+            let (holds, units) = write_holds(&storage);
+            assert_eq!(holds.len(), 1, "{kind} {place:?}");
+            let (held, len) = holds[0];
+            assert!(
+                extent.0 <= held && held + len <= extent.0 + u64::from(extent.1),
+                "{kind} {place:?}: the hold {holds:?} lies in the extent {extent:?}"
+            );
+            assert_eq!(units, len);
+            let again = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 7));
+            let refill = held_units(&storage, again.id());
+            assert!(
+                refill.0 + u64::from(refill.1) <= held || held + len <= refill.0,
+                "{kind} {place:?}: the refill {refill:?} lies off the hold {holds:?}"
+            );
+            assert_eq!(dev.read(&again), bytes(PAYLOAD, 7), "{kind} {place:?}");
+            drop((other, again));
+            settle(&mut dev.volume, &dev.control);
+        }
+    }
+}
+
+#[test]
+fn a_changed_sector_in_a_records_padding_fails_no_check_and_removes_nothing() {
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(kind);
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+        let before = reads(&dev.control).len();
+        assert_eq!(dev.read(&lease), bytes(PAYLOAD, 1), "{kind}");
+        let whole = reads(&dev.control).len() - before;
+        change(
+            &storage,
+            &dev.control,
+            lease.id().slot_index(),
+            Place::Padding,
+        );
+        let before = reads(&dev.control).len();
+        assert_eq!(dev.read(&lease), bytes(PAYLOAD, 1), "{kind}");
+        assert_eq!(reads(&dev.control).len() - before, whole, "{kind}");
+        assert_eq!(defects(&dev), 0, "{kind}");
+        drop(lease);
+        assert_eq!(maintain(&storage).evicted, 0, "{kind}");
+        assert!(!missing(&storage, 1), "{kind}");
+        settle(&mut dev.volume, &dev.control);
+    }
+}
+
+#[test]
+fn a_wrong_body_and_then_a_failed_command_keep_the_object_on_every_kind() {
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(kind);
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+        change(
+            &storage,
+            &dev.control,
+            lease.id().slot_index(),
+            Place::Chunk(1),
+        );
+        let from = reads(&dev.control).len();
+        dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let ends = run(&mut dev, from, |at| {
+            (at == 1).then_some(Fault::Status(UNRECOVERED))
+        });
+        assert_eq!(ends, [ReadStatus::ChunkMismatch { index: 1 }], "{kind}");
+        assert_eq!(reads(&dev.control).len() - from, 2, "{kind}");
+        assert_eq!(dev.volume.report().read_errors, 1, "{kind}");
+        drop(lease);
+        assert_eq!(maintain(&storage).evicted, 0, "{kind}");
+        assert!(!missing(&storage, 1), "{kind}");
+        wrong_twice(&storage, &mut dev, kind);
+        settle(&mut dev.volume, &dev.control);
+    }
+}
+
+#[test]
+fn a_fill_published_between_the_two_reads_stays_and_reads_whole() {
+    let storage = storage();
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let older = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    change(
+        &storage,
+        &dev.control,
+        older.id().slot_index(),
+        Place::Chunk(1),
+    );
+    let mut fill = try_reserve_at(&storage, &key(1), 0, PAYLOAD).unwrap();
+    dev.fill(&mut fill, &bytes(PAYLOAD, 9));
+    let from = reads(&dev.control).len();
+    dev.volume.read(older.duplicate(), u64::MAX).unwrap();
+    assert_eq!(first_end(&mut dev), ReadStatus::ChunkMismatch { index: 1 });
+    let commands = reads(&dev.control);
+    assert_eq!(commands.len() - from, 2);
+    dev.control.hold(commands[from + 1]);
+    let newer = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert_ne!(newer.id(), older.id());
+    dev.control.release(commands[from + 1]);
+    settle(&mut dev.volume, &dev.control);
+    let pending = storage.live_pool().unwrap().failed_writes.leaving(0);
+    let named = (older.id().slot_index(), older.id().incarnation());
+    assert_eq!(pending.map(|(_, _, slot, low)| (slot, low)), Some(named));
+    drop(older);
+    assert_eq!(maintain(&storage).evicted, 0);
+    assert_eq!(storage.live_pool().unwrap().failed_writes.leaving(0), None);
+    let mut reader = storage.register().unwrap();
+    let found = lookup(&mut reader, &key(1), 3).unwrap();
+    assert_eq!(found.id(), newer.id());
+    assert_eq!(dev.read(&found), bytes(PAYLOAD, 9));
+    drop((found, newer));
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn an_invalidate_between_the_two_reads_removes_the_key_and_the_removal_step_finds_nothing() {
+    let storage = storage();
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let other = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+    let extent = held_units(&storage, lease.id());
+    change(
+        &storage,
+        &dev.control,
+        lease.id().slot_index(),
+        Place::Chunk(1),
+    );
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease, u64::MAX).unwrap();
+    assert_eq!(first_end(&mut dev), ReadStatus::ChunkMismatch { index: 1 });
+    let commands = reads(&dev.control);
+    assert_eq!(commands.len() - from, 2);
+    dev.control.hold(commands[from + 1]);
+    invalidate(&storage, &key(1)).unwrap();
+    assert!(missing(&storage, 1));
+    dev.control.release(commands[from + 1]);
+    settle(&mut dev.volume, &dev.control);
+    let report = maintain(&storage);
+    assert_eq!((report.evicted, report.contended), (0, 0), "{report:?}");
+    assert_eq!(storage.live_pool().unwrap().failed_writes.leaving(0), None);
+    assert!(missing(&storage, 1));
+    assert_eq!(dev.read(&other), bytes(PAYLOAD, 2));
+    settle(&mut dev.volume, &dev.control);
+    for _ in 0..8 {
+        maintain(&storage);
+    }
+    let (holds, _) = write_holds(&storage);
+    assert_eq!(holds.len(), 1);
+    let (held, len) = holds[0];
+    assert!(
+        extent.0 <= held && held + len <= extent.0 + u64::from(extent.1),
+        "the hold {holds:?} lies in the extent {extent:?}"
+    );
+    drop(other);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn another_keys_get_is_served_between_the_two_reads_which_stand_a_turn_apart() {
+    use super::device::sim::Event;
+    let storage = storage();
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let wrong = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let other = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+    change(
+        &storage,
+        &dev.control,
+        wrong.id().slot_index(),
+        Place::Chunk(1),
+    );
+    let from = reads(&dev.control).len();
+    dev.volume.read(wrong.duplicate(), u64::MAX).unwrap();
+    let served = dev.volume.read(other.duplicate(), u64::MAX).unwrap();
+    assert_eq!(reads(&dev.control).len() - from, 2);
+    let mut out = Vec::with_capacity(16);
+    let (mut second, mut ends, mut body) = (None, Vec::new(), Vec::new());
+    for _ in 0..64 {
+        step(&mut dev.volume, &dev.control, &mut out);
+        let commands = reads(&dev.control);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { op, chunk, .. } if op == served => {
+                    body.extend_from_slice(chunk.bytes());
+                    let _ = dev.volume.grant_read(op);
+                }
+                ReadEvent::Chunk { .. } => {}
+                ReadEvent::Done { op, status, .. } => {
+                    if op != served {
+                        assert_eq!(commands.len() - from, 3, "one command behind the `Done`");
+                        second = commands.last().copied();
+                    }
+                    ends.push((op == served, status));
+                }
+            }
+        }
+        if ends.len() == 2 {
+            break;
+        }
+    }
+    let mismatch = ReadStatus::ChunkMismatch { index: 1 };
+    assert_eq!(ends, [(false, mismatch), (true, ReadStatus::Complete)]);
+    assert_eq!(body, bytes(PAYLOAD, 2));
+    let second = second.expect("the second command");
+    let commands = reads(&dev.control);
+    let events = dev.control.events();
+    let at = |event: Event| events.iter().position(|seen| *seen == event).unwrap();
+    let delivered = at(Event::Delivered(commands[from + 1]));
+    let submitted = at(Event::Submitted(second, Operation::Read));
+    assert!(
+        at(Event::Delivered(commands[from])) < submitted && delivered < submitted,
+        "the second command follows both first commands' completions"
+    );
+    settle(&mut dev.volume, &dev.control);
+    drop((wrong, other));
+    assert_eq!(maintain(&storage).evicted, 1);
+    assert!(missing(&storage, 1) && !missing(&storage, 2));
+}
+
+#[test]
+fn each_changed_sector_fails_one_get_on_ebs_and_the_hit_share_stays_within_four_thousandths() {
+    let clean = pool(DeviceKind::Ebs, 0, false);
+    let changed = pool(DeviceKind::Ebs, 4, true);
+    assert_eq!(changed.failed, [1; 4]);
+    assert_eq!((clean.gets, changed.gets), (6000, 6000));
+    let share = |pool: &Pool| pool.hits as f64 / pool.gets as f64;
+    assert!(
+        (share(&clean) - share(&changed)).abs() <= 0.004,
+        "{} hits of an unchanged pool, {} of a changed one",
+        clean.hits,
+        changed.hits
+    );
+    assert!(clean.hits - changed.hits >= 4);
+}
+
+#[test]
+fn a_record_of_another_chunk_length_or_header_version_is_read_once_and_stays_on_every_kind() {
+    const VERSION: usize = 8;
+    const CHUNK_LEN: usize = 80;
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+        let storage = storage();
+        let other = [
+            (CHUNK_LEN, 2 * storage.record.chunk_len()),
+            (VERSION, crate::storage::RECORD_HEADER_VERSION + 1),
+        ];
+        for (field, value) in other {
+            let buffers = arena();
+            let _kind = held(kind);
+            let storage = self::storage();
+            let mut dev = Device::new(&storage, &buffers);
+            let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+            let at = start(&storage, lease.id().slot_index()) as usize + field;
+            let written = dev.control.device(at, 4);
+            dev.control.write_device(at, &value.to_le_bytes());
+            for get in 0..2 {
+                let from = reads(&dev.control).len();
+                dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+                let ends = granted(&mut dev);
+                assert!(
+                    matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+                    "{kind} {field} {get}: {ends:?}"
+                );
+                assert_eq!(reads(&dev.control).len() - from, 1, "{kind} {field} {get}");
+                assert_eq!(maintain(&storage).evicted, 0, "{kind} {field} {get}");
+                assert!(!missing(&storage, 1), "{kind} {field} {get}");
+            }
+            assert_eq!(defects(&dev), 2, "{kind} {field}");
+            dev.control.write_device(at, &written);
+            assert_eq!(dev.read(&lease), bytes(PAYLOAD, 1), "{kind} {field}");
+            assert_eq!(write_holds(&storage), (Vec::new(), 0), "{kind} {field}");
+            drop(lease);
+            settle(&mut dev.volume, &dev.control);
+        }
+    }
+}
+
+#[test]
+fn a_lease_held_across_the_removal_keeps_the_extent_until_it_drops() {
+    let storage = storage();
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let extent = held_units(&storage, lease.id());
+    change(
+        &storage,
+        &dev.control,
+        lease.id().slot_index(),
+        Place::Chunk(1),
+    );
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    assert_eq!(granted(&mut dev), [ReadStatus::ChunkMismatch { index: 1 }]);
+    assert_eq!(maintain(&storage).evicted, 1);
+    assert!(missing(&storage, 1));
+    settle(&mut dev.volume, &dev.control);
+    for _ in 0..8 {
+        maintain(&storage);
+    }
+    assert_eq!(held_units(&storage, lease.id()), extent);
+    assert_eq!(write_holds(&storage), (Vec::new(), 0));
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
+    for _ in 0..8 {
+        maintain(&storage);
+    }
+    let (holds, _) = write_holds(&storage);
+    assert_eq!(holds.len(), 1);
+    let (held, len) = holds[0];
+    assert!(
+        extent.0 <= held && held + len <= extent.0 + u64::from(extent.1),
+        "the hold {holds:?} lies in the extent {extent:?}"
+    );
+}
+
+fn wrong_twice<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, kind: DeviceKind) {
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(1), 3).unwrap();
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease, u64::MAX).unwrap();
+    let ends = run(dev, from, |_| None);
+    assert_eq!(ends, [ReadStatus::ChunkMismatch { index: 1 }], "{kind}");
+    assert_eq!(reads(&dev.control).len() - from, 2, "{kind}");
+    assert_eq!(maintain(storage).evicted, 1, "{kind}");
+    assert!(missing(storage, 1), "{kind}");
+}
+
+#[test]
+fn a_failed_command_and_then_a_wrong_body_keep_the_object_on_a_one_copy_kind() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(kind);
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+        change(
+            &storage,
+            &dev.control,
+            lease.id().slot_index(),
+            Place::Chunk(1),
+        );
+        let from = reads(&dev.control).len();
+        dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let ends = run(&mut dev, from, |at| {
+            (at == 0).then_some(Fault::Status(UNRECOVERED))
+        });
+        assert_eq!(ends, [ReadStatus::DeviceError], "{kind}");
+        assert_eq!(reads(&dev.control).len() - from, 2, "{kind}");
+        assert_eq!((dev.volume.report().read_errors, defects(&dev)), (1, 0));
+        drop(lease);
+        assert_eq!(maintain(&storage).evicted, 0, "{kind}");
+        assert!(!missing(&storage, 1), "{kind}");
+        wrong_twice(&storage, &mut dev, kind);
+        settle(&mut dev.volume, &dev.control);
+    }
+}
+
+#[test]
+fn the_tick_that_submits_the_second_command_counts_it() {
+    let storage = storage();
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    change(
+        &storage,
+        &dev.control,
+        lease.id().slot_index(),
+        Place::Chunk(1),
+    );
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let mut out = Vec::with_capacity(16);
+    let (mut sent, mut counted, mut ended) = (0, 0, false);
+    for _ in 0..64 {
+        dev.control.tick(64);
+        let before = reads(&dev.control).len();
+        let report = dev.volume.poll_storage(0, &mut out);
+        sent += reads(&dev.control).len() - before;
+        counted += report.submitted as usize;
+        ended |= out
+            .drain(..)
+            .any(|event| matches!(event, ReadEvent::Done { .. }));
+        if ended && dev.control.outstanding() == 0 {
+            break;
+        }
+    }
+    assert!(ended);
+    assert_eq!((sent, counted), (1, 1));
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
 }
