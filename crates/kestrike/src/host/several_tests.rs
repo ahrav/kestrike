@@ -169,13 +169,13 @@ fn the_cost_of_one_two_and_four_owners_on_a_local_drive_is_each_owner_s_figure_t
             one.pass,
             one.share
         ),
-        (35, 4_099, 28, kind),
+        (35, 4_099, 30, kind),
         "one owner of the cases' configuration on a drive of 5,625 GB: {one:?}"
     );
     for (owners, pages, journals, passes) in [
-        (1u8, 35, 4_099, 28),
-        (2, 70, 8_198, 56),
-        (4, 140, 16_396, 112),
+        (1u8, 35, 4_099, 30),
+        (2, 70, 8_198, 60),
+        (4, 140, 16_396, 120),
     ] {
         let cost = cost_of(owners);
         let count = u64::from(owners);
@@ -255,7 +255,11 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         arena: 0,
         bind: &unbound,
     };
-    let four = seating(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let own = crate::bind::OWNER_PROCESSORS;
+    let processors = |count: usize| -> &'static [u32] {
+        Box::leak((0..count as u32).collect::<Vec<u32>>().into_boxed_slice())
+    };
+    let four = seating(processors(2 * own));
     let refused = |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating) {
         Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
         other => panic!(
@@ -270,17 +274,9 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "{short:?}"
     );
     let locks = stated(host, memory, pages);
-    let short = refused(&locks, &seating(&[0, 1, 2, 3, 4, 5, 6]));
+    let short = refused(&locks, &seating(processors(2 * own - 1)));
     assert!(
-        matches!(
-            short,
-            Short::Processors {
-                owner: 1,
-                permitted: 3,
-                free: 3,
-                ..
-            }
-        ),
+        matches!(short, Short::Processors { owner: 1, permitted, free, .. } if (permitted, free) == (own - 1, own - 1)),
         "{short:?}"
     );
     let locks = stated(host, memory, pages - 1);
@@ -289,12 +285,17 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         matches!(short, Short::Pages { node: 0, asked, free: Some(free) } if (asked, free) == (pages, pages - 1)),
         "{short:?}"
     );
+    let locks = stated(host, memory, pages);
+    let Short::Pool { arenas, heap, free } = refused(&locks, &four) else {
+        panic!("the arenas' pages alone leave none for the native environment's heap");
+    };
+    assert_eq!((arenas, free), (pages, Some(pages)));
     assert_eq!(
         entries(&locks),
         Vec::<String>::new(),
         "no refusal wrote an entry"
     );
-    let locks = stated(host, memory, pages);
+    let locks = stated(host, memory, pages + heap.div_ceil(HUGEPAGE));
     let admitted = two.admitted(host, &locks, &four).ok();
     assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(
@@ -419,7 +420,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
 
 struct Lone {
     proves: bool,
-    serial: Mutex<()>,
+    serial: super::Serial,
     guarded: Mutex<Vec<bool>>,
     ups: AtomicU32,
     downs: AtomicU32,
@@ -439,7 +440,7 @@ impl Ports<TestPlatform> for Lone {
         self.guarded
             .lock()
             .unwrap()
-            .push(self.serial.try_lock().is_err());
+            .push(self.serial.try_hold().is_none());
         Ok(registration.device_attached())
     }
 
@@ -453,7 +454,7 @@ impl Ports<TestPlatform> for Lone {
         self.guarded
             .lock()
             .unwrap()
-            .push(self.serial.try_lock().is_err());
+            .push(self.serial.try_hold().is_none());
         match self.proves {
             true => registration.device_stopped(up.stopped()).is_ok(),
             false => {
@@ -490,7 +491,7 @@ impl Framed {
             dir,
             ports: Lone {
                 proves,
-                serial: Mutex::new(()),
+                serial: super::Serial::default(),
                 guarded: Mutex::default(),
                 ups: AtomicU32::new(0),
                 downs: AtomicU32::new(0),
@@ -583,7 +584,7 @@ impl Owner for Framed {
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
         let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>| match self.turn {
             Turn::Serves => {
-                let free = self.ports.serial.try_lock().is_ok();
+                let free = self.ports.serial.try_hold().is_some();
                 self.ports.guarded.lock().unwrap().push(!free);
                 7
             }
@@ -747,13 +748,17 @@ impl crate::host::owners::Holding for Counts {
 }
 
 #[test]
-fn the_holder_s_turn_runs_under_the_serial_lock_and_is_passed_over_while_an_owner_holds_it() {
+fn the_holder_s_turn_runs_under_the_serial_lock_and_is_passed_over_one_drain_bound_while_an_owner_holds_it()
+ {
+    use super::{PASSED_US, Serial, guarded, passed};
     use crate::host::owners::Holding;
     use crate::storage::Turn;
 
-    let serial = Mutex::new(());
-    let mut guarded = super::guarded(Counts(0), &serial);
-    let held = serial.lock().unwrap();
+    let serial = Serial::default();
+    let lines = std::cell::RefCell::new(Vec::new());
+    let said = |line: String| lines.borrow_mut().push(line);
+    let mut guarded = guarded(Counts(0), &serial, &said);
+    let held = serial.hold(Some(1));
     assert_eq!(
         guarded.turn(1),
         Turn::Lending,
@@ -766,17 +771,30 @@ fn the_holder_s_turn_runs_under_the_serial_lock_and_is_passed_over_while_an_owne
         "the first turn of the holder"
     );
     assert_eq!(guarded.turn(3), Turn::Closing);
-    let held = serial.lock().unwrap();
+    let held = serial.hold(Some(1));
     assert_eq!(
         guarded.turn(4),
         Turn::Closing,
         "a passed turn answers as the last one did"
     );
+    assert_eq!(guarded.turn(3 + PASSED_US), Turn::Closing);
+    assert!(
+        lines.borrow().is_empty(),
+        "one microsecond short of the bound the holder is still passed over"
+    );
+    assert_eq!(guarded.turn(4 + PASSED_US), Turn::Closing);
+    assert_eq!(guarded.turn(5 + PASSED_US), Turn::Closing);
+    assert_eq!(
+        *lines.borrow(),
+        [passed(Some(1), PASSED_US / 1_000_000)],
+        "behind the bound the owner that holds the lock is named once"
+    );
     drop(held);
+    assert_eq!(guarded.turn(6 + PASSED_US), Turn::Closing);
     assert_eq!(
         guarded.into_inner().0,
-        2,
-        "the holder turned twice, each time with the lock free"
+        5,
+        "the holder turned twice with the lock free, twice behind the bound and once more behind the release"
     );
 }
 
@@ -814,5 +832,282 @@ fn an_owner_s_mark_of_the_boot_stands_in_its_own_directory_behind_a_port_whose_s
     assert!(
         matches!(next, Err(Marked::Stands(_))) && !called.get() && stands(),
         "the owner's next start of the boot is refused ahead of its port: {next:?}"
+    );
+}
+
+struct Lends {
+    lent: Vec<bool>,
+    closed: bool,
+}
+
+impl crate::host::owners::Holding for Lends {
+    type Seat = ();
+
+    fn lend(&mut self, range: usize) -> Option<()> {
+        let free = !self.closed && !std::mem::replace(self.lent.get_mut(range)?, true);
+        free.then_some(())
+    }
+
+    fn turn(&mut self, _: u64) -> crate::storage::Turn {
+        match self.closed {
+            true => crate::storage::Turn::Stopped,
+            false => crate::storage::Turn::Lending,
+        }
+    }
+
+    fn close(&mut self, _: u64) {
+        self.closed = true;
+    }
+
+    fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
+        None
+    }
+}
+
+struct Crowd {
+    dir: PathBuf,
+    ports: Lone,
+    began: Vec<AtomicU32>,
+    ends: Mutex<Vec<(usize, bool)>>,
+}
+
+impl Drop for Crowd {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Owner for Crowd {
+    type Platform = TestPlatform;
+    type Seat = ();
+    type Place = ();
+    type Env = Environment;
+    type Client = ();
+    type Returned<'l>
+        = ()
+    where
+        Self: 'l;
+    type Serial<'g>
+        = super::Serialized<'g>
+    where
+        Self: 'g;
+    type Refusal = String;
+
+    fn place(&self, _: usize, _: Kept) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
+        let state = self.dir.join(format!("owner.{owner}"));
+        OwnerLock::acquire(&state).map_err(|error| error.to_string())
+    }
+
+    fn storage(&self, _: usize) -> Result<Storage<TestPlatform>, String> {
+        Ok(crate::storage::warm_sim::storage(1))
+    }
+
+    fn env(&self) -> Environment {
+        Environment::detached()
+    }
+
+    fn arena(&self, _: usize) -> Result<BufferArena<TestPlatform>, String> {
+        Ok(registration_tests::new_arena())
+    }
+
+    fn serial(&self) -> super::Serialized<'_> {
+        self.ports.serial.hold(None)
+    }
+
+    fn register<'a>(
+        &self,
+        _: usize,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        Ok(registration_tests::ready(env, arena))
+    }
+
+    fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
+        let (owner, stop) = (held.owner, held.stop);
+        let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>| {
+            self.began[owner].fetch_add(1, Ordering::AcqRel);
+            while !stop.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+        };
+        let serial = &self.ports.serial;
+        let ported = ported(
+            &self.ports,
+            owner,
+            held.arena,
+            held.registration,
+            serial,
+            serve,
+        );
+        let proven = ported.is_ok_and(|ported| ported.proven && ported.served.is_some());
+        Tenure {
+            label: Some(Ended::Stopped),
+            planned: proven,
+            unpublished: None,
+            client: None,
+            returned: None,
+            proof: None,
+        }
+    }
+
+    fn watchdog(&self) -> Result<Watchdog, String> {
+        Ok(registration_tests::watchdog())
+    }
+
+    fn room(&self, _: &mut (), _: Kept) -> bool {
+        true
+    }
+
+    fn refused(&self, owner: usize, step: Step, refusal: String) {
+        panic!("owner {owner} is refused at {step:?}: {refusal}");
+    }
+
+    fn ended(&self, owner: usize, end: End) {
+        let whole = end.kept.is_none() && end.undo.is_none() && !end.unproven && !end.unwound;
+        self.ends.lock().unwrap().push((owner, whole));
+    }
+}
+
+#[test]
+fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_processor_and_an_entry_each()
+ {
+    use crate::host::link::StatusCell;
+    use crate::host::owners::{Over, Owned, Owners};
+    use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
+    use crate::host::time_namespace::Source;
+
+    const OWNERS: usize = 8;
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "several-eight", 0o700);
+    for owner in 0..OWNERS {
+        let mut made = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+        made.create(dir.join(format!("owner.{owner}")))
+            .expect("the owner's state directory");
+    }
+    let crowd = Crowd {
+        dir,
+        ports: Lone {
+            proves: true,
+            serial: super::Serial::default(),
+            guarded: Mutex::default(),
+            ups: AtomicU32::new(0),
+            downs: AtomicU32::new(0),
+        },
+        began: (0..OWNERS).map(|_| AtomicU32::new(0)).collect(),
+        ends: Mutex::default(),
+    };
+    let begun = || {
+        crowd
+            .began
+            .iter()
+            .map(|began| began.load(Ordering::Acquire))
+            .sum::<u32>()
+    };
+    let (clock, stop) = (std::cell::Cell::new(0_u64), AtomicBool::new(false));
+    let words: Vec<AtomicBool> = (0..OWNERS).map(|_| AtomicBool::new(false)).collect();
+    let cells: Vec<StatusCell> = (0..OWNERS).map(|_| StatusCell::default()).collect();
+    let ranges: Vec<Owned<'_>> = (0..OWNERS)
+        .map(|owner| Owned {
+            stop: &words[owner],
+            cell: &cells[owner],
+        })
+        .collect();
+    let terms = Terms {
+        backoff_us: BACKOFF_US,
+        cap_us: BACKOFF_CAP_US,
+        run_behind_us: 42_000_000,
+        start_us: 10_000_000,
+        tries: PUBLISH_TRIES,
+    };
+    let mut now_us = || {
+        clock.set(clock.get() + 1);
+        clock.get()
+    };
+    let mut turns = 0_u32;
+    let mut park = || {
+        turns += 1;
+        assert!(
+            turns < 4_000_000,
+            "the loop ends: {} of {OWNERS} began",
+            begun()
+        );
+        stop.store(begun() == OWNERS as u32, Ordering::Release);
+        std::thread::yield_now();
+    };
+    let told = Mutex::new(Vec::new());
+    let said = |line: String| told.lock().unwrap().push(line);
+    let owners = Owners {
+        holder: Lends {
+            lent: vec![false; OWNERS],
+            closed: false,
+        },
+        ranges: &ranges,
+        policy: Policy::new(terms, None).unwrap(),
+        time: &Source::INITIAL,
+        stop: &stop,
+        now_us: &mut now_us,
+        park: &mut park,
+    };
+    let ran = super::bodies(owners, &crowd, &said).expect("the initial time namespace is admitted");
+    assert_eq!(
+        (ran.over, &ran.held[..], told.lock().unwrap().len()),
+        (Over::Requested, &[][..], 0),
+        "the eight owners end whole by the stop of all"
+    );
+    let mut ends = crowd.ends.lock().unwrap().clone();
+    ends.sort_unstable();
+    let whole: Vec<(usize, bool)> = (0..OWNERS).map(|owner| (owner, true)).collect();
+    assert_eq!(ends, whole);
+    let ports = [&crowd.ports.ups, &crowd.ports.downs].map(|count| count.load(Ordering::Acquire));
+    assert_eq!(
+        ports,
+        [8, 8],
+        "each owner's port came up once and went down once"
+    );
+    let guarded = crowd.ports.guarded.lock().unwrap().clone();
+    assert_eq!(
+        guarded, [true; 16],
+        "each port came up and went down under the process's lock"
+    );
+
+    let setup = Setup::new();
+    let host = setup.host();
+    let locks = stated(host, 1 << 30, 64);
+    let own = crate::bind::OWNER_PROCESSORS;
+    let permitted: Vec<u32> = (0..(OWNERS * own) as u32).collect();
+    let places = Places::new(host, &locks, OWNERS);
+    let mut seats = Vec::new();
+    for owner in 0..OWNERS {
+        let share = crate::bind::share(&permitted, OWNERS as u8, owner as u8);
+        let seating = Seating {
+            permitted: &share,
+            standing: u32::MAX,
+            controller: None,
+            arena: 1,
+            bind: &unbound,
+        };
+        let name = PathBuf::from(format!("/var/lib/kestrike/owner.{owner}"));
+        let seated = places.seat(owner, &name, 1_000, &seating);
+        let processor = seated
+            .expect("each owner enters on its share")
+            .0
+            .processor();
+        assert!(
+            share.contains(&processor),
+            "owner {owner} stands on its own share"
+        );
+        seats.push(processor);
+    }
+    seats.sort_unstable();
+    seats.dedup();
+    assert_eq!(
+        (seats.len(), lines(&locks).len()),
+        (OWNERS, OWNERS),
+        "eight owners hold eight processors and eight entries of the host's table"
     );
 }
