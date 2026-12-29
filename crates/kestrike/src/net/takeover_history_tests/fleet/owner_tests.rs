@@ -279,8 +279,9 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
     assert_eq!(oracles::retained(&[retention]).rule(), Some(unserved));
 }
 
-/// A cold tenure of the drawn cycles, in a cell outside `Fleet::capturing`, takes one capture pass, at its open,
-/// and none by time. With the checkpoint's name taken from s3's record on the cycles' layout, its owner's restart
+/// A cold tenure of the drawn cycles, in a cell of neither `Fleet::plain` nor `Fleet::capturing`, takes one
+/// capture pass, at its open, and none by time.
+/// With the checkpoint's name taken from s3's record on the cycles' layout, its owner's restart
 /// attaches cold, and the open of its duties makes its first pass due (`Duties::settle`): the record names
 /// capture 1 of the tenure once its rise is accounted. The tenure then publishes one FILL and holds the
 /// INVALIDATE of its object, as the cycles' background workload does in a span that fills, and the fleet steps on
