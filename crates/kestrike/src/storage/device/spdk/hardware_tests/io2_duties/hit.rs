@@ -19,7 +19,7 @@
 
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Cut;
-use super::super::cell::samples::Samples;
+use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::tape::Header;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
@@ -63,6 +63,7 @@ pub(super) struct HitSpan<'r> {
     samples: Samples,
     /// The span's requests that ended, by their ends.
     counts: Counted,
+    /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
     waits: bool,
     cut: Option<Cut>,
 }
@@ -73,7 +74,7 @@ pub(super) struct Left {
     pub(super) samples: Samples,
     /// The capture that the owner's report named last. The tenure's captures count from one.
     pub(super) used: u32,
-    /// Whether a poll of the thread's helpers' pools waits for a running job, read at the span's opening.
+    /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
     pub(super) waits: bool,
 }
 
@@ -97,13 +98,14 @@ impl<'r> HitSpan<'r> {
             passes: Passes::default(),
             samples,
             counts: Counted::default(),
-            waits: true,
+            waits: false,
             cut: None,
         })
     }
 
     /// One call of the watch. `clock` never goes back. Returns whether the span is over, from which on a call does
-    /// nothing. A cut ends it, and stands in what the span leaves.
+    /// nothing. A cut ends it, and stands in what the span leaves. The load, the wait for an opening and the wait behind
+    /// the close have no bound here: the caller stops the tenure at a time of its own.
     pub(super) fn turn(
         &mut self,
         turn: &Turn<'_, '_>,
@@ -123,6 +125,10 @@ impl<'r> HitSpan<'r> {
         turn: &Turn<'_, '_>,
         clock: &mut dyn FnMut() -> Option<u64>,
     ) -> Result<(), Cut> {
+        // A helpers' pool keeps what the switch read at its start, so one reading of it that is on stands to the opening.
+        if matches!(self.stage, Stage::Loads | Stage::Loaded) {
+            self.waits |= WAIT_RECOVERY.get();
+        }
         // The load has its phase from the first turn on, since no turn ahead of it reads the clock.
         if self.stage == Stage::Loads && self.samples.whole() {
             let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
@@ -154,7 +160,6 @@ impl<'r> HitSpan<'r> {
                 Stage::Loaded
             }
             Stage::Loaded if self.passes.opens().map_err(Cut::new)? => {
-                self.waits = WAIT_RECOVERY.get();
                 if self.waits {
                     return Err(Cut::new(
                         "steady: a helpers' pool waits for its running job",
@@ -191,13 +196,18 @@ impl<'r> HitSpan<'r> {
         Ok(())
     }
 
-    /// What the span leaves, over or not.
-    pub(super) fn left(self) -> Left {
+    /// What the span leaves, over or not. A cut leaves its phase open behind the rows that the span took ahead of it.
+    pub(super) fn left(mut self) -> Left {
         let cut = match self.stage {
             Stage::Over => self.cut,
             stage => Some(Cut::new(format!(
                 "the tenure ended while the span {stage:?}"
             ))),
+        };
+        let written = self.samples.rows();
+        let cut = match cut {
+            Some(cut) => Some(unwritten(cut, written)),
+            None => written.err(),
         };
         Left {
             span: Spanned {
