@@ -895,19 +895,30 @@ fn get_whole(c: &mut Composed<'_>, object: &[u8]) -> (RequestId, u64) {
     (id, wire)
 }
 
-fn left_by_index(frames: &[(u64, u32, u16)], wire: u64) -> [u32; 8] {
+fn left_by_index(frames: &[(u64, u32, u16)], wire: u64) -> ([u32; 8], Vec<(u32, u16)>) {
     let slot = u32::from(RequestId::from_wire(wire).slot());
-    let mut left = [0u32; 8];
+    let (mut left, mut resent) = ([0u32; 8], Vec::new());
+    let mut sent = [false; 64];
     for &(request, index, port) in frames {
         assert_eq!(request, wire, "fragment {index}");
-        assert_eq!(
-            u32::from(port),
-            (slot + index) % 8,
-            "fragment {index} leaves from the port its slot and index select"
-        );
-        left[usize::from(port)] += 1;
+        let first = (slot + index) % 8;
+        if std::mem::replace(&mut sent[index as usize], true) {
+            assert_ne!(
+                u32::from(port),
+                first,
+                "a resend of fragment {index} leaves from another port than its first send"
+            );
+            resent.push((index, port));
+        } else {
+            assert_eq!(
+                u32::from(port),
+                first,
+                "fragment {index} first leaves from the port its slot and index select"
+            );
+            left[usize::from(port)] += 1;
+        }
     }
-    left
+    (left, resent)
 }
 
 #[test]
@@ -926,7 +937,7 @@ fn two_consecutive_gets_of_31_fragments_each_leave_over_the_eight_source_ports()
         let frames = data_frames(&c.tapped_chains());
         assert_eq!(frames.len(), 31, "GET {get}: each fragment leaves once");
         assert_eq!(
-            left_by_index(&frames, wire),
+            left_by_index(&frames, wire).0,
             [4, 4, 4, 4, 4, 4, 4, 3],
             "GET {get}: fragments per source port"
         );
@@ -960,11 +971,11 @@ fn fragments_that_eight_flows_reorder_inside_the_gap_wait_draw_no_gap_ack_and_no
         (0, 0, 0, 31),
         "gap ACKs, hole resends, retries and DATA frames of a GET whose longest hole lasts 400 us"
     );
-    assert_eq!(left_by_index(&frames, wire), [4, 4, 4, 4, 4, 4, 4, 3]);
+    assert_eq!(left_by_index(&frames, wire).0, [4, 4, 4, 4, 4, 4, 4, 3]);
 }
 
 #[test]
-fn a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_same_port() {
+fn a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_next_port() {
     let storage = storage_of_31_fragments();
     let object = payload(OBJECT, 45);
     let mut c = on_eight_ports(&storage, &object);
@@ -981,11 +992,93 @@ fn a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_same
     let resent = (serve.hole_resends - before.1.hole_resends) as usize;
     assert!(resent > 0, "the owner resends the holes a gap ACK names");
     assert_eq!(frames.len(), 31 + resent, "first sends and hole resends");
-    let left = left_by_index(&frames, wire);
+    let (left, again) = left_by_index(&frames, wire);
+    assert_eq!(left, [4, 4, 4, 4, 4, 4, 4, 3]);
+    assert_eq!(again.len(), resent);
+    assert!(
+        again
+            .iter()
+            .all(|&(index, port)| index % 8 == 3 && port == 4),
+        "each resend is a fragment of the slow flow, from the port behind it: {again:?}"
+    );
+}
+
+fn dead_flows(dead: &'static [u16]) -> Flows {
+    let mut flows = Flows::delayed([0; 8]);
+    flows.lose = Box::new(move |chain| {
+        let offset = u16::from_be_bytes([chain[34], chain[35]]) - LOCAL.port;
+        dead.contains(&offset)
+    });
+    flows
+}
+
+#[test]
+fn one_dead_flow_of_eight_costs_each_of_its_fragments_one_resend_and_ends_no_get() {
+    let storage = storage_of_31_fragments();
+    let object = payload(OBJECT, 46);
+    let mut c = on_eight_ports(&storage, &object);
+    let before = (c.client.fetch_report(), c.owner.serve_report());
+    c.flows = Some(dead_flows(&[3]));
+    c.tap();
+    let (_, wire) = get_whole(&mut c, &object);
+    let frames = data_frames(&c.tapped_chains());
+    let (fetch, serve) = (c.client.fetch_report(), c.owner.serve_report());
+    let (left, again) = left_by_index(&frames, wire);
+    assert_eq!(left, [4, 4, 4, 4, 4, 4, 4, 3]);
     assert_eq!(
-        left[3] as usize,
-        4 + resent,
-        "every resend leaves from the slow flow's port: {left:?}"
+        again,
+        [(3, 4), (11, 4), (19, 4), (27, 4)],
+        "each fragment of the dead flow leaves once more, from the port behind it"
+    );
+    assert_eq!(
+        (
+            serve.hole_resends - before.1.hole_resends,
+            serve.retries - before.1.retries,
+            fetch.get_retries - before.0.get_retries,
+            fetch.ack_retries - before.0.ack_retries,
+            c.flows.as_ref().map(|flows| flows.lost),
+        ),
+        (4, 0, 0, 0, Some(4)),
+        "hole resends, the owner's retries, the client's GET and ACK retries, and the chains the path dropped"
+    );
+}
+
+#[test]
+fn two_dead_flows_side_by_side_cost_a_second_resend_and_end_no_get() {
+    let storage = storage_of_31_fragments();
+    let object = payload(OBJECT, 47);
+    let mut c = on_eight_ports(&storage, &object);
+    let before = c.owner.serve_report();
+    c.flows = Some(dead_flows(&[3, 4]));
+    c.tap();
+    let (_, wire) = get_whole(&mut c, &object);
+    let frames = data_frames(&c.tapped_chains());
+    let serve = c.owner.serve_report();
+    let (left, again) = left_by_index(&frames, wire);
+    assert_eq!(left, [4, 4, 4, 4, 4, 4, 4, 3]);
+    for index in [3, 11, 19, 27] {
+        let ports: Vec<u16> = (again.iter().filter(|resend| resend.0 == index))
+            .map(|resend| resend.1)
+            .collect();
+        assert_eq!(
+            ports,
+            [4, 5],
+            "fragment {index} leaves again from the dead port behind its own, then from the live one behind that"
+        );
+    }
+    for index in [4, 12, 20, 28] {
+        let ports: Vec<u16> = (again.iter().filter(|resend| resend.0 == index))
+            .map(|resend| resend.1)
+            .collect();
+        assert_eq!(ports, [5], "fragment {index} leaves again once");
+    }
+    assert_eq!(
+        (
+            serve.hole_resends - before.hole_resends,
+            serve.retries - before.retries
+        ),
+        (4, 4),
+        "hole resends and the owner's retries: each stall resends its two lost fragments by a retry, then the one whose resend was lost by a hole round"
     );
 }
 
@@ -1027,10 +1120,11 @@ fn gets_of_31_fragments_end_complete_under_loss_and_reordering_between_flows() {
             "root {root}: each lost fragment leaves again: {} frames, {lost_data} lost",
             frames.len()
         );
-        let left = left_by_index(&frames, wire);
-        assert!(
-            left.iter().all(|&count| count >= 3),
-            "root {root}: the fragments leave over every port: {left:?}"
+        let (left, again) = left_by_index(&frames, wire);
+        assert_eq!(
+            (left, again.len()),
+            ([4, 4, 4, 4, 4, 4, 4, 3], frames.len() - 31),
+            "root {root}: the first sends per port, and the resends"
         );
         assert!(c.client.retire(id), "root {root}: the GET retires");
     }
@@ -1456,8 +1550,18 @@ fn generated_orders_keep_every_listed_outcome() {
                 );
                 generated(
                     root,
-                    "a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_same_port",
-                    a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_same_port,
+                    "a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_next_port",
+                    a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_next_port,
+                );
+                generated(
+                    root,
+                    "one_dead_flow_of_eight_costs_each_of_its_fragments_one_resend_and_ends_no_get",
+                    one_dead_flow_of_eight_costs_each_of_its_fragments_one_resend_and_ends_no_get,
+                );
+                generated(
+                    root,
+                    "two_dead_flows_side_by_side_cost_a_second_resend_and_end_no_get",
+                    two_dead_flows_side_by_side_cost_a_second_resend_and_end_no_get,
                 );
                 generated(
                     root,

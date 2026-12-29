@@ -1408,6 +1408,7 @@ mod authority_tests {
                 payload: [Payload::EMPTY; 2],
                 body_crc: 0,
                 digest: None,
+                resend: 0,
             };
             let before = sender.report.sent;
             assert_eq!(
@@ -7239,6 +7240,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                     peer: frame.peer,
                     payload: frame.payload,
                     digest: frame.digest,
+                    resend: frame.resend,
                 };
                 let to = (encoded, slot, pulled - 1);
                 stage_unsequenced((crc, frame.body_crc), header, entry, to, &mut marks);
@@ -7254,6 +7256,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 peer: frame.peer,
                 payload: frame.payload,
                 digest: frame.digest,
+                resend: frame.resend,
             });
         }
         if pulled == 0 {
@@ -7310,6 +7313,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             // Each outgoing frame's position among the frames pulled this round.
             let mut position = [0; N];
             let mut sendable = 0;
+            let mut resent = false;
             for (at, (encoded, slot)) in headers.iter().zip(staged.iter()).enumerate() {
                 let Some(frame) = slot else {
                     continue;
@@ -7319,6 +7323,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                     header: encoded,
                     payload: frame.payload,
                 };
+                resent |= frame.resend != 0;
                 position[sendable] = at;
                 sendable += 1;
             }
@@ -7352,7 +7357,17 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                         break;
                     }
                 }
-                match transport.send(&outgoing[accepted..sendable]) {
+                let offered = &outgoing[accepted..sendable];
+                let taken = if resent {
+                    let mut resends = [0u8; N];
+                    for (resend, at) in resends.iter_mut().zip(&position[accepted..sendable]) {
+                        *resend = staged[*at].as_ref().map_or(0, |frame| frame.resend);
+                    }
+                    transport.send_counted(offered, &resends[..offered.len()])
+                } else {
+                    transport.send(offered)
+                };
+                match taken {
                     Ok(taken) => {
                         report.sent += taken as u64;
                         accepted += taken;
@@ -7578,6 +7593,7 @@ struct Staged<'c, 'a> {
     payload: [Payload<'c, 'a>; 2],
     /// The DATA body digest the transfer core cached at the chunk's delivery, when it has one.
     digest: Option<[u8; DATA_DIGEST_LEN]>,
+    resend: u8,
 }
 
 impl Staged<'_, '_> {

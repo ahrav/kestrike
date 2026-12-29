@@ -1849,7 +1849,7 @@ fn encoded(kind: Kind, index: u32, body: &[u8]) -> [u8; HEADER_LEN] {
     out
 }
 
-/// With eight ports, DATA uses source slot `(request_slot + index / STRIPE_FRAGMENTS) % 8`, so retransmissions use the same port. ACKs use `request_slot` regardless of fragment index.
+/// Consecutive stripes of one reply use consecutive source ports, wrapping within the owner's source-port range.
 #[test]
 fn encoded_data_fragments_leave_one_port_further_at_each_stripe() {
     let local = Station { ports: 8, ..LOCAL };
@@ -1965,9 +1965,20 @@ fn the_31_fragments_of_one_request_leave_one_send_over_the_eight_source_ports() 
     assert_eq!(
         left(&mut f),
         resent.map(|index| first[index as usize]),
-        "a resent fragment leaves from the port of its first send"
+        "a fragment sent again with no count leaves from the port of its first send"
     );
     f.burst.port_mut().complete();
+    for round in [1u8, 2] {
+        let sent = f.burst.send_counted(&resent.map(data), &[round, round]);
+        assert_eq!(sent, Ok(3));
+        let moved = [round, round, 0].map(u16::from);
+        assert_eq!(
+            left(&mut f),
+            [0, 1, 2].map(|at| (first[resent[at] as usize] + moved[at]) % 8),
+            "resend {round} of a fragment leaves {round} ports past its first send, and a datagram past the counts leaves as a first send"
+        );
+        f.burst.port_mut().complete();
+    }
     let ack = encoded(Kind::Ack, FRAGMENTS, body);
     let ack = Outgoing {
         peer: PeerId(0),
@@ -1983,12 +1994,11 @@ fn the_31_fragments_of_one_request_leave_one_send_over_the_eight_source_ports() 
     f.burst.port_mut().complete();
     assert_eq!(
         f.burst.report().sources,
-        [4, 5, 4, 5, 5, 3, 5, 4],
+        [4, 5, 5, 6, 8, 4, 5, 4],
         "datagrams per source port"
     );
 }
 
-/// A frame's source port depends on its own header alone, so a burst shortened by prepare rejection or ring capacity sends the frame that leaves from the same port every time.
 #[test]
 fn source_ports_do_not_depend_on_what_leaves() {
     let local = Station { ports: 4, ..LOCAL };
