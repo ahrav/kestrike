@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::num::NonZeroUsize;
 
 use super::arrival::{
-    AT, AT_LANDING, AT_OFFER, Arrival, FRAGMENT, IN_TURN, LIES, PACED, Turn, Word, paced, packets,
+    AT, AT_LANDING, AT_OFFER, Arrival, FRAGMENT, IN_TURN, LIES, PACED, Step, Turn, Word, paced,
+    packets,
 };
 use super::ops::{BLOCK, BLOCKS, Class, Local, Op, Ops, Outcome, Pool, Request};
 use super::owner::{BUFFER_BYTES, Cut, Shape, Storages, open, stop};
@@ -646,13 +647,15 @@ fn with_no_pace_the_record_states_no_beginning_where_a_first_check_ran_below_its
     assert!(arrival.offer(&pool, 0, (1, 1, 0)).is_some());
     assert_eq!(arrival.begins(0, 500), 500);
     arrival.turn(499);
-    arrival.receive(&mut buffers);
+    arrival.receive();
+    arrival.hand_over(&mut buffers);
     arrival.verdicts(&mut buffers);
     assert_eq!(arrival.counts().bodies, 1);
     assert!(arrival.offer(&pool, 1, (2, 1, 0)).is_some());
     assert_eq!(arrival.begins(1, 500), 500);
     arrival.turn(500);
-    arrival.receive(&mut buffers);
+    arrival.receive();
+    arrival.hand_over(&mut buffers);
     arrival.verdicts(&mut buffers);
     let counts = arrival.counts();
     assert_eq!((counts.bodies, counts.ahead), (2, 1));
@@ -801,7 +804,8 @@ fn under_a_pace_a_fill_whose_start_no_call_stated_is_paced_from_the_next_turn_s_
     assert!(arrival.offer(&pool, 1, (2, 1, 0)).is_some());
     let mut turn = |at_us: u64| {
         arrival.turn(at_us);
-        arrival.receive(&mut buffers);
+        arrival.receive();
+        arrival.hand_over(&mut buffers);
         arrival.verdicts(&mut buffers);
         let counts = arrival.counts();
         (counts.bodies, counts.fragments)
@@ -940,6 +944,33 @@ fn a_planned_checker_takes_each_fragment_on_its_own_thread_and_processor() {
             arrival(&pool).closed("load");
             let (bodies, _) = arrival(&pool).record();
             assert_eq!(bodies["checker_cpu"], last);
+        }
+    );
+}
+
+/// `SEALED[2]` spans 30 fragments, within `WIDE`’s 32-fragment limit, so one turn lends the entire body before a single hand-over.
+#[test]
+fn a_turn_lends_its_burst_ahead_of_the_one_hand_over_of_its_landings() {
+    let classes = [SEALED[2]];
+    over!(
+        &classes,
+        WIDE,
+        0,
+        (COMMAND, false, None),
+        |ops, pool, _control| {
+            let fill = Request {
+                op: Op::Fill,
+                key: 1,
+                version: 1,
+                class: 0,
+            };
+            assert_eq!(arrival(&pool).steps(), []);
+            ops.prepare(fill);
+            assert_eq!(ops.start(0, fill), None);
+            let ended = turns(&mut ops, 1_000, 64);
+            assert_eq!(ended, [(0, Outcome::Acked)]);
+            let steps = arrival(&pool).steps();
+            assert_eq!(steps, [Step::Lent(30), Step::Handed(30)]);
         }
     );
 }

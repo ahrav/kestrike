@@ -1324,10 +1324,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn receive(&mut self) {
+        if let Some((_, arrival)) = self.pool.and_then(Pool::arriving) {
+            arrival.receive();
+        }
+    }
+
+    fn hand_over(&mut self) {
         if let (Some((_, arrival)), Some(lent)) =
             (self.pool.and_then(Pool::arriving), self.lent.as_mut())
         {
-            arrival.receive(lent);
+            arrival.hand_over(lent);
         }
     }
 
@@ -1346,6 +1352,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             if published && looks < LOOKS {
                 looks += 1;
                 self.receive();
+                self.hand_over();
             }
             self.finish(at, stage, ended);
             published = true;
@@ -1803,6 +1810,7 @@ impl<'a, R: Rig<'a>> Local<'_, '_, 'a, R> {
             true => {
                 self.receive();
                 self.progress(ended);
+                self.hand_over();
             }
             false => self.advance(true, ended),
         }

@@ -397,8 +397,19 @@ struct State {
     copy_left: usize,
     counts: Counts,
     phases: Vec<(&'static str, Counts)>,
+    /// `handing` retains each landing's buffer index, offset, length, and `Place` until [`Arrival::hand_over`] processes the batch.
+    handing: Vec<((usize, usize, usize), Place)>,
+    #[cfg(test)]
+    steps: Option<Vec<Step>>,
     #[cfg(test)]
     turned: Vec<(usize, usize)>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Lent(usize),
+    Handed(usize),
 }
 
 pub(crate) struct Arrival {
@@ -493,6 +504,9 @@ impl Arrival {
                 copy_left: 0,
                 counts: Counts::default(),
                 phases: Vec::new(),
+                handing: Vec::with_capacity(turn.fragments as usize),
+                #[cfg(test)]
+                steps: None,
                 #[cfg(test)]
                 turned: Vec::new(),
             }),
@@ -682,7 +696,8 @@ impl Arrival {
         state.pending.clear();
     }
 
-    pub(crate) fn receive(&self, buffers: &mut Buffers<'_>) {
+    /// `receive` queues landings in `handing` for [`Arrival::hand_over`].
+    pub(crate) fn receive(&self) {
         let state = &mut *self.state.borrow_mut();
         let now_ns = state.now_us.saturating_mul(1000);
         for _ in 0..self.turn.fragments {
@@ -712,7 +727,27 @@ impl Arrival {
                 let next_ns = due_ns.saturating_add(self.gap_ns);
                 state.due.push(Reverse((next_ns, seq, slot)));
             }
-            match buffers.push((buffer, offset, parts.len_at(at)), place) {
+            state
+                .handing
+                .push(((buffer, offset, parts.len_at(at)), place));
+        }
+    }
+
+    /// `hand_over` passes landings whose `Place` still matches a live fill to `buffers.push` in landing order, then publishes the check ring once per call.
+    pub(crate) fn hand_over(&self, buffers: &mut Buffers<'_>) {
+        let state = &mut *self.state.borrow_mut();
+        let mut handing = std::mem::take(&mut state.handing);
+        #[cfg(test)]
+        if let (Some(steps), false) = (state.steps.as_mut(), handing.is_empty()) {
+            steps.push(Step::Handed(handing.len()));
+        }
+        for (lies, place) in handing.drain(..) {
+            let named = state.inbound.get(place.slot as usize);
+            let live = named.and_then(Option::as_ref);
+            if live.is_none_or(|inbound| inbound.seq != place.seq) {
+                continue;
+            }
+            match buffers.push(lies, place) {
                 Pushed::Out => {}
                 Pushed::Here(checksum) => {
                     state.counts.by_owner += 1;
@@ -721,6 +756,7 @@ impl Arrival {
                 Pushed::Unread => self.judge(state, buffers, place, None),
             }
         }
+        state.handing = handing;
         buffers.checks.publish();
     }
 
@@ -788,6 +824,8 @@ impl Arrival {
         }
         let parts = self.classes[inbound.object.2];
         let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        #[cfg(test)]
+        let taken = inbound.taken;
         let before = (
             volume.counters().write_lists,
             volume.counters().write_lists_copied,
@@ -815,6 +853,10 @@ impl Arrival {
         let counters = volume.counters();
         inbound.lists += counters.write_lists - before.0;
         inbound.refused |= counters.write_lists_copied > before.1;
+        #[cfg(test)]
+        if let (Some(steps), true) = (state.steps.as_mut(), inbound.taken > taken) {
+            steps.push(Step::Lent(inbound.taken - taken));
+        }
         match failed {
             true => Lent::Failed,
             false => Lent::Pending,
@@ -1051,6 +1093,13 @@ impl Arrival {
     #[cfg(test)]
     pub(crate) fn counts(&self) -> Counts {
         self.state.borrow().counts
+    }
+
+    /// The first call to `steps()` starts recording and returns an empty vector. Each later call returns the steps recorded since the previous call.
+    #[cfg(test)]
+    pub(crate) fn steps(&self) -> Vec<Step> {
+        let steps = &mut self.state.borrow_mut().steps;
+        steps.replace(Vec::new()).unwrap_or_default()
     }
 
     #[cfg(test)]
