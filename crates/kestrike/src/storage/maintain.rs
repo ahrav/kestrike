@@ -231,6 +231,7 @@ pub(super) struct MaintainCursor {
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
     pub(super) sweep: SweepWords,
+    pub(super) horizon: super::horizon::Horizon,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
     /// After a failed read, a stage runs between attempts to complete the pending eviction.
     stages_first: std::sync::atomic::AtomicBool,
@@ -275,6 +276,7 @@ impl MaintainCursor {
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
             sweep: SweepWords::none(),
+            horizon: super::horizon::Horizon::unknown(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             stages_first: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),

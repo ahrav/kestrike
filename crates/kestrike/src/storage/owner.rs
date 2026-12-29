@@ -1326,6 +1326,7 @@ impl Pool {
     pub(super) fn prefetch_columns_read(&self, slot: usize) {
         hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
         hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
+        hint_read(self.steps().as_ptr().wrapping_add(slot).cast());
     }
 
     /// Write hints for the record lines of the placement window

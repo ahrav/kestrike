@@ -2342,3 +2342,23 @@ fn a_preview_follows_the_links_of_forty_read_members_to_the_eight_candidates_beh
     let preview = storage.candidates_fit(&mut access.tables(), 1, 8, u64::MAX);
     assert_eq!(preview.fit, 8);
 }
+
+#[test]
+fn a_follower_s_read_of_its_fill_counts_among_the_hits_as_a_lookup_does() {
+    let storage = ready(8);
+    let buffers = super::volume_fixture::arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    let bytes = super::publication_tests::payload(&key(1), &body(1));
+    let mut fill = super::publication_tests::reserved(&storage, &key(1), &body(1))
+        .ok()
+        .unwrap();
+    dev.fill(&mut fill, &bytes);
+    let follower = join(&storage, 1);
+    fill.publish(&mut dev.volume, DEADLINE, RETRIES, &mut generous())
+        .unwrap();
+    assert_eq!(storage.maintain.horizon.met(), 0, "premise");
+    drop(follower.acquire(RETRIES, &mut generous()).unwrap());
+    assert_eq!(storage.maintain.horizon.met(), 1, "the follower's read");
+    hit(&storage, 1);
+    assert_eq!(storage.maintain.horizon.met(), 2, "the lookup");
+}
