@@ -130,6 +130,7 @@ impl Cell {
                 most: Duration::from_secs(5_400),
             },
             clock: |begun, asked| begun.elapsed().max(asked).max(Duration::from_secs(1)),
+            file_size: || Ok(u64::MAX),
         };
         let cell = Cell { scratch, host };
         cell.write("sys/devices/virtual/dmi/id/product_name", "made.large\n");
@@ -261,13 +262,20 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 32] = [
+    let cases: [(Edit, &str); 33] = [
         (
             |cell| {
                 cell.fact(0, "device/serial", "OTHER\n");
                 cell.write("sys/class/nvme/nvme0/serial", "OTHER\n");
             },
             "the drive of serial \"OTHER\"",
+        ),
+        (
+            |cell| {
+                cell.fact(0, "device/serial", "SERIAL0\t   \n");
+                cell.write("sys/class/nvme/nvme0/serial", "SERIAL0\t   \n");
+            },
+            "the drive of serial \"SERIAL0\\t\", and --drive names \"SERIAL0\"",
         ),
         (
             |cell| cell.fact(0, "device/serial", " \n"),
@@ -602,12 +610,19 @@ for word in \"$@\"; do
   [[ $word = --filename=* ]] || continue
   echo \"${word#*=}\" >> \"$dir/names\"
   head -n 1 \"${word#*=}\" >> \"$dir/marks\"
+  held=0
+  for own in /proc/$$/fd/*; do
+    [ \"$own\" -ef \"${word#*=}\" ] && held=$((held + 1))
+  done
+  echo \"$held\" >> \"$dir/held\"
 done
 ";
     cell.write("behavior", read);
     let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
     cell.run(Word::Point, &line).expect("the point is taken");
     assert_eq!(kept(&cell, "marks"), "the made drive 0\nthe made drive 1\n");
+    let held = kept(&cell, "held");
+    assert_eq!(held, "3\n3\n", "each drive's pin, claim and lock");
     let names = kept(&cell, "names");
     let numbers = names
         .lines()
@@ -926,14 +941,14 @@ fn a_child_that_outlives_the_command_keeps_the_drive_held_to_its_own_end() {
     let path = fs::canonicalize(cell.at("drive0")).expect("the drive");
     let named = path.to_str().expect("a path of UTF-8");
     let within = |millis: u64| Instant::now() + Duration::from_millis(millis);
-    let take = |millis: u64| Drive::marked(&cell.host, named, "SERIAL0", within(millis));
+    let end = |millis: u64| (within(millis), "the command's limit");
+    let take = |millis: u64| Drive::marked(&cell.host, named, "SERIAL0", end(millis));
     let own = take(60_000).expect("the command's take");
     crate::stand_in::executable(&cell.at("left"), LEFT);
-    let mut left = std::process::Command::new(cell.at("left"))
-        .args([&path, &cell.at("held")])
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the child");
+    let mut left = std::process::Command::new(cell.at("left"));
+    left.args([&path, &cell.at("held")]).stdin(Stdio::piped());
+    Drive::handed(std::slice::from_ref(&own), &mut left);
+    let mut left = left.spawn().expect("the child");
     let ready = within(60_000);
     while !cell.at("held").exists() {
         assert!(Instant::now() < ready, "the child counts its descriptors");
@@ -2199,3 +2214,23 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
         "27,306,666 x 8,134 / 8,192 + 54,613,333 x 15,743 / 16,384 + 805,546,666 x 241,011 / 241,664"
     );
 }
+
+#[test]
+fn sizes_of_one_drive_whose_bytes_pass_64_bits_together_are_refused_in_the_record() {
+    let mut cell = Cell::new("measure-raw-wide-bytes");
+    cell.host.clock = |_, _| Duration::from_millis(1 << 40);
+    let wide = "cap=$((1 << 62))\n\
+                gain='0 + (span = 1 << 40) * 0 + ((1 << 62) / unit + 1) * held[numjobs] / span + 1'\n";
+    cell.write("behavior", wide);
+    let (drive, workload) = (cell.drive(0), workload());
+    let shape = "--load random-read --depth 1 --queues 2 --rate 1000000000";
+    let line = format!("{drive} {COMMON} --workload {workload} {shape}");
+    let refusal = cell.run(Word::Point, &line).expect_err("bytes of no drive");
+    assert!(refusal.contains("whose sum passes 64 bits"), "{refusal}");
+    let record = cell.record();
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+}
+
+#[path = "command_spdk_tests.rs"]
+mod spdk;

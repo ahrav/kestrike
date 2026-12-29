@@ -9806,12 +9806,48 @@ pub(crate) const TWO_COMMANDS: Class = Class {
     body: 20_000,
 };
 
-/// `Relabeled` keeps the info of the first chunk it sees. With `relabels`, it lays that info on each chunk of a later read behind the read's first.
+const RESPLIT: Class = Class {
+    metadata: 128,
+    body: 19_936,
+};
+
+/// `Relabel` selects how [`Relabeled`] modifies outgoing read events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Relabel {
+    /// `first` replaces `info` on a read's first chunk.
+    first: Option<VerifiedReadInfo>,
+    /// `later` replaces `info` on each chunk behind a read's first chunk.
+    later: Option<VerifiedReadInfo>,
+    /// `done` replaces `info` on `ReadEvent::Done`, and `Some(None)` removes it.
+    done: Option<Option<VerifiedReadInfo>>,
+    /// `status` replaces `status` on `ReadEvent::Done`.
+    status: Option<ReadStatus>,
+    /// `first_range` adds 1 to both ends of the range of a read's first chunk.
+    first_range: bool,
+    /// `later_range` adds 1 to both ends of the range of each chunk behind a read's first chunk.
+    later_range: bool,
+    /// `unread` removes each `ReadEvent::Chunk`.
+    unread: bool,
+}
+
+const PLAIN: Relabel = Relabel {
+    first: None,
+    later: None,
+    done: None,
+    status: None,
+    first_range: false,
+    later_range: false,
+    unread: false,
+};
+
+/// `first` holds the `info` that the newest read's first chunk carried. `own` holds each replaced `info`, and `moved` counts the changed ranges.
 struct Relabeled<'r, 'a> {
     sim: &'r mut Sim<'a>,
-    relabels: bool,
-    kept: Option<(ReadOp, VerifiedReadInfo)>,
+    relabel: Relabel,
     last: Option<ReadOp>,
+    first: Option<VerifiedReadInfo>,
+    own: Vec<VerifiedReadInfo>,
+    moved: usize,
 }
 
 impl<'a> Rig<'a> for Relabeled<'_, 'a> {
@@ -9830,15 +9866,42 @@ impl<'a> Rig<'a> for Relabeled<'_, 'a> {
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         let from = out.len();
         self.sim.step(volume, out);
+        let relabel = self.relabel;
         for event in &mut out[from..] {
-            let ReadEvent::Chunk { op, info, .. } = event else {
-                continue;
-            };
-            let (lender, lent) = *self.kept.get_or_insert((*op, *info));
-            let behind = self.last.replace(*op) == Some(*op);
-            if self.relabels && behind && *op != lender {
-                *info = lent;
+            match event {
+                ReadEvent::Chunk {
+                    op, info, range, ..
+                } => {
+                    let behind = self.last.replace(*op) == Some(*op);
+                    if !behind {
+                        self.first = Some(*info);
+                    }
+                    let (lent, moves) = match behind {
+                        false => (relabel.first, relabel.first_range),
+                        true => (relabel.later, relabel.later_range),
+                    };
+                    if let Some(lent) = lent {
+                        self.own.push(std::mem::replace(info, lent));
+                    }
+                    if moves {
+                        *range = range.start + 1..range.end + 1;
+                        self.moved += 1;
+                    }
+                }
+                ReadEvent::Done { info, status, .. } => {
+                    if let Some(lent) = relabel.done {
+                        self.own.extend(std::mem::replace(info, lent));
+                    }
+                    if let Some(failed) = relabel.status {
+                        *status = failed;
+                    }
+                }
             }
+        }
+        if relabel.unread {
+            let chunk = |event: &ReadEvent<'a>| matches!(event, ReadEvent::Chunk { .. });
+            let kept: Vec<_> = out.drain(from..).filter(|event| !chunk(event)).collect();
+            out.extend(kept);
         }
     }
 
@@ -9853,47 +9916,291 @@ impl<'a> Rig<'a> for Relabeled<'_, 'a> {
 
 #[test]
 fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched() {
-    for (relabels, outcome) in [(false, Outcome::Hit), (true, Outcome::Mismatched)] {
-        let mut tuned = Shape {
-            concurrency: 2,
-            ..wide(1)
-        };
-        tuned.classes.push(TWO_COMMANDS);
-        let of = |op, key, version| Request {
-            op,
-            key,
-            version,
-            class: 2,
-        };
-        let scratch = Scratch::new();
-        let arena = tuned.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::shaped(&arena, &tuned);
-        let storages = Storages::default();
-        let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
-        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-        let fills = [of(Op::Fill, 2, 1), of(Op::Fill, 3, 2)];
-        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fills));
-        assert_eq!(acked, [Outcome::Acked; 2]);
-        let mut relabeled = Relabeled {
-            sim: &mut rig,
-            relabels,
-            kept: None,
-            last: None,
-        };
-        let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
-        for (id, key, version, outcome) in [(0, 3, 2, Outcome::Hit), (1, 2, 1, outcome)] {
-            assert_eq!(ops.start(id, of(Op::Get, key, version)), None);
-            let mut ended = Vec::new();
-            for _ in 0..65536 {
-                if !ended.is_empty() {
-                    break;
-                }
-                ops.step(&mut ended);
+    let lender = Read {
+        version: 2,
+        ..OBJECT
+    };
+    lent_to_later_chunks(lender, &["version"]);
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_key_at_one_version_makes_its_get_mismatched() {
+    lent_to_later_chunks(Read { key: 3, ..OBJECT }, &["key"]);
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_allocation_makes_its_get_mismatched() {
+    lent_to_later_chunks(Read { ahead: 1, ..OBJECT }, &["allocation"]);
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_split_makes_its_get_mismatched() {
+    assert_eq!(RESPLIT.staged(), TWO_COMMANDS.staged());
+    let lender = Read { class: 3, ..OBJECT };
+    lent_to_later_chunks(lender, &["metadata_len", "body_len"]);
+}
+
+#[test]
+fn a_done_under_another_allocation_than_its_chunks_makes_its_get_mismatched() {
+    let own = relabeled(PLAIN, OBJECT).first;
+    let lent = relabeled(PLAIN, Read { ahead: 1, ..OBJECT }).first;
+    assert_eq!(differing(&lent, &own), ["allocation"]);
+    let relabel = Relabel {
+        done: Some(Some(lent)),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own]);
+    assert_eq!(judged.outcome, Outcome::Mismatched);
+}
+
+#[test]
+fn a_complete_done_with_no_info_behind_a_right_chunk_makes_its_get_mismatched() {
+    uninformed(None);
+}
+
+#[test]
+fn a_failed_done_with_no_info_behind_a_right_chunk_makes_its_get_mismatched() {
+    uninformed(Some(ReadStatus::DeviceError));
+}
+
+fn uninformed(status: Option<ReadStatus>) {
+    let own = relabeled(PLAIN, OBJECT).first;
+    let relabel = Relabel {
+        done: Some(None),
+        status,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own], "{status:?}");
+    assert_eq!(judged.outcome, Outcome::Mismatched, "{status:?}");
+}
+
+#[test]
+fn a_failed_done_with_no_info_and_no_chunk_reads_error() {
+    let small = Read { class: 0, ..OBJECT };
+    let plain = relabeled(PLAIN, small);
+    assert_eq!(plain.outcome, Outcome::Hit);
+    let relabel = Relabel {
+        unread: true,
+        done: Some(None),
+        status: Some(ReadStatus::DeviceError),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, small);
+    assert_eq!(judged.own, [plain.first]);
+    assert_eq!(judged.outcome, Outcome::Error);
+}
+
+#[test]
+fn a_failed_read_whose_chunk_passes_the_payload_its_info_states_is_mismatched() {
+    let failed = Relabel {
+        status: Some(ReadStatus::DeviceError),
+        ..PLAIN
+    };
+    assert_eq!(relabeled(failed, OBJECT).outcome, Outcome::Error);
+    let own = relabeled(PLAIN, OBJECT).first;
+    let short = relabeled(PLAIN, Read { class: 0, ..OBJECT }).first;
+    assert_eq!(differing(&short, &own), ["body_len"]);
+    assert!(short.payload_len() < own.payload_len());
+    let relabel = Relabel {
+        first: Some(short),
+        later: Some(short),
+        done: Some(Some(short)),
+        ..failed
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own; 3]);
+    assert_eq!(judged.outcome, Outcome::Mismatched);
+}
+
+#[test]
+fn under_keep_hits_a_get_whose_chunk_states_another_range_leaves_no_verified_bytes() {
+    let keeps = Read {
+        keep: true,
+        ..OBJECT
+    };
+    let plain = relabeled(PLAIN, keeps);
+    let whole = Some(TWO_COMMANDS.staged());
+    assert_eq!((plain.outcome, plain.kept), (Outcome::Hit, whole));
+    let relabel = Relabel {
+        later_range: true,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, keeps);
+    assert_eq!(judged.moved, 1);
+    assert_eq!((judged.outcome, judged.kept), (Outcome::Mismatched, None));
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched() {
+    moved_range(false, OBJECT);
+}
+
+#[test]
+fn under_the_pool_a_later_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched()
+{
+    let pooled = Read {
+        pooled: true,
+        ..OBJECT
+    };
+    moved_range(false, pooled);
+}
+
+#[test]
+fn a_first_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched() {
+    moved_range(true, OBJECT);
+}
+
+fn moved_range(first: bool, read: Read) {
+    assert_eq!(relabeled(PLAIN, read).outcome, Outcome::Hit, "{read:?}");
+    let relabel = Relabel {
+        first_range: first,
+        later_range: !first,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, read);
+    assert_eq!(judged.moved, 1, "first {first}, {read:?}");
+    assert_eq!(
+        judged.outcome,
+        Outcome::Mismatched,
+        "first {first}, {read:?}"
+    );
+}
+
+/// `lent_to_later_chunks` requires `Mismatched` for the get of [`OBJECT`] whose later chunks carry the first-chunk `info` of `lender`'s get. The two infos must differ in exactly `members`.
+fn lent_to_later_chunks(lender: Read, members: &[&str]) {
+    let plain = relabeled(PLAIN, OBJECT);
+    assert_eq!(plain.outcome, Outcome::Hit, "{members:?}");
+    let lent = relabeled(PLAIN, lender).first;
+    assert_eq!(differing(&lent, &plain.first), members);
+    let relabel = Relabel {
+        later: Some(lent),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [plain.first], "{members:?}");
+    assert_eq!(judged.outcome, Outcome::Mismatched, "{members:?}");
+}
+
+fn differing(one: &VerifiedReadInfo, other: &VerifiedReadInfo) -> Vec<&'static str> {
+    let (left, right) = (one.identity(), other.identity());
+    [
+        ("key", left.key != right.key),
+        ("allocation", left.allocation != right.allocation),
+        ("session", left.session != right.session),
+        ("version", left.version != right.version),
+        ("metadata_len", one.metadata_len() != other.metadata_len()),
+        ("body_len", one.body_len() != other.body_len()),
+    ]
+    .into_iter()
+    .filter_map(|(member, differs)| differs.then_some(member))
+    .collect()
+}
+
+/// `ahead` counts the fills of other keys that precede the object's fill on a fresh rig.
+#[derive(Debug, Clone, Copy)]
+struct Read {
+    ahead: u64,
+    key: u64,
+    version: u64,
+    class: usize,
+    pooled: bool,
+    keep: bool,
+}
+
+const OBJECT: Read = Read {
+    ahead: 0,
+    key: 2,
+    version: 1,
+    class: 2,
+    pooled: false,
+    keep: false,
+};
+
+struct Judged {
+    outcome: Outcome,
+    first: VerifiedReadInfo,
+    own: Vec<VerifiedReadInfo>,
+    moved: usize,
+    kept: Option<usize>,
+}
+
+fn relabeled(relabel: Relabel, read: Read) -> Judged {
+    // With three slots, `window_of` returns `None` because `WINDOW` is four.
+    let mut tuned = Shape { keys: 2, ..wide(1) };
+    assert!(tuned.keys + 1 < crate::storage::free::WINDOW as u64);
+    tuned.classes.extend([TWO_COMMANDS, RESPLIT]);
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let pool = Pool::drawn(SEED, TWO_COMMANDS.staged(), super::ops::BLOCKS * 1024).unwrap();
+    let edges = (0..).find(|id| !pool.whole(*id)).unwrap();
+    let mut relabeled = Relabeled {
+        sim: &mut rig,
+        relabel,
+        last: None,
+        first: None,
+        own: Vec::new(),
+        moved: 0,
+    };
+    let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
+    let Read {
+        ahead,
+        key,
+        version,
+        class,
+        pooled,
+        keep,
+    } = read;
+    ops.pool = pooled.then_some(&pool);
+    ops.keep_hits = keep;
+    let fills = (0..ahead).map(|other| Request {
+        op: Op::Fill,
+        key: 100 + other,
+        version: 1,
+        class: 0,
+    });
+    let own = [Op::Fill, Op::Get].map(|op| Request {
+        op,
+        key,
+        version,
+        class,
+    });
+    let mut outcome = Outcome::Error;
+    for request in fills.chain(own) {
+        assert_eq!(ops.start(edges, request), None, "{request:?}");
+        let mut ended = Vec::new();
+        for _ in 0..65536 {
+            if !ended.is_empty() {
+                break;
             }
-            assert_eq!(ended, [(id, outcome)], "relabels {relabels}");
+            ops.step(&mut ended);
         }
-        drop(ops);
-        let _ = stop(&mut rig, tenure);
+        let [(_, ended)] = ended[..] else {
+            panic!("{request:?}: {ended:?}");
+        };
+        assert!(
+            request.op == Op::Get || ended == Outcome::Acked,
+            "{request:?}: {ended:?}"
+        );
+        outcome = ended;
+    }
+    let kept = ops.verified.take().map(|verified| verified.bytes.len());
+    drop(ops);
+    let Relabeled {
+        first, own, moved, ..
+    } = relabeled;
+    let _ = stop(&mut rig, tenure);
+    Judged {
+        outcome,
+        first: first.expect("the get's first chunk"),
+        own,
+        moved,
+        kept,
     }
 }
 
@@ -11244,17 +11551,8 @@ fn a_clean_stop_refused_at_the_authorization_s_staging_name_names_the_device_dir
     assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
 }
 
-#[test]
-fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_nothing() {
+fn submitted(rig: &Sim<'_>) -> Vec<(Operation, u64, u32)> {
     use crate::storage::device::sim::Captured as Seen;
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    stopped_clean_in(&mut rig, dir);
-    let storages = Storages::default();
-    let (record, tenure) = opened(&mut rig, dir, &storages);
-    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
     let capture = rig.control().unwrap().capture();
     assert!(!capture.overflow);
     let submitted = |event: &Seen| match event {
@@ -11264,6 +11562,22 @@ fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_no
         Seen::Delivered { .. } => None,
     };
     let commands: Vec<_> = capture.events.iter().filter_map(submitted).collect();
+    let whole = "the capture holds every command the attached device accepted";
+    assert_eq!(capture.accepted, commands.len() as u64, "{whole}");
+    commands
+}
+
+#[test]
+fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_nothing() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    stopped_clean_in(&mut rig, dir);
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let commands = submitted(&rig);
     let read = |start, len| (Operation::Read, start, len);
     let restart = [read(0, 4096), read(4096, 4096), read(36864, 8192)];
     assert_eq!(commands, restart);

@@ -13,7 +13,7 @@ use super::super::disk_tests::{Call, calls};
 use super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::quiet::{Certificate, admitted};
 use super::super::withheld::Handed;
-use super::super::withheld_tests::{MARK, Rig, record_mark, released, rig, stamp_mark};
+use super::super::withheld_tests::{MARK, Rig, record_mark, released, stamp_mark, unmarked};
 use super::{Ahead, marked_ahead, quiet_boot, under_mark};
 use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark, Mappings};
 use crate::native::{Unopened, registration_tests};
@@ -38,7 +38,7 @@ struct Place {
 
 impl Place {
     fn new(bdf: &str) -> Self {
-        let rig = rig(bdf);
+        let rig = unmarked(bdf);
         let mappings = rig.setup.lock.mappings().unwrap();
         Self {
             rig,
