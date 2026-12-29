@@ -232,7 +232,7 @@ fn operator_serving(
     })
 }
 
-pub(super) const SHAPE: AttachShape = AttachShape::EBS;
+pub(super) const SHAPE: AttachShape = AttachShape::expected(crate::bind::DeviceKind::Ebs, CHUNK);
 
 pub(super) const CHUNK: u32 = 8192;
 
@@ -582,6 +582,8 @@ pub(super) fn storage_config(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
+        best_fit: false,
+        hold_full: false,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,

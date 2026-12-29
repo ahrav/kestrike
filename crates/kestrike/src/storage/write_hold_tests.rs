@@ -369,14 +369,23 @@ fn a_hold_that_would_split_the_largest_record_s_room_returns_its_extent() {
 #[test]
 fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
     use super::volume_fixture::{DEPTH, attach_sized, maintenance_len, pools_on};
-    for (members, last_first) in [(64usize, false), (65, false), (65, true)] {
-        let case = format!("a run of {members} members, the last served first: {last_first}");
+    for (members, last_first, best_fit) in [
+        (64usize, false, false),
+        (65, false, false),
+        (65, true, false),
+        (64, false, true),
+        (65, false, true),
+    ] {
+        let case = format!(
+            "a run of {members} members, the last served first: {last_first}, best fit: {best_fit}"
+        );
         let units = 2048;
         let join = (members * IO_UNIT) as u32;
         let buffer = join.next_power_of_two();
         let mut config = wide_config(8, units);
         config.volume = crate::storage::test_volume(units * IO_UNIT, members + 3);
         config.volume.write_join = join;
+        config.volume.best_fit = best_fit;
         config.lease_limit = 2 * (members + 3);
         let (limits, fill_records) = ([members + 3], [members + 1]);
         let index = crate::index::IndexConfig {
@@ -447,10 +456,21 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
             );
             probe.abort();
         }
+        let report = dev.volume.report();
+        assert_eq!(
+            (
+                report.writes_submitted,
+                report.write_members,
+                report.writes_done,
+                report.writes_failed
+            ),
+            (1, members as u64, 0, 1),
+            "{case}: one command of every member failed and none was written"
+        );
         for fill in fills {
             assert!(
-                fill.terminal_failed(&dev.volume),
-                "{case}: the failed command fails every member's fill"
+                fill.terminal_failed(&dev.volume) && !fill.is_ready(&dev.volume),
+                "{case}: the failed command fails every member's fill and acknowledges none"
             );
             fill.abort();
         }
@@ -487,13 +507,15 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
         );
         let mut next = reserve(&storage, &key(200), 0, 100).expect("premise: the reservation");
         let taken = held_units(&storage, next.id());
-        // The volume joins writes, so it places in address order. The cursor stands behind the members' 65 units,
-        // and the return of unit 64, which ends at the cursor, moves the cursor to that unit.
-        let behind = if unheld == 64 { 64 } else { 65 };
+        let behind = match (best_fit, unheld) {
+            (true, unit) => unit,
+            (false, 64) => 64,
+            (false, _) => 65,
+        };
         assert_eq!(
             taken,
             (behind, 1),
-            "{case}: the next fill takes the first free unit at or behind the last placement, which no hold entry covers"
+            "{case}: the next fill takes a unit that no hold entry covers: under best fit that unit itself, and under the order by place the first free unit at or behind the last placement"
         );
         assert_eq!(
             next.receive(&mut dev.volume, &bytes(100, 200), &mut ample_io()),

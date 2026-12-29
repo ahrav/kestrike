@@ -46,7 +46,7 @@ use crate::storage::{
     RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
 };
 
-const EBS: AttachShape = AttachShape::EBS;
+const EBS: AttachShape = AttachShape::expected(crate::bind::DeviceKind::Ebs, 8192);
 
 const QUICK_BOUND: BoundConfig = BoundConfig {
     clock_wait: Duration::ZERO,

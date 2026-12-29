@@ -38,7 +38,10 @@ use crate::storage::{
     ShapeMember, ShapeRefusal, Storage, TableError, Volume,
 };
 
-const EBS: AttachShape = AttachShape::EBS;
+const EBS: AttachShape = AttachShape {
+    write_join: 262_144,
+    ..AttachShape::EBS
+};
 
 /// The record chunk length of the gate cases' storage.
 const CHUNK: u32 = 8192;
@@ -481,7 +484,11 @@ fn a_largest_transfer_below_one_unit_is_refused_as_the_geometry_s_ahead_of_the_h
 #[test]
 fn a_grant_selects_the_ebs_shape_at_262_144_and_above_and_a_power_of_two_buffer_below_it() {
     for granted in [262_144, 266_240, 1 << 20] {
-        assert_eq!(AttachShape::select(granted, CHUNK), Ok(EBS), "{granted}");
+        assert_eq!(
+            AttachShape::select(granted, CHUNK),
+            Ok(AttachShape::EBS),
+            "{granted}"
+        );
     }
     let at = |granted| AttachShape::select(granted, CHUNK).map(|shape| shape.buffer_bytes);
     for (granted, buffer) in [

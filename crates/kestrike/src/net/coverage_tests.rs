@@ -620,6 +620,8 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
             write_join: 0,
+            best_fit: false,
+            hold_full: false,
             metadata_retries: 2,
             clock: crate::storage::TEST_CLOCK,
             feed: crate::storage::TEST_FEED,

@@ -670,7 +670,7 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         buffer_bytes: 262_144,
         table_depth: 16,
         metadata_commands: 1,
-        write_join: 0,
+        write_join: 262_144,
     };
     let nvme = AttachShape {
         read_ops: 72,
@@ -695,6 +695,30 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         let composed = Composed::over(&configured(), &entry);
         assert_eq!(composed.shape(), shape, "{entry:?}");
         assert_eq!(composed.admitted(entry.kind, granted), Ok(()), "{entry:?}");
+    }
+}
+
+#[test]
+fn an_ebs_plan_joins_under_best_fit_and_the_hold_at_no_room_and_an_hdd_plan_in_the_order_by_place()
+{
+    for (kind, members) in [
+        (DeviceKind::Ebs, (262_144, true, true, false)),
+        (DeviceKind::Hdd, (262_144, false, false, true)),
+        (DeviceKind::Nvme, (0, false, false, false)),
+    ] {
+        let composed = Composed::of(kind);
+        let volume = composed.plan.storage.volume();
+        let ordered = (composed.storage.domain_report()).map(|report| report.ordered);
+        assert_eq!(
+            (
+                volume.write_join,
+                volume.best_fit,
+                volume.hold_full,
+                ordered.expect("a live storage")
+            ),
+            members,
+            "{kind}: the join, best fit, the hold at no room, and the tables' order by place"
+        );
     }
 }
 

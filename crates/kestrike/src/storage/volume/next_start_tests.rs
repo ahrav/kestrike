@@ -1408,12 +1408,13 @@ fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_o
 fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_device_s_kind_alone()
 {
     let written = written();
-    let shaped = |commands, read_ahead, buffer, depth| {
+    let shaped = |commands, read_ahead, buffer, depth, join| {
         let pools = specs_with((4, buffer), (9, buffer), maintenance_len(), 0);
         Composition::over(pools, BUDGET).changed(|c| {
             let volume = &mut c.storage.volume;
             (volume.read_ops, volume.read_commands) = (8, commands);
             volume.read_ahead = read_ahead;
+            volume.write_join = join;
             (c.depth, c.queue_depth) = (depth, u32::from(depth));
             c.shaped = true;
         })
@@ -1448,8 +1449,8 @@ fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_de
         let volume = volume.expect("the serving composition attaches");
         let layout = layout();
         for (next, expected) in [
-            (shaped(16, 1, 131_072, 24), of_nvme),
-            (shaped(8, 0, 262_144, 16), of_ebs),
+            (shaped(16, 1, 131_072, 24, 0), of_nvme),
+            (shaped(8, 0, 262_144, 16, 262_144), of_ebs),
         ] {
             let disk = wide_of(kind, &written, next.queue_depth);
             let started = started_on(&next, &written, disk);
@@ -1570,7 +1571,7 @@ type QueueRow = ((u32, u16), u32, TickConfig, Result<(), StartRefusal>);
 type AskedShape = ((DeviceKind, u8, u32, u32), HostGrant);
 
 const RATED: AskedShape = (
-    (DeviceKind::Ebs, 0, 262_144, 0),
+    (DeviceKind::Ebs, 0, 262_144, 262_144),
     HostGrant {
         read_bytes: 64 << 20,
         write_bytes: 24 << 20,

@@ -1049,6 +1049,8 @@ impl Plan {
             read_ahead: shape.read_ahead,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
+            best_fit: AttachShape::facts(kind).best_fit,
+            hold_full: AttachShape::facts(kind).hold_full,
             metadata_retries: 4,
             clock: CLOCK,
             feed: FEED,

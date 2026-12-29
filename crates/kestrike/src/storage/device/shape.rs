@@ -183,6 +183,8 @@ pub(crate) struct KindFacts {
     pub(crate) maintain: u32,
     /// When set, `reads` limits concurrent read commands at the device.
     pub(crate) reads: Option<u32>,
+    pub(crate) best_fit: bool,
+    pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
@@ -575,9 +577,11 @@ impl AttachShape {
                 read_share: ReadShare::Lent,
                 maintain: 1,
                 reads: None,
-                write_join: 0,
+                best_fit: true,
+                hold_full: true,
+                write_join: 262_144,
                 whole_unit: false,
-                classes: false,
+                classes: true,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -586,6 +590,8 @@ impl AttachShape {
                 read_share: ReadShare::Kept,
                 maintain: 4,
                 reads: None,
+                best_fit: false,
+                hold_full: false,
                 write_join: 0,
                 whole_unit: true,
                 classes: false,
@@ -597,6 +603,8 @@ impl AttachShape {
                 read_share: ReadShare::Kept,
                 maintain: 1,
                 reads: Some(8),
+                best_fit: false,
+                hold_full: false,
                 write_join: 262_144,
                 whole_unit: false,
                 classes: true,
@@ -1059,7 +1067,10 @@ mod tests {
             metadata_commands: 1,
             write_join,
         };
-        assert_eq!(AttachShape::expected(DeviceKind::Ebs, CHUNK), of_262_144(0));
+        assert_eq!(
+            AttachShape::expected(DeviceKind::Ebs, CHUNK),
+            of_262_144(262_144)
+        );
         assert_eq!(
             AttachShape::expected(DeviceKind::Hdd, CHUNK),
             of_262_144(262_144)

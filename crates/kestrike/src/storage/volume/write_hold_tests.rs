@@ -883,3 +883,152 @@ fn an_empty_record_goes_out_at_once_beside_a_held_run_and_seals_it() {
         assert!(progress.is_ready(), "set {index}: {progress:?}");
     }
 }
+
+fn full_storage(join: u32) -> Storage<TestPlatform> {
+    storage_changed(1, |volume| {
+        volume.write_join = join;
+        volume.hold_full = true;
+        volume.slot_count = CASE + 16;
+    })
+    .expect("valid")
+}
+
+fn wide<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let shape = AttachShape {
+        table_depth: 20,
+        ..AttachShape::EBS
+    };
+    let (volume, control) =
+        attach_shaped(storage, arena, &shape, device_granting(&shape, BUFFER)).expect("attach");
+    assert!(
+        volume.write_room() >= 10,
+        "premise: the table leaves the writes ten commands"
+    );
+    (volume, control)
+}
+
+#[test]
+fn a_volume_that_holds_at_no_room_sends_a_lone_run_at_its_flush_with_none_to_seven_commands_at_the_device()
+ {
+    for full in [true, false] {
+        let storage = if full {
+            full_storage(JOIN)
+        } else {
+            deep_storage(JOIN)
+        };
+        let arena = deep_arena();
+        let (mut volume, control) = wide(&storage, &arena);
+        let sets = adjacent(&storage, &mut volume, &[1; 16]);
+        control.clear_capture();
+        let mut kept = None;
+        for at in 0..8 {
+            assert_eq!(segment(&mut volume, &arena, sets[2 * at].1, at, 1), Ok(()));
+            volume.flush_writes();
+            if volume.waiting_runs() > 0 {
+                kept = Some((at, accepted_writes(&control).len()));
+                break;
+            }
+            assert_eq!(
+                accepted_writes(&control).len(),
+                at + 1,
+                "hold at no room {full}: with {at} write commands at the device the run goes out at its flush"
+            );
+        }
+        let held = if full { None } else { Some((HOLD, HOLD)) };
+        assert_eq!(
+            kept, held,
+            "hold at no room {full}: the fill and the commands at the device at which a flush first keeps a run"
+        );
+        held_matches_census(&volume, "the commands at the device");
+    }
+}
+
+#[test]
+fn at_no_room_the_newest_run_takes_later_segments_and_goes_out_behind_the_terminal_that_leaves_room()
+ {
+    let storage = full_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = wide(&storage, &arena);
+    volume.bound_open_writes(3);
+    let sets = adjacent(&storage, &mut volume, &[1; 8]);
+    occupy(&mut volume, &arena, &control, &sets, 2);
+    assert_eq!(volume.write_room(), 1, "premise: two of three writes stand");
+
+    assert_eq!(segment(&mut volume, &arena, sets[4].1, 4, 1), Ok(()));
+    volume.flush_writes();
+    assert_eq!(
+        (
+            accepted_writes(&control).len(),
+            volume.write_room(),
+            newest(&volume)
+        ),
+        (2, 0, (RunState::Open, 1, UNIT)),
+        "with no room left the flush keeps the run open"
+    );
+    assert_eq!(
+        segment(&mut volume, &arena, sets[5].1, 5, 1),
+        Ok(()),
+        "a segment that adjoins the kept run joins it at no room"
+    );
+    assert!(
+        matches!(
+            segment(&mut volume, &arena, sets[7].1, 7, 1),
+            Err(Refusal::TableFull { .. })
+        ),
+        "a segment that adjoins no run is refused at no room"
+    );
+    let mut out = Vec::with_capacity(8);
+    for _ in 0..3 {
+        poll(&mut volume, &mut out);
+        volume.flush_writes();
+    }
+    assert_eq!(
+        (accepted_writes(&control).len(), newest(&volume)),
+        (2, (RunState::Open, 2, 2 * UNIT)),
+        "three turns with no terminal keep the run open"
+    );
+    held_matches_census(&volume, "the kept run");
+
+    control.tick(1);
+    poll(&mut volume, &mut out);
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[2..],
+        [(start(&storage, &sets, 4), 2 * UNIT)],
+        "the flush behind the terminal that leaves room sends the run whole"
+    );
+    assert!(volume.open_runs.is_empty());
+    drain(&mut volume, &control);
+    for index in [4, 5] {
+        let progress = volume.write_progress(sets[index].1).expect("live");
+        assert!(progress.is_ready(), "set {index}: {progress:?}");
+    }
+    assert_eq!(volume.write_held, 0);
+}
+
+#[test]
+fn a_run_at_no_room_goes_out_at_its_flush_while_no_command_stands_at_the_device() {
+    let storage = full_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = wide(&storage, &arena);
+    volume.bound_open_writes(1);
+    let sets = adjacent(&storage, &mut volume, &[1; 2]);
+    control.clear_capture();
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    assert_eq!(
+        volume.write_room(),
+        0,
+        "premise: the run takes the one write"
+    );
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), volume.waiting_runs()),
+        (1, 0),
+        "no terminal would release the run, so the flush sends it"
+    );
+    drain(&mut volume, &control);
+    assert_eq!(volume.write_held, 0);
+}
