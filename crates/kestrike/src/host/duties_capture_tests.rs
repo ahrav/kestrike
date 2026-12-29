@@ -5383,6 +5383,78 @@ fn a_pass_writes_into_the_units_the_last_pass_kept_and_a_withdrawal_frees_them()
     });
 }
 
+#[test]
+fn every_end_of_a_publish_leaves_the_tenure_its_stages_units() {
+    let store_refused = |refusal| Some(WriteRefused::Store(StoreError::Refused(refusal)));
+    for (end, refusal) in [
+        ("committed", None),
+        ("refused ahead of a request", Some(WriteRefused::Replaced)),
+        ("unsent", store_refused(Refusal::Unsent)),
+        ("unanswered", Some(WriteRefused::Store(StoreError::Unknown))),
+        ("deposed", store_refused(Refusal::Condition)),
+    ] {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let store = stage.store.clone();
+            let arm = match end {
+                "unsent" => Arm::Unsent,
+                "unanswered" => Arm::Hold,
+                _ => Arm::Pass,
+            };
+            let unanswered = Unanswered::over(&store, arm);
+            let armed = Rc::clone(&unanswered.armed);
+            let mut duties = capturing_on(&stage, unanswered, MemLog::default());
+            let mut staged_at: Vec<*const u8> = Vec::new();
+            let left = std::cell::RefCell::new(None);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if left.borrow().is_some() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    if left.borrow().is_some() {
+                        return None;
+                    }
+                    let exit = duties.turn(owner, now);
+                    let capture = duties.capture.as_ref().unwrap();
+                    match &capture.pass {
+                        Pass::Writing { staged, .. } if staged_at.is_empty() => {
+                            staged_at = addresses(staged.units());
+                            armed.set(true);
+                            STALE_EPOCH
+                                .with(|stale| stale.set(end == "refused ahead of a request"));
+                        }
+                        Pass::Proving { .. } if end == "deposed" => {
+                            rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| {
+                                ShardRecord {
+                                    owner: Host::new(14).unwrap(),
+                                    attempts: record.attempts + 1,
+                                    standby: None,
+                                    ..record
+                                }
+                            });
+                        }
+                        Pass::Publishing { .. } => {
+                            assert_eq!(addresses(&capture.kept), staged_at, "{end}: submitted");
+                        }
+                        _ if capture.published + capture.abandoned > 0 => {
+                            let ended = (capture.published, capture.refusal);
+                            *left.borrow_mut() = Some((ended, addresses(&capture.kept)));
+                        }
+                        _ => {}
+                    }
+                    exit
+                },
+            );
+            STALE_EPOCH.with(|stale| stale.set(false));
+            assert_eq!(served.exit, Exit::Stopped, "{end}");
+            assert!(!staged_at.is_empty(), "{end}: premise: the pass staged");
+            let ended = (u64::from(refusal.is_none()), refusal);
+            assert_eq!(left.into_inner(), Some((ended, staged_at)), "{end}");
+        });
+    }
+}
+
 /// A walk turn checks the copy's chunks with the kept unit buffers' bytes against the capture budget: a budget that
 /// holds the copy, one more chunk and those bytes walks with the buffers kept, a budget one byte short of the copy
 /// and those bytes walks once the buffers yield them, and a budget short of the copy alone ends the walk abandoned.

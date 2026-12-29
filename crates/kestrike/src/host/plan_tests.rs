@@ -28,7 +28,7 @@ use crate::failover::fresh::tests::volume_record;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
     Ancestry, CodecError, CoveragePage, ERA, Host, Layout, MAX_ROOT_UNIT, NamedCheckpoint,
-    Namespace, Reach, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
+    Namespace, Reach, Record, ShardRecord, Suffix, UNIT_ENTRIES, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
@@ -2034,6 +2034,7 @@ struct PassWrites {
     saved: usize,
     reserved: usize,
     faults: i64,
+    most: [(usize, usize); 3],
 }
 
 thread_local! {
@@ -2057,14 +2058,21 @@ fn counted_turn<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams
     now: u64,
 ) -> (PassWrites, Option<Exit>) {
     use crate::host::duties::capture_tests::walks;
-    use crate::instrument::allocated_bytes;
+    use crate::instrument::{allocated_bytes, deallocated_bytes};
     let ahead = !duties.passing() || walks(duties);
+    let freed = deallocated_bytes();
     let (bytes, faults) = (allocated_bytes(), minor_faults());
     let exit = duties.turn(owner, now);
     let (bytes, faults) = (allocated_bytes() - bytes, minor_faults() - faults);
+    let freed = deallocated_bytes() - freed;
     let running = duties.passing();
+    let ran = running || writes.running;
     writes.passes += u32::from(running && !writes.running);
     writes.running = running;
+    let pass = (writes.passes as usize).wrapping_sub(1);
+    if let Some(most) = writes.most.get_mut(pass).filter(|_| ran) {
+        *most = (most.0.max(bytes), most.1.max(freed));
+    }
     if running && ahead {
         writes.reserved += bytes;
         writes.faults += faults;
@@ -10798,6 +10806,17 @@ fn full_table_passes() {
     assert!(
         writes.reserved < CHUNK && writes.faults * 8 < pages as i64,
         "three passes reserve less than one chunk of a copy and first write fewer than one in eight of the {pages} pages their copy and side lists fill: {writes:?}"
+    );
+    let stage = (1 + KEYS.div_ceil(UNIT_ENTRIES)) as usize * IO_UNIT;
+    let [first, later @ ..] = writes.most;
+    let small = |bytes: usize| bytes < stage / 32;
+    assert!(
+        first.0 >= stage,
+        "premise: the first encode allocates its stage of {stage} bytes on this thread: {writes:?}"
+    );
+    assert!(
+        later.iter().all(|most| small(most.0)) && writes.most.iter().all(|most| small(most.1)),
+        "no turn of the second and third pass allocates a stage's buffers, and no turn of the three frees them: stage {stage}, {writes:?}"
     );
 }
 
