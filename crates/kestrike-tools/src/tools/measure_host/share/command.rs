@@ -72,7 +72,7 @@ as cache says of each void in the record, where a pair holds no request of the f
 sides' mean is outside 0.97 to 1.05 of the ceiling at saturation.
 A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form, or a cache side
-             that counts a drive's fills inside that drive's own part of the burst
+             whose settled rate, begin or burst its other members do not give
   unlike     sides, ceiling, series or builds of different settings, two metrics in one call, or a raw side
              of half or ninety that left out a burst of its own, by its settled or its load_ahead_s
   ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung

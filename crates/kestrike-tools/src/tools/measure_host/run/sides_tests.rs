@@ -320,7 +320,10 @@ impl Host for StandIn {
             format!("{{\"serial\": \"{serial}\", \"bytes\": {bytes}, \"bytes_per_s\": {per_s}}}")
         };
         let own = serials.iter().map(own).collect::<Vec<_>>().join(", ");
-        let own = format!("\"settled\": {{\"owners\": [{own}], ");
+        let own = format!(
+            "\"settled\": {{\"owners\": [{own}], \"bytes\": {}, ",
+            per_s * 10 * count_of
+        );
         let phase = |name: &str| {
             format!(
                 "{{\"phase\": \"{name}\", \"begin_us\": {begin}, \"end_us\": {}, \
@@ -328,7 +331,7 @@ impl Host for StandIn {
                  \"owners\": [{shares}], \"requests\": {{\"all\": 9000, \"refused\": 0, \
                  \"failed\": 0}}, {}}}",
                 begin + 30_000_000,
-                settled(&given, per_s * serials.len() as u64, begin + 20_000_000)
+                settled(&given, per_s * count_of, begin + 20_000_000)
                     .replace("\"settled\": {", &own)
             )
         };

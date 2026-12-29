@@ -5469,6 +5469,10 @@ without words prints the rows, the states, the words of a void pair and of a ref
   part of the burst's bytes, as the raw side does for each drive. `share` holds the record to that: an owner whose
   bytes ahead of its settled count are under its part is refused as `unread`, a record of a `judge` that counted
   behind the first bytes of all owners together among them.
+- `share` holds the cache side's `settled` at `saturation` to the record's other members, and refuses it as `unread`
+  where they do not give it: the rate to its bytes over the time from its begin to the phase's end, and the begin to
+  the phase's begin and `burst_s`. Where bytes are left out no member gives the begin, so a record that states a
+  later one beside the rate that follows from it passes.
 - `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
   `saturation` to 1.10 of it beside an unpaced raw side. A raw side of `half` or `ninety` that left out a burst
   of its own is refused as `unlike`: the cache side counts its whole phase. The burst is read from `settled` and,

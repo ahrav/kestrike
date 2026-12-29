@@ -193,10 +193,11 @@ impl Made {
         });
         let owners = owners.collect::<Vec<_>>().join(", ");
         let settled = self.settled(bytes_per_s * self.drives);
+        let bytes = bytes_per_s * self.drives * 10;
         swapped(
             settled,
             "\"begin_us\": 25000000",
-            &format!("\"owners\": [{owners}], \"begin_us\": {begin_us}"),
+            &format!("\"owners\": [{owners}], \"bytes\": {bytes}, \"begin_us\": {begin_us}"),
         )
     }
 
@@ -2255,6 +2256,35 @@ fn a_host_whose_steady_had_no_get_due_gives_no_figure_and_no_share() {
 }
 
 #[test]
+fn a_settled_rate_or_begin_that_the_record_s_other_members_do_not_give_is_unread() {
+    let rate: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 6553600000}",
+            "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 7208960000}",
+        ),
+        _ => text,
+    };
+    let sum = "cache-3 states a settled rate of 7208960000 bytes a second, and its 65536000000 bytes \
+               over 10000000 us give 6553600000";
+    refused("unread", &[sum], &edited("hit", "saturation", rate));
+    let begin: Edit = |name, text| match name {
+        "cache-3" => {
+            let text = swapped(text, "\"begin_us\": 1361001000", "\"begin_us\": 1363001000");
+            swapped(
+                text,
+                "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 6553600000}",
+                "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 8192000000}",
+            )
+        }
+        _ => text,
+    };
+    let sum = "cache-3 states a settled begin of 1363001000, and its phases.2 began at 1341001000 and \
+               leaves out 20 seconds";
+    refused("unread", &[sum], &edited("hit", "saturation", begin));
+}
+
+#[test]
 fn fills_at_saturation_over_two_drives_leave_each_owner_s_own_part_of_the_burst_out() {
     let (_, record) = judged(&two("fill", "saturation", same));
     let row = [
@@ -3426,24 +3456,22 @@ fn a_cache_record_that_contradicts_itself_or_lacks_its_end_is_unread() {
     }
 }
 
+fn halved(text: String, end_us: u64) -> String {
+    let text = swapped(text, "\"bytes\": 65536000000", "\"bytes\": 32768000000");
+    let own = format!("\"end_us\": {end_us}, \"owners\"");
+    swapped(text, "\"end_us\": 1371001000, \"owners\"", &own)
+}
+
 #[test]
 fn a_settled_window_of_five_seconds_is_whole_and_one_microsecond_less_is_short() {
     let five: Edit = |name, text| match name {
-        "cache-3" => swapped(
-            text,
-            "\"begin_us\": 1361001000,",
-            "\"begin_us\": 1366001000,",
-        ),
+        "cache-3" => halved(text, 1_366_001_000),
         _ => text,
     };
     let (_, record) = judged(&edited("hit", "saturation", five));
     stated(&record, &[("rows.0.builds.0.pairs", "10")]);
     let less: Edit = |name, text| match name {
-        "cache-3" => swapped(
-            text,
-            "\"begin_us\": 1361001000,",
-            "\"begin_us\": 1366001001,",
-        ),
+        "cache-3" => halved(text, 1_366_000_999),
         _ => text,
     };
     let (_, record) = judged(&edited("hit", "saturation", less));
