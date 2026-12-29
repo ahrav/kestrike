@@ -1363,8 +1363,10 @@ fn a_restart_whose_last_loss_query_unwinds_ends_unwound_with_no_tenure() {
 /// and the build's first three, and unwind at the seventh, the build's last, which stands behind the charge
 /// and the acquisition of the reservation buffers: the unwound end with the count at zero shows that read was
 /// reached, the pool's high-water mark shows that the build had taken both reservation buffers, where the
-/// geometry's unwind took none, and the arena holds every reservation buffer again behind the unwind. The same
-/// recovery with no plant acquires its tenure.
+/// geometry's unwind took none, and the arena holds every reservation buffer again behind the unwind. Neither
+/// planted run reads the fencer's step clock, which the first reservation step reads ahead of its submit, so
+/// each unwind stood ahead of that step: an unwind one read of the limits later, in the first Report's submit,
+/// would have read it. The same recovery with no plant acquires its tenure.
 #[test]
 fn a_restart_whose_driver_unwinds_inside_the_table_s_build_ends_unwound_with_the_driver_released() {
     let run = |geometry: bool, limits: Option<u32>| {
@@ -1398,25 +1400,27 @@ fn a_restart_whose_driver_unwinds_inside_the_table_s_build_ends_unwound_with_the
             shard_now(&store).attempts,
             reads_left,
             returned,
+            clock.0.get(),
         )
     };
-    let (acquired, issued, bumped, ..) = run(false, None);
+    let (acquired, issued, bumped, _, _, ticks) = run(false, None);
     assert_eq!(
-        (acquired, issued.is_empty(), bumped),
-        (None, false, 5),
-        "premise: with no plant the restart bumps, issues its commands and acquires its tenure"
+        (acquired, issued.is_empty(), bumped, ticks > 0),
+        (None, false, 5, true),
+        "premise: with no plant the restart bumps, issues its commands behind a read of its step clock and \
+         acquires its tenure"
     );
     let unwound = Some((Exit::Rerun(Rerun::Unwound), true, None));
     assert_eq!(
         run(true, None),
-        (unwound.clone(), Vec::new(), 4, None, (0, true)),
+        (unwound.clone(), Vec::new(), 4, None, (0, true), 0),
         "the geometry's unwind ends the recovery ahead of its bump, and the fencer releases the driver"
     );
     assert_eq!(
         run(false, Some(6)),
-        (unwound, Vec::new(), 4, Some(0), (2, true)),
+        (unwound, Vec::new(), 4, Some(0), (2, true), 0),
         "the unwind of the build's last read of the limits ends the recovery the same way, with the buffers \
-         the build had taken back in the arena"
+         the build had taken back in the arena and the step clock unread"
     );
 }
 
