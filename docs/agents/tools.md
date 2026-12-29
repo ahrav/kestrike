@@ -5050,10 +5050,13 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   `kestrike-bind --release --volume VOLUME --state-dir DIR`, with the volume and the directory that the
   record names. It reads `unknown` where the end of a `kestrike-bind` was not seen, in its 600 s or at
   all. Wait for the end of the process in `running_bind`, then make the same release, with
-  `--volume` too: it returns a drive whose bind ended late, and it ends with `Mappings(Io(NotFound))`
-  and status 1 where the directory holds no bind. Look then with `lsblk` whether the drive is back,
-  since that line does not say so. `stands` reads `unheld` where the bind is off the record and the
-  command could not hold the drive again: there is nothing to release.
+  `--volume` too: it returns a drive whose bind ended late. Where the directory holds no bind, it ends
+  with status 1 and writes, on standard error, a line that opens with `kestrike-bind: Mappings(Io(`
+  and names `NotFound`, and under it the line
+  `kestrike-bind: cause: the state directory DIR holds no record named mappings`. Look then with
+  `lsblk` whether the drive is back, since those lines do not say so. `stands` reads `unheld` where
+  the bind is off the record and the command could not hold the drive again: there is nothing to
+  release.
 - A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
   with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard

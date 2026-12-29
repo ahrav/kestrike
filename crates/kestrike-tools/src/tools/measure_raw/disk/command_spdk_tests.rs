@@ -2151,12 +2151,43 @@ fn a_surplus_page_that_comes_during_a_sweep_starts_no_further_fio() {
     assert_eq!(ran.count(), 1);
 }
 
+fn source(name: &str) -> String {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    fs::read_to_string(crates.join(name)).expect(name)
+}
+
+/// When a named-volume release finds `mappings` missing, the error line includes the underlying
+/// I/O error text. The guide therefore specifies the prefix and `NotFound`, and uses `DIR` for the
+/// state directory in the cause line.
+#[test]
+fn the_guide_s_lines_of_a_named_release_with_no_bind_stand_in_the_binder_s_sources() {
+    let binder = source("kestrike/src/bind/binder.rs");
+    let program = source("kestrike/src/bin/kestrike-bind.rs");
+    let holds = |text: &str, word: &str| assert!(text.contains(word), "{word}");
+    holds(&program, "format!(\"kestrike-bind: {error}\\n\")");
+    holds(&binder, "write!(f, \"Mappings(Io({error:?})): {error}\")");
+    holds(
+        &program,
+        "format!(\"kestrike-bind: cause: {}\", printable(&self.cause)),",
+    );
+    holds(
+        &program,
+        "format!(\"the state directory {dir} holds no record named mappings\"),",
+    );
+    let guide = source("../docs/agents/tools.md");
+    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    holds(
+        &guide,
+        "a line that opens with `kestrike-bind: Mappings(Io(` and names `NotFound`",
+    );
+    holds(
+        &guide,
+        "`kestrike-bind: cause: the state directory DIR holds no record named mappings`",
+    );
+}
+
 #[test]
 fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources() {
-    let source = |name: &str| {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        fs::read_to_string(crates.join(name)).expect(name)
-    };
     let identity = source("kestrike/src/bind/identity.rs");
     let mappings = source("kestrike/src/bind/mappings.rs");
     let (binder, program) = (
