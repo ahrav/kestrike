@@ -26,7 +26,7 @@ use crate::host_stop_controller::listing_top;
 use crate::pre_push_checks::push::{Run, fresh, top, which};
 use crate::readiness_access::scans::{owned, pairs as stale, text_at};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::{Lane, led_by};
+use crate::rust_lane::Lane;
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, lane_copy, native_pins, new_dir, new_file, uname};
 use crate::suite_with_selection::{committed, member, texts};
 
@@ -338,36 +338,6 @@ fn logged(path: &Path) -> String {
     }
 }
 
-/// `tsan_system` makes `lane`'s `tsan-system`, with one link for each command name on the
-/// support's `PATH` to the first directory entry of that name, leaving out `llvm-symbolizer` so the
-/// host's symbolizer stays off the lane's `PATH`. It creates the directory exclusively, so a second
-/// call for one `Lane` panics in [`new_dir`].
-fn tsan_system(lane: &Lane) -> PathBuf {
-    let system = lane.path("tsan-system");
-    new_dir(&system);
-    let path = led_by(&lane.bin());
-    for directory in std::env::split_paths(&path) {
-        if !directory.is_dir() {
-            continue;
-        }
-        let entries = fs::read_dir(&directory)
-            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-        for entry in entries {
-            let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-            let name = entry.file_name();
-            if name == "llvm-symbolizer" {
-                continue;
-            }
-            match symlink(directory.join(&name), system.join(&name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("{}: {error}", system.join(&name).display()),
-            }
-        }
-    }
-    system
-}
-
 /// `symbolizer_stub` writes `directory/llvm-symbolizer`, whose `--version` reports LLVM 22.1.8
 /// where `usable` holds and exits 1 where it does not; every other call exits 1.
 fn symbolizer_stub(usable: bool, directory: &Path) {
@@ -441,8 +411,8 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
 /// `root` that reads the run's `cpuinfo` and, under a cut, gives that phase `deadline 1`, and
 /// starts `bash scripts/rust-lane.sh tsan` in `root`. The stand-in `sleep` holds a one-second
 /// deadline until the cut phase has touched `ready`, so the phase writes its reports before that
-/// deadline starts. The lane's `PATH` starts with the run's `bin`, followed by the directory from
-/// [`tsan_system`], and `HOME` contains a space. The environment sets `CARGO_ENCODED_RUSTFLAGS`
+/// deadline starts. The lane's `PATH` starts with the run's `bin`, followed by [`Lane::led_by`]'s
+/// directories, and `HOME` contains a space. The environment sets `CARGO_ENCODED_RUSTFLAGS`
 /// and requests colored, quiet and verbose output, and the lane clears or overrides each.
 ///
 /// The stand-in test executable logs its call, writes the texts of `report` to
@@ -589,7 +559,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     }
     let mut path = OsString::from(&bin);
     path.push(":");
-    path.push(tsan_system(lane));
+    path.push(lane.led_by(&lane.bin()));
     let named: OsString = if options.relative {
         format!("../{}", options.evidence_name).into()
     } else {
