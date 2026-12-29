@@ -4393,14 +4393,15 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         let scratch = Scratch::new("sim-milestones")?;
         let dir = &scratch.dir;
         let executable = own_digest()?;
-        // Root 228 gives the cluster-broad run a second stopped boundary,
-        // where `turn-1` forks (`boundary=2`), and a tree at
-        // `turn-1` in which every leaf reaches its goal.
+        // Root 1 gives the cluster-broad run a second stopped boundary,
+        // where `turn-1` forks (`boundary=2`), and a tree at `turn-1` in
+        // which every leaf reaches its goal. It is the first root from 1
+        // upward that holds both.
         let roots = [
             ("c4", 3),
             ("h5-put", 3),
             ("faulted", 3),
-            ("cluster-broad", 228),
+            ("cluster-broad", 1),
         ];
         for (profile, root) in roots {
             let text = crate::sim::manifest_tests::sample(profile, &executable, &platform())
