@@ -145,6 +145,9 @@ module suffix {
   /// Ghost: the next entry id at the last fallback, 0 before any. Every entry acknowledged before that fallback has
   /// a lower id.
   var dropFloor: int
+  /// Ghost: the record's cut, checkpoint and chain, and whether it names a checkpoint, at the last stop of all
+  /// mutations; the initial record's before any.
+  var sealedRecord: (int, Set[Mutation], List[Suffix], bool)
   /// The state an action starts from, for `RefusalChangesNothing`.
   var prior: (Set[Mutation], Set[int], List[Mutation], int, int)
   var phase: str
@@ -168,7 +171,7 @@ module suffix {
     damage' = false, conflict' = false, excludedIds' = Set(), supersededIds' = Set(), droppedIds' = Set(),
     removedIds' = Set(), tombAt' = Map(), insAt' = Map(), damagedLsns' = Set(), drainPublished' = false,
     missed' = Set(), gone' = Set(),
-    dropFloor' = 0, prior' = (Set(), Set(), [], 0, 0), turn' = 0,
+    dropFloor' = 0, sealedRecord' = (0, Set(), [], true), prior' = (Set(), Set(), [], 0, 0), turn' = 0,
     origin' = 0, ring' = "once", seenFloor' = 0, stray' = Set(), hidden' = Set(),
     askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
     ev' = "init",
@@ -176,6 +179,7 @@ module suffix {
   action tick(act: str): bool = all {
     turn < BOUND, phase != "refused", turn' = turn + 1, ev' = act, prior' = (live, held, open, lsnHead, reserved),
     dropFloor' = if (act == "fallBack") nextId else dropFloor,
+    sealedRecord' = if (act == "stopMutations") (cut, base, chain, named) else sealedRecord,
     damagedRead' = if (Set("recover", "load", "handoffRecover").contains(act) and damaged) (cut, suffixes) else damagedRead,
   }
   action sameLog = all { lsnHead' = lsnHead, open' = open, reserved' = reserved, capacity' = capacity, start' = start }
@@ -831,6 +835,11 @@ module suffix {
   /// from, whose live set and head the transfer fixed.
   val HandoffCutIsExact = ev == "handoffRecover" implies (recovered == prior._1
     or (damage and damagedLsns.exists(l => l >= cut and l < prior._4)))
+  /// The transfer's write keeps the record: in the phases `sealed` and `transferred` the record's cut, checkpoint and
+  /// chain, and whether it names a checkpoint, are as the stop of all mutations left them. The recovery reads all four.
+  /// This holds of the schedules of `drainStep`: `landAsked`, which it leaves out, writes the record in `sealed` where
+  /// a Publish stands asked and not landed at that stop.
+  val TransferKeepsRecord = Set("sealed", "transferred").contains(phase) implies (cut, base, chain, named) == sealedRecord
   /// The dropped set never returns: a recovery behind a fallback, the cold open first, loads no entry acknowledged
   /// before the fallback, and the cold open loads none at all.
   val DroppedNeverReturns = recovering implies recovered.forall(r => r.id >= dropFloor)
@@ -843,7 +852,7 @@ module suffix {
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
     and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns and UnnamedHoldsNothing
     and ColdOpenIsEmpty and ClosedEndExact and TransferNamesOwnCheckpoint and AttemptsApart and NoLateReturn
-    and DamageFromFault and LostBlockReported and LandingsWithinRun
+    and DamageFromFault and LostBlockReported and LandingsWithinRun and TransferKeepsRecord
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
   val witnessDamage = ev == "recover" and damage
@@ -965,7 +974,7 @@ module suffixClosed {
     S::passCut' = S::passCut, S::passBase' = S::passBase, S::liveAt' = S::liveAt,
     S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,
     S::damagedLsns' = S::damagedLsns, S::missed' = S::missed, S::gone' = S::gone,
-    S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
+    S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor, S::sealedRecord' = S::sealedRecord,
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
   }
