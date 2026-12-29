@@ -7073,6 +7073,23 @@
       "reference": "the listings of nm and of readelf for one copy of the built file, and the process map of a C host that loads that copy, against a list of names written out in the test; the copy's SHA-256 as sha256sum prints it; LIMITS: device kind io2, and nothing of this record runs on a device or on a host pair; the object read is the release build of the crate alone under the caller's build variables, never a library that a build of the whole workspace made, and the digest names that build and no other; the read of a second start behind a reload needs a host of the pair and is no part of this record; a second copy of the library in one process is outside the contract and is not read; OPEN: whether a copying accessor for a completion's bytes joins the interface; this pin holds the release call's name, and a later accessor enters as one added name"
     },
     {
+      "id": "c-shared-object-retains-every-component",
+      "property": "O3.1; C-SHARED-OBJECT-RETAINS-EVERY-COMPONENT",
+      "transition": "the release build of the crate kestrike-c alone, cargo build --locked --release -p kestrike-c, and the load of its shared library from a C program, once as a needed library at program start and once through dlopen",
+      "invariant": "the shared library that the release build of the crate alone gives loads at program start and through dlopen and answers kestrike_version with KESTRIKE_ABI_VERSION, the version its header states, at both loads, in a process whose map names no shared SPDK or DPDK library; its dynamic section holds no text relocation and needs no shared SPDK or DPDK library; and its symbol table defines the constructors that register the NVMe PCIe transport, the PCI bus, the ENA PMD and the two ring mempool handlers",
+      "job": "workspace",
+      "tests": [
+        "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor"
+      ],
+      "controls": [
+        {
+          "test": "library::control_each_check_fails_on_its_planted_defect",
+          "violation": "the listing holds no constructor pciinitfn_net_ena"
+        }
+      ],
+      "reference": "the loader's map of the probe's own process, readelf's listing of the built library's dynamic section and nm's listing of its symbol table, each read from the file the build left and none from the crate's sources; the library exports no call that reaches the native layer's registry query, so the record judges the constructors by name and reads no live registry"
+    },
+    {
       "id": "campaign-profiles-admit-run-and-discharge",
       "property": "S3-D-01",
       "transition": "admission of each manifest-declared campaign profile before construction, then its run over one engine",
