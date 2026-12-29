@@ -1882,10 +1882,15 @@ behind such a write:
 
   A pass on a device can take longer. On one volume that took 2,809 MB of fills
   a second beside the pass, two thirds of its rate, a pass over 1.53 million
-  objects took 2.57 s, and the edge there is about 3,000 blocks a second: in ten
+  objects took 2.57 s, and the edge there was about 3,000 blocks a second: in ten
   minutes at 3,036 in the mean the journal had no room for 1,613 tries beside
   24.7 million PUTs that it took. At half of its rate, 18.7 million PUTs in ten
-  minutes, none was refused. Those are one run each on one volume.
+  minutes, none was refused. Those are one run each on one volume, under a build
+  whose pass sent one command at a time, 2.2 ms each. With the two that a pressed
+  pass keeps out now, a simulated owner whose unit commands take 2.2 ms had no
+  fill refused in a minute at 4,100 blocks a second with 1.5 million objects,
+  3,100 with 2.0 million, 2,200 with 3.0 million and 1,500 with 4.4 million, one
+  run each; no device has run it.
   The journal of an `ebs` owner sends one block a command, and no run on a
   device took more than 3,400 blocks a second.
 
