@@ -4442,9 +4442,10 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     assert_eq!(judged(&restored, &[2]), Ok(None));
     let unpaired = witnessed_beside(&[2, 3], both_removable, ended);
     assert_eq!(judged(&unpaired, &[2]), Ok(None));
-    // Beside a restore of B the same scan is the joint order's to read. Its
-    // stop is no reason: the order that lands version two holds both labels.
-    let paired = {
+    // Beside a restore of B the same scan is the joint order's to read, and
+    // so is the scan of an eviction open across that restore. A stop there
+    // is no reason: the order that lands version two holds both labels.
+    let paired = |t1: Step<'_>| {
         use super::tenure_golden::{CUT, T1};
         let mut s = Script::new();
         witnessed_attempt(&mut s, None);
@@ -4455,11 +4456,28 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
         s.captured(RECOVERED, (K, B), CUT, (0, 2));
         both_removable(&mut s);
         s.activate(RECOVERED, Some(T1), Some(CUT));
-        ended(&mut s);
-        s.restore(K, B, CUT);
+        t1(&mut s);
         s.finish()
     };
-    assert_eq!(judged_by(&paired, &|a, _| a != Some(1)), Ok(None));
+    let restores_b = |s: &mut Script| {
+        s.restore(K, B, super::tenure_golden::CUT);
+    };
+    let ended_ahead = |s: &mut Script| {
+        ended(s);
+        restores_b(s);
+    };
+    let evicted_across = |s: &mut Script| {
+        let eviction = s.begin_evict(K, A);
+        restores_b(s);
+        s.close(eviction, None);
+    };
+    for (case, t1) in [
+        ("ended", &ended_ahead as Step<'_>),
+        ("evicted", &evicted_across),
+    ] {
+        let judged = judged_by(&paired(t1), &|a, _| a != Some(1));
+        assert_eq!(judged, Ok(None), "{case}");
+    }
 }
 
 /// A cut record is no capture. A cold start after a cut record alone
