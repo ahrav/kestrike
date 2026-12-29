@@ -38,9 +38,11 @@
 //! SHA-256 of the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel
 //! started, the program's executable where the program is started by that executable's path, on standard
 //! output and reads nothing else.
-//! `retire` and `abandon` use `kestrike::failover::acts` to operate on the state directory's store.
+//! `retire` and `abandon` use `kestrike::failover::acts` to operate on the store the configuration names, the
+//! table that `run` opens as well (the module `table`).
 //! `run` executes one owner incarnation. It first validates its command line, the named configuration, its key file
-//! and the startup planning inputs. It then
+//! and the startup planning inputs, the layout it reads from the volume's record in the configuration's table
+//! among them. It then
 //! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
 //! the incarnation function, behind the bound claim of the mapped device entry. The bound claim requires the
@@ -79,6 +81,8 @@ mod run;
 mod supervise;
 #[cfg(all(test, kestrike_lab))]
 mod supervise_tests;
+#[cfg(kestrike_lab)]
+mod table;
 
 /// The refusal's line: the one line a default build prints. A build under the lab cfg prints it at no command
 /// line: `answered` gives a status for every one, and `main` returns that status ahead of the statement that

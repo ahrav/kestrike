@@ -483,7 +483,7 @@
   {"case": "a_committed_activation_holds_the_owners_heap_budgets_to_each_host_s_memory",
    "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/start.rs",
    "region": [{"after": "pub(crate) fn run(mut self, words: &[OsString]) -> u8 {"}],
-   "order": ["let (mapped, plan) = match self.plan(&config, cpus.0) {",
+   "order": ["let (mapped, plan, store) = match self.plan(&config, cpus.0) {",
              "if let Err(unheld) = held((self.memory)(), plan.budgets()) {\n            return self.ended(End::Failed, unheld);\n        }",
              "let sums = (plan.budgets(), arena);\n        let entered = (self.entered)(&config, words.config.as_path(), sums, cpus);",
              "let plan = match plan.seated(seated.recovery, seated.node) {",

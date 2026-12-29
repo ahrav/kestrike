@@ -1,0 +1,48 @@
+//! The owner's store over the table its configuration names, the one store two owner hosts read. The lab cfg
+//! alone compiles the module, so a default build of the binary holds no code that opens a table.
+//!
+//! [`opened`] builds what the reconciler service builds for its own table: the AWS client over HTTPS with the
+//! credentials of the host's role (`Role::instance`, the one credential source), the table by its
+//! `DescribeTable` call (`Table::open`, which refuses a table keyed otherwise than by `pk` alone and one that
+//! lists replicas), and the kernel crate's `Dynamo` over it. The client's configuration is the AWS crate's
+//! DynamoDB class with one value of the owner's own: the deadline of one request is the configuration's
+//! `store_request_deadline_us`, which the loader held at or below `store_deadline_us`, the deadline of one
+//! store call that the owner's periods were accepted under (REQUEST-WITHIN-CALL of `kestrike::host::config`).
+//! The class's own deadline of one second fits under no periods the loader accepts.
+//!
+//! What an open sends: `DescribeTable` once, and once more behind a call that ended before a complete reply,
+//! each under one request's deadline, with the role's credentials fetched at the first. It writes nothing,
+//! takes no lock, and makes no store client and no watermark. Behind it, one read or one write of the store is
+//! one request under that deadline, and a group of them shares one deadline.
+
+use std::time::Duration;
+
+use kestrike::host::config::Config;
+use kestrike::storage::store::dynamo::Dynamo;
+use kestrike_aws::{Client, DYNAMODB, Https, Role, Service, SystemClock, Table};
+
+/// The store the process's own invocation opens.
+pub(crate) type Store = Dynamo<Table<Https, SystemClock>>;
+
+/// The store over the table `config` names in its Region.
+///
+/// # Errors
+///
+/// As the text its caller prints to its operator: a Region or a request deadline the AWS client's
+/// configuration refuses, which names both, and the words of `Table::open`'s refusal behind the table's name.
+pub(crate) fn opened(config: &Config) -> Result<Store, String> {
+    let (table, region) = (&config.table, &config.region);
+    let service = Service {
+        deadline: Duration::from_micros(config.store_request_deadline_us),
+        ..DYNAMODB
+    };
+    let aws = kestrike_aws::Config::new(service, region).ok_or_else(|| {
+        let request = config.store_request_deadline_us;
+        format!("the table {table}: the store client takes no Region {region} with a request of {request} us")
+    })?;
+    let client = Client::new(aws, Https::new(), Role::instance(), SystemClock);
+    let opened = Table::open(client, table);
+    opened
+        .map(Dynamo)
+        .map_err(|error| format!("the table {table} in {region}: {error}"))
+}

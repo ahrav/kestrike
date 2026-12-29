@@ -57,6 +57,7 @@ use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_provision;
+use kestrike::storage::store::Store;
 
 pub(crate) mod acts;
 
@@ -90,14 +91,17 @@ impl Metadata for Service {
 
 /// What a subcommand reads and writes beside its files: the host, whose mount table the admission of the
 /// configuration's places reads, the read of the host's instance and boot, the host's metadata, which names
-/// its zone, and the two streams it prints to. The process's own invocation gives the reader the binder
-/// stamps by (`Host::shown_instance_and_boot`) as that read, and `init` reads the pair nowhere else. That
+/// its zone, the open of the store a configuration names, and the two streams it prints to. The process's
+/// own invocation gives the open of the configuration's table (`table::opened`) as the store's, and the
+/// reader the binder stamps by (`Host::shown_instance_and_boot`) as the read of the pair, which `init`
+/// reads nowhere else. That
 /// reader takes a file for the kernel's text only where the host's `sys` stands on a `sysfs` mount and its
 /// `proc` on a `proc` mount, so the module's cases, which mount nothing, give the pair they name.
-pub(crate) struct Lab<'a> {
+pub(crate) struct Lab<'a, S> {
     pub(crate) host: &'a Host,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
+    pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
 }
@@ -111,6 +115,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         host: &host,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &Service,
+        store: &crate::table::opened,
         out: &mut out,
         err: &mut err,
     };
@@ -146,7 +151,7 @@ pub(crate) fn format_set(
     rest.next().is_none().then(print)
 }
 
-impl Lab<'_> {
+impl<S: Store + Send> Lab<'_, S> {
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
         let command = command.to_str()?;

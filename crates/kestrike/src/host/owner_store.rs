@@ -289,6 +289,46 @@ pub(crate) fn recorded_layout<S: Store>(
 
 /// [`opened`] for a lab build of the owner binary, which builds the store over its table and hands it in.
 ///
+/// Three functions are refused, each by the borrow the call takes: one that drops the lock ahead of its
+/// client, one that opens a second session while the first client lives, and one that passes a shared borrow
+/// of the lock, under which a second call would compile. The blocks are compiled where this item is, under
+/// the lab cfg alone, so a run of the documentation's cases without that cfg holds none of them:
+///
+/// ```compile_fail,E0505
+/// fn outlives<S: kestrike::storage::store::Store + Send>(
+///     mut lock: kestrike::bind::OwnerLock,
+///     nvme: &kestrike::bind::NvmeBinding,
+///     store: S,
+/// ) {
+///     let client = kestrike::host::lab::lab_store(&mut lock, nvme, store);
+///     drop(lock);
+///     drop(client);
+/// }
+/// ```
+///
+/// ```compile_fail,E0499
+/// fn twice<S: kestrike::storage::store::Store + Send>(
+///     mut lock: kestrike::bind::OwnerLock,
+///     nvme: &kestrike::bind::NvmeBinding,
+///     stores: (S, S),
+/// ) {
+///     let first = kestrike::host::lab::lab_store(&mut lock, nvme, stores.0);
+///     let second = kestrike::host::lab::lab_store(&mut lock, nvme, stores.1);
+///     drop(first);
+///     drop(second);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// fn shared<S: kestrike::storage::store::Store + Send>(
+///     lock: &kestrike::bind::OwnerLock,
+///     nvme: &kestrike::bind::NvmeBinding,
+///     store: S,
+/// ) {
+///     drop(kestrike::host::lab::lab_store(lock, nvme, store));
+/// }
+/// ```
+///
 /// # Errors
 ///
 /// Those of [`opened`].

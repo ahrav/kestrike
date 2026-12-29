@@ -16,26 +16,33 @@
 //!    the key file its `keys` line names is loaded, for that configuration's own clients and PUT grant, and
 //!    then every value of the start that has a constructor of its own is built from the configuration
 //!    (`Plan::of`: the wire's ports and client addresses, the storage's sizing, the arena's pools, the capture
-//!    policy), with the storage and the endpoint's caps the plan gives over it. A refusal of the
-//!    configuration, of the key file, of the plan or of the caps ends the run with status 2 and the refusal.
-//!    A sample of the thread's CPUs that fails, ahead of the plan, and a storage the host does not
-//!    initialize end it with status 1. Each stands ahead of the owner lock and of the first device, store or
-//!    port.
+//!    policy), with the storage and the endpoint's caps the plan gives over it. The plan's layout is the
+//!    one the store's record of the volume holds: ahead of the plan the run opens the table the
+//!    configuration names (`table::opened`) and sends it one read of that record (`lab_layout`), which
+//!    writes nothing, takes no lock and makes no store client and no watermark. A refusal of the
+//!    configuration, of the key file, of the plan or of the caps ends the run with status 2 and the refusal,
+//!    and so does a table that holds no record of the volume, with one line that names the word that seeds
+//!    one: the layout is a value the start is planned from. A sample of the thread's CPUs that fails, ahead
+//!    of the plan, a table that does not open or answer and a storage the host does not initialize end it
+//!    with status 1 and one line. Each stands ahead of the owner lock, of
+//!    the first device or port and of the store's first write.
 //!    `time_namespace::check` runs after `Plan::of` and before `plan.storage`.
 //! 3. Startup sets up both stream handoffs, installs the stop guard, and acquires the state directory's owner
 //!    lock. The stop guard remains active until the run's last line drains. Failure to acquire the owner lock
 //!    ends the run with status 1.
 //! 4. Under the lock it reads the mark of the boot, at its name and at each name a removal set it aside to.
-//! 5. The verified assignment, the qualification and both lab gates and the file store's client follow. An
-//!    end here is status 1.
+//! 5. The verified assignment, the qualification and both lab gates and the store session's client follow,
+//!    the client over the table the plan read, under the watermark log of the state directory (`lab_store`).
+//!    An end here is status 1.
 //! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
-//!    entry ahead of every acquisition, and the claim of an entry read from the mappings file is refused, since
-//!    the file's format holds no mark of the instance a bind bound: a run that reaches the claim, behind the
-//!    bring-up's own check of its inventory, ends there on every host, with status 1 and nothing of the
-//!    dataplane acquired. Behind a claim that held the stage attaches the volume's controller with the medium
-//!    withheld, and the start's body calls the incarnation function over the Linux platform, the disk, the
-//!    dataplane's transport, the file store, the configured listing, the lab clock and the boot clock, with
-//!    the incarnation `N` and the label `LABEL` of the volume's last end.
+//!    entry ahead of every acquisition. The claim requires the mark of the instance that the entry's bind
+//!    recorded, which a mappings record of format 5 holds: over an entry of format 4, which holds none, a
+//!    run that reaches the claim, behind the bring-up's own check of its inventory, ends there with status
+//!    1 and nothing of the dataplane acquired. Behind a claim that held the stage attaches the volume's
+//!    controller with the medium withheld, and the start's body calls the incarnation function over the
+//!    Linux platform, the disk, the dataplane's transport, the store session's client, the configured
+//!    listing, the lab clock and the boot clock, with the incarnation `N` and the label `LABEL` of the
+//!    volume's last end.
 //! 7. A SIGTERM sets the stop flag. A tenure ends on it stopped, through its teardown, and a park ends on it
 //!    stopped: status 0. A bring-up ends on it held, status 4: the library withdraws a bring-up's storage on
 //!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback.
@@ -46,12 +53,15 @@
 //!
 //! - The gates come from the lab constructors alone, over the qualification of the assignment that verified
 //!   under the locked state directory's host key; a default build compiles none of this module.
-//! - The admission of its places holds the state directory, and the store's directory where one stands, by a
-//!   descriptor each and reads no entry of the store. The open of the file store's client (`lab_client`),
-//!   behind the gates, sweeps the store's staging entries, loads the shard record and loads the watermark,
-//!   or writes a first one, itself: these stand ahead of the client and of its tally, on a start that
-//!   reaches no incarnation as well, and one that fails ends the start short, with status 1. Every record
-//!   the incarnation reads or writes goes through that one client.
+//! - The admission of its places holds the state directory, and the file store's directory where an
+//!   earlier build left one, by a descriptor each and reads no entry of it. The store is the table the
+//!   configuration names, the one two owner hosts read, and the run opens it once, ahead of the plan. The
+//!   open of the store session's client (`lab_store`), behind the gates, sweeps the watermark log's staging
+//!   entries and loads the watermark itself, and sends the store no request: these stand ahead of the
+//!   client and of its tally, on a start that reaches no incarnation as well, and one that fails ends the
+//!   start short, with status 1. The open records no watermark, so a state directory with no watermark log
+//!   is refused there: the seed alone records one. Every record the incarnation reads or writes goes
+//!   through that one client.
 //! - The dataplane's values and the endpoint's caps come from the judged plan, each by one call, and the
 //!   serving values from the plan as well. Nothing of them is read from the configuration a second time.
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
@@ -85,10 +95,11 @@
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
 //! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
-//! link's inbox takes no message), the standby's wait, and the retirement intake. No peer of a
-//! restart is bound, since the lookup of a standby's instance answers none. The two record files of the state
-//! directory are the supervisor's (the module `supervise`), which takes each open's line from this run's
-//! standard output, and reads this run's status against the table of `exits` (`exits::exited`).
+//! link's inbox takes no message), the standby's wait, and the retirement intake. The lookup of a peer's
+//! instance answers from the configuration's `owner.<n>` lines, and for a host with no such line it answers
+//! none. The record files of the state directory are the supervisor's (the module `supervise`), which takes
+//! each open's line and each registrant line from this run's standard output, and reads this run's status
+//! against the table of `exits` (`exits::exited`).
 
 mod exits;
 mod hold;

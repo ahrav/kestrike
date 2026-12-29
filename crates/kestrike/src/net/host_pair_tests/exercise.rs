@@ -169,11 +169,11 @@
 //!
 //! Neither case has run on a host, and neither can pass at this revision of the tree. The lab build
 //! answers each command line a case sends, but the owner program has no word that seeds a fresh volume's
-//! records: `init` writes neither the volume's record nor the shard's, and `reset` seeds nothing. A child
-//! of the unit that comes as far as its read of the two ends there, `rerun` at status 3, and the
-//! supervisor starts the next behind it, so no child reaches `Serving`. `start` waits for a serving child
-//! only while its unit stays active and ends short where the unit reads `inactive` or `failed`; behind
-//! such children the unit stays active, so the wait has no end of its own. The cases give `start` and
+//! records: `init` writes neither the volume's record nor the shard's, and `reset` seeds nothing. The
+//! first child of the unit ends ahead of its plan, refused at status 2, since its configuration's table
+//! holds no record of the volume, and the supervisor starts no child behind a refusal, so no child
+//! reaches `Serving`. `start` waits for a serving child only while its unit stays active and ends short
+//! where the unit reads `inactive` or `failed`, as it reads behind that end. The cases give `start` and
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!
