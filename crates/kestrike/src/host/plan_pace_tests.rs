@@ -482,6 +482,31 @@ fn an_owner_of_3_000_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
 }
 
 #[test]
+fn an_owner_of_3_000_000_objects_on_a_volume_that_states_4_gb_a_second_refuses_no_fill_at_3_200_journal_blocks_a_second()
+ {
+    const RATE: u64 = 3_200;
+    let table = Table {
+        stated: Some((256_000, 4_194_304_000)),
+        unit_us: Some(500),
+        ..HUGE
+    };
+    let run = turned(&table, &[(0, 20_000)], &[(0, RATE)]);
+    assert!(run.passes >= 9, "premise: {run:?}");
+    whole((&table, 73_172), &run, "3,200 blocks a second");
+    assert_eq!(
+        (run.exit, run.taken, run.capacity, run.other),
+        (
+            Exit::Stopped,
+            SPAN_US / 1_000_000 * RATE * FILLS_A_BLOCK,
+            0,
+            0
+        ),
+        "the fills of a minute, and those refused for the journal's room or otherwise. An eighth of the stated bytes \
+         writes and reads back the 73,172 units in 1.2 s, and the 256 MiB of a volume that states none in 2.3 s"
+    );
+}
+
+#[test]
 fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_2_400_journal_blocks_a_second_and_has_room_for_a_second_s_stall()
  {
     const RATE: u64 = 2_400;

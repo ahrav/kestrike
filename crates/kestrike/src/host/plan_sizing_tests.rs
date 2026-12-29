@@ -2980,6 +2980,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          pass lets in.",
         crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1 >> 20
     ));
+    let stated = 4_194_304_000;
+    let (_, upper) = crate::storage::AttachShape::pass_share_stated(DeviceKind::Ebs, Some(stated));
+    page.states(&format!(
+        "On a volume that states its bytes a second the upper of the two rates is an eighth of them where that is \
+         more than 256 MiB, and the lower one half of the upper: {} and {} bytes a second on a volume of {}.",
+        grouped(upper),
+        grouped(upper / 2),
+        grouped(stated)
+    ));
+    page.states(
+        "A PUT then waits for the room that a pass gives back, 60 ms at the most, and is refused with none of its bytes \
+         sent where none comes.",
+    );
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Hdd].map(crate::storage::AttachShape::pass_share),
         [(64 << 20, 256 << 20), (64 << 20, 64 << 20)]

@@ -1299,7 +1299,7 @@ impl Plan {
             refused(&CLIENTS)(format!("{words}; {follow}"))
         })?;
         let walk_slots = AttachShape::walk_slots(kind);
-        let pass = AttachShape::pass_share(kind);
+        let pass = AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec);
         let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
