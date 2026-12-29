@@ -5298,8 +5298,8 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
 - An owner's `clock` and `shape_selected` in the record are those of its `cell-record`, null where that has no
   such member. Units that differ in `shape_selected` are not refused.
 - An owner's `queue` in the record holds the two counts `pairs_requested` and `pairs` of `io.queue` in its
-  `cell-record`, and is null where `io` or its `queue` is null or absent, as in a record of a build from before the
-  member. An owner that its drive grants fewer pairs than it asked ends at its attach, and its record, with a cut and
+  `cell-record`, and is null where `io` is absent or its `queue` is null or absent, as in a record of a build from
+  before the member; a record whose `io` is null is refused as `missing`. An owner that its drive grants fewer pairs than it asked ends at its attach, and its record, with a cut and
   an exit other than 0, is refused as `missing`. The word `queue` refuses any other record whose
   `io.queue.pairs` is not its `io.queue.pairs_requested`. The record's `shape` states neither count.
 - For a whole run, an owner's `measures` and `notes` in the record are what this command's own judge gives for its
