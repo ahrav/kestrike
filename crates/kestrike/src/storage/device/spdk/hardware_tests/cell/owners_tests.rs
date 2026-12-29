@@ -1,56 +1,41 @@
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use super::super::gated::ops::{Deadlines, Limits, Retire, Stage, limits};
 use super::cap::Capped;
-use super::loads::{Answer, End, Flags, Planned};
-use super::ops::Compare;
-use super::ops::{Class, Op, Outcome, Request, content};
+use super::counted::{late_ns, unattended};
+use super::loads::{Answer, Ask, End, Load, Pace, Planned, Stated, Tenure};
+use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
-use super::owners::{Gate, Gated, Offered, Part, Served, Words, label, phase, record, run, seated};
+use super::owners::{
+    Laid, Lease, Member, Offered, Ranges, Served, judged, lived, phase, record, run, seated,
+};
 use super::peer::Form;
-use super::shipped::{Behind, Device, Marks, Parts, Plan, Report, Seats, Sizes, life};
+use super::shipped::{Behind, Device, KILLED, Plan, Report, Seats, Sizes};
 use super::sim::Sim;
+use super::timed::Row;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::bind::{DeviceKind, FreshRecords, Mappings, NvmeBinding, OwnerLock, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
 use crate::failover::identity::Split;
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{Reach, ShardRecord};
-use crate::failover::report::Ended;
+use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::host::fencer::Kept;
-use crate::host::owner_body::{self, End as Frame, Entry, Held, Kept as Left, Owner, Step, Tenure};
-use crate::host::owners::{Holding, Over, Start};
+use crate::host::owners::Holding;
 use crate::native::{ArenaRegistration, DeviceStopped, Environment, Watchdog, registration_tests};
-use crate::net::link::{Faults, LinkEnd, Net, network};
-use crate::net::owner_tests::packet_arena;
-use crate::net::ownership::Shard;
-use crate::net::{
-    Caps, Client, ClientConfig, ClientMemory, ClientRequest, DatagramError, Datagrams,
-    EndpointConfig, EndpointMemory, FetchConfig, KeyEntry, MAX_DATAGRAM, Outgoing, PacketLease,
-    PacketPool, Received, Releases, ShardRoutes, UploadConfig,
-};
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
-use crate::storage::device::sim::{Origin, SimDisk};
+use crate::storage::device::sim::{SimDisk, media};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::store::sim::MemLog;
-use crate::storage::store::{Client as Stored, Key};
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
-    AttachFacts, AttachShape, BootClock, BufferArena, CpuSet, EngineBudget, HeadSlots, QueueGrant,
-    SpdkAttachError, SpdkConfig, Storage, Turn,
+    AttachFacts, AttachShape, BufferArena, CpuSet, FormatId, HeadSlots, IO_UNIT, QueueGrant,
+    SpdkAttachError, SpdkConfig, Turn,
 };
 
-const OWNERS: u8 = 2;
 const DRIVE: &str = "vol-0123456789abcde";
 const SIZES: Sizes = Sizes {
     volume_bytes: 1 << 30,
@@ -58,19 +43,13 @@ const SIZES: Sizes = Sizes {
     object_bytes: 253_888,
     engine_bytes: crate::host::config::ENGINE_BYTES,
 };
+const KEYS: u64 = 8;
+const THEIRS: u64 = 256;
 const CLASS: Class = Class {
-    metadata: 0,
-    body: 20_000,
+    metadata: 64,
+    body: 4_096,
 };
-const SEED: u64 = 0x6f39;
-const SLOTS: u32 = 8;
-const WINDOW: u32 = 4;
-const BATCH: u32 = 8;
-const SOURCES: u32 = 8;
-const WAIT_US: u64 = 5_000_000;
-const UNIT: usize = 4096;
-const SERVED: u64 = 3;
-const BOUND: Duration = Duration::from_secs(120);
+const WAIT_NS: u64 = 60_000_000_000;
 
 fn facts(capacity: u64) -> Option<AttachFacts> {
     let (kind, shape) = crate::host::plan::planned_shape("nvme");
@@ -84,141 +63,93 @@ fn facts(capacity: u64) -> Option<AttachFacts> {
     Some(facts)
 }
 
-#[derive(Default)]
-struct Counts {
-    fills: AtomicU64,
-    hits: AtomicU64,
-    refused: AtomicU64,
-    refused_as: Mutex<BTreeMap<String, u64>>,
-    other: AtomicU64,
-    others: Mutex<Vec<String>>,
-    quiet: AtomicBool,
-    idle: AtomicBool,
-    read: AtomicU64,
-    device_refused: AtomicU64,
+/// One planted fault of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plant {
+    Nothing,
+    /// The attach of this owner's range is refused.
+    Refused(usize),
+    /// This owner ends its life with a fault in the phase of this number.
+    Killed(usize, u32),
+    /// Each turn of this owner unwinds from the phase of this number on, so its teardown unwinds as well.
+    Unwinds(usize, u32),
+    /// Every owner's commands go to the first range from the phase of this number on: the range's offset is dropped.
+    OffsetDropped(u32),
 }
 
-struct Range {
-    setup: Mutex<Setup>,
-    state: PathBuf,
-    name: String,
-    store: Behind,
-    marks: Marks,
-    medium: Mutex<Option<Vec<u8>>>,
-    budget: Mutex<Option<EngineBudget>>,
-    lives: Mutex<Vec<Report>>,
-    ends: Mutex<Vec<(Left, bool, bool, bool)>>,
-    failed: Mutex<Option<String>>,
-    counts: Arc<Counts>,
-    began: AtomicU64,
-    asked: AtomicBool,
-}
-
-struct Ground {
+/// A simulated drive: a medium for each range, under the loop's own holder.
+struct Simulated {
     drive: NvmeBinding,
-    ranges: Vec<Range>,
-    head: Mutex<Option<HeadSlots>>,
-    words: Words,
+    setups: Vec<Mutex<Setup>>,
+    media: Vec<Mutex<Vec<u8>>>,
+    head: Arc<Mutex<Option<HeadSlots>>>,
+    seats: Arc<Held>,
+    plant: Plant,
 }
 
-fn ground() -> Ground {
-    let sample = crate::bind::mappings_tests::sample(None);
-    let drive = NvmeBinding {
-        volume: DRIVE.to_owned(),
-        kind: DeviceKind::Nvme,
-        pci: (0x1d0f, 0xcd01),
-        capacity: 4 << 30,
-        ..sample.nvme.clone().expect("the sample's entry")
-    };
-    let store = Behind::new(0);
-    let range = |index: u8| {
-        let split = Split::new(OWNERS, index).expect("the split");
-        let name = split.name(DRIVE).expect("the range's name");
-        let mut setup = owner_setup();
-        let entry = NvmeBinding {
-            volume: name.clone(),
-            ..drive.clone()
-        };
-        let mappings = Mappings {
-            nvme: Some(entry),
-            ..sample.clone()
-        };
-        mappings.write(&setup.state.join("mappings")).unwrap();
-        let issued = crate::failover::fresh::tests::local_record();
-        let binding = crate::failover::record::Binding {
-            volume: name.clone(),
-            ..issued.binding().clone()
-        };
-        let exhid = issued.pair().exhid.bytes();
-        let record = LocalRecord::fresh(binding, issued.pair().key, || Some(exhid)).unwrap();
-        std::fs::remove_file(setup.state.join("authority")).unwrap();
-        setup.lock.persist_local(&record).unwrap();
-        let state = setup.state.clone();
-        let beside = state
-            .parent()
-            .expect("the state directory's parent")
-            .join("beside");
-        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&state).unwrap());
-        crate::bind::prepare_state_dir(&beside, uid).unwrap();
-        setup.lock = OwnerLock::acquire(&beside).unwrap();
-        Range {
-            setup: Mutex::new(setup),
-            marks: Marks::laid(&state).unwrap(),
-            state,
-            name,
-            store: store.clone(),
-            medium: Mutex::default(),
-            budget: Mutex::default(),
-            lives: Mutex::default(),
-            ends: Mutex::default(),
-            failed: Mutex::default(),
-            counts: Arc::default(),
-            began: AtomicU64::new(0),
-            asked: AtomicBool::new(false),
-        }
-    };
-    let ranges = (0..OWNERS).map(range).collect();
-    Ground {
-        drive,
-        ranges,
-        head: Mutex::default(),
-        words: Words::new(usize::from(OWNERS)),
+/// The seats that the holder has out, and the events of the run in their order.
+#[derive(Default)]
+struct Held {
+    out: AtomicU32,
+    lent: AtomicU32,
+    events: Mutex<Vec<String>>,
+}
+
+impl Held {
+    fn say(&self, event: String) {
+        (self.events.lock().unwrap_or_else(PoisonError::into_inner)).push(event);
     }
 }
 
 struct Seat {
     head: Option<HeadSlots>,
+    held: Arc<Held>,
 }
 
-struct Lender<'g> {
-    ground: &'g Ground,
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.held.out.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct Lender {
+    head: Arc<Mutex<Option<HeadSlots>>>,
+    held: Arc<Held>,
     closing: bool,
 }
 
-impl Holding for Lender<'_> {
+impl Holding for Lender {
     type Seat = Seat;
 
     fn lend(&mut self, range: usize) -> Option<Seat> {
-        let head = *self.ground.head.lock().unwrap();
-        (!self.closing).then_some(Seat {
+        if self.closing {
+            return None;
+        }
+        self.held.out.fetch_add(1, Ordering::AcqRel);
+        self.held.lent.fetch_add(1, Ordering::AcqRel);
+        let head = *self.head.lock().unwrap();
+        Some(Seat {
             head: head.filter(|_| range > 0),
+            held: Arc::clone(&self.held),
         })
     }
 
     fn waits(&self, range: usize) -> bool {
-        let head = *self.ground.head.lock().unwrap();
-        range > 0 && !matches!(head, Some(HeadSlots::Roots(..)))
+        range > 0 && self.head.lock().unwrap().is_none()
     }
 
     fn turn(&mut self, _: u64) -> Turn {
-        match self.closing {
-            true => Turn::Stopped,
-            false => Turn::Lending,
+        match (self.closing, self.held.out.load(Ordering::Acquire)) {
+            (false, _) => Turn::Lending,
+            (true, 0) => Turn::Stopped,
+            (true, _) => Turn::Closing,
         }
     }
 
     fn close(&mut self, _: u64) {
-        self.closing = true;
+        if !std::mem::replace(&mut self.closing, true) {
+            self.held.say("close".to_owned());
+        }
     }
 
     fn ended_proof(&mut self, _: usize) -> Option<DeviceStopped> {
@@ -226,44 +157,20 @@ impl Holding for Lender<'_> {
     }
 }
 
-struct Ranged<'x> {
+struct Range<'x> {
+    at: usize,
+    place: usize,
     sim: Sim<'x>,
+    ranges: &'x Simulated,
     lock: &'x OwnerLock,
     mapped: NvmeBinding,
     config: SpdkConfig,
     platform: &'x TestPlatform,
-    head: Option<HeadSlots>,
-    posts: Option<&'x Mutex<Option<HeadSlots>>>,
-    units: u64,
-    live: &'x AtomicBool,
-    connects: u32,
-    counts: Arc<Counts>,
+    control: &'x super::shipped::Control,
+    seat: Seat,
 }
 
-impl Ranged<'_> {
-    fn post(&mut self) {
-        let Some(posts) = self.posts.filter(|_| self.live.load(Ordering::Acquire)) else {
-            return;
-        };
-        let Some(facts) = facts(SIZES.volume_bytes) else {
-            return;
-        };
-        let media = self.sim.media.borrow();
-        let read = HeadSlots::read(&facts, self.units, |unit| {
-            let at = usize::try_from(unit)
-                .ok()
-                .and_then(|unit| unit.checked_mul(UNIT));
-            let bytes = at.and_then(|at| media.get(at..at.checked_add(UNIT)?));
-            bytes.map(<[u8]>::to_vec).ok_or(())
-        });
-        if matches!(read, HeadSlots::Roots(..)) {
-            *posts.lock().unwrap() = Some(read);
-            self.posts = None;
-        }
-    }
-}
-
-impl<'a> Device<'a, TestPlatform> for Ranged<'_> {
+impl<'a> Device<'a, TestPlatform> for Range<'_> {
     type Disk = Capped<SimDisk>;
 
     fn admit(&mut self, _: Reach) -> Result<FreshAdmission, SpdkAttachError> {
@@ -278,609 +185,453 @@ impl<'a> Device<'a, TestPlatform> for Ranged<'_> {
         kept: Kept,
         _: &'a BufferArena<TestPlatform>,
     ) -> SingleConnected<Capped<SimDisk>> {
-        let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
-        let pair = match &kept {
-            Kept::Admission(admitted) => admitted.pair(),
-            Kept::Built(_) => match LocalSource::local(self.lock) {
-                Ok(record) => record.pair(),
-                Err(_) => return unconnected(AdmissionError::Record),
-            },
+        let Kept::Admission(admitted) = &kept else {
+            panic!("a fresh life of a range connects behind an admission");
         };
-        let Ok(capped) = self.sim.driver() else {
+        let refused = self.ranges.plant == Plant::Refused(self.at);
+        let Some(capped) = (!refused).then(|| self.sim.driver().ok()).flatten() else {
             return Err(ConnectError::Attach(SpdkAttachError::Connect));
         };
         let reach = identity_reach(self.mapped.kind, self.mapped.pci);
         let control = self.sim.control().expect("a started driver's control");
-        control.state_single_reach(pair, reach);
-        self.connects += 1;
-        Ok((capped, pair, Compared::assumed()))
+        control.state_single_reach(admitted.pair(), reach);
+        Ok((capped, admitted.pair(), Compared::assumed()))
     }
 
     fn head(&self) -> Option<HeadSlots> {
-        self.head
+        self.seat.head
+    }
+
+    fn rooted(&mut self, format: FormatId, _: &Capped<SimDisk>) {
+        if self.at == 0 {
+            *self.ranges.head.lock().unwrap() = Some(HeadSlots::Roots(format, None));
+        }
     }
 
     fn turn(&mut self, ticks_ns: u64) {
+        let index = self.control.phase.load(Ordering::Acquire);
+        match self.ranges.plant {
+            Plant::Killed(at, phase) if (at, phase) == (self.at, index) => {
+                self.control.kill.store(true, Ordering::Release);
+                self.control.stop.store(true, Ordering::Release);
+            }
+            Plant::Unwinds(at, phase) if at == self.at && index >= phase => {
+                panic!("planted in a turn of the owner");
+            }
+            _ => {}
+        }
+        if matches!(self.ranges.plant, Plant::OffsetDropped(phase) if index >= phase) {
+            self.place = 0;
+        }
+        let mut medium = self.ranges.media[self.place]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::swap(&mut *self.sim.media.borrow_mut(), &mut *medium);
         self.sim.service();
+        std::mem::swap(&mut *self.sim.media.borrow_mut(), &mut *medium);
+        drop(medium);
         self.platform.ticks(&[Some(ticks_ns)]);
-        self.post();
     }
 
     fn stop(&mut self, disk: Capped<SimDisk>) -> Result<(), Cut> {
-        let refused = self
-            .sim
-            .control()
-            .map_or(0, |control| control.refused(Origin::Model));
-        (self.counts.device_refused).fetch_add(refused as u64, Ordering::AcqRel);
+        self.seat.held.say(format!("stop {}", self.at));
         self.sim.stop_driver(disk)
     }
 }
 
-struct Peer<'m> {
-    client: Client<'m, LinkEnd<'m>>,
-    net: Rc<RefCell<Net<'m>>>,
-    limits: Limits,
-    turns: u64,
-    opened: bool,
-    clock: Instant,
-    flight: Option<(Request, Stage, u64)>,
-    retiring: Vec<Retire>,
-    next: u64,
-    unread: Option<u64>,
-    counts: Arc<Counts>,
-}
-
-impl Peer<'_> {
-    fn asks(&mut self) -> Request {
-        let (op, key) = match self.unread.take() {
-            Some(key) => (Op::Get, key),
-            None => {
-                self.next += 1;
-                (Op::Fill, self.next - 1)
-            }
+impl Simulated {
+    fn new(owners: u8, plant: Plant) -> Self {
+        let sample = crate::bind::mappings_tests::sample(None);
+        let drive = NvmeBinding {
+            volume: DRIVE.to_owned(),
+            kind: DeviceKind::Nvme,
+            pci: (0x1d0f, 0xcd01),
+            capacity: u64::from(owners) * (2 << 30),
+            ..sample.nvme.clone().expect("the sample's entry")
         };
-        Request {
-            op,
-            key,
-            version: 1,
-            class: 0,
+        let setup = |index: u8| {
+            let split = Split::new(owners, index).expect("the split");
+            let name = split.name(DRIVE).expect("the range's name");
+            let setup = owner_setup();
+            let entry = NvmeBinding {
+                volume: name.clone(),
+                ..drive.clone()
+            };
+            let mappings = Mappings {
+                nvme: Some(entry),
+                ..sample.clone()
+            };
+            mappings.write(&setup.state.join("mappings")).unwrap();
+            let issued = crate::failover::fresh::tests::local_record();
+            let binding = crate::failover::record::Binding {
+                volume: name,
+                ..issued.binding().clone()
+            };
+            let exhid = issued.pair().exhid.bytes();
+            let record = LocalRecord::fresh(binding, issued.pair().key, || Some(exhid)).unwrap();
+            std::fs::remove_file(setup.state.join("authority")).unwrap();
+            let mut setup = setup;
+            setup.lock.persist_local(&record).unwrap();
+            // The process takes the lock of the state directory, so the fixture's own moves aside.
+            let beside = setup.state.parent().expect("a parent").join("beside");
+            let owner = std::fs::metadata(&setup.state).unwrap();
+            let uid = std::os::unix::fs::MetadataExt::uid(&owner);
+            crate::bind::prepare_state_dir(&beside, uid).unwrap();
+            setup.lock = OwnerLock::acquire(&beside).unwrap();
+            Mutex::new(setup)
+        };
+        let bytes = SIZES.volume_bytes as usize + IO_UNIT;
+        let setups = (0..owners).map(setup).collect();
+        Self {
+            drive,
+            setups,
+            media: (0..owners).map(|_| Mutex::new(vec![0; bytes])).collect(),
+            head: Arc::default(),
+            seats: Arc::default(),
+            plant,
         }
     }
 
-    fn turn(&mut self) {
-        let now_us = u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX);
-        if !std::mem::replace(&mut self.opened, true) {
-            self.client.session(now_us);
+    fn lender(&self) -> Lender {
+        Lender {
+            head: Arc::clone(&self.head),
+            held: Arc::clone(&self.seats),
+            closing: false,
         }
-        self.turns += 1;
-        self.net.borrow_mut().advance(self.turns);
-        let _ = Client::poll(&mut self.client, now_us);
-        let client = &mut self.client;
-        self.retiring.retain(|retire| !retire.retired(client));
-        if self.client.observe().active.is_none() {
-            return;
-        }
-        let (request, mut stage, end_us) = match self.flight.take() {
-            Some(flight) => flight,
-            None if self.counts.quiet.load(Ordering::Acquire) => {
-                self.counts.idle.store(true, Ordering::Release);
-                return;
-            }
-            None => {
-                let request = self.asks();
-                let shape = (std::slice::from_ref(&CLASS), self.limits);
-                let Some(stage) = Stage::of(request, shape, SEED, now_us) else {
-                    self.counts.other.fetch_add(1, Ordering::AcqRel);
-                    return;
-                };
-                (request, stage, now_us.saturating_add(WAIT_US))
-            }
+    }
+
+    fn plan(&self, at: usize, seats: Seats) -> Plan {
+        let setup = self.setups[at].lock().unwrap();
+        let instance = InstanceId::new(&owner_records(&setup).binding.instance).unwrap();
+        let of = (self.setups.len() as u8, at as u8);
+        let placed = (setup.state.as_path(), instance);
+        Plan::of_owner(&SIZES, &self.drive, placed, seats, 0, of).unwrap()
+    }
+
+    fn owners(&self) -> (Vec<Member>, Vec<Laid>) {
+        let store = Behind::new(0);
+        let owner = |at: usize| {
+            let seats = Seats {
+                recovery: crate::host::plan::recovery_cpus().unwrap().0,
+                ..Seats::unplaced()
+            };
+            let state = self.setups[at].lock().unwrap().state.clone();
+            Member::laid(self.plan(at, seats), state, store.clone()).unwrap()
         };
-        let at = Deadlines { now_us, end_us };
-        let step = Stage::step(&mut stage, &mut self.client, request, at, (0, 0));
-        self.retiring.extend(step.retire);
-        let counted = match (step.outcome, request.op) {
-            (None, _) => {
-                self.flight = Some((request, stage, end_us));
-                return;
-            }
-            (Some(Outcome::Acked), Op::Fill) => {
-                self.unread = Some(request.key);
-                &self.counts.fills
-            }
-            (Some(Outcome::Hit), Op::Get) => {
-                let want = content(SEED, request.key, request.version, CLASS.staged());
-                match step.verified.is_some_and(|read| read.bytes == want) {
-                    true => {
-                        self.counts.read.store(request.key, Ordering::Release);
-                        &self.counts.hits
-                    }
-                    false => &self.counts.other,
-                }
-            }
-            (Some(Outcome::Refused), Op::Fill) => {
-                let reason = step.refused_as.unwrap_or_else(|| "unstated".to_owned());
-                let mut refused = self.counts.refused_as.lock().unwrap();
-                *refused.entry(reason).or_default() += 1;
-                &self.counts.refused
-            }
-            (Some(outcome), op) => {
-                let mut others = self.counts.others.lock().unwrap();
-                others.push(format!("{} {} {}", op.word(), request.key, outcome.word()));
-                &self.counts.other
-            }
-        };
-        counted.fetch_add(1, Ordering::AcqRel);
+        (0..self.setups.len()).map(owner).unzip()
     }
 }
 
-struct Beside<'m> {
-    end: LinkEnd<'m>,
-    peer: Peer<'m>,
-}
-
-impl<'m> Datagrams<'m> for Beside<'m> {
-    fn receive<'p>(
-        &mut self,
-        pool: &'p PacketPool<'m>,
-        into: &mut [Option<PacketLease<'p>>],
-        meta: &mut [Received],
-    ) -> Result<usize, DatagramError> {
-        self.peer.turn();
-        self.end.receive(pool, into, meta)
-    }
-
-    fn rx_ring(&self) -> u32 {
-        self.end.rx_ring()
-    }
-
-    fn rx_drawn(&self) -> u64 {
-        self.end.rx_drawn()
-    }
-
-    fn reclaim(&mut self) {
-        self.end.reclaim();
-    }
-
-    fn send(&mut self, batch: &[Outgoing<'_, 'm>]) -> Result<usize, DatagramError> {
-        self.end.send(batch)
-    }
-}
-
-fn records<'l>(setup: &'l Setup, volume: &str) -> FreshRecords<'l> {
-    let mut records = owner_records(setup);
-    records.binding.volume = volume.to_owned();
-    records
-}
-
-fn planned(ground: &Ground, owner: usize) -> Result<Plan, String> {
-    let setup = ground.ranges[owner]
-        .setup
-        .lock()
-        .map_err(|_| "the state directory")?;
-    let local = owner_records(&setup);
-    let instance = InstanceId::new(&local.binding.instance).ok_or("the fixture's instance")?;
-    let seats = Seats {
-        recovery: crate::host::plan::recovery_cpus()?.0,
-        ..Seats::unplaced()
-    };
-    let placed = (setup.state.as_path(), instance);
-    let index = u8::try_from(owner).map_err(|_| "the owner's index")?;
-    Plan::of_owner(&SIZES, &ground.drive, placed, seats, 0, (OWNERS, index))
-}
-
-struct Shipped<'g> {
-    ground: &'g Ground,
-    serial: Mutex<()>,
-}
-
-impl Owner for Shipped<'_> {
+impl Ranges for Simulated {
     type Platform = TestPlatform;
     type Seat = Seat;
-    type Place = ();
     type Env = Environment;
-    type Client = ();
-    type Returned<'l>
-        = ()
-    where
-        Self: 'l;
-    type Serial<'s>
-        = MutexGuard<'s, ()>
-    where
-        Self: 's;
-    type Refusal = String;
 
-    fn place(&self, _: usize, _: Left) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
-        OwnerLock::acquire(&self.ground.ranges[owner].state).map_err(|error| error.to_string())
-    }
-
-    fn storage(&self, owner: usize) -> Result<Storage<TestPlatform>, String> {
-        planned(self.ground, owner)?.storage(TestPlatform::heap(4096))
+    fn platform(&self) -> TestPlatform {
+        TestPlatform::heap(4096)
     }
 
     fn env(&self) -> Environment {
         Environment::detached()
     }
 
-    fn arena(&self, owner: usize) -> Result<BufferArena<TestPlatform>, String> {
-        let plan = planned(self.ground, owner)?;
-        let mut budget = plan.budget();
-        let arena = plan.arena(TestPlatform::heap(4096), &mut budget)?;
-        *self.ground.ranges[owner]
-            .budget
-            .lock()
-            .map_err(|_| "the budget")? = Some(budget);
-        Ok(arena)
-    }
-
-    fn serial(&self) -> MutexGuard<'_, ()> {
-        self.serial.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn register<'a>(
         &self,
-        _: usize,
+        _: &Plan,
         env: &'a Environment,
         arena: &'a BufferArena<TestPlatform>,
     ) -> Result<ArenaRegistration<'a>, String> {
         Ok(registration_tests::ready(env, arena))
     }
 
-    fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
-        let (ground, owner) = (self.ground, held.owner);
-        let range = &ground.ranges[owner];
-        let lived = one_life(ground, held);
-        let asked = range.asked.swap(false, Ordering::AcqRel);
-        let ended = match lived {
-            Ok(report) => {
-                let ended = label(&report, asked);
-                range.lives.lock().unwrap().push(report);
-                ended
-            }
-            Err(why) => {
-                range.failed.lock().unwrap().get_or_insert(why);
-                ground.words.stop.store(true, Ordering::Release);
-                (Ended::Fault, false)
-            }
-        };
-        Tenure {
-            label: Some(ended.0),
-            planned: ended.1,
-            unpublished: None,
-            client: None,
-            returned: None,
-            proof: None,
-        }
-    }
-
     fn watchdog(&self) -> Result<Watchdog, String> {
         Ok(registration_tests::watchdog())
     }
 
-    fn room(&self, (): &mut (), _: Left) -> bool {
-        true
-    }
-
-    fn refused(&self, owner: usize, step: Step, refusal: String) {
-        let range = &self.ground.ranges[owner];
-        let why = format!("{step:?}: {refusal}");
-        range.failed.lock().unwrap().get_or_insert(why);
-        self.ground.words.stop.store(true, Ordering::Release);
-    }
-
-    fn ended(&self, owner: usize, end: Frame) {
-        let stated = (end.kept, end.undo.is_some(), end.unproven, end.unwound);
-        self.ground.ranges[owner].ends.lock().unwrap().push(stated);
+    fn life(
+        &self,
+        at: usize,
+        owner: &Member,
+        lease: Lease<'_, '_, '_, TestPlatform, Seat>,
+    ) -> (Result<Report, String>, Option<DeviceStopped>) {
+        let _supplied = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+        let setup = self.setups[at]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mapped = owner.plan.mapped().clone();
+        let mut local = FreshRecords {
+            lock: lease.lock,
+            ..owner_records(&setup)
+        };
+        local.binding.volume.clone_from(&mapped.volume);
+        let mut sim = Sim::new(lease.arena, SIZES.volume_bytes);
+        sim.facts = Some(facts);
+        sim.depth = owner.plan.product().depth();
+        let range = Range {
+            at,
+            place: at,
+            sim,
+            ranges: self,
+            lock: lease.lock,
+            mapped,
+            config: owner.plan.product().spdk(),
+            platform: &lease.storage.platform,
+            control: &owner.control,
+            seat: lease.seat,
+        };
+        let mut clocks = || Ok(ScriptedClock::trusted());
+        let (lived, _) = lived(
+            owner,
+            (lease.storage, lease.arena, lease.budget),
+            range,
+            (local, &mut clocks, TestPlatform::heap(4096)),
+            lease.incarnation,
+        );
+        (lived, None)
     }
 }
 
-fn one_life(ground: &Ground, held: Held<'_, '_, '_, Shipped<'_>>) -> Result<Report, String> {
-    let (owner, incarnation, seat) = (held.owner, held.incarnation.get(), held.seat);
-    let (storage, arena, lock) = (held.storage, held.arena, held.lock);
-    let (range, control) = (&ground.ranges[owner], &ground.words.owners[owner]);
-    control.live.store(false, Ordering::Release);
-    ground.ranges[owner]
-        .counts
-        .quiet
-        .store(false, Ordering::Release);
-    ground.ranges[owner]
-        .counts
-        .idle
-        .store(false, Ordering::Release);
-    let lives = range.began.fetch_add(1, Ordering::AcqRel);
-    let _supplied = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let plan = planned(ground, owner)?;
-    let mut budget =
-        (range.budget.lock().map_err(|_| "the budget")?.take()).ok_or("the arena's budget")?;
-    let setup = range.setup.lock().map_err(|_| "the state directory")?;
-    let local = FreshRecords {
-        lock,
-        ..records(&setup, &range.name)
+fn load(at: u64) -> Load {
+    let rows = |op| {
+        let row = |key| Row {
+            offset_us: None,
+            request: Request {
+                op,
+                key,
+                version: 1,
+                class: 0,
+            },
+        };
+        (0..KEYS).map(row).collect::<Vec<_>>()
     };
-    let view = plan.view(arena)?;
-    let fencing = BootClock::default();
-    let mut spent = EngineBudget::new(1 << 26);
-    let releases = Releases::new(SLOTS, &mut spent).map_err(|error| format!("{error:?}"))?;
-    let packets = packet_arena(96, 16_384);
-    let endpoint = EndpointConfig {
-        peers: 1,
-        request_slots: SLOTS,
-        peer_requests: SLOTS,
-        receive_reserve: BATCH,
-        batch: BATCH,
-    };
-    let valid = (endpoint.validate::<ClientRequest>(packets.config()))
-        .map_err(|error| format!("the peer's endpoint: {error:?}"))?;
-    let EndpointMemory {
-        receive: pool,
-        requests,
-        ..
-    } = (valid.initialize(&packets, &mut spent)).map_err(|error| format!("{error:?}"))?;
-    let sourcing = crate::storage::owner_fixture::arena(SOURCES);
-    let sources = crate::net::sources(&sourcing, SOURCES, &mut spent)
-        .map_err(|error| format!("the peer's sources: {error:?}"))?;
-    let routes = ShardRoutes::new(NonZeroU32::MIN.saturating_add(7), &mut spent)
-        .map_err(|error| format!("the peer's routes: {error:?}"))?;
-    let wire = plan.wire(storage)?;
-    let mut sim = Sim::new(arena, SIZES.volume_bytes);
-    sim.facts = Some(facts);
-    sim.depth = plan.product().depth();
-    if let Some(bytes) = range.medium.lock().map_err(|_| "the medium")?.take() {
-        *sim.media.borrow_mut() = bytes;
-    }
-    let media = Rc::clone(&sim.media);
-    let device = RefCell::new(Ranged {
-        sim,
-        lock,
-        mapped: plan.mapped().clone(),
-        config: plan.product().spdk(),
-        platform: &storage.platform,
-        head: seat.head,
-        posts: (owner == 0).then_some(&ground.head),
-        units: plan.product().layout().units,
-        live: &control.live,
-        connects: 0,
-        counts: Arc::clone(&range.counts),
-    });
-    let (near, owner_end, net) = network(64, MAX_DATAGRAM, 21, [Faults::default(); 2]);
-    let config = ClientConfig {
-        endpoint: wire.endpoint,
-        principal: wire.peers[0].0,
-        caps: Caps {
-            slots: SLOTS,
-            window: WINDOW,
-        },
-        fetch: FetchConfig {
-            retry_us: 3_000,
-            attempts: 30,
-            window: WINDOW,
-            boxes: 16,
-        },
-        upload: UploadConfig {
-            retry_us: 3_000,
-            attempts: 20,
-        },
-        bootstrap_retry_us: 20_000,
-        bootstrap_attempts: 50,
-        batch: BATCH,
-    };
-    let memory = ClientMemory {
-        receive: &pool,
-        releases: &releases,
-        requests,
-        sources,
-        routes: Arc::new(routes),
-    };
-    let key = [KeyEntry {
-        principal: wire.peers[0].0,
-        key: &wire.peers[0].1,
-    }];
-    let client = Client::initialize(config, memory, near, &key, wire.epoch, &mut spent)
-        .map_err(|refusal| format!("the peer's client: {:?}", refusal.error))?;
-    let peer = Peer {
-        client,
-        net: Rc::clone(&net),
-        limits: limits(std::slice::from_ref(&CLASS)),
-        turns: 0,
-        opened: false,
-        clock: Instant::now(),
-        flight: None,
-        retiring: Vec::new(),
-        next: lives.saturating_mul(1_000),
-        unread: (lives > 0).then(|| range.counts.read.load(Ordering::Acquire)),
-        counts: Arc::clone(&range.counts),
-    };
-    let beside = Beside {
-        end: owner_end,
-        peer,
-    };
-    let moved = || net.borrow().carried();
-    let mut clocks = || Ok(ScriptedClock::trusted());
-    let lived = life(Parts {
-        plan: &plan,
-        storage,
-        arena,
-        view: &view,
-        fencing: &fencing,
-        budget: &mut budget,
-        device: &device,
-        transport: beside,
-        moved: &moved,
-        store: range.store.clone(),
-        marks: range.marks.clone(),
-        local,
-        clocks: &mut clocks,
-        platform: TestPlatform::heap(4096),
-        control,
-        incarnation,
-    });
-    let report = lived.map(|life| life.report);
-    *range.medium.lock().map_err(|_| "the medium")? =
-        Some(std::mem::take(&mut *media.borrow_mut()));
-    report
+    let pool = Pool::drawn(7 + at, CLASS.staged(), BLOCKS * BLOCK * 64).expect("a pool");
+    let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
+    let late = late_ns(DeviceKind::Nvme);
+    Load::new(&laid, &asked, vec![CLASS], pool, Compare::Whole, late).expect("a load")
 }
 
-fn part(ground: &Ground, owner: usize) -> Part {
-    let range = &ground.ranges[owner];
-    let plan = planned(ground, owner).unwrap();
-    let (product, shaped) = (plan.product(), plan.product().shaped());
-    let storage = plan.storage(TestPlatform::heap(4096)).unwrap();
-    let load = |count: &AtomicU64| count.load(Ordering::Acquire);
-    Part {
-        range: range.name.clone(),
-        slice: product.spdk().slice,
-        endpoint: plan.wire(&storage).unwrap().endpoint,
-        plan: serde_json::json!({
-            "gets": shaped.gets,
-            "get_bytes": shaped.get_bytes,
-            "puts": shaped.puts,
-            "small_puts": shaped.small_puts,
-        }),
-        lives: range.lives.lock().unwrap().clone(),
-        served: Served {
-            fills: load(&range.counts.fills),
-            hits: load(&range.counts.hits),
-            refused: load(&range.counts.refused),
-            other: load(&range.counts.other),
-        },
-        refused_as: range.counts.refused_as.lock().unwrap().clone(),
-        device_refused: load(&range.counts.device_refused),
+struct Told {
+    simulated: Simulated,
+    stands: bool,
+    record: serde_json::Value,
+}
+
+/// One run of `owners` owners through the command's own process, with each owner's part cut down to its end.
+fn told(owners: u8, plant: Plant) -> Told {
+    let simulated = Simulated::new(owners, plant);
+    let (run_of, laid) = simulated.owners();
+    let mut loads: Vec<Load> = (0..u64::from(owners)).map(load).collect();
+    let pace = Pace::Closed;
+    let asks = [Ask::Standing, Ask::Own, Ask::Hits { pace, sends: KEYS }];
+    let how = (&asks[..], WAIT_NS, unattended());
+    let ran = run(
+        &simulated,
+        simulated.lender(),
+        &run_of,
+        (&mut loads, laid),
+        how,
+    );
+    let (_, served): (_, Served) = ran.expect("the process's loop returns");
+    let mut part = |_: usize, tenure: Tenure<Report>| {
+        let failed: Vec<_> = tenure
+            .phases
+            .iter()
+            .filter_map(|phase| phase.failed.clone())
+            .collect();
+        let report = tenure.report.as_ref();
+        let clean = report.is_ok_and(|report| report.closed_cleanly);
+        let stands = clean && failed.is_empty() && tenure.cut.is_none();
+        let ended = report.map_or_else(Clone::clone, |report| report.ended_by.clone());
+        let life = serde_json::json!({"clean": clean, "ended": ended, "cut": tenure.cut, "failed": failed});
+        (stands, life)
+    };
+    let made = (
+        &serde_json::Value::Null,
+        &mut part as &mut dyn FnMut(usize, Tenure<Report>) -> _,
+    );
+    let (stands, record) = record(served, &run_of, made, ("apart", &Ok(())));
+    println!(
+        "{plant:?}: {record:#}\n{:?}",
+        simulated.seats.events.lock().unwrap()
+    );
+    Told {
+        simulated,
+        stands,
+        record,
     }
+}
+
+fn owners_are_served(owners: u8) {
+    let Told {
+        simulated,
+        stands,
+        record,
+    } = told(owners, Plant::Nothing);
+    assert!(
+        stands && record["exit"] == 0 && record["closed_cleanly"] == true,
+        "{record:#}"
+    );
+    assert_eq!(record["owners_count"], owners);
+    assert_eq!(record["ended_early"], serde_json::Value::Null);
+    assert_eq!(record["said"], serde_json::json!([]));
+    assert_eq!(record["arenas_returned_behind_it"], true);
+    let phases = record["phases"].as_array().unwrap();
+    assert_eq!(
+        phases.len(),
+        2,
+        "the phases of gets alone are summed: {record:#}"
+    );
+    let whole = u64::from(owners) * THEIRS;
+    for (at, (foreign, part)) in (record["foreign"].as_array().unwrap().iter())
+        .zip(record["owners"].as_array().unwrap())
+        .enumerate()
+    {
+        let stated = serde_json::json!({
+            "siblings_keys_asked": whole - THEIRS,
+            "siblings_keys_hit": 0,
+            "own_keys_asked": KEYS,
+            "own_keys_whole": KEYS,
+            "own_keys_of_other_bytes": 0,
+        });
+        assert_eq!(foreign, &stated, "owner {at}");
+        assert_eq!(part["base"], at as u64 * (2 << 30), "owner {at}");
+        assert_eq!(part["range"], format!("{DRIVE}{owners}{at}"));
+    }
+    let seats = &simulated.seats;
+    let counts = (
+        seats.lent.load(Ordering::Acquire),
+        seats.out.load(Ordering::Acquire),
+    );
+    assert_eq!(
+        counts,
+        (u32::from(owners), 0),
+        "one life an owner, and each seat came back"
+    );
+    let events = seats.events.lock().unwrap();
+    let close = events.iter().position(|event| event == "close");
+    assert_eq!(
+        close,
+        Some(usize::from(owners)),
+        "the drive closes behind the last stop: {events:?}"
+    );
 }
 
 #[test]
-fn two_shipped_owners_under_the_loop_serve_the_product_s_client_and_one_stops_and_opens_warm_beside_the_other()
- {
-    let ground = ground();
-    let shipped = Shipped {
-        ground: &ground,
-        serial: Mutex::new(()),
-    };
-    let body = |start: Start<'_, Seat, Entry>| owner_body::body(&shipped, start);
-    let hits = |owner: usize| ground.ranges[owner].counts.hits.load(Ordering::Acquire);
-    let began = |owner: usize| ground.ranges[owner].began.load(Ordering::Acquire);
-    let (clock, mut late) = (Instant::now(), false);
-    let first = Shard::new(1).unwrap();
-    let mut looks = Stored::open(ground.ranges[0].store.clone(), MemLog::default()).unwrap();
-    let mut named = || {
-        let read = looks.read::<ShardRecord>(Key::Shard(first));
-        read.is_ok_and(|read| read.value().checkpoint.is_some())
-    };
-    let (mut told, mut back) = (None::<(u64, u64)>, None::<u64>);
-    let quiet = |owners: &[usize]| {
-        let mut all = true;
-        for owner in owners {
-            let counts = &ground.ranges[*owner].counts;
-            counts.quiet.store(true, Ordering::Release);
-            all &= counts.idle.load(Ordering::Acquire);
-        }
-        all
-    };
-    let mut script = || {
-        if clock.elapsed() > BOUND {
-            late = true;
-            ground.words.stop.store(true, Ordering::Release);
-        }
-        match told {
-            None if hits(0) >= SERVED && hits(1) >= SERVED && named() && quiet(&[0]) => {
-                told = Some((hits(0), hits(1)));
-                ground.ranges[0].asked.store(true, Ordering::Release);
-                ground.words.owners[0].stop.store(true, Ordering::Release);
-            }
-            Some((first, _))
-                if back.is_none()
-                    && began(0) == 2
-                    && hits(0) >= first + SERVED
-                    && quiet(&[0, 1]) =>
-            {
-                back = Some(hits(1));
-                ground.words.stop.store(true, Ordering::Release);
-            }
-            _ => {}
-        }
-    };
-    let lender = Lender {
-        ground: &ground,
-        closing: false,
-    };
-    let ran = run(lender, &ground.words, &mut script, &body).unwrap();
-    let over = ran.over;
-    assert_eq!(ran.held, Vec::<usize>::new());
-    let failed: Vec<_> = (ground.ranges.iter())
-        .map(|range| range.failed.lock().unwrap().clone())
-        .collect();
-    assert_eq!(failed, [None, None], "a life that did not run");
-    let clean = (Left::default(), false, false, false);
-    let ends: Vec<_> = (ground.ranges.iter())
-        .map(|range| range.ends.lock().unwrap().clone())
-        .collect();
-    assert_eq!(
-        ends,
-        [vec![clean, clean], vec![clean]],
-        "each frame ends with nothing kept, its registration undone, and no unwind"
-    );
+fn two_owners_of_a_drive_serve_their_own_keys_and_miss_the_sibling_s_and_stop_in_order() {
+    owners_are_served(2);
+}
+
+#[test]
+fn eight_owners_of_a_drive_serve_their_own_keys_and_miss_the_siblings_and_stop_in_order() {
+    owners_are_served(8);
+}
+
+/// A process that waited for the refused owner, or served on without it, fails here: the sibling's seat is back, and
+/// the record names the refused owner.
+#[test]
+fn a_start_in_which_one_owner_s_attach_is_refused_gives_the_sibling_s_seat_back_and_ends_by_name() {
+    let told = told(2, Plant::Refused(1));
+    assert!(!told.stands && told.record["exit"] == 1);
+    assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
+    let owners = &told.record["owners"];
+    assert_eq!(owners[0]["life"]["clean"], true, "{:#}", told.record);
+    assert_eq!(told.record["arenas_returned_behind_it"], true);
+    assert_eq!(told.simulated.seats.out.load(Ordering::Acquire), 0);
+    let cut = owners[0]["life"]["cut"].as_str().unwrap();
     assert!(
-        !late,
-        "the owners served within the bound: {told:?} {back:?}"
+        cut.starts_with("owner 1 ended ahead of the load's stop: "),
+        "{cut}"
     );
-    assert_eq!(over, Over::Requested);
-    let parts = [part(&ground, 0), part(&ground, 1)];
-    let opened = |part: &Part| -> Vec<(&str, bool)> {
-        let lives = part.lives.iter();
-        lives
-            .map(|life| (life.start, life.closed_cleanly))
-            .collect()
-    };
+}
+
+/// A process whose loop started the killed owner again, or let the sibling serve on, fails here.
+#[test]
+fn an_owner_that_ends_early_stops_its_sibling_and_the_record_says_which_and_when() {
+    let told = told(2, Plant::Killed(0, 2));
+    assert!(!told.stands && told.record["exit"] == 1);
+    let early = &told.record["ended_early"];
+    assert_eq!(early["owner"], 0, "{:#}", told.record);
+    let why = early["why"].as_str().unwrap();
+    assert!(why.contains(KILLED), "{why}");
+    let at = early["at_ns"].as_u64().unwrap();
+    assert!(at > 0 && told.record["controller_off_ns"].as_u64().unwrap() > at);
     assert_eq!(
-        opened(&parts[0]),
-        [("fresh", true), ("warm", true)],
-        "{:?}",
-        parts[0].lives
+        told.record["owners"][1]["life"]["clean"], true,
+        "{:#}",
+        told.record
     );
-    assert_eq!(opened(&parts[1]), [("fresh", true)], "{:?}", parts[1].lives);
-    let (told, back) = (told.unwrap(), back.unwrap());
+    assert_eq!(
+        told.simulated.seats.lent.load(Ordering::Acquire),
+        2,
+        "no second life"
+    );
+}
+
+#[test]
+fn an_owner_whose_life_unwinds_is_named_and_its_sibling_ends_clean_behind_it() {
+    let told = told(2, Plant::Unwinds(1, 2));
+    assert!(!told.stands && told.record["closed_cleanly"] == false);
+    assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
+    assert_eq!(
+        told.record["owners"][0]["life"]["clean"], true,
+        "{:#}",
+        told.record
+    );
+}
+
+/// With the range's offset dropped behind the lay, the second owner reads the first range at the places of its own
+/// objects. The sibling's object there fails its check, and the run fails by that refusal.
+#[test]
+fn a_dropped_range_offset_fails_the_run_and_serves_no_sibling_s_object() {
+    let told = told(2, Plant::OffsetDropped(2));
     assert!(
-        back > told.1,
-        "the sibling served hits while the first owner stopped and opened again: {told:?} to {back}"
+        !told.stands && told.record["exit"] == 1,
+        "{:#}",
+        told.record
     );
-    let others: Vec<_> = (ground.ranges.iter())
-        .map(|range| range.counts.others.lock().unwrap().clone())
-        .collect();
+    let whole = |at: usize| told.record["foreign"][at]["own_keys_whole"].as_u64();
     assert_eq!(
-        others,
-        [Vec::<String>::new(), Vec::new()],
-        "a send ends stored, refused by its owner or as a hit of its bytes"
+        (whole(0), whole(1)),
+        (Some(KEYS), Some(0)),
+        "{:#}",
+        told.record
     );
-    let record = record(over, "apart", &parts, (None, &[])).unwrap();
-    let names: Vec<_> = (record["owners"].as_array().unwrap().iter())
-        .map(|owner| owner["range"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["vol-0123456789abcde20", "vol-0123456789abcde21"]);
-    let kind = AttachShape::facts(DeviceKind::Nvme).bodies_out.unwrap();
-    for owner in record["owners"].as_array().unwrap() {
-        assert_eq!(
-            owner["plan"]["get_bytes"],
-            kind / u64::from(OWNERS),
-            "{owner}"
-        );
-        assert_eq!(owner["length"], 2_u64 << 30, "{owner}");
-    }
-    assert_eq!(record["owners"][1]["base"], 2_u64 << 30);
-    assert_eq!(record["owners_count"], 2);
-    let unplaced = (&record["seats"], &record["phases"]);
-    assert_eq!(unplaced, (&serde_json::Value::Null, &serde_json::json!([])));
-    assert_eq!(record["selected"], true);
-    assert_eq!(record["closed_cleanly"], true);
-    let fills: u64 = parts.iter().map(|part| part.served.fills).sum();
-    let hits: u64 = parts.iter().map(|part| part.served.hits).sum();
-    assert_eq!(record["sum"]["fills"], fills);
-    assert_eq!(record["sum"]["hits"], hits);
-    assert!(parts[0].served.hits >= 2 * SERVED && parts[1].served.hits > SERVED);
-    println!("{}", serde_json::to_string_pretty(&record).unwrap());
+    let cut = told.record["owners"][1]["life"]["cut"].as_str().unwrap();
+    assert!(
+        cut.starts_with("own: ") && cut.contains("IntegrityError"),
+        "{cut}"
+    );
+}
+
+/// A judge that read only the phases' own refusals passes both of these.
+#[test]
+fn a_sibling_s_key_that_comes_back_as_a_hit_and_an_own_key_that_misses_each_fail_their_phase() {
+    let phase = |name, ended, unlike, missed| {
+        let mut phase = Stated::new(name, Pace::Closed, 1, 1_000);
+        (phase.offered, phase.ended, phase.unlike, phase.missed) = (4, ended, unlike, missed);
+        phase
+    };
+    let mut phases = [
+        phase("absent", 0, 0, 4),
+        phase("absent", 1, 0, 3),
+        phase("absent", 0, 1, 3),
+        phase("own", 4, 0, 0),
+        phase("own", 3, 0, 1),
+        phase("hits", 3, 0, 1),
+    ];
+    judged(&mut phases);
+    let failed = phases.map(|phase| phase.failed);
+    let hit = Some("1 gets of keys that a sibling alone holds came back as hits".to_owned());
+    let missed = Some("1 gets of keys that the owner laid missed".to_owned());
+    assert_eq!(failed, [None, hit.clone(), hit, None, missed, None]);
+}
+
+#[test]
+fn an_owner_that_writes_over_its_sibling_s_range_from_the_start_is_refused_as_on_another_device() {
+    let told = told(2, Plant::OffsetDropped(0));
+    assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
+    let why = told.record["ended_early"]["why"].as_str().unwrap();
+    assert!(why.contains("OtherDevice"), "{why}");
 }
 
 const TURN_PARTS: [&str; 14] = [
@@ -914,7 +665,11 @@ fn turned(source: &str) -> Vec<String> {
 
 #[test]
 fn the_cell_s_files_of_several_owners_call_no_part_of_an_owner_s_turn() {
-    for source in [include_str!("owners.rs"), include_str!("owners_tests.rs")] {
+    for source in [
+        include_str!("lent.rs"),
+        include_str!("owners.rs"),
+        include_str!("owners_tests.rs"),
+    ] {
         assert_eq!(turned(source), Vec::<String>::new());
     }
     let planted = ["owner", "poll(now);\nduties", "step(now)"].join(".");
@@ -1049,13 +804,13 @@ fn a_phase_whose_owners_share_no_window_or_answer_a_part_of_their_sends_gives_no
 }
 
 fn placed(
-    ground: &Ground,
+    drive: &Simulated,
     owners: u8,
     index: u8,
     turn: u32,
     threads: (&[usize], &[usize]),
 ) -> Plan {
-    let setup = ground.ranges[0].setup.lock().unwrap();
+    let setup = drive.setups[0].lock().unwrap();
     let local = owner_records(&setup);
     let instance = InstanceId::new(&local.binding.instance).unwrap();
     let seats = Seats {
@@ -1066,13 +821,13 @@ fn placed(
         form: Form::Laid,
     };
     let at = (setup.state.as_path(), instance);
-    Plan::of_owner(&SIZES, &ground.drive, at, seats, 0, (owners, index)).unwrap()
+    Plan::of_owner(&SIZES, &drive.drive, at, seats, 0, (owners, index)).unwrap()
 }
 
 #[test]
 fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_processor_for_the_custody()
  {
-    let ground = ground();
+    let ground = Simulated::new(2, Plant::Nothing);
     let two = [
         placed(&ground, 2, 0, 4, (&[5, 6, 7, 8, 9, 10], &[11, 12])),
         placed(&ground, 2, 1, 13, (&[14, 15, 16, 17, 18, 19], &[20, 21])),
@@ -1120,114 +875,5 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
     assert_eq!(
         seated(&high.iter().collect::<Vec<_>>(), 20).unwrap_err(),
         "owner 0 names no turn below processor 128"
-    );
-}
-
-struct Told<'g> {
-    gate: &'g Gate,
-    at: Mutex<Vec<(u32, Vec<u32>)>>,
-    stopped: AtomicBool,
-}
-
-impl<'g> Told<'g> {
-    fn under(gate: &'g Gate) -> Self {
-        Self {
-            gate,
-            at: Mutex::default(),
-            stopped: AtomicBool::new(false),
-        }
-    }
-}
-
-impl Flags for Told<'_> {
-    fn live(&self) -> bool {
-        true
-    }
-
-    fn phase(&self, index: u32) {
-        self.at.lock().unwrap().push((index, self.gate.said()));
-    }
-
-    fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
-    }
-}
-
-#[test]
-fn the_gate_holds_an_owner_at_a_phase_s_word_until_every_owner_said_it() {
-    let gate = Gate::new(2, Duration::from_secs(600));
-    assert!(!gate.passes(0, 1, false), "the sibling said no word");
-    assert!(gate.passes(1, 1, false));
-    assert!(gate.passes(0, 1, false));
-    assert!(
-        !gate.passes(1, 2, false),
-        "the sibling stands at the first word"
-    );
-    assert_eq!((gate.said(), gate.short()), (vec![1, 2], None));
-    let gate = Gate::new(2, Duration::from_secs(600));
-    let told = [Told::under(&gate), Told::under(&gate)];
-    let gated = |owner: usize| Gated {
-        gate: &gate,
-        owner,
-        flags: &told[owner],
-    };
-    std::thread::scope(|scope| {
-        for owner in 0..2 {
-            scope.spawn(move || {
-                let flags = gated(owner);
-                for index in 1..=3 {
-                    flags.phase(index);
-                    flags.phase(0);
-                }
-                flags.stop();
-            });
-        }
-    });
-    for (owner, told) in told.iter().enumerate() {
-        let at = told.at.lock().unwrap().clone();
-        let words: Vec<u32> = at.iter().map(|(index, _)| *index).collect();
-        assert_eq!(words, [1, 0, 2, 0, 3, 0], "owner {owner}");
-        let behind = |(index, said): &&(u32, Vec<u32>)| said.iter().any(|said| said < index);
-        assert_eq!(
-            at.iter().find(behind),
-            None,
-            "owner {owner} began a phase ahead of a sibling"
-        );
-        assert!(told.stopped.load(Ordering::Acquire));
-    }
-    assert_eq!(gate.short(), None);
-}
-
-#[test]
-fn an_owner_that_ended_short_or_stays_out_past_the_wait_frees_its_sibling_and_is_named() {
-    let gate = Gate::new(2, Duration::from_secs(600));
-    let told = [Told::under(&gate), Told::under(&gate)];
-    let gated = |owner: usize| Gated {
-        gate: &gate,
-        owner,
-        flags: &told[owner],
-    };
-    assert!(!gate.passes(0, 1, false));
-    assert!(gate.passes(1, 1, false));
-    gated(1).stop();
-    gated(0).phase(2);
-    assert_eq!(
-        gate.short(),
-        Some(1),
-        "the owner that stopped at the first word"
-    );
-    assert_eq!(told[0].at.lock().unwrap().last(), Some(&(2, vec![2, 1])));
-    let gate = Gate::new(2, Duration::ZERO);
-    let alone = Told::under(&gate);
-    let flags = Gated {
-        gate: &gate,
-        owner: 1,
-        flags: &alone,
-    };
-    flags.phase(1);
-    assert_eq!(
-        gate.short(),
-        Some(0),
-        "the owner that said no word within the wait"
     );
 }

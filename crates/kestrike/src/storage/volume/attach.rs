@@ -2376,6 +2376,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.table.disk_mut()
     }
 
+    /// The volume's driver while the table still reaches it.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn disk_reached(&self) -> Option<&D> {
+        self.table.reached()
+    }
+
     /// The device and Identify data the volume's driver established at attach; see [`Disk::attach_facts`].
     pub fn attach_facts(&self) -> Option<&AttachFacts> {
         self.table.attach_facts()

@@ -1,49 +1,640 @@
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::loads::{Answer, End, Flags, Planned, Times};
+use super::counted::{Dialed, Ending};
+use super::loads::{self, Answer, Ask, Beside, End, Load, Pace, Planned, Running, Stated, Tenure};
+use super::loads::{Times, Waits};
+use super::loads_tape::{Marked, Played, Round};
+use super::memory::Far;
 use super::ops::Op;
-use super::shipped::{Control, Plan, Report};
+use super::peer::Wire;
+use super::shipped::{Behind, Card, Control, Device, Marks, Parts, Plan, Report, life};
 use crate::bind::supervise::POLICY;
+use crate::bind::{FreshRecords, OwnerLock};
 use crate::failover::report::Ended;
 use crate::host::link::StatusCell;
-use crate::host::owners::{Body, Holding, Over, Owned, Owners, Ran};
+use crate::host::owner_body::{self, End as Frame, Held, Kept, Step};
+use crate::host::owners::{Holding, Owned as Range, Owners, Ran};
+use crate::host::several::{self, Serial, Serialized, guarded};
 use crate::host::time_namespace::Source;
-use crate::storage::device::Slice;
-use crate::storage::{BootClock, ServingClock};
+use crate::native::{ArenaRegistration, DeviceStopped, Watchdog};
+use crate::storage::{
+    BootClock, BufferArena, CpuSet, EngineBudget, PROOF_BOUND_US, PhysicalClock, Platform,
+    ServingClock, Storage, Turn,
+};
 
 const PARK: Duration = Duration::from_micros(200);
+/// The new keys that each owner fills and every sibling is then asked for.
+const THEIRS: u64 = 256;
+/// The phases of fills that are offered until each stands. No figure is made of them.
+const LAID: [&str; 3] = ["lay", "refill", "new"];
+const ABSENT: &str = "absent";
+const OWN: &str = "own";
 
-pub(super) struct Words {
-    pub(super) owners: Box<[Control]>,
-    pub(super) stop: AtomicBool,
-    cells: Box<[StatusCell]>,
+thread_local! {
+    static AT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-impl Words {
-    pub(super) fn new(owners: usize) -> Self {
-        Self {
-            owners: (0..owners).map(|_| Control::default()).collect(),
-            stop: AtomicBool::new(false),
-            cells: (0..owners).map(|_| StatusCell::default()).collect(),
-        }
+fn now_ns() -> u64 {
+    loads::clock().unwrap_or(0)
+}
+
+/// One owner of the process: its plan, its state directory and the ends of its one life.
+pub(super) struct Member {
+    pub(super) plan: Plan,
+    pub(super) state: PathBuf,
+    pub(super) store: Behind,
+    pub(super) marks: Marks,
+    pub(super) control: Control,
+    card: Card,
+    cell: StatusCell,
+    budget: Mutex<Option<EngineBudget>>,
+    report: Mutex<Option<Result<Report, String>>>,
+    lent: AtomicBool,
+    quiet: AtomicBool,
+    shut: AtomicBool,
+    returned_ns: AtomicU64,
+}
+
+pub(super) type Laid = (Far, Receiver<Wire>);
+
+impl Member {
+    pub(super) fn laid(plan: Plan, state: PathBuf, store: Behind) -> Result<(Self, Laid), String> {
+        let marks = Marks::laid(&state);
+        let marks = marks.map_err(|error| format!("the watermark's file: {error}"))?;
+        let (card, far, wires) = Card::laid(&plan);
+        let owner = Self {
+            plan,
+            state,
+            store,
+            marks,
+            control: Control::default(),
+            card,
+            cell: StatusCell::default(),
+            budget: Mutex::default(),
+            report: Mutex::default(),
+            lent: AtomicBool::new(false),
+            quiet: AtomicBool::new(false),
+            shut: AtomicBool::new(false),
+            returned_ns: AtomicU64::new(0),
+        };
+        Ok((owner, (far, wires)))
     }
 }
 
-pub(super) fn run<H: Holding, E: Send>(
+/// What the product's body lends a life of an owner.
+pub(super) struct Lease<'l, 'f, 'a, P: Platform, S> {
+    pub(super) incarnation: u64,
+    pub(super) lock: &'l OwnerLock,
+    pub(super) storage: &'f Storage<P>,
+    pub(super) arena: &'a BufferArena<P>,
+    pub(super) registration: &'f mut ArenaRegistration<'a>,
+    pub(super) seat: S,
+    pub(super) report: &'f owner_body::Report<'f>,
+    pub(super) budget: EngineBudget,
+}
+
+type Lived = (Result<Report, String>, Option<DeviceStopped>);
+
+/// The ranges of one drive, each lent to one owner.
+pub(super) trait Ranges: Sync {
+    type Platform: Platform + 'static;
+    type Seat: Send;
+    type Env;
+
+    fn platform(&self) -> Self::Platform;
+
+    fn env(&self) -> Self::Env;
+
+    fn register<'a>(
+        &self,
+        plan: &Plan,
+        env: &'a Self::Env,
+        arena: &'a BufferArena<Self::Platform>,
+    ) -> Result<ArenaRegistration<'a>, String>;
+
+    fn watchdog(&self) -> Result<Watchdog, String>;
+
+    /// Runs one life over the lent range and gives the proof that the range's driver stopped.
+    fn life(
+        &self,
+        at: usize,
+        owner: &Member,
+        lease: Lease<'_, '_, '_, Self::Platform, Self::Seat>,
+    ) -> Lived;
+}
+
+type Clocks<'c> = &'c mut dyn FnMut() -> Result<Box<dyn PhysicalClock>, String>;
+
+/// One life of the shipped owner over `device`, which comes back with what it holds of the stop.
+pub(super) fn lived<P, V>(
+    owner: &Member,
+    (storage, arena, mut budget): (&Storage<P>, &BufferArena<P>, EngineBudget),
+    device: V,
+    (local, clocks, platform): (FreshRecords<'_>, Clocks<'_>, P),
+    incarnation: u64,
+) -> (Result<Report, String>, V)
+where
+    P: Platform + 'static,
+    V: for<'x> Device<'x, P>,
+{
+    let plan = &owner.plan;
+    let fencing = BootClock::default();
+    let device = RefCell::new(device);
+    let lived = (|| {
+        let view = plan.view(arena)?;
+        let transport = owner.card.open(plan.wire(storage)?)?;
+        let moved = || owner.card.moved();
+        let lived = life(Parts {
+            plan,
+            storage,
+            arena,
+            view: &view,
+            fencing: &fencing,
+            budget: &mut budget,
+            device: &device,
+            transport,
+            moved: &moved,
+            store: owner.store.clone(),
+            marks: owner.marks.clone(),
+            local,
+            clocks,
+            platform,
+            control: &owner.control,
+            incarnation,
+        })?;
+        Card::close(lived.transport).map(|()| lived.report)
+    })();
+    (lived, device.into_inner())
+}
+
+/// The first end of an owner ahead of the process's stop.
+#[derive(Debug, Clone)]
+pub(super) struct Early {
+    pub(super) owner: Option<usize>,
+    pub(super) at_ns: u64,
+    pub(super) why: String,
+}
+
+/// Each owner of the process has one life. The first owner that ends ahead of the process's stop stops every other
+/// one.
+struct Process<'p, R> {
+    ranges: &'p R,
+    owners: &'p [Member],
+    serial: Serial,
+    stop: AtomicBool,
+    early: Mutex<Option<Early>>,
+    said: Mutex<Vec<String>>,
+    off_ns: AtomicU64,
+    kept: AtomicBool,
+}
+
+impl<R: Ranges> Process<'_, R> {
+    /// Takes a line on the calling owner's end, and stops the process where nothing had stopped it.
+    fn say(&self, why: String) {
+        let at = AT.get();
+        if !self.stop.load(Ordering::Acquire) {
+            let mut early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
+            early.get_or_insert_with(|| Early {
+                owner: at,
+                at_ns: now_ns(),
+                why: why.clone(),
+            });
+        }
+        self.stop.store(true, Ordering::Release);
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        said.push(match at {
+            Some(at) => format!("owner {at}: {why}"),
+            None => why,
+        });
+    }
+
+    fn early(&self) -> Option<Early> {
+        (self.early.lock().unwrap_or_else(PoisonError::into_inner)).clone()
+    }
+
+    /// Waits for the holder's proof that the controller is off, ahead of the return of an owner's arena.
+    fn off(&self) -> bool {
+        let (began, bound) = (Instant::now(), Duration::from_micros(PROOF_BOUND_US));
+        while self.off_ns.load(Ordering::Acquire) == 0 {
+            if self.kept.load(Ordering::Acquire) || began.elapsed() > bound {
+                return false;
+            }
+            std::thread::sleep(PARK);
+        }
+        true
+    }
+}
+
+/// Shuts the peers out of the owner's buffers and marks its range quiet, also where its life unwinds, and names an
+/// unwound life at once. A life that unwound in its teardown leaves its transport open, and its peers write on into the
+/// arena until the rings close.
+struct Quiet<'q, 'p, R: Ranges>(&'q Process<'p, R>, usize);
+
+impl<R: Ranges> Drop for Quiet<'_, '_, R> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.say("its life unwound".to_owned());
+        }
+        let owner = &self.0.owners[self.1];
+        let shut = owner.card.shut();
+        owner.shut.store(shut, Ordering::Release);
+        if !shut {
+            self.0
+                .say("a peer stayed inside its buffers, so its arena stays".to_owned());
+        }
+        owner.quiet.store(true, Ordering::Release);
+    }
+}
+
+impl<R: Ranges> owner_body::Owner for Process<'_, R> {
+    type Platform = R::Platform;
+    type Seat = R::Seat;
+    type Place = ();
+    type Env = R::Env;
+    type Client = ();
+    type Returned<'l>
+        = ()
+    where
+        Self: 'l;
+    type Serial<'g>
+        = Serialized<'g>
+    where
+        Self: 'g;
+    type Refusal = String;
+
+    fn place(&self, at: usize, _: Kept) -> Result<(), String> {
+        AT.set(Some(at));
+        let Some(turn) = self.owners[at].plan.seats().owner else {
+            return Ok(());
+        };
+        let seat = CpuSet::from_cpus(&[turn as usize]).ok_or("its processor is beyond the mask")?;
+        match seat.seat_current() {
+            Ok(None) => Ok(()),
+            Ok(Some(error)) | Err(error) => Err(format!("its seat: {error}")),
+        }
+    }
+
+    fn lock(&self, at: usize) -> Result<OwnerLock, String> {
+        OwnerLock::acquire(&self.owners[at].state).map_err(|error| error.to_string())
+    }
+
+    fn storage(&self, at: usize) -> Result<Storage<R::Platform>, String> {
+        self.owners[at].plan.storage(self.ranges.platform())
+    }
+
+    fn env(&self) -> R::Env {
+        self.ranges.env()
+    }
+
+    fn arena(&self, at: usize) -> Result<BufferArena<R::Platform>, String> {
+        let owner = &self.owners[at];
+        let mut budget = owner.plan.budget();
+        let arena = owner.plan.arena(self.ranges.platform(), &mut budget)?;
+        let mut held = owner.budget.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = Some(budget);
+        Ok(arena)
+    }
+
+    fn serial(&self) -> Serialized<'_> {
+        self.serial.hold(AT.get())
+    }
+
+    fn register<'a>(
+        &self,
+        at: usize,
+        env: &'a R::Env,
+        arena: &'a BufferArena<R::Platform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        self.ranges.register(&self.owners[at].plan, env, arena)
+    }
+
+    fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> owner_body::Tenure<(), ()> {
+        let (at, owner) = (held.owner, &self.owners[held.owner]);
+        let quiet = Quiet(self, at);
+        let budget = (owner.budget.lock().unwrap_or_else(PoisonError::into_inner)).take();
+        let (lived, proof) = match budget {
+            Some(budget) => {
+                let lease = Lease {
+                    incarnation: held.incarnation.get(),
+                    lock: held.lock,
+                    storage: held.storage,
+                    arena: held.arena,
+                    registration: held.registration,
+                    seat: held.seat,
+                    report: held.report,
+                    budget,
+                };
+                self.ranges.life(at, owner, lease)
+            }
+            None => (Err("its frame holds no budget".to_owned()), None),
+        };
+        let asked = self.stop.load(Ordering::Acquire);
+        let clean = lived.as_ref().is_ok_and(|report| report.closed_cleanly);
+        match &lived {
+            Err(why) => self.say(why.clone()),
+            Ok(report) if !clean => self.say(format!("its life ended {}", report.ended_by)),
+            Ok(_) if !asked => self.say("its life ended clean with no stop asked".to_owned()),
+            Ok(_) => {}
+        }
+        *owner.report.lock().unwrap_or_else(PoisonError::into_inner) = Some(lived);
+        drop(quiet);
+        let apart = self.off() && owner.shut.load(Ordering::Acquire);
+        let proof = proof.filter(|_| apart);
+        owner_body::Tenure {
+            label: Some(if clean { Ended::Stopped } else { Ended::Fault }),
+            planned: asked && clean,
+            unpublished: None,
+            client: None,
+            returned: None,
+            proof,
+        }
+    }
+
+    fn watchdog(&self) -> Result<Watchdog, String> {
+        self.ranges.watchdog()
+    }
+
+    fn room(&self, (): &mut (), _: Kept) -> bool {
+        true
+    }
+
+    fn refused(&self, at: usize, step: Step, refusal: String) {
+        self.owners[at].quiet.store(true, Ordering::Release);
+        self.say(format!("its start is refused at {step:?}: {refusal}"));
+    }
+
+    fn ended(&self, at: usize, end: Frame) {
+        let owner = &self.owners[at];
+        owner.quiet.store(true, Ordering::Release);
+        let whole = end.kept.is_none() && end.undo.is_none() && !end.unwound;
+        if whole {
+            owner.returned_ns.store(now_ns(), Ordering::Release);
+            return;
+        }
+        let note = end.note.map(|note| note.text);
+        self.say(format!(
+            "its end kept {:?}; its undo: {:?}; unwound: {}, {note:?}",
+            end.kept, end.undo, end.unwound
+        ));
+    }
+}
+
+/// Closes the drive once the process's stop is asked and each lent range is quiet, and gives an ended range's proof
+/// behind the controller's disable and the owner's shut rings alone. So an owner's arena goes back with the controller
+/// off and with no peer inside it.
+struct Closing<'c, H> {
     holder: H,
-    words: &Words,
-    script: &mut dyn FnMut(),
-    body: &Body<'_, H::Seat, E>,
-) -> Result<Ran<H>, String> {
-    let ranges: Vec<Owned<'_>> = (words.owners.iter().zip(&words.cells))
-        .map(|(control, cell)| Owned {
-            stop: &control.stop,
-            cell,
+    owners: &'c [Member],
+    stop: &'c AtomicBool,
+    off_ns: &'c AtomicU64,
+    kept: &'c AtomicBool,
+}
+
+impl<H: Holding> Holding for Closing<'_, H> {
+    type Seat = H::Seat;
+
+    fn lend(&mut self, range: usize) -> Option<H::Seat> {
+        let seat = self.holder.lend(range)?;
+        self.owners[range].lent.store(true, Ordering::Release);
+        Some(seat)
+    }
+
+    fn waits(&self, range: usize) -> bool {
+        self.holder.waits(range)
+    }
+
+    fn turn(&mut self, now_us: u64) -> Turn {
+        let quiet = |owner: &Member| {
+            !owner.lent.load(Ordering::Acquire) || owner.quiet.load(Ordering::Acquire)
+        };
+        if self.stop.load(Ordering::Acquire) && self.owners.iter().all(quiet) {
+            self.holder.close(now_us);
+        }
+        let turned = self.holder.turn(now_us);
+        match turned {
+            Turn::Stopped if self.off_ns.load(Ordering::Acquire) == 0 => {
+                self.off_ns.store(now_ns().max(1), Ordering::Release);
+            }
+            Turn::Kept => self.kept.store(true, Ordering::Release),
+            Turn::Stopped | Turn::Lending | Turn::Closing => {}
+        }
+        turned
+    }
+
+    fn close(&mut self, now_us: u64) {
+        self.holder.close(now_us);
+    }
+
+    fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
+        let off = self.off_ns.load(Ordering::Acquire) != 0;
+        let apart = off && self.owners[range].shut.load(Ordering::Acquire);
+        apart.then(|| self.holder.ended_proof(range)).flatten()
+    }
+}
+
+/// What each owner's life, its load and the drive's holder left.
+pub(super) struct Served {
+    lives: Vec<(Tenure<Report>, Vec<Round>)>,
+    over: String,
+    held: Vec<usize>,
+    early: Option<Early>,
+    said: Vec<String>,
+    off_ns: Option<u64>,
+    returned_ns: Vec<Option<u64>>,
+}
+
+/// The keys of a phase of gets that no owner but a sibling holds: each owner fills [`THEIRS`] new keys of its own,
+/// and each is then asked for the keys that its siblings filled.
+fn theirs<F: loads::Flags, P: loads::Peer>(
+    lives: &mut [Running<'_, F, P>],
+    waits: &Waits<'_>,
+    gate: &mut loads::Gate<'_>,
+) -> Result<(), String> {
+    let first = lives.iter().map(|life| life.load.fresh()).max();
+    let first = first.unwrap_or(0);
+    let of = |at: usize| {
+        let from = (at as u64)
+            .checked_mul(THEIRS)
+            .and_then(|keys| first.checked_add(keys));
+        let from = from.filter(|from| from.checked_add(THEIRS).is_some());
+        from.ok_or_else(|| "the load: the siblings' keys pass u64".to_owned())
+    };
+    let firsts = (0..lives.len()).map(of).collect::<Result<Vec<_>, _>>()?;
+    for (life, from) in lives.iter_mut().zip(&firsts) {
+        life.load.fresh_from(*from);
+    }
+    loads::phase(lives, Ask::New(THEIRS), waits, gate)?;
+    for at in 0..lives.len() {
+        let others = firsts.iter().enumerate().filter(|(other, _)| *other != at);
+        let keys: Vec<u64> = others.flat_map(|(_, from)| *from..from + THEIRS).collect();
+        loads::phase(&mut lives[at..=at], Ask::Absent(&keys), waits, gate)?;
+    }
+    Ok(())
+}
+
+/// Fails the phase in which an owner answered a sibling's key with a hit, or missed a key that it laid itself.
+pub(super) fn judged(phases: &mut [Stated]) {
+    for phase in phases {
+        let (hits, missed) = (phase.ended.saturating_add(phase.unlike), phase.missed);
+        let why = match phase.name {
+            ABSENT if hits > 0 => {
+                format!("{hits} gets of keys that a sibling alone holds came back as hits")
+            }
+            OWN if missed > 0 => format!("{missed} gets of keys that the owner laid missed"),
+            _ => continue,
+        };
+        phase.failed.get_or_insert(why);
+    }
+}
+
+/// Runs one life of each of `owners` over its range of the drive that `holder` lends, with the load of all of them
+/// beside it. The calling thread keeps the drive.
+pub(super) fn run<R, H>(
+    ranges: &R,
+    holder: H,
+    owners: &[Member],
+    (loads, laid): (&mut [Load], Vec<Laid>),
+    (asks, wait_ns, mut attended): (&[Ask<'_>], u64, Beside<'_>),
+) -> Result<(Ran<H>, Served), String>
+where
+    R: Ranges,
+    H: Holding<Seat = R::Seat>,
+{
+    if owners.is_empty() || owners.len() != loads.len() || owners.len() != laid.len() {
+        return Err("the process names no owner, or a load too many or too few".to_owned());
+    }
+    let process = Process {
+        ranges,
+        owners,
+        serial: Serial::default(),
+        stop: AtomicBool::new(false),
+        early: Mutex::default(),
+        said: Mutex::default(),
+        off_ns: AtomicU64::new(0),
+        kept: AtomicBool::new(false),
+    };
+    let lanes = owners.iter().flat_map(|owner| {
+        let lane = owner.plan.seats().recovery;
+        lane.cpus().collect::<Vec<_>>()
+    });
+    let lanes = CpuSet::from_cpus(&lanes.collect::<Vec<_>>());
+    let lanes = lanes.ok_or("the lanes' processors are beyond the mask")?;
+    let carried: Vec<_> = (loads.iter())
+        .map(|load| (load.bodies().to_vec(), load.classes().to_vec()))
+        .collect();
+    let (told, telling) = sync_channel::<()>(1);
+    let over = AtomicBool::new(false);
+    let (process, carried, ended) = (&process, &carried, &over);
+    let (ran, loaded) = std::thread::scope(|threads| {
+        let loading = threads.spawn(move || {
+            let _stops = Stops(&process.stop);
+            let placed = match lanes.is_empty() {
+                true => Ok(()),
+                false => lanes.apply_current(),
+            };
+            std::thread::scope(|scope| {
+                let marked: Vec<_> = owners.iter().map(|at| Marked::over(&at.control)).collect();
+                let dialed = (owners.iter().zip(laid).zip(carried)).map(|((at, laid), held)| {
+                    let load = (held.0.as_slice(), held.1.as_slice());
+                    Dialed::over(&at.control, scope, laid, load, at.plan.seats())
+                });
+                let dialed = dialed.zip(&marked);
+                let mut peers: Vec<_> = dialed
+                    .map(|(peer, marked)| Played::over(marked, peer, true))
+                    .collect();
+                let ended = &|| match (process.early(), ended.load(Ordering::Acquire)) {
+                    (Some(Early { owner, why, .. }), _) => Err(match owner {
+                        Some(at) => format!("owner {at} ended ahead of the load's stop: {why}"),
+                        None => format!("the process stopped ahead of the load: {why}"),
+                    }),
+                    (None, true) => Err("the drive closed ahead of the load's stop".to_owned()),
+                    (None, false) => Ok(()),
+                };
+                let waits = Waits {
+                    clock: &loads::clock,
+                    wait_ns,
+                };
+                let answers: Vec<_> = (0..owners.len())
+                    .map(|at| attended.answers.map(|dir| dir.join(format!("owner-{at}"))))
+                    .collect();
+                let running = marked.iter().zip(&mut peers).zip(loads.iter_mut());
+                let mut lives: Vec<_> = (running.zip(&answers))
+                    .map(|(((flags, peer), load), answers)| Running {
+                        flags,
+                        ended,
+                        peer,
+                        load,
+                        answers: answers.as_deref(),
+                        phases: Vec::new(),
+                    })
+                    .collect();
+                let mut gate = (attended.step.take(), attended.limit_ns);
+                let ran = loads::phased(&mut lives, asks, &waits, &mut gate)
+                    .and_then(|()| theirs(&mut lives, &waits, &mut gate));
+                let phases: Vec<_> = lives.into_iter().map(|life| life.phases).collect();
+                process.stop.store(true, Ordering::Release);
+                let _ = telling.recv();
+                let cut = placed.map_err(|error| format!("the load's seat: {error}"));
+                let cut = ran.and(cut).err();
+                let ends = peers.into_iter().zip(phases).map(|(peer, mut phases)| {
+                    let (peer, rounds) = peer.done();
+                    judged(&mut phases);
+                    (phases, rounds, cut.clone().or(peer.stop().err()))
+                });
+                ends.collect::<Vec<_>>()
+            })
+        });
+        let ending = Ending(told, &over);
+        let ran = held(process, holder);
+        drop(ending);
+        (ran, loading.join())
+    });
+    let ran = ran?;
+    let loaded = loaded.map_err(|_| "the load's thread panicked".to_owned())?;
+    let lives = owners.iter().zip(loaded).map(|(owner, loaded)| {
+        let (phases, rounds, cut) = loaded;
+        let report = (owner.report.lock().unwrap_or_else(PoisonError::into_inner)).take();
+        let report = report.unwrap_or_else(|| Err("the owner had no life".to_owned()));
+        let tenure = Tenure {
+            report,
+            phases,
+            cut,
+        };
+        (tenure, rounds)
+    });
+    let read = |at: &AtomicU64| Some(at.load(Ordering::Acquire)).filter(|at_ns| *at_ns != 0);
+    let served = Served {
+        lives: lives.collect(),
+        over: format!("{:?}", ran.over),
+        held: ran.held.clone(),
+        early: process.early(),
+        said: (process.said.lock().unwrap_or_else(PoisonError::into_inner)).clone(),
+        off_ns: read(&process.off_ns),
+        returned_ns: owners
+            .iter()
+            .map(|owner| read(&owner.returned_ns))
+            .collect(),
+    };
+    Ok((ran, served))
+}
+
+fn held<R, H>(process: &Process<'_, R>, holder: H) -> Result<Ran<H>, String>
+where
+    R: Ranges,
+    H: Holding<Seat = R::Seat>,
+{
+    let ranges: Vec<Range<'_>> = (process.owners.iter())
+        .map(|owner| Range {
+            stop: &owner.control.stop,
+            cell: &owner.cell,
         })
         .collect();
     let (boot, mut last) = (BootClock::default(), 0_u64);
@@ -51,98 +642,176 @@ pub(super) fn run<H: Holding, E: Send>(
         last = boot.now_us().map_or(last, |now| now.max(last));
         last
     };
-    let mut park = || {
-        script();
-        std::thread::sleep(PARK);
-    };
     let time = Source::host();
-    let owners = Owners {
+    let say = |why: String| process.say(why);
+    let holder = Closing {
+        holder: guarded(holder, &process.serial, &say),
+        owners: process.owners,
+        stop: &process.stop,
+        off_ns: &process.off_ns,
+        kept: &process.kept,
+    };
+    let looped = Owners {
         holder,
         ranges: &ranges,
         policy: POLICY,
         time: &time,
-        stop: &words.stop,
+        stop: &process.stop,
         now_us: &mut now_us,
-        park: &mut park,
+        park: &mut || std::thread::sleep(PARK),
     };
-    crate::host::owners::run(owners, body).map_err(|refused| format!("the loop: {refused:?}"))
+    let ran = several::bodies(looped, process, &say);
+    let ran = ran.map_err(|refused| format!("the process's loop: {refused:?}"))?;
+    Ok(Ran {
+        over: ran.over,
+        holder: ran.holder.holder.into_inner(),
+        held: ran.held,
+    })
 }
 
-pub(super) fn label(report: &Report, asked: bool) -> (Ended, bool) {
-    match report.closed_cleanly {
-        true => (Ended::Stopped, asked),
-        false => (Ended::Fault, false),
+/// Ends the process's loop where the load's thread ends, also by a panic.
+struct Stops<'s>(&'s AtomicBool);
+
+impl Drop for Stops<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Served {
-    pub(super) fills: u64,
-    pub(super) hits: u64,
-    pub(super) refused: u64,
-    pub(super) other: u64,
+/// Whether the process's loop starts on this host, asked ahead of the drive's claim.
+pub(super) fn startable() -> Result<(), String> {
+    let core = crate::host::supervise::Core::new(POLICY, None, &Source::host());
+    core.map(drop)
+        .map_err(|refused| format!("the process's loop: {refused:?}"))
 }
 
-pub(super) struct Part {
-    pub(super) range: String,
-    pub(super) slice: Option<Slice>,
-    pub(super) endpoint: u32,
-    pub(super) plan: Value,
-    pub(super) lives: Vec<Report>,
-    pub(super) served: Served,
-    pub(super) refused_as: BTreeMap<String, u64>,
-    pub(super) device_refused: u64,
+/// The phases that every owner ran, each over the window that all owners share. A phase that gives no sum says why.
+fn sums(lives: &[(Tenure<Report>, Vec<Round>)]) -> Vec<Value> {
+    let counted = |(tenure, rounds): &'_ (Tenure<Report>, Vec<Round>)| {
+        let phases = (1_u32..).zip(&tenure.phases);
+        let phases =
+            phases.filter(|(_, phase)| !LAID.contains(&phase.name) && phase.name != ABSENT);
+        let last = |index: u32| rounds.iter().rposition(|round| round.phase == index);
+        phases
+            .map(|(index, phase)| {
+                (
+                    phase.name,
+                    last(index),
+                    phase.pace,
+                    phase.late_ns,
+                    phase.lead,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let each: Vec<_> = lives.iter().map(counted).collect();
+    let most = each.iter().map(Vec::len).max().unwrap_or(0);
+    let sum = |at: usize| {
+        let mut offered = Vec::with_capacity(lives.len());
+        let mut said = ("a phase", false);
+        for (owner, (phases, (_, rounds))) in each.iter().zip(lives).enumerate() {
+            let phase = phases.get(at).and_then(|phase| Some((phase, phase.1?)));
+            let (&(name, _, pace, late_ns, lead), round) =
+                phase.ok_or_else(|| format!("{}: owner {owner} ran none of it", said.0))?;
+            let paced = pace != Pace::Closed;
+            let round = &rounds[round];
+            said = (name, paced);
+            offered.push(Offered {
+                begin: round.begin,
+                late_ns,
+                lead: if paced { lead as usize } else { 0 },
+                sends: &round.sends,
+                answers: &round.answers,
+            });
+        }
+        phase(said.0, said.1, &offered)
+    };
+    (0..most)
+        .map(|at| sum(at).unwrap_or_else(|why| json!({"unsummed": why})))
+        .collect()
 }
 
-fn sum(parts: &[Part], of: impl Fn(&Served) -> u64) -> u64 {
-    (parts.iter()).fold(0, |sum, part| sum.saturating_add(of(&part.served)))
-}
-
+/// The record of one process: the part that `made` gives of each owner, and what the owners share. It says whether each owner's part
+/// stands, every end was clean and the controller read off ahead of the return of each arena.
 pub(super) fn record(
-    over: Over,
-    shared_medium: &str,
-    parts: &[Part],
-    (seats, phases): (Option<&Value>, &[Value]),
-) -> Result<Value, String> {
-    let mut owners = Vec::with_capacity(parts.len());
-    for part in parts {
-        let lives: Result<Vec<Value>, _> = part.lives.iter().map(serde_json::to_value).collect();
-        let lives = lives.map_err(|error| format!("the report of {}: {error}", part.range))?;
-        owners.push(json!({
-            "range": part.range,
-            "base": part.slice.map(|slice| slice.base),
-            "length": part.slice.map(|slice| slice.length),
-            "endpoint": part.endpoint,
-            "plan": part.plan,
-            "lives": lives,
-            "served": {
-                "fills": part.served.fills,
-                "hits": part.served.hits,
-                "refused": part.served.refused,
-                "refused_as": part.refused_as,
-                "device_refused": part.device_refused,
-                "other": part.served.other,
-            },
+    mut served: Served,
+    owners: &[Member],
+    (seats, made): (
+        &Value,
+        &mut dyn FnMut(usize, Tenure<Report>) -> (bool, Value),
+    ),
+    (shared_medium, closed): (&str, &Result<(), String>),
+) -> (bool, Value) {
+    let off = served.off_ns;
+    let behind = |at: &Option<u64>| at.zip(off).is_some_and(|(returned, off)| returned >= off);
+    let returned = served.returned_ns.iter().all(behind);
+    let clean = |(tenure, _): &(Tenure<Report>, _)| {
+        tenure
+            .report
+            .as_ref()
+            .is_ok_and(|report| report.closed_cleanly)
+    };
+    let closed_cleanly = closed.is_ok()
+        && served.early.is_none()
+        && served.held.is_empty()
+        && returned
+        && served.lives.iter().all(clean);
+    let foreign = |(tenure, _): &(Tenure<Report>, _)| {
+        let named =
+            |name: &'static str| tenure.phases.iter().filter(move |phase| phase.name == name);
+        let sum = |name, of: fn(&Stated) -> u64| named(name).map(of).fold(0, u64::saturating_add);
+        json!({
+            "siblings_keys_asked": sum(ABSENT, |phase| phase.offered),
+            "siblings_keys_hit": sum(ABSENT, |phase| phase.ended.saturating_add(phase.unlike)),
+            "own_keys_asked": sum(OWN, |phase| phase.offered),
+            "own_keys_whole": sum(OWN, |phase| phase.ended),
+            "own_keys_of_other_bytes": sum(OWN, |phase| phase.unlike),
+        })
+    };
+    let (phases, foreign): (_, Vec<Value>) = (
+        sums(&served.lives),
+        served.lives.iter().map(foreign).collect(),
+    );
+    let (mut parts, mut whole) = (Vec::with_capacity(owners.len()), true);
+    let lives = std::mem::take(&mut served.lives).into_iter().enumerate();
+    for ((owner, (at, (tenure, _))), returned_ns) in
+        owners.iter().zip(lives).zip(&served.returned_ns)
+    {
+        let (stands, life) = made(at, tenure);
+        whole &= stands;
+        let (product, mapped) = (owner.plan.product(), owner.plan.mapped());
+        let slice = product.spdk().slice;
+        parts.push(json!({
+            "range": mapped.volume,
+            "base": slice.map(|slice| slice.base),
+            "length": slice.map(|slice| slice.length),
+            "arena_returned_ns": returned_ns,
+            "life": life,
         }));
     }
-    let selected = |part: &Part| part.lives.iter().all(|life| life.selected);
-    let clean = |part: &Part| part.lives.iter().all(|life| life.closed_cleanly);
-    Ok(json!({
-        "owners_count": parts.len(),
-        "over": format!("{over:?}"),
+    let early = served
+        .early
+        .as_ref()
+        .map(|early| json!({"owner": early.owner, "at_ns": early.at_ns, "why": early.why}));
+    let record = json!({
+        "counts": "a run and no row: no figure of it is counted",
+        "owners_count": owners.len(),
+        "over": served.over,
         "shared_medium": shared_medium,
         "seats": seats,
         "phases": phases,
-        "selected": parts.iter().all(selected),
-        "closed_cleanly": parts.iter().all(clean),
-        "owners": owners,
-        "sum": {
-            "fills": sum(parts, |served| served.fills),
-            "hits": sum(parts, |served| served.hits),
-            "refused": sum(parts, |served| served.refused),
-            "other": sum(parts, |served| served.other),
-        },
-    }))
+        "foreign": foreign,
+        "ended_early": early,
+        "held": served.held,
+        "said": served.said,
+        "controller_off_ns": off,
+        "arenas_returned_behind_it": returned,
+        "drive_closed": closed.as_ref().map_or_else(Clone::clone, |()| "whole".to_owned()),
+        "closed_cleanly": closed_cleanly,
+        "owners": parts,
+        "exit": i32::from(!(closed_cleanly && whole)),
+    });
+    (closed_cleanly && whole, record)
 }
 
 pub(super) struct Offered<'p> {
@@ -325,85 +994,4 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
         "processors": named.len(),
         "owners": stated,
     }))
-}
-
-struct Reached {
-    said: Vec<u32>,
-    ended: Vec<bool>,
-    short: Option<usize>,
-}
-
-pub(super) struct Gate {
-    reached: Mutex<Reached>,
-    wait: Duration,
-}
-
-impl Gate {
-    pub(super) fn new(owners: usize, wait: Duration) -> Self {
-        let reached = Reached {
-            said: vec![0; owners],
-            ended: vec![false; owners],
-            short: None,
-        };
-        Self {
-            reached: Mutex::new(reached),
-            wait,
-        }
-    }
-
-    fn reached(&self) -> MutexGuard<'_, Reached> {
-        self.reached.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn said(&self) -> Vec<u32> {
-        self.reached().said.clone()
-    }
-
-    pub(super) fn short(&self) -> Option<usize> {
-        self.reached().short
-    }
-
-    pub(super) fn passes(&self, owner: usize, index: u32, late: bool) -> bool {
-        let mut reached = self.reached();
-        reached.said[owner] = reached.said[owner].max(index);
-        let below = |at: &usize| reached.said[*at] < index;
-        let Some(behind) = (0..reached.said.len()).find(below) else {
-            return true;
-        };
-        let freed = late || reached.ended[behind];
-        if freed {
-            reached.short.get_or_insert(behind);
-        }
-        freed
-    }
-
-    fn ends(&self, owner: usize) {
-        self.reached().ended[owner] = true;
-    }
-}
-
-pub(super) struct Gated<'g, F> {
-    pub(super) gate: &'g Gate,
-    pub(super) owner: usize,
-    pub(super) flags: &'g F,
-}
-
-impl<F: Flags> Flags for Gated<'_, F> {
-    fn live(&self) -> bool {
-        self.flags.live()
-    }
-
-    fn phase(&self, index: u32) {
-        let began = Instant::now();
-        while index != 0 && !(self.gate).passes(self.owner, index, began.elapsed() > self.gate.wait)
-        {
-            std::thread::sleep(PARK);
-        }
-        self.flags.phase(index);
-    }
-
-    fn stop(&self) {
-        self.gate.ends(self.owner);
-        self.flags.stop();
-    }
 }

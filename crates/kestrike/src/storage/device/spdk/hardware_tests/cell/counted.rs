@@ -55,6 +55,7 @@ pub(crate) struct Turned {
     ahead: bool,
     turn_cpu: Option<u32>,
     commit: Option<String>,
+    several: Option<Several>,
 }
 
 fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
@@ -91,6 +92,115 @@ const TRIMMED: &str = "SINCE_TRIM_BYTES";
 const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
+const OWNERS: &str = "OWNERS";
+const OWNERS_STATE: &str = "OWNERS_STATE";
+const OWNERS_SEATS: &str = "OWNERS_SEATS";
+const OWNERS_RECORD: &str = "OWNERS_RECORD";
+
+/// The words of a run of several owners of one local drive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Several {
+    pub(super) state: PathBuf,
+    pub(super) seats: Vec<Seated>,
+    pub(super) record: PathBuf,
+}
+
+/// One owner's processors: its turn's, those of its lane, its recovery and its checks, and its peers'.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Seated {
+    pub(super) turn: u32,
+    pub(super) recovery: Vec<usize>,
+    pub(super) peers: Vec<usize>,
+}
+
+const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, with processors and spans as 5-10 parted by commas, and each processor of the run named once";
+const OWNERS_RULE: &str =
+    "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS and YOUNG_KEYS";
+
+fn processor(word: &str) -> Option<usize> {
+    let cpu = word.parse::<usize>().ok()?;
+    (cpu.to_string() == word).then_some(cpu)
+}
+
+fn processors(word: &str) -> Option<Vec<usize>> {
+    let mut named = Vec::new();
+    for part in word.split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        let span = processor(first)?..=processor(last)?;
+        let most = CpuSet::from_cpus(&[*span.end()]).is_some();
+        if span.is_empty() || !most {
+            return None;
+        }
+        named.extend(span);
+    }
+    Some(named)
+}
+
+impl Seated {
+    fn worded(word: &str) -> Option<Self> {
+        let mut parts = word.split('/');
+        let turn = u32::try_from(processor(parts.next()?)?).ok()?;
+        let (recovery, peers) = (processors(parts.next()?)?, processors(parts.next()?)?);
+        parts.next().is_none().then_some(Self {
+            turn,
+            recovery,
+            peers,
+        })
+    }
+
+    fn named(&self) -> impl Iterator<Item = usize> + '_ {
+        let turn = std::iter::once(self.turn as usize);
+        turn.chain(self.recovery.iter().chain(&self.peers).copied())
+    }
+}
+
+impl Several {
+    fn asked(var: Var<'_>) -> Result<Option<Self>, String> {
+        let reader = Reader(var);
+        let refused = |name: &str, said: &str, rule: &str| Reader::refused(name, said, rule);
+        let Some(count) = reader.set(OWNERS)? else {
+            let beside = [OWNERS_STATE, OWNERS_SEATS, OWNERS_RECORD];
+            let alone = beside
+                .iter()
+                .find(|name| var(&Reader::name(name)).is_some());
+            return alone.map_or(Ok(None), |name| {
+                Err(format!("{}: set with no OWNERS", Reader::name(name)))
+            });
+        };
+        if count == "1" {
+            return Ok(None);
+        }
+        let owners = processor(&count).filter(|owners| (2..=8).contains(owners));
+        let apart = [PLAYS, YOUNG]
+            .iter()
+            .all(|name| var(&Reader::name(name)).is_none());
+        let owners = owners.filter(|_| apart);
+        let owners = owners.ok_or_else(|| refused(OWNERS, &count, OWNERS_RULE))?;
+        let word = reader.text(OWNERS_SEATS)?;
+        let seats: Option<Vec<Seated>> = word.split(';').map(Seated::worded).collect();
+        let mut held = std::collections::BTreeSet::new();
+        let seats = seats.filter(|seats| {
+            seats.len() == owners
+                && seats
+                    .iter()
+                    .flat_map(Seated::named)
+                    .all(|cpu| held.insert(cpu))
+        });
+        let absolute = |name: &str| {
+            let path = PathBuf::from(reader.text(name)?);
+            let whole = path.is_absolute() && path.file_name().is_some();
+            let rule = "an absolute path that ends in a name";
+            whole
+                .then_some(path.clone())
+                .ok_or_else(|| refused(name, &path.display().to_string(), rule))
+        };
+        Ok(Some(Self {
+            state: absolute(OWNERS_STATE)?,
+            seats: seats.ok_or_else(|| refused(OWNERS_SEATS, &word, SEATS_RULE))?,
+            record: absolute(OWNERS_RECORD)?,
+        }))
+    }
+}
 
 pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     let word =
@@ -140,6 +250,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         },
         turn_cpu: turn_cpu(var)?,
         commit: word("COMMIT"),
+        several: Several::asked(var)?,
     }))
 }
 
@@ -148,6 +259,16 @@ pub(crate) fn engine_bytes(var: Var<'_>) -> Result<Option<usize>, String> {
     let stated = asked(var)?.map(|turned| usize::try_from(turned.engine_bytes));
     let rule = |_| format!("{}: a count of bytes", Reader::name(ENGINE));
     stated.transpose().map_err(rule)
+}
+
+pub(super) fn metadata() -> Box<dyn Metadata> {
+    match Imds::connect(60) {
+        Ok(imds) => Box::new(imds),
+        Err(error) => {
+            noted("instance metadata", &error.kind());
+            Box::new(Unanswered)
+        }
+    }
 }
 
 struct Unanswered;
@@ -319,7 +440,7 @@ pub(super) fn played<R: Send>(
 }
 
 /// Tells the load that the owner's life has ended, also where that life unwinds.
-struct Ending<'o>(SyncSender<()>, &'o AtomicBool);
+pub(super) struct Ending<'o>(pub(super) SyncSender<()>, pub(super) &'o AtomicBool);
 
 impl Drop for Ending<'_> {
     fn drop(&mut self) {
@@ -526,19 +647,12 @@ fn turn(
     let (asked, mut lives, mut sampled) = (planned.len(), Vec::new(), None);
     for (incarnation, asks) in planned {
         // The assignment is checked against the instance at each start, and a session ends after 60 s.
-        let imds = Imds::connect(60);
-        let metadata: &dyn Metadata = match &imds {
-            Ok(imds) => imds,
-            Err(error) => {
-                noted("instance metadata", &error.kind());
-                &Unanswered
-            }
-        };
+        let metadata = metadata();
         let custody = Custody {
             env,
             lock,
             host: &host,
-            metadata,
+            metadata: &*metadata,
             bytes,
             clock,
         };
@@ -592,6 +706,164 @@ fn turn(
         samples: sampled,
         left_out: sections.as_ref().map(Sections::left_out),
     })
+}
+
+/// The run of the several owners that the command's words name, over the drive that `bench` bound. It gives each
+/// owner's record and the process's, and whether the run stands.
+#[cfg(any(test, kestrike_lab))]
+fn owned(
+    (turned, several): (&Turned, &Several),
+    bench: &mut Bound<'_, '_>,
+    (phases, tape, step): Asked<'_>,
+    var: Var<'_>,
+) -> Result<(Vec<serde_json::Value>, bool), String> {
+    use super::{lent, owners};
+    let cpus = (phases.shape.cpus).ok_or("recovery-cpus: the shape states none")?;
+    let lock = &bench.sessions.lent().0.0;
+    let mappings = lock.mappings();
+    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    let mapped = (mappings.nvme.as_ref()).ok_or("the mappings record no volume")?;
+    let instance = InstanceId::new(&mappings.instance);
+    let instance = instance.ok_or("the mappings' instance names no record")?;
+    let named = |cpu: &usize| cpus.recovery().contains(*cpu) || cpus.owner() as usize == *cpu;
+    if let Some(cpu) = (several.seats.iter().flat_map(Seated::named)).find(|cpu| !named(cpu)) {
+        let name = Reader::name(OWNERS_SEATS);
+        return Err(format!("{name}: {cpu}: the process may not run there"));
+    }
+    let largest = phases.shape.classes.iter().map(|class| class.body).max();
+    let sizes = Sizes {
+        volume_bytes: bench.bytes,
+        keys_max: (phases.shape.keys.checked_add(turned.keys_above))
+            .ok_or("the keys above the population pass u64")?,
+        object_bytes: largest.ok_or("the shape states no class")? as u64,
+        engine_bytes: turned.engine_bytes,
+    };
+    let count = u8::try_from(several.seats.len()).map_err(|error| error.to_string())?;
+    let store = Behind::new(turned.store_ms);
+    let classes = &phases.shape.classes;
+    let staged = classes.iter().map(Class::staged).max().unwrap_or(0);
+    let gets: Vec<_> = (tape.open().iter())
+        .filter(|row| row.request.op == super::ops::Op::Get)
+        .copied()
+        .collect();
+    let (mut run, mut laid, mut loads) = (Vec::new(), Vec::new(), Vec::new());
+    for (at, seated) in (0..count).zip(&several.seats) {
+        let recovery = CpuSet::from_cpus(&seated.recovery);
+        let seats = Seats {
+            owner: Some(seated.turn),
+            recovery: recovery.ok_or("a processor is beyond the affinity mask")?,
+            node: super::binding::node_of(seated.turn),
+            peers: seated.peers.clone(),
+            form: form_of(turned.ahead, mapped.kind),
+        };
+        let placed = (several.state.as_path(), instance);
+        let of = (count, at);
+        let plan = Plan::of_owner(&sizes, mapped, placed, seats, turned.store_ms, of);
+        let plan = plan.map_err(|why| format!("owner {at}: {why}"))?;
+        let state = plan.state().to_owned();
+        let (member, wired) = owners::Member::laid(plan, state, store.clone())
+            .map_err(|why| format!("owner {at}: {why}"))?;
+        // A sibling holds the same keys under other bytes, so a body of a sibling's range compares unlike.
+        let seed = tape.header().seed.wrapping_add(u64::from(at));
+        let pool = Pool::drawn(seed, staged, RUN_BYTES);
+        let pool = pool.ok_or("the load: no memory for the bodies")?;
+        let late = late_ns(mapped.kind);
+        let load = Load::new(
+            tape.load(),
+            &gets,
+            classes.clone(),
+            pool,
+            Compare::Whole,
+            late,
+        )?;
+        if let Some(dir) = &turned.answers {
+            let dir = dir.join(format!("owner-{at}"));
+            let made = std::fs::create_dir(&dir);
+            made.map_err(|error| format!("{}: {error}", dir.display()))?;
+        }
+        run.push(member);
+        laid.push(wired);
+        loads.push(load);
+    }
+    let plans: Vec<&Plan> = run.iter().map(|member| &member.plan).collect();
+    let seats = owners::seated(&plans, cpus.owner())?;
+    let mut asks = vec![Ask::Standing, Ask::Own];
+    match turned.asks.is_empty() {
+        true => asks.push(Ask::Hits {
+            pace: Pace::Closed,
+            sends: turned.sends,
+        }),
+        false => asks.extend(&turned.asks),
+    }
+    let host = crate::bind::Host::system();
+    let custody = lent::Custody {
+        env: bench.env,
+        arena: bench.arena,
+        host: &host,
+        lock,
+        drive: &mappings,
+        clock: Provider::named(var)?,
+        bytes: bench.bytes,
+    };
+    let attended = Beside {
+        step,
+        limit_ns: phases.limit_us.saturating_mul(1_000),
+        answers: turned.answers.as_deref(),
+    };
+    let (served, end) = lent::held(
+        &custody,
+        &run,
+        (&mut loads, laid),
+        (&asks, WAIT_NS, attended),
+    );
+    let closed = match end {
+        lent::End::Whole => Ok(()),
+        lent::End::Kept(why) => {
+            bench.unstopped = true;
+            Err(why)
+        }
+    };
+    let served = served.map_err(|why| match &closed {
+        Ok(()) => why,
+        Err(kept) => format!("{why}; the drive stays held: {kept}"),
+    })?;
+    let mut records = Vec::with_capacity(run.len());
+    let mut made = |at: usize, mut tenure: Tenure<Report>| {
+        if let Ok(report) = &tenure.report {
+            logged(report, &mut tenure.phases);
+        }
+        let failed = tenure.phases.iter().any(|phase| phase.failed.is_some());
+        let whole = tenure.cut.is_none() && !failed;
+        let (passed, mut stated) = said(turned, (1, None), tenure);
+        stated["owner"] = at.into();
+        records.push(stated.clone());
+        (whole && passed, stated)
+    };
+    let made: (_, &mut dyn FnMut(usize, Tenure<Report>) -> _) = (&seats, &mut made);
+    let (stands, record) = owners::record(served, &run, made, ("one drive", &closed));
+    let line = record.to_string();
+    let _ = super::measure::tagged(&mut super::tools::Printed, "cell-owners", &line);
+    let place = several.record.parent().zip(several.record.file_name());
+    let (dir, name) = place.ok_or("the record's file has no name")?;
+    let name = name
+        .to_str()
+        .ok_or("the record's file has a name outside UTF-8")?;
+    let written = super::state::publish(dir, name, line.as_bytes());
+    written.map_err(|error| format!("{}: {error}", several.record.display()))?;
+    Ok((records, stands))
+}
+
+#[cfg(not(any(test, kestrike_lab)))]
+fn owned(
+    (_, several): (&Turned, &Several),
+    _: &mut Bound<'_, '_>,
+    _: Asked<'_>,
+    _: Var<'_>,
+) -> Result<(Vec<serde_json::Value>, bool), String> {
+    let (owners, record) = (several.seats.len(), several.record.display());
+    Err(format!(
+        "{owners} owners of one drive start in a lab build of this program alone, and {record} is not written"
+    ))
 }
 
 /// Fails each phase but the lay whose journal the owner states closed at its begin or its end.
@@ -658,6 +930,22 @@ pub(crate) fn ran(
     var: Var<'_>,
 ) -> Option<Ran> {
     let turned = asked(var).transpose()?;
+    let several = turned
+        .as_ref()
+        .ok()
+        .and_then(|turned| turned.several.clone());
+    if let (Some(several), Ok(turned)) = (several, &turned) {
+        let ran = owned((turned, &several), bench, (phases, tape, step), var);
+        let (records, cut) = match ran {
+            Ok((records, true)) => (records, None),
+            Ok((records, false)) => {
+                let why = "an owner of several failed, or the process did not close clean";
+                (records, Some(Cut::new(why)))
+            }
+            Err(why) => (Vec::new(), Some(Cut::new(why))),
+        };
+        return Some(left(phases, (None, &records), cut));
+    }
     let lived = turned.and_then(|turned| {
         let lives = turn(&turned, bench, (phases, tape, step), var)?;
         Ok((turned, lives))
@@ -679,7 +967,15 @@ pub(crate) fn ran(
         }
         Err(why) => Some(Cut::new(why)),
     };
-    Some(Ran {
+    Some(left(phases, (sampled, &records), cut))
+}
+
+fn left(
+    phases: &Phases,
+    (sampled, records): (Option<Samples>, &[serde_json::Value]),
+    cut: Option<Cut>,
+) -> Ran {
+    Ran {
         samples: sampled.unwrap_or_else(|| Samples::bounded(phases.samples_limit)),
         opens: Vec::new(),
         peaks: Vec::new(),
@@ -691,7 +987,7 @@ pub(crate) fn ran(
         concurrency: phases.shape.concurrency,
         fills: phases.fills.unwrap_or(phases.shape.concurrency),
         journal: super::journal::Journaled::default(),
-        shipped: Some(Shipped::of(&records)),
+        shipped: Some(Shipped::of(records)),
         cut,
-    })
+    }
 }

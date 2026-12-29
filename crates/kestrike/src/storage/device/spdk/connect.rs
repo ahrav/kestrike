@@ -69,7 +69,7 @@ pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
 pub struct Compared(());
 
 impl Compared {
-    #[cfg(test)]
+    #[cfg(any(test, kestrike_lab))]
     pub(crate) fn assumed() -> Self {
         Self(())
     }
@@ -174,7 +174,7 @@ impl FreshAdmission {
         self.authority.pair()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, kestrike_lab))]
     pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
         Self { authority, config }
     }

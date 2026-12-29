@@ -6784,6 +6784,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.format_id()
     }
 
+    /// The driver under the owner's volume, for a caller that tells its holder of the volume's roots.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn volume_disk(&self) -> Option<&D> {
+        self.volume.disk_reached()
+    }
+
     pub(crate) fn volume_label(&self) -> crate::storage::Labeled {
         self.volume.label()
     }

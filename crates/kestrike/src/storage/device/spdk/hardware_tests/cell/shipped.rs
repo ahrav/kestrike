@@ -56,9 +56,9 @@ use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{
-    AttachShape, BootClock, BufferArena, CpuSet, Disk, EngineBudget, HeadSlots, LinuxPlatform,
-    PhysicalClock, Platform, PoolKind, QuiesceStatus, ReservationLimits, ServingClock, Shaped,
-    SpdkAttachError, SpdkConfig, Storage,
+    AttachShape, BootClock, BufferArena, CpuSet, Disk, EngineBudget, FormatId, HeadSlots,
+    LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus, ReservationLimits,
+    ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
 
 pub(super) use super::record::OWNER_CODE;
@@ -314,6 +314,11 @@ impl Plan {
         &self.mapped
     }
 
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn state(&self) -> &std::path::Path {
+        &self.config.state
+    }
+
     pub(super) fn seats(&self) -> &Seats {
         &self.seats
     }
@@ -410,6 +415,9 @@ pub(super) trait Device<'a, P: Platform> {
     fn head(&self) -> Option<HeadSlots> {
         None
     }
+
+    /// Takes the format of the roots that the serving owner wrote or loaded on `disk`, once a life.
+    fn rooted(&mut self, _format: FormatId, _disk: &Self::Disk) {}
 
     fn turn(&mut self, _ticks_ns: u64) {}
 
@@ -970,6 +978,7 @@ where
     let mut hashed_before = (0_u64, 0_u64);
     let evictions = RefCell::new(Vec::new());
     let mut evicted_before = 0_u64;
+    let mut rooted = false;
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -1013,6 +1022,11 @@ where
                     live_us.set(Some(done.saturating_sub(began) / 1_000));
                     checkers.set(owner.body_check_threads());
                     control.live.store(true, Ordering::Release);
+                }
+                let roots = owner.volume_format_id().zip(owner.volume_disk());
+                if let Some((format, disk)) = roots.filter(|_| !rooted) {
+                    rooted = true;
+                    device.borrow_mut().rooted(format, disk);
                 }
                 let works = sign.works(duties, (moved(), commands()));
                 counted.turns += 1;
@@ -1250,6 +1264,12 @@ impl Card {
 
     pub(super) fn moved(&self) -> u64 {
         self.rings.moved()
+    }
+
+    /// Closes the rings of a life that has ended and says whether its peers left the owner's buffers.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn shut(&self) -> bool {
+        self.rings.shut()
     }
 
     pub(super) fn close(transport: Option<Memory<'_>>) -> Result<(), String> {

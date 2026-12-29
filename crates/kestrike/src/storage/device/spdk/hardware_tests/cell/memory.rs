@@ -137,6 +137,20 @@ impl Rings {
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
     }
+
+    /// Closes the rings and waits until no port stands inside the owner's buffers. `false` says that one still stands
+    /// there past the wait, so the owner's arena stays.
+    pub(crate) fn shut(&self) -> bool {
+        self.close();
+        let begun = std::time::Instant::now();
+        while self.lanes.iter().any(Lane::reaches) {
+            if begun.elapsed() > STOP_PATIENCE {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
 }
 
 struct Near<'a> {
@@ -188,17 +202,12 @@ impl<'a> Memory<'a> {
         if std::mem::replace(&mut self.settled, true) {
             return Ok(());
         }
-        self.rings.close();
-        let begun = std::time::Instant::now();
-        while self.rings.lanes.iter().any(Lane::reaches) {
-            if begun.elapsed() > STOP_PATIENCE {
-                for near in &mut self.lanes {
-                    near.slots.clear();
-                    std::mem::forget(std::mem::take(&mut near.holds));
-                }
-                return Err("a peer's port stayed inside the owner's buffers".to_owned());
+        if !self.rings.shut() {
+            for near in &mut self.lanes {
+                near.slots.clear();
+                std::mem::forget(std::mem::take(&mut near.holds));
             }
-            std::thread::yield_now();
+            return Err("a peer's port stayed inside the owner's buffers".to_owned());
         }
         for near in &mut self.lanes {
             for posted in near.slots.drain(..).flatten() {

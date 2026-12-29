@@ -59,6 +59,11 @@ impl<D: Disk> Capped<D> {
     pub(crate) fn into_inner(self) -> D {
         self.disk
     }
+
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn inner(&self) -> &D {
+        &self.disk
+    }
 }
 
 thread_local! {

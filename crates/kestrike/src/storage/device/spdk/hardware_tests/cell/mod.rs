@@ -28,13 +28,8 @@ pub(super) mod commands;
 binding::head_form! {
     pub(super) mod counted;
     #[cfg(any(test, kestrike_lab))]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the command names no count of owners at this commit"
-        )
-    )]
+    pub(super) mod lent;
+    #[cfg(any(test, kestrike_lab))]
     pub(super) mod owners;
     #[cfg(test)]
     mod owners_tests;

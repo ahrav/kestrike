@@ -552,7 +552,17 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 31] = [
+const REACHES: [(&str, &str, &str); 33] = [
+    (
+        "shipped.rs",
+        "owner.volume_disk",
+        "reads the driver under a shared borrow",
+    ),
+    (
+        "shipped.rs",
+        "owner.volume_format_id",
+        "reads the format of the roots",
+    ),
     (
         "shipped.rs",
         "works(duties",

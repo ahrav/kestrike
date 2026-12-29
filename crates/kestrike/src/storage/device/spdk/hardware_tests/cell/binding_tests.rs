@@ -1083,6 +1083,7 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
     let forms = ["binding.rs", "binding_start.rs"];
     let head = [
         "counted.rs",
+        "lent.rs",
         "owners.rs",
         "owners_tests.rs",
         "shipped.rs",

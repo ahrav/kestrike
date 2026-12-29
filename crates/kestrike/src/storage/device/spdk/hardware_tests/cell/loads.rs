@@ -150,13 +150,36 @@ pub(super) enum Ask<'r> {
         sends: &'r [Row],
         flood: bool,
     },
+    /// One closed get of each standing key, in the order of the lay.
+    #[cfg(any(test, kestrike_lab))]
+    Own,
+    /// Closed fills of this many new keys. A refused one is offered again, as a lay's is.
+    #[cfg(any(test, kestrike_lab))]
+    New(u64),
+    /// One closed get of each of these keys, which this load never filled.
+    #[cfg(any(test, kestrike_lab))]
+    Absent(&'r [u64]),
 }
 
 impl Ask<'_> {
+    /// Whether a refused fill of the phase is offered again.
+    fn again(&self) -> bool {
+        match self {
+            Self::Standing => true,
+            #[cfg(any(test, kestrike_lab))]
+            Self::New(_) => true,
+            _ => false,
+        }
+    }
+
     fn gets(&self) -> bool {
         match self {
             Self::Standing | Self::Fills { .. } => false,
+            #[cfg(any(test, kestrike_lab))]
+            Self::Absent(_) | Self::New(_) => false,
             Self::Hits { .. } | Self::Mix { .. } => true,
+            #[cfg(any(test, kestrike_lab))]
+            Self::Own => true,
             Self::Given { sends, .. } => sends.iter().any(|row| row.request.op == Op::Get),
         }
     }
@@ -345,6 +368,17 @@ impl Load {
         self.evicting
     }
 
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn fresh(&self) -> u64 {
+        self.fresh
+    }
+
+    /// The next fills of new keys begin at `key`, or at the load's next new key where that one is higher.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn fresh_from(&mut self, key: u64) {
+        self.fresh = self.fresh.max(key);
+    }
+
     fn place(&self, key: u64, version: u64) -> u64 {
         let starts = u128::from(self.starts);
         let turned = u128::from(version % VERSIONS) * (starts / u128::from(VERSIONS));
@@ -383,10 +417,15 @@ impl Load {
     fn new_key(&mut self, at: u64) -> Option<Planned> {
         let key = self.fresh;
         self.fresh = key.checked_add(1)?;
-        let laid = (key - self.first) % self.standing.len() as u64;
-        let class = self.standing[laid as usize].class;
+        let row = self.unlaid(key)?;
         self.evicting = true;
-        Some(self.send(at, Op::Fill, Keyed { key, class }, 1))
+        Some(self.send(at, Op::Fill, row, 1))
+    }
+
+    fn unlaid(&self, key: u64) -> Option<Keyed> {
+        let laid = key.checked_sub(self.first)? % self.standing.len() as u64;
+        let class = self.standing[laid as usize].class;
+        Some(Keyed { key, class })
     }
 
     fn given(&mut self, at: u64, request: super::ops::Request) -> Option<Planned> {
@@ -420,6 +459,12 @@ impl Load {
                 let pace = Pace::Given { flood };
                 (name, pace, Some(0), sends.len() as u64)
             }
+            #[cfg(any(test, kestrike_lab))]
+            Ask::Own => ("own", Pace::Closed, Some(0), laid),
+            #[cfg(any(test, kestrike_lab))]
+            Ask::New(keys) => ("new", Pace::Closed, Some(0), keys),
+            #[cfg(any(test, kestrike_lab))]
+            Ask::Absent(keys) => ("absent", Pace::Closed, Some(0), keys.len() as u64),
         };
         let worded = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
         if !(1..=32).contains(&name.len()) || !name.bytes().all(worded) {
@@ -469,6 +514,17 @@ impl Load {
                 Ask::Mix { .. } if index % MIX == MIX - 1 => self.new_key(at),
                 Ask::Mix { .. } => Some(self.get(at)),
                 Ask::Given { sends: rows, .. } => self.given(at, rows[index as usize].request),
+                #[cfg(any(test, kestrike_lab))]
+                Ask::Own => {
+                    let row = self.standing[index as usize];
+                    Some(self.send(at, Op::Get, row, self.version))
+                }
+                #[cfg(any(test, kestrike_lab))]
+                Ask::New(_) => self.new_key(at),
+                #[cfg(any(test, kestrike_lab))]
+                Ask::Absent(keys) => {
+                    (self.unlaid(keys[index as usize])).map(|row| self.send(at, Op::Get, row, 1))
+                }
             };
             let unplanned = || {
                 format!(
@@ -1346,7 +1402,7 @@ fn each<F: Flags, P: Peer>(
         );
         gate.map_err(|cut| format!("{}: the gate: {}", phase.name, cut.what))?;
     }
-    let again = ask == Ask::Standing;
+    let again = ask.again();
     std::thread::scope(|scope| {
         let others: Vec<_> = (lives.into_iter().zip(planned))
             .map(|(life, phase)| scope.spawn(move || life.run(phase, again, waits)))
