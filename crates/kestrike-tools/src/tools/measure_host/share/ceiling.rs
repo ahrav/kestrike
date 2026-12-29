@@ -68,10 +68,14 @@ pub(super) fn idle(doc: &Doc, list: &str) -> Result<Option<String>, String> {
 
 pub(super) fn split_as_settled(doc: &Doc) -> Result<(), String> {
     let rates = [
-        ("bytes_per_s", "bytes"),
-        ("payload_bytes_per_s", "payload bytes"),
+        ("bytes_per_s", "bytes", "they count other seconds"),
+        (
+            "payload_bytes_per_s",
+            "payload bytes",
+            "they state other payloads of the same bytes",
+        ),
     ];
-    for (member, counted) in rates {
+    for (member, counted, why) in rates {
         let rate = |at: usize| doc.number(&format!("rungs.{at}.{member}")).map(u128::from);
         let rungs = (0..doc.count("rungs")?)
             .map(rate)
@@ -79,8 +83,7 @@ pub(super) fn split_as_settled(doc: &Doc) -> Result<(), String> {
         let settled = doc.number(&format!("settled.{member}"))?;
         if rungs != u128::from(settled) {
             return Err(format!(
-                "{} gives {rungs} {counted} a second over its rungs and {settled} settled: they \
-                 count other seconds",
+                "{} gives {rungs} {counted} a second over its rungs and {settled} settled: {why}",
                 doc.name
             ));
         }

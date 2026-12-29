@@ -1312,7 +1312,7 @@ fn a_raw_side_at_saturation_whose_payload_rate_its_rungs_do_not_sum_to_is_unread
     };
     let reasons = [
         "raw-3 gives 6553600000 payload bytes a second over its rungs",
-        "7602176000 settled",
+        "7602176000 settled: they state other payloads of the same bytes",
     ];
     refused("unread", &reasons, &edited("hit", "saturation", apart));
 }
@@ -2102,6 +2102,22 @@ fn nine_void_pairs_leave_one_whole_pair_of_one_order_and_the_row_names_the_first
     assert!(why.starts_with(first), "{why}");
 }
 
+    let nine = Made {
+        raw_first: |_| true,
+        edit: |name, text| match name {
+            "cache-3" => swapped(text, "\"failed\": 0", "\"failed\": 101"),
+            _ => text,
+        },
+        ..made("hit", "half")
+    };
+    let (_, record) = judged(&[nine]);
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.pairs", "9"),
+            ("rows.0.builds.0.raw_first", "9"),
+        ],
+    );
 #[test]
 fn a_fill_s_limit_reads_the_fills_in_flight_and_not_the_workload_s_concurrency() {
     let slow = |edit| {
@@ -2155,13 +2171,13 @@ fn a_mix_at_saturation_below_its_ceiling_reads_unknown_beside_a_busy_owner() {
 fn a_share_whose_lines_are_not_taken_exits_3_beside_its_record_and_one_with_none_to_take_exits_0() {
     let case = Case::new(&[made("hit", "saturation")]);
     let unwritten = |why: &str| format!("measure-host: the lines are not written whole: {why}\n");
-    let full = File::options().write(true).open("/dev/full");
-    let full = Stdio::from(full.expect("/dev/full opens"));
+    let full = || File::options().write(true).open("/dev/full");
+    let full = || Stdio::from(full().expect("/dev/full opens"));
     let pipe = unread(io::pipe().expect("a pipe"), "measure-host", UNREAD_WITHIN);
     for (name, sink, said) in [
         (
             "full",
-            full,
+            full(),
             unwritten("No space left on device (os error 28)"),
         ),
         (
@@ -2169,7 +2185,7 @@ fn a_share_whose_lines_are_not_taken_exits_3_beside_its_record_and_one_with_none
             Stdio::from(pipe),
             unwritten("Broken pipe (os error 32)"),
         ),
-        ("closed", Stdio::null(), String::new()),
+        ("closed", full(), String::new()),
     ] {
         let status = if said.is_empty() { 0 } else { 3 };
         let record = case.scratch.0.join(name);
@@ -2591,10 +2607,23 @@ fn a_length_or_a_cutoff_of_two_forms_and_rungs_that_count_other_seconds_are_unre
             &["they count other seconds"],
             &two("hit", load, whole),
         );
+    let behind: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2, \
+             \"payload_bytes_per_s\": 6553600000}]}]",
+            "\"load_ahead_s\": 19, \"depth\": 32, \"queues\": 2, \
+             \"payload_bytes_per_s\": 6553600000}, {\"road\": \"spdk\", \
+             \"serial\": \"DRIVE0\", \"load_ahead_s\": 20, \"depth\": 16, \"queues\": 2, \
+             \"payload_bytes_per_s\": 6553600000}]}]",
+        ),
+        _ => text,
+    };
     }
 }
 
 #[test]
+        refused("ceiling", &reasons, &edited("hit", load, behind));
 fn a_ceiling_point_s_payload_rate_that_its_rungs_do_not_sum_to_is_unread() {
     fn apart(text: String) -> String {
         let rung = "\"bytes_per_s\": 6553600000, \"payload_bytes_per_s\": 6553600000";
@@ -2621,7 +2650,7 @@ fn a_ceiling_point_s_payload_rate_that_its_rungs_do_not_sum_to_is_unread() {
     };
     let reasons = [
         "ceiling-point gives 13107200000 payload bytes a second over its rungs",
-        "14000000000 settled",
+        "14000000000 settled: they state other payloads of the same bytes",
     ];
     refused("unread", &reasons, &two("hit", "saturation", point));
 }
@@ -2730,6 +2759,19 @@ fn a_rung_over_device_queues_of_one_half_is_unlike_one_over_both() {
         _ => text,
     };
     let reasons = [
+    let under: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"ceiling\": {\"payload_bytes_per_s\": 6553600000}",
+            "\"ceiling\": {\"payload_bytes_per_s\": 6553599999}",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "sweep-0: its random-read climb states a ceiling of 6553599999",
+        "its held rung gave 6553600000",
+    ];
+    refused("unread", &reasons, &edited("hit", "saturation", under));
         "queue spread: 2 device queues, 1 of them odd",
         "2 device queues, 2 of them odd",
     ];
@@ -2822,6 +2864,30 @@ fn a_mix_at_saturation_takes_no_raw_side_that_was_paced_at_the_cache_s_own_rate(
         _ => text,
     };
     let reasons = ["110000 requests a second, where a mix at saturation asks unpaced"];
+    let one_queue: Edit = |name, text| match name.split_once('-') {
+        Some(("raw", at)) if !at.starts_with("state") => {
+            swapped(text, "[[8, 9], [9, 10],", "[[8, 9], [9, 9],")
+        }
+        _ => text,
+    };
+    let reasons = [
+        "queue spread: 2 device queues, 1 of them odd",
+        "1 device queues, 1 of them odd",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", one_queue));
+    let slice: Edit = |name, text| match name.split_once('-') {
+        Some(("raw" | "ceiling", at)) if !at.starts_with("state") => swapped(
+            text,
+            "\"DRIVE1\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 10],",
+            "\"DRIVE1\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 11],",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "the settings differ in queue spread: the ceiling sweep-0 has",
+        "queue spread: 2 device queues, 1 of them odd, 2 device queues, 2 of them odd",
+    ];
+    refused("unlike", &reasons, &two("hit", "half", slice));
     refused("unlike", &reasons, &edited("mixed", "saturation", paced));
 }
 
@@ -3245,3 +3311,21 @@ fn a_side_of_another_condition_than_the_series_states_is_refused_with_both_print
     ];
     refused("unlike", &reasons, &edited("hit", "half", cache));
 }
+    let kept: Edit = |name, text| match name.split_once('-') {
+        Some(("cache", "state-3")) => swapped(text, "\"exit\": 0", "\"exit\": 1"),
+        Some(("cache", "3")) => text,
+        Some(("cache", at)) if !at.starts_with("state") => swapped(
+            text,
+            "\"clock\": \"segment\"",
+            "\"clock\": \"segment-untrusted\"",
+        ),
+        _ => text,
+    };
+    let (_, record) = judged(&twelve("hit", "half", kept));
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.pairs", "11"),
+            ("series.0.voids.0.word", "cut"),
+        ],
+    );
