@@ -1008,6 +1008,35 @@ fn a_recorded_soak_failure_outranks_a_drain_error() {
 }
 
 #[test]
+fn a_run_that_ended_on_an_error_also_names_the_teardown_that_failed_behind_it() {
+    use super::bound::closed;
+    let ran = || Err("clock: Unread".to_owned());
+    let finished = || Err("environment finish: Busy".to_owned());
+    assert_eq!(
+        [
+            closed(ran(), finished()),
+            closed(ran(), Ok(())),
+            closed(Ok(None), finished()),
+            closed(Ok(None), Ok(())),
+        ],
+        [
+            Err("clock: Unread; environment finish: Busy".to_owned()),
+            ran(),
+            Err("environment finish: Busy".to_owned()),
+            Ok(None),
+        ],
+        "the run's error stands first. An end that gives it alone tells no one that the environment stayed up"
+    );
+    let source = include_str!("bound.rs");
+    let text = &source[source.find("\npub(super) fn bound_run<").unwrap()..];
+    let body = crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+    assert!(
+        body.ends_with("||release(arena));closed(outcome,finished)})"),
+        "the run's last act joins its outcome and its teardown: {body}"
+    );
+}
+
+#[test]
 fn a_body_cap_near_the_address_space_is_a_configuration_error() {
     let config = SoakConfig {
         body_cap: usize::MAX,
