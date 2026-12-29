@@ -140,8 +140,8 @@ use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::beat::{self, BeatError, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
-    MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch, WatchBounds,
-    WatchRefusal,
+    Heard, MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch,
+    WatchBounds, WatchRefusal,
 };
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::detect::{Failure, Liveness};
@@ -679,7 +679,7 @@ impl Agent {
         self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
         (self.outstanding).retain(|(sent, _, _)| sent.issued.saturating_add(kept_for) >= now);
-        let asked: Vec<(Host, [u8; 16], ProbeRequest)> = (inputs.probes.iter())
+        let asked: Vec<(Host, [u8; 16], ProbeRequest, bool)> = (inputs.probes.iter())
             .filter_map(|bytes| self.received_probe(bytes, now, &mut out))
             .collect();
         let healthy = self.healthy(now);
@@ -702,8 +702,11 @@ impl Agent {
                 out.refused.push(refusal);
             }
         }
-        for (requester, boot, request) in asked {
-            self.answer((requester, boot), request, now, inputs.clock, &mut out);
+        for (requester, boot, request, hears) in asked {
+            match hears {
+                true => self.tell((requester, boot), request, now, &inputs, &mut out),
+                false => self.answer((requester, boot), request, now, inputs.clock, &mut out),
+            }
         }
         self.nominate(now, inputs.clock, healthy, &mut out.messages);
         if now >= self.beat_at {
@@ -735,7 +738,7 @@ impl Agent {
         bytes: &[u8],
         now: u64,
         out: &mut Outputs,
-    ) -> Option<(Host, [u8; 16], ProbeRequest)> {
+    ) -> Option<(Host, [u8; 16], ProbeRequest, bool)> {
         let keyed = |host: Host| self.keys.peer(host).map(|peer| peer.keyed);
         let decoded = probe::open(bytes, self.own, keyed);
         let (prober, boot, request, reading) = match decoded {
@@ -744,7 +747,25 @@ impl Agent {
                 return None;
             }
             Ok((requester, boot, Message::Request(request))) => {
-                return Some((requester, boot, request));
+                return Some((requester, boot, request, false));
+            }
+            Ok((requester, boot, Message::Ask(request))) => {
+                return Some((requester, boot, request, true));
+            }
+            Ok((prober, boot, Message::Answer { request, hearing })) => {
+                let heard = Heard {
+                    request,
+                    prober,
+                    hearing,
+                };
+                match boot == self.boot && self.asked.contains_key(&request.suspect) {
+                    true => {
+                        let refused = self.watch.hear(heard, now).err();
+                        (out.refused).extend(refused.filter(|kind| *kind != WatchRefusal::Stale));
+                    }
+                    false => out.probes_refused.push(ProbeError::Unrequested),
+                }
+                return None;
             }
             Ok((prober, boot, Message::Reply { request, reading })) => {
                 (prober, boot, request, reading)
@@ -815,6 +836,22 @@ impl Agent {
         };
         let reply = Message::Reply { request, reading };
         let bytes = probe::seal(&reply, boot, self.own, requester, &self.keys.own.keyed);
+        out.probes.push((requester, bytes));
+    }
+
+    fn tell(
+        &self,
+        (requester, boot): (Host, [u8; 16]),
+        request: ProbeRequest,
+        now: u64,
+        inputs: &Inputs<'_>,
+        out: &mut Outputs,
+    ) {
+        let acked = (self.acked).binary_search_by_key(&request.suspect, |acked| acked.host);
+        let age = acked.ok().map(|at| now.saturating_sub(self.acked[at].at));
+        let hearing = (self.watch).hearing(request.suspect, age, now, inputs.clock);
+        let answer = Message::Answer { request, hearing };
+        let bytes = probe::seal(&answer, boot, self.own, requester, &self.keys.own.keyed);
         out.probes.push((requester, bytes));
     }
 
@@ -902,6 +939,7 @@ impl Agent {
 
     fn request(&mut self, probes: &mut Vec<(Host, [u8; probe::LEN])>) {
         let current: Vec<ProbeRequest> = self.watch.probes().collect();
+        let asks: Vec<ProbeRequest> = self.watch.asks().collect();
         for request in current {
             let (count, sent) = match self.asked.get(&request.suspect) {
                 Some(asked) if asked.last == request => continue,
@@ -916,6 +954,16 @@ impl Agent {
                     probe::seal(&message, self.boot, self.own, prober, &self.keys.own.keyed),
                 ));
                 self.outstanding.push((request, prober, false));
+            }
+            let message = Message::Ask(request);
+            for &(host, partition) in self.watch.placement() {
+                if asks.contains(&request) && host != self.own && partition != request.partition {
+                    let keyed = &self.keys.own.keyed;
+                    probes.push((
+                        host,
+                        probe::seal(&message, self.boot, self.own, host, keyed),
+                    ));
+                }
             }
             let asked = Asked {
                 last: request,
