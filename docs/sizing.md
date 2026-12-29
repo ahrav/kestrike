@@ -1467,6 +1467,56 @@ that measure stood under the ceiling's bytes.
 [The failover runbooks](runbooks/failover/README.md) hold the operator's
 steps for both.
 
+## How long a deploy takes
+
+A deploy restarts each owner of the zone once, under the deploy gate of the
+zone loop, which admits at most one restart a tick
+([RB-wave](runbooks/failover/RB-wave.md)). With one host restarting at a
+time (`{wave_hosts}` 1) each owner takes the longer of two times:
+
+- two ticks and the time in which the owner answers nothing across its
+  restart: one tick until the request leaves, and about one until a report
+  shows the new tenure;
+- the wave's observation window (`{wave_window_us}`), from the restart to the
+  report that ends it.
+
+The first checkpoint of a new tenure comes on top, about 63 s at this plan's
+capture ceiling, once behind the first restart of the wave and once at the end
+of each color. At a `tick_us` of 10 s, a window of 10 s and two colors:
+
+| Zone, 4 owners a host | An owner dark for 5 s | An owner dark for 60 s |
+| --- | --- | --- |
+| 24 hosts | 42 to 46 minutes | 2.2 hours |
+| 96 hosts | 2.7 to 2.8 hours | 8.6 hours |
+
+A `{wave_hosts}` of `c` divides the restarts' part by up to `c`, down to one
+tick an owner: with 2 hosts at a time 96 hosts took 1.5 hours with owners dark
+for 5 s and 4.4 hours with 60 s. A window or a spacing above those times takes
+their place: a window of 300 s makes it 32 hours.
+
+**Keep `{wave_hosts}` at 2 or under, and at 1 while a host of the zone reports
+itself unhealthy.** Three hosts that report themselves unhealthy at once stop
+every takeover that rests on such a report (`SELF_SUSPECT` in
+`crates/kestrike/src/host/agent.rs`). A build that fails behind its first
+restart at 3 hosts a time then leaves each shard it reached with no owner until
+a person acts, and at 2 each such shard moves to its standby in about 12
+minutes. More hosts at a time took 69 minutes at the best.
+
+What a bad day adds:
+
+- **A lost host** holds the wave for about 13 minutes at a `detach_settle_us`
+  of 300 s, and then until a person retires that host in the directory. Where
+  the lost host still owed a restart, the wave needs a new release id, which
+  restarts every owner of each color that it names.
+- **A rollback** carries a new release id as well, so it takes as long as the
+  whole of each color that the wave has begun, whatever share of it had moved.
+- **The zone's own rolls** count against `{wave_hosts}`: with rolls of 10 s,
+  96 hosts at one host a time took 8.7 to 11 hours.
+
+These figures are of the zone loop and its gate over simulated hosts, volumes
+and store, on a simulated clock. No deploy of a real zone was timed, and no
+document gives the time in which an owner is dark across a restart.
+
 ## What a zone cannot do
 
 - Serve a service as one cache: a client process reaches the hosts of one
