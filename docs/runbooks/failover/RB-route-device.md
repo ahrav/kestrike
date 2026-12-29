@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -45,6 +45,31 @@ things keeps the log closed. The store does not answer the owner's writes, which
 try, which sends the store no request and raises none of these counts: the length of the hold alone shows no fault of
 the store. Record the recovery line and the counts, and where a minute passes with no `fills-open` line, escalate to
 `{escalation_owner}`.
+
+The recovery line is written once, with the first complete hit of a tenure that serves, so a start whose warm load was
+refused writes none: its counts stand in `entries.retention` and in the owner's open line, and
+[RB-blocker](RB-blocker.md#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read) reads them. RB-blocker also reads
+`suffix-tails`, `failed-reads` and `failed-read-units`. The other fields, one row each:
+
+| Field | What it holds | What a person does |
+| --- | --- | --- |
+| Tenure `recovery g <g> a <a>` | The tenure that wrote the line, as `entries.tenure` reads it. | Hold it against the shard record's `(g, 2E)` first. A line of an earlier tenure says nothing of the tenure that serves now. |
+| Span `initialization` | The span from the attach's first tick to the end of the load. Each of the six spans reads `<start>..<end> operations <n> rows <n>` in ticks of one clock, with `-` for an end that the line came ahead of or a span that never began. | Where the first hit came late, find the longest of the six spans and record it with the row `first-hit-slow` of [RB-route-recovery](RB-route-recovery.md). |
+| Span `adoption` | The owner's take-over of its helpers' results; `operations` counts them. | As `initialization`. |
+| Span `replay` | The span up to `live`; `rows` counts the entries taken into the index. | As `initialization`. |
+| Span `first-safe-hit` | The first complete read at `live`, the event that writes the line. | As `initialization`. |
+| Span `retained-readiness` | The moment a restored entry could first be read; `rows` counts the restored entries. It reads `-..-` where the start restored none. | As `initialization`. |
+| Span `fill-readiness` | The first payload write at `live`. It reads `-..-` where the first hit came ahead of it. | None for `-..-`: the line is not written again when a fill follows. |
+| Count `installed` | The entries that the warm load restored, those among them that read expired included. | Where it reads 0 and the shard record named a checkpoint at the start, read `omitted` and `expired`, and take the shard as started cold. |
+| Count `omitted` | The entries that the load left out because they carry no expiry pair or the shard's coverage of its INVALIDATEs names them. | None for a few. Where it reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md). |
+| Count `expired` | The entries that the load left out because their deadline had passed. | None. |
+| Count `failed-units` | The units of the checkpoint slot that failed their check. The entries with a row on a failed data unit are lost, and fills wait for the tenure's first Publish. | Go by the row `retention-damage` of [RB-route-recovery](RB-route-recovery.md), which fires once for the tenure. |
+| Count `unread-units` | The data units of the slot that the device could not read and that the load gave up, with the entries on them. | As `failed-units`. Where two tenures in a row read above 0, that row names the escalation to `{escalation_provider}`. |
+| Count `suffix-damage` | The suffixes with a damaged block in their recorded history. A load that finds one is refused, so the line reads 0. | Above 0 the owner served over a history that it had to refuse: keep the line and escalate to `{escalation_owner}`. |
+| Count `suffix-dropped` | The inserts behind such a damaged block. The line reads 0 for the same reason. | As `suffix-damage`. |
+| Count `suffix-unread` | The journal places that the load could not read. A load that has one is refused, so the line reads 0. | As `suffix-damage`. |
+| Count `slot-superseded` | The checkpoint's entries that a later journal record replaced. | None: it is the journal's ordinary work. |
+| Count `slot-withheld` | The checkpoint's entries from a session that the load does not admit. A load that has one is refused, so the line reads 0. | As `suffix-damage`. |
 
 ## Decision table
 
