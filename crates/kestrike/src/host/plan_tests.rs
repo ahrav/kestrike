@@ -7172,6 +7172,7 @@ fn changed_over(config: Config, span: (u64, u64), stepping: Stepping) -> (u64, u
 struct Changed {
     published: u64,
     acknowledged: u64,
+    late: u64,
     refused: u64,
     record: ShardRecord,
 }
@@ -7187,7 +7188,7 @@ fn changed_each(
     let changes = seconds * 10_000 / pace;
     let named = |change: u64| (object_key((change % 16) as u8 + 1), 1 + change / 16);
     let (mut put_next, mut refused, mut acknowledged) = (0_u64, 0_u64, 0_u64);
-    let mut published = 0_u64;
+    let (mut published, mut late) = (0_u64, 0_u64);
     let mut cached: Vec<u64> = Vec::new();
     for tenure in 0..tenures {
         let (first, last) = (tenure * changes, tenure + 1 == tenures);
@@ -7208,10 +7209,12 @@ fn changed_each(
             let at_rest = journal_at_rest(round);
             let client = &mut round.clients[0];
             while let Some(invalidated) = client.take_invalidated() {
-                let before = waiting.len();
-                waiting
-                    .retain(|&(change, ..)| named(change) != (invalidated.key, invalidated.high));
-                acknowledged += (before - waiting.len()) as u64;
+                waiting.retain(|&(change, from, sent)| {
+                    let left = named(change) != (invalidated.key, invalidated.high);
+                    acknowledged += u64::from(!left);
+                    late += u64::from(!left && sent >= Some(from + CHANGE_ROUNDS));
+                    left
+                });
             }
             for (change, from, sent) in &mut waiting {
                 let due = sent.is_none_or(|sent| rounds >= sent + CHANGE_ROUNDS);
@@ -7264,6 +7267,7 @@ fn changed_each(
     Changed {
         published,
         acknowledged,
+        late,
         refused,
         record: volume.shard(),
     }

@@ -360,6 +360,7 @@ impl<P: Platform> Storage<P> {
         ) && access.tables().state.ledger.retired != 0
         {
             self.returns.asks.store(true, Ordering::Relaxed);
+            self.returns.presses.store(true, Ordering::Relaxed);
             self.returns.awaited.store(true, Ordering::Relaxed);
         }
         access.release();

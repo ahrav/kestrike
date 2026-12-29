@@ -1126,8 +1126,8 @@ fn a_prepare_that_finds_no_slot_while_a_removal_waits_for_its_certified_end_wait
                 "the waiting PUT holds its fill record alone: no slot is claimed and no unit taken"
             );
             assert!(
-                scene.storage.asks_certified(),
-                "the storage asks the store for a certified end while the fill waits"
+                scene.storage.asks_certified() && scene.storage.presses_certified(),
+                "the storage asks the store for a certified end while the fill waits, and the ask serves a claim"
             );
             take_progress_visits();
             scene.polls(5);

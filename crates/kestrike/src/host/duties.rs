@@ -533,6 +533,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// adopted job with zero throttled replies doubles it,
     /// up to [`AT_ONCE`].
     page_most: usize,
+    /// When `page_due` is set, a certified-end ask counts only if it serves a claim.
+    page_due: bool,
     page_retried: Vec<u16>,
     acknowledged: Vec<CoverageEntry>,
     capture: Option<capture::Capture>,
@@ -691,6 +693,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_quiet: None,
             page_misses: 0,
             page_most: AT_ONCE,
+            page_due: false,
             page_retried: Vec::new(),
             acknowledged: Vec::new(),
             capture: None,
@@ -838,6 +841,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if !covers {
             self.page_quiet = None;
         }
+        let midway = self.page_after.is_some();
         let mut pages = Vec::new();
         if !paged
             && covers
@@ -848,8 +852,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.publish(owner, now, true);
             return Some(exit);
         }
-        // A step by need goes ahead of the pass, whose Publish holds the lane for its store call. Adopting a step
-        // leaves the set and the lane available to the pass for that turn.
+        let wrapped = midway && self.page_after.is_none();
+        self.page_due = covers && pages.is_empty() && (paged || wrapped) && !yields;
         // A submitted step shares one lane job with the turn's page requests.
         let steps = !stepped && self.open == Open::Opened && !self.roll_sealed();
         let beside = steps && !pages.is_empty() && now >= self.step_at;
@@ -1904,7 +1908,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if self.period_only {
             return false;
         }
-        now >= self.need_at && self.lane.storage().asks_certified()
+        now >= self.need_at && self.ask_counts()
+    }
+
+    fn ask_counts(&self) -> bool {
+        let storage = self.lane.storage();
+        storage.asks_certified() && (!self.page_due || storage.presses_certified())
     }
 
     /// `suffix_moved` gates early calls to [`Duties::needed`].
@@ -1946,7 +1955,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let stamp = storage.suffix_stamp();
         let SuffixBounds { step, margin, .. } = self.bounds;
         let held = self.due.unwrap_or_default();
-        let waits = storage.asks_certified();
+        let waits = self.ask_counts();
         let needed = storage.with_suffix_counted(|log| {
             log.extension(step, margin).is_some()
                 || log.certification_due(margin)
