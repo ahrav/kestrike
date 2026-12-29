@@ -4790,6 +4790,101 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
 }
 
 #[test]
+fn a_renewal_compares_the_slot_the_version_and_the_value_and_publishes_the_bytes_that_it_compared()
+{
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let item = |version: u64, value: &[u8]| Item {
+        version: Version::new(version).unwrap(),
+        value: value.to_vec(),
+    };
+    let exact = |expect: u64, value: &[u8]| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: value.to_vec(),
+    };
+    let value = SLOT_HEAD as u64;
+    let moved = vec![
+        (SECOND, slot(SECOND, &item(3, b"three"))),
+        (0, slot(0, &item(1, b"one"))),
+    ];
+    let torn = vec![(value, b"T".to_vec()), (SECOND + value, b"T".to_vec())];
+    let rows = [
+        ("value", false, vec![(0, slot(0, &item(3, b"other")))]),
+        ("version", false, vec![(0, slot(0, &item(4, b"three")))]),
+        ("slot", false, moved),
+        ("no-record", false, torn),
+        ("behind", true, vec![(0, slot(0, &item(1, b"one")))]),
+    ];
+    let mut seen = Vec::new();
+    for (part, behind, places) in rows {
+        let state = state(&format!("renewal-part-{part}"));
+        let record = state.join("shard-1");
+        let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let mut earlier = open();
+        let made = [
+            earlier.write(&key, &Write::Create(b"one".to_vec())),
+            earlier.write(&key, &exact(1, b"two")),
+            earlier.write(&key, &exact(2, b"three")),
+        ];
+        drop(earlier);
+        let committed = |version: u64| Outcome::Committed(Version::new(version).unwrap());
+        assert_eq!(
+            made,
+            [1, 2, 3].map(committed),
+            "premise: version 3 in the first slot beside version 2 in the second"
+        );
+        let before = fs::read(&record).unwrap();
+        let mut left = before.clone();
+        for (at, bytes) in &places {
+            let at = usize::try_from(*at).unwrap();
+            left.resize(left.len().max(at + bytes.len()), 0);
+            left[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        let stood = fs::metadata(&record).unwrap().ino();
+        let at = record.clone();
+        let change: Box<dyn FnOnce()> = Box::new(move || {
+            let file = OpenOptions::new().write(true).open(&at).unwrap();
+            for (place, bytes) in &places {
+                file.write_all_at(bytes, *place).unwrap();
+            }
+        });
+        let hook: Box<dyn FnOnce()> = match behind {
+            false => change,
+            true => Box::new(move || HEADED.set(Some((SECOND, change)))),
+        };
+        HEADED.set(Some((SECOND, hook)));
+        let mut store = open();
+        let read = format!("{:?}", store.read(&key));
+        let changed = HEADED.take().is_none();
+        let kept = fs::metadata(&record).unwrap().ino() == stood;
+        let bytes = fs::read(&record).unwrap();
+        drop(store);
+        remove(&state);
+        assert!(
+            changed,
+            "premise ({part}): the file changed inside the read"
+        );
+        seen.push((part, read, kept, bytes == left, bytes == before));
+    }
+    let unavailable = format!("{:?}", Err::<Option<Item>, _>(Unavailable));
+    let three = format!("{:?}", Ok::<_, Unavailable>(Some(item(3, b"three"))));
+    let refused = |part| (part, unavailable.clone(), true, true, false);
+    assert_eq!(
+        seen,
+        [
+            refused("value"),
+            refused("version"),
+            refused("slot"),
+            refused("no-record"),
+            ("behind", three, false, false, true),
+        ],
+        "(the part that changes; the read; whether the name keeps its file, holds the changed bytes, holds \
+         the bytes ahead of the change). A renewal that compares the slot alone publishes the first two \
+         rows' change, one that compares the version and the value alone the third row's, and one that \
+         validates one read of the file and publishes another the fifth row's"
+    );
+}
+
+#[test]
 fn a_renewal_refused_for_a_changed_record_file_leaves_a_staging_copy_of_the_validated_record() {
     let state = state("renewal-refused-staging");
     let key = Key::Shard(Shard::new(1).unwrap());
