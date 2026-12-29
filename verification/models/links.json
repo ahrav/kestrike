@@ -334,8 +334,8 @@
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "b2775b1eb02db439e4bbe5b796a40f2e4eaca418852cc3b181c10c35e9baba78"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "8958e01a92a498c05bff621053b0788f45e1092bfd94d2e7df72082c836bc144"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "7db7eec66ce8fd526abc8a3621ae298bf394d1e55d6a233f1fb6c8066865417c"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "52c0864469257e338f30cd307e82e2fab52aed357c4070084a113bd3ce3bffbb"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "e822e53bf86188c45c429d985b960ebfe5b6917387696618d20f9388f1159a3d"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "8de050360708faaa1a7e2a5dee6eab6a2da8267a5f6ad30baea0e80f67ba51b2"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "15b5d7fbf8cc237657bea851ad03c9130b2cefeb926a782876ec521aeef5d90b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "55f753a47bd16b48e6bbf00dcc9c3ab297e694f726f2c2ab0088f8b101189624"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "76b8399e277818a22e7885c1386b4bcc581760b7dd336b6425efdfb3d0631321"},
@@ -374,7 +374,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OTimeout",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn tick<C, P: Platform>(", "digest": "8a823fc3385b5d84c7719496e1e0f7ae71918f1d797c4dcb87b1d5e73489da84"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn tick<C, P: Platform>(", "digest": "e5803c40a0abd736e71bd77affcb4ca75c87bdba293e76557228063dbff0373d"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn ending(&self, status: Status) -> Status", "digest": "2d234f207a822f3f1883998b6a0b7a292aff4456f8fa035b75d3c6c5778944f9"}
       ],
       "note": "`tick` fails each PUT whose deadline passed and that is not draining, `TimedOut` unless a wait for a free run names its own status, which for a waiting claim is the status of the refusal its last claim met, and for a claim whose latest ask the suffix log refused `Contended` where the tenure requires a log that never opened and `ObjectPressure` otherwise; such a waiter's deadline is the earlier of its own and `run_wait_us` behind the turn its wait began. `Put::ending` answers `UnknownOutcome` instead when the PUT holds no stage, as after an unwind of its stage; Lifecycle has no unwind, and its `OTimeout` always fails `TimedOut`. A ready PUT whose publication waits for the suffix log's room ends `ObjectPressure` at its deadline, the status of a record the log refuses, where the model fails `TimedOut`. A ready PUT whose publication returned its fill for a busy lock ends `Contended` at its deadline, where the model fails `TimedOut`."
@@ -410,8 +410,8 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "eb4653e59642012ed1d3b8bcb01bcd8d70778078c98620768f9f9907f1768436"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "8958e01a92a498c05bff621053b0788f45e1092bfd94d2e7df72082c836bc144"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "7db7eec66ce8fd526abc8a3621ae298bf394d1e55d6a233f1fb6c8066865417c"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "52c0864469257e338f30cd307e82e2fab52aed357c4070084a113bd3ce3bffbb"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "e822e53bf86188c45c429d985b960ebfe5b6917387696618d20f9388f1159a3d"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "8de050360708faaa1a7e2a5dee6eab6a2da8267a5f6ad30baea0e80f67ba51b2"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "15b5d7fbf8cc237657bea851ad03c9130b2cefeb926a782876ec521aeef5d90b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "55f753a47bd16b48e6bbf00dcc9c3ab297e694f726f2c2ab0088f8b101189624"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "76b8399e277818a22e7885c1386b4bcc581760b7dd336b6425efdfb3d0631321"}
@@ -498,7 +498,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RTerminal",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64)", "digest": "37d1d910f473b1a39feda29e52f921dac578b9204bcdfb935b35e12970965226"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64)", "digest": "27dcafb96ee886381018431f2d8643918ecd015d6636248cfeafc42b1ce31161"}
       ],
       "note": "`apply_read` takes a read command's terminal: the current command's bytes move to verification and a command ahead's wait as `arrived`, where, on a volume that gave its taker to a checking thread, the chunks of a command ahead in the current extent go to that thread once the extent's header verified; they are compared and exposed only when the command is the current one. The model's terminal has no failure; the code's failed, short and quiesced terminals end the read. On a volume that follows its short reads `apply_read` also tells the `following` module whether the applied terminal is that of a command that carries its whole record, is short and belongs to a record still in `Reading`, which arms one following read for the tick's work step. The model has no following read, and the call changes no read's state. For a terminal that carries bytes it also requests the cache line of the slot record that the read's right returns on, a hint that changes no state. `apply_read` also takes the terminal of the second command that an ended read submitted for its failed command, behind a failed check on every kind and behind a failed command on a volume whose kind row sets `one_copy`: that terminal changes no chunk and no outcome, frees the record once no command of the read is outstanding, as the terminal of an ended read's command ahead does, and, where the second command failed in the first one's class, records the command's units and the object in two entries of the failed-range table and counts in the volume's report a pair that the table refuses: its bytes have the checksum of the bytes that failed their check, or the device failed it behind a command the device failed. The model's terminal has no failure, so no run of the model reaches a second command. On a volume whose kind keeps the read count, `apply_read` also adds the blocks the command crossed to the object's slot and its stretch, which changes no read's state."
     },
@@ -775,8 +775,8 @@
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "42ba350cd9094dc78172eddf7eb27bcf49bb5a11c7a8cc99c03be2dcfafb287e"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "592540a61240572a62359267925f36c3fab6560488d8daa66235365db84b52b3"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "b2775b1eb02db439e4bbe5b796a40f2e4eaca418852cc3b181c10c35e9baba78"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "52c0864469257e338f30cd307e82e2fab52aed357c4070084a113bd3ce3bffbb"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "e822e53bf86188c45c429d985b960ebfe5b6917387696618d20f9388f1159a3d"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "8de050360708faaa1a7e2a5dee6eab6a2da8267a5f6ad30baea0e80f67ba51b2"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "15b5d7fbf8cc237657bea851ad03c9130b2cefeb926a782876ec521aeef5d90b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "55f753a47bd16b48e6bbf00dcc9c3ab297e694f726f2c2ab0088f8b101189624"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "76b8399e277818a22e7885c1386b4bcc581760b7dd336b6425efdfb3d0631321"},
