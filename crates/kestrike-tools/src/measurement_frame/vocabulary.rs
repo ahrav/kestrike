@@ -220,9 +220,10 @@ pub const NO_PATCH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495
 /// entry's verdict and the equality of the key's campaign with the receipt's. A campaign whose own
 /// policy pin names a later version derives its id from its target's class, field and projected
 /// stratum as well, and its target resolves only on an entry that holds an evidence kind, under a
-/// key that names a campaign as a nonempty text and whose class the judging frame does not exclude
-/// for the key's field, as [`cited`](super::cited) states: the frame's row classes do not name the
-/// field without the class, and the field is no warm-only one under the cold class. Such a
+/// key that names a campaign as a nonempty text, whose field the judging frame defines as a field
+/// or as a stage, whose class that frame does not exclude for the field, and over an entry whose
+/// kind the frame's term admits, as [`cited`](super::cited) states: the frame's row classes do not
+/// name the field without the class, and the field is no warm-only one under the cold class. Such a
 /// campaign that names a target stands only where its measured commit registers that term at
 /// [`CLAIMED_IMPROVEMENT`], as [`unregistered`](super::campaign::unregistered) states.
 pub(super) const LAST_TARGETLESS: u64 = 6;

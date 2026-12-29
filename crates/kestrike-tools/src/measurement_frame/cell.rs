@@ -136,6 +136,32 @@ pub(super) fn contains(container: &Value, item: &Text, what: &str) -> Result<boo
     }
 }
 
+/// `admits_kind` tells whether `term`, a field or a stage of a frame, admits evidence of `kind`:
+/// whether [`contains`] finds `kind` in the term's `evidence`. [`judge_cell`] asks it for a cell,
+/// the columns for a row and [`cited`](super::cited) for a target's entry. `what` names the term
+/// and then its `evidence` in the faults, so each caller keeps its own words.
+///
+/// # Errors
+///
+/// A [`Refusal::fault`] under `what[0]` where `term` is no object or holds no `evidence`, and the
+/// fault of [`contains`] under `what[1]` where that `evidence` is a number, a boolean or null.
+pub(super) fn admits_kind(term: &Value, kind: &Text, what: [&str; 2]) -> Result<bool, Refusal> {
+    contains(member(term, "evidence", what[0])?, kind, what[1])
+}
+
+/// The sentence for evidence of `kind` under `field`, whose term does not admit that kind: the
+/// reason of the entry [`judge_cell`] returns for such a cell, and the citation problem
+/// [`cited`](super::cited) gives for such an entry.
+pub(super) fn unadmitted(field: &Text, kind: &Text) -> Text {
+    text!(
+        "field ",
+        field,
+        " admits no ",
+        kind,
+        " evidence; a column credits only its own kind"
+    )
+}
+
 const CELL: &str = "the cell";
 
 const UNNAMED: &str = "the cell names no frame field, class or evidence kind";
@@ -202,19 +228,10 @@ pub fn judge_cell(
     else {
         return Ok(unjudged(string(UNNAMED)));
     };
-    if !contains(
-        member(term, "evidence", "the term")?,
-        &Text::from(kind),
-        "the term's evidence",
-    )? {
+    let kind_text = Text::from(kind);
+    if !admits_kind(term, &kind_text, ["the term", "the term's evidence"])? {
         let field = str_of(member_of(fields, "field", CELL)?);
-        return Ok(unjudged(Value::String(text!(
-            "field ",
-            field,
-            " admits no ",
-            kind,
-            " evidence; a column credits only its own kind"
-        ))));
+        return Ok(unjudged(Value::String(unadmitted(&field, &kind_text))));
     }
     let present = truthy(host);
     let mut reasons = Vec::new();
