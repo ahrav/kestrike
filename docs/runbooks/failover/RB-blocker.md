@@ -4129,7 +4129,7 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   the free space of the state directory's file system first. The incarnation's `open` line names the fault behind
   `refused fresh::Check::Persist error=`: `DurableWrite` with the entry, the step and what the system said, as in
   `DurableWrite(authority: write: No space left on device (os error 28))`, or `Metadata(NoAnswer(...))` for an
-  instance metadata service that gave no answer and `Metadata(Status(503))` for one that answered with that 5xx status. [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request)
+  instance metadata service that gave no answer and `Metadata(Status(503))` for one that answered with that status, as `Metadata(Status(500))` is for a 500. [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request)
   gives the command that shows that line. The start sent no store write and asks for no retirement, and it runs again
   behind the supervisor's backoff, 8 s at the most, until the fault ends: once the host has space, or the service
   answers, the next start goes on with no operator act. Every other `persist` of a shard of shared reach reads `next`

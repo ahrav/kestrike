@@ -329,7 +329,7 @@ impl Metadata for Another {
 }
 
 #[test]
-fn a_first_start_with_no_answer_or_a_5xx_from_the_metadata_service_runs_again_and_opens_on_the_next()
+fn a_first_start_with_no_answer_or_a_503_from_the_metadata_service_runs_again_and_opens_on_the_next()
  {
     let os = |errno| move || io::Error::from_raw_os_error(errno);
     let rows: [(&str, Box<dyn Metadata>); 5] = [
