@@ -1978,7 +1978,7 @@ fn a_fresh_sequence_whose_bump_is_refused_never_installs_and_leaves_the_handle_f
         ("0000:b7:18.0", Arm::Unsent, 0, Check::Bump(unsent), 0),
         ("0000:b8:01.0", landed, 0, Check::Restart, 1),
         (
-            "0000:b9:07.0",
+            "0000:b9:08.0",
             landed,
             SETTLE_ROUNDS,
             Check::Bump(StoreError::Unknown),
