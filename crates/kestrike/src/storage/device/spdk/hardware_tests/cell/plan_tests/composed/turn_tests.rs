@@ -697,6 +697,35 @@ fn ran_phases(ran: &Ran) -> Vec<&'static str> {
     ran.commands.iter().map(|(phase, _)| *phase).collect()
 }
 
+#[test]
+fn a_phase_of_fills_with_a_fill_in_flight_for_each_of_the_plan_s_puts_over_a_volume_that_evicts_ends_no_fill_refused()
+ {
+    let turn = OwnerTurn {
+        puts: 8,
+        run_waiters: 8,
+        requests: 16,
+        ..TURN
+    };
+    let fills = Fills {
+        load: true,
+        reads: false,
+        seconds: 3,
+    };
+    let ran = hits_under(Some(turn), 600, (fills, full_tape));
+    assert_eq!(ran.cell.cut, None);
+    let line = phased(&ran, "fills-load");
+    let issued = count(&line["issued"]["fill"]);
+    assert_eq!(count(&line["ended"]["fill"]["acked"]), issued, "{line}");
+    assert!(count(&line["evicted"]) > 2_000, "the phase evicts: {line}");
+    let waits = count(&line["record_waits"]);
+    assert!(
+        waits > 0,
+        "premise: a start finds every fill record held: {line}"
+    );
+    assert_eq!(line["refused"], json!({}), "{line}");
+    assert_eq!(count(&line["restarted"]), 0, "{line}");
+}
+
 /// The population is three quarters of the objects the volume of 64 MiB holds, and the load's phase of fills runs 3 seconds. The policy evicts first in, first out, so those fills of new keys evict the whole population. The control arms are the cell's turn and a tape whose steady phase fills, which run no `fills-back`.
 #[test]
 fn behind_the_load_s_phase_of_fills_the_planned_turn_fills_the_population_back_and_every_get_behind_it_hits()
