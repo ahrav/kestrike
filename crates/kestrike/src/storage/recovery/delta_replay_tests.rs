@@ -3981,10 +3981,20 @@ fn one_command(session: u64, records: &[(u64, Record)]) -> Medium {
 }
 
 #[test]
-fn the_kinds_other_than_hdd_carry_one_suffix_block_a_command_and_hdd_64() {
+fn ebs_carries_one_suffix_block_a_command_nvme_16_with_no_wait_and_hdd_64_behind_its_wait() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     use crate::storage::device::AttachShape;
-    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, 64]);
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 16, 64]);
+    assert_eq!(
+        [Ebs, Nvme, Hdd].map(AttachShape::suffix_wait_ns),
+        [0, 0, 215_000_000]
+    );
+    assert_eq!(
+        [Ebs, Nvme, Hdd].map(AttachShape::suffix_gathered),
+        [1, 1, 64],
+        "the blocks a command waits to gather, which the plan's queue over a smaller region and its retired \
+         allowance count"
+    );
     assert_eq!(COMMAND_BLOCKS, 64);
 }
 
