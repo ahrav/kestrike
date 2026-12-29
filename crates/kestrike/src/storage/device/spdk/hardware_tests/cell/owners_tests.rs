@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1265,4 +1266,5 @@ fn a_process_that_fell_behind_whole_owners_cuts_the_last_owner_s_record() {
     let cut = serde_json::json!({"cut": cut, "exit": 1});
     assert_eq!(ended([0, 0], false), [life(0), cut]);
     assert_eq!(ended([1, 0], false), [life(1), life(0)]);
+}
 }

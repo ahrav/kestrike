@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1329,4 +1330,5 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
     let quiet =
         "// owner.poll(now)\nconst NOTE: &str = \"owner.poll(now)\"; seats.owner.is_some();";
     assert_eq!(reaches(quiet), std::collections::BTreeSet::new());
+}
 }

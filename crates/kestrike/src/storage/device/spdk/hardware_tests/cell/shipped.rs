@@ -6,6 +6,7 @@
 //!   `crates/kestrike-aws/src/bin/kestrike-owner/`. A change there reaches the cell by hand alone, so each record
 //!   states [`START_ORDER`].
 
+super::binding::head_form! {
 use std::cell::{Cell, RefCell};
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -454,7 +455,6 @@ pub(super) struct Control {
     pub journal: AtomicBool,
     pub looks: AtomicBool,
     pub evicts: AtomicBool,
-    #[cfg(test)]
     pub written: std::sync::atomic::AtomicU64,
 }
 
@@ -1603,10 +1603,10 @@ where
                     let (open, _) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                 }
-                #[cfg(test)]
-                control
-                    .written
-                    .store(owner.put_report().write_commands, Ordering::Release);
+                if cfg!(test) {
+                    let commands = owner.put_report().write_commands;
+                    control.written.store(commands, Ordering::Release);
+                }
                 if control.looks.load(Ordering::Acquire) {
                     let evicts = owner.report().maintenance_evicted > 0;
                     control.evicts.store(evicts, Ordering::Release);
@@ -2303,4 +2303,5 @@ fn driven(
         Provider::Scripted => "scripted",
     };
     Ok(report)
+}
 }

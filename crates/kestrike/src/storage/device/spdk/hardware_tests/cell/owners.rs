@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -1032,4 +1033,5 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
         "processors": named.len(),
         "owners": stated,
     }))
+}
 }

@@ -25,27 +25,12 @@ pub(super) mod clocked;
 #[cfg(test)]
 mod clocked_tests;
 pub(super) mod commands;
+#[cfg(test)]
+mod commands_tests;
 pub(super) mod composition;
 #[cfg(test)]
 mod composition_tests;
-binding::head_form! {
-    pub(super) mod counted;
-    #[cfg(any(test, kestrike_lab))]
-    pub(super) mod lent;
-    #[cfg(any(test, kestrike_lab))]
-    pub(super) mod owners;
-    #[cfg(test)]
-    mod owners_tests;
-    pub(super) mod shipped;
-    #[cfg(test)]
-    mod shipped_tests;
-    #[cfg(test)]
-    mod shipped_ebs_tests;
-    #[cfg(test)]
-    mod shipped_hdd_tests;
-}
-#[cfg(test)]
-mod commands_tests;
+pub(super) mod counted;
 pub(super) mod device;
 #[cfg(test)]
 mod device_tests;
@@ -68,6 +53,8 @@ pub(super) mod json;
 pub(super) mod ledger;
 #[cfg(test)]
 mod ledger_tests;
+#[cfg(any(test, kestrike_lab))]
+pub(super) mod lent;
 pub(super) mod loads;
 pub(super) mod loads_tape;
 #[cfg(test)]
@@ -89,6 +76,10 @@ pub(super) mod ops;
 pub(super) mod owner;
 #[cfg(test)]
 mod owner_tests;
+#[cfg(any(test, kestrike_lab))]
+pub(super) mod owners;
+#[cfg(test)]
+mod owners_tests;
 pub(super) mod pattern;
 pub(super) mod peer;
 #[cfg(test)]
@@ -116,6 +107,13 @@ mod seconds_tests;
 pub(super) mod shape;
 #[cfg(test)]
 mod shape_tests;
+pub(super) mod shipped;
+#[cfg(test)]
+mod shipped_ebs_tests;
+#[cfg(test)]
+mod shipped_hdd_tests;
+#[cfg(test)]
+mod shipped_tests;
 #[cfg(test)]
 pub(super) mod sim;
 pub(super) mod state;

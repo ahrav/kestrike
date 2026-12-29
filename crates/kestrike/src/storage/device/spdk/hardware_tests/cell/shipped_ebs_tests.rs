@@ -1,5 +1,6 @@
 //! The shipped owner of kind `ebs` over a simulated volume that takes reservations and holds itself to two rates.
 
+super::binding::head_form! {
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -815,4 +816,5 @@ fn owner_records_pair(setup: &Setup) -> crate::failover::evidence::Pair {
 fn the_drive_attaches_ahead_of_the_records_and_detaches_a_controller_that_no_connect_took() {
     driven("0000:e7:01.0", true);
     driven("0000:e7:02.0", false);
+}
 }

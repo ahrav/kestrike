@@ -63,8 +63,6 @@ mod batch;
 mod cell;
 #[cfg(test)]
 mod fence_premise;
-#[cfg(test)]
-mod gated;
 #[cfg(not(test))]
 mod gated {
     #[expect(
@@ -73,6 +71,8 @@ mod gated {
     )]
     pub(super) mod authority;
 }
+#[cfg(test)]
+mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]

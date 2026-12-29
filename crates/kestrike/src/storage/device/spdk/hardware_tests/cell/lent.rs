@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -423,4 +424,5 @@ pub(super) fn held(
             (Ok(served), End::Kept(held.to_string()))
         }
     }
+}
 }

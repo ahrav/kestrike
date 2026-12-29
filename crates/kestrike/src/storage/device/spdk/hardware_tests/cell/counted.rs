@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1369,4 +1370,5 @@ fn left(
         lives,
         cut,
     }
+}
 }
