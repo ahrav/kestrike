@@ -666,7 +666,8 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
         let Served::Loaded(loaded, stream) = ended else {
             panic!("the loaded stop ends the service");
         };
-        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+        let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+        assert_eq!(report.outcome, Outcome::Stopped);
         told(&stream, &loaded.reply(&counts(8, 3, 8, 0), true)).unwrap();
         let reply = asker.join().unwrap().expect("the reply reaches its asker");
         let pairs = pairs(&reply);
