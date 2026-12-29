@@ -1,13 +1,15 @@
-//! Two cases use [`contained_behind_a_stalled_stop`] to check that a containment during a stalled port stop wakes the client's callers and retains the client's memory: one uses the client host's ENA port, the other a detached port. A third case uses a scripted function to check that, when a bring-up stage fails, [`raised_or_held`] proves the function has stopped or parks the case thread indefinitely.
+//! Two cases use [`contained_behind_a_stalled_stop`] to check that a containment during a stalled port stop wakes the client's callers and retains the client's memory: one uses the client host's ENA port, the other a detached port. A third case uses a scripted function to check that, when a bring-up stage fails, [`raised_or_held`] ends the case only behind the claim's stop of the function and otherwise parks the case thread indefinitely.
 //!
 //! The device case is ignored by default. Run it as root on the lab pair's client host. It needs a dataplane ENI bound by `kestrike-bind`, a recorded next hop for the pair's owner, and reserved 2 MiB hugepages. `KESTRIKE_MAPPINGS` names the ENI's record, and its value is the supervisor's endpoint id. The hardware lane makes the controller's FIFOs and names them in `KESTRIKE_CONTROLLER_REQUESTS` and `KESTRIKE_CONTROLLER_ACKS`. The lane's controller may answer the request at any time after it is written. The case's process exits with the registration retained and the arena mapped. The controller restores the fenced endpoint, and `kestrike-bind --release` then restores the device.
 //!
-//! The device case supports hosts without an IOMMU, and it brings the dataplane up by hand, so THE DIRECT CALLER'S RULE of the bring-up is the case's to keep. As the direct caller of bring-up, the case claims the recorded network function before native initialization enables bus mastering. From initialization until the port starts, [`raised_or_held`] requires proof that the function has stopped if a stage fails or unwinds. If an environment port establishes that the case controls the function, the claim clears bus mastering and verifies the clear by reading the command register. Otherwise, the claim reads the register once and requires the bus-master bit to be clear. Both paths then require the function to report zero pending requests. If the proof fails, the case thread parks indefinitely so the process retains its memory. After the port starts, an unwind drops the port, whose destructor runs the stop before the guard aborts.
+//! The device case supports hosts without an IOMMU, and it brings the dataplane up by hand, so THE DIRECT CALLER'S RULE of the bring-up is the case's to keep. As the direct caller of bring-up, the case claims the recorded network function before native initialization enables bus mastering. From initialization until the port starts, [`raised_or_held`] requires the claim's stop of the function if a stage fails or unwinds. If an environment port establishes that the case controls the function, the claim clears bus mastering and verifies the clear by reading the command register. Otherwise, the claim reads the register once and requires the bus-master bit to be clear. Both paths then require the function to report zero pending requests. If the claim's stop fails, the case thread parks indefinitely so the process retains its memory. The claim's stop shows bus mastering off, read back, and no request pending. It makes no reset of the function, and an ENA function counts as stopped only behind its own reset, read back (`reset_behind`). So on a host without an IOMMU, a case that a refused stage ends behind the claim's stop can give its memory back while the function still writes. After the port starts, an unwind drops the port, whose destructor runs the stop before the guard aborts.
+//!
+//! The device case keeps the mark of the boot under the lock of its mappings' directory, so no start over that directory is admitted in a boot while the case's function could still write. Behind the claim and ahead of the arena's stage, the case admits the directory's mark against the mappings' boot ID and lays its own. It lifts that mark at `Proven`, behind the port's proven stop, and at no other end. A run that parks, that a refused stage ends behind the claim's stop, or that ends from outside ahead of that checkpoint leaves the mark, and the mark refuses the directory's next start in the boot.
 //!
 //! [`contained_behind_a_stalled_stop`] brings the client's dataplane up by hand and runs the runtime's serving loop on the case's thread while callers wait on queued gets. It then stops the port. The stop stalls after it clears bus mastering and before it reads the clear back. A 100 ms watchdog over the shell's supervisor starts at the stall's entry, and the stall lasts until the controller's request is written. The function checks two invariants:
 //!
 //! - WAKE FIRST, THEN HOLD: the serving loop's hook keeps every get queued so each caller has a parked waiter before the stop. After the controller's request, each caller returns `Contained` within `WOKEN`, and a later get is refused `Contained`. In the detached-port case, the controller acknowledges after `Held`, the checkpoint following the caller returns and the undo and release refusals. The device case reads the controller's acknowledgement from the lane's FIFO.
-//! - A CONTAINED CLIENT HOLDS ITS MEMORY: after the stall, the stop produces the proof. The pools release on that proof; the registration takes the proof last. The expired watchdog blocks undo before its first native step. The registration retains its undo, and its single hold blocks arena release. At `Held`, the detached-port case checks the registration's `Fake` call log; the device case checks each page's translation and the host's free 2 MiB hugepage count. The count falls by at least the arena's pages from the first read to the read ahead of the stop and to the read at `Held`, and the read at `Held` equals the read where the stop proved. The device case does not hold that nothing rose between the read ahead of the stop and the stop's proof: the driver's stop frees the memory of its queues, and with dynamic memory whole pages can return to the host.
+//! - A CONTAINED CLIENT HOLDS ITS MEMORY: after the stall, the stop produces the proof. The pools release on that proof; the registration takes the proof last. The expired watchdog blocks undo before its first native step. The registration retains its undo, and its single hold blocks arena release. At `Held`, the detached-port case checks the registration's `Fake` call log; the device case checks each page's translation and the host's free 2 MiB hugepage count. The count falls by at least the arena's pages from the first read to the read ahead of the stop and to the read at `Held`, and the read at `Held` equals the read at `Proven`, behind the pools' release. The device case does not hold that nothing rose between the read ahead of the stop and the read at `Proven`: the driver's stop frees the memory of its queues and a pool's release frees the pool's own structures, and with dynamic memory whole pages can return to the host.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -124,7 +126,7 @@ fn mock_released<'a>(
 enum At {
     /// `Ahead` marks the interval after the serving loop returns and before the stop.
     Ahead,
-    /// Behind the stop's proof and the watchdog's expiry, ahead of the undo.
+    /// Behind the stop's proof, the watchdog's expiry and the pools' release on that proof, ahead of the registration's take of the proof.
     Proven,
     /// At `Held`, the registration retains its undo and blocks `arena.release()`.
     Held,
@@ -141,7 +143,7 @@ type Refused = StartError<Infallible>;
 
 const HELD_IN_REACH: &str = "the client-role case's network function may still reach memory: its bring-up ended ahead of its port's stop, and the function is not shown stopped, its bus mastering off and no request of its own pending";
 
-/// If `raise` returns `Err` or unwinds, `raised_or_held` requires proof that the claimed function has stopped before propagating the failure. If `custody.borrow().stop()` returns `Err`, `hold` parks the thread with [`HELD_IN_REACH`].
+/// If `raise` returns `Err` or unwinds, `raised_or_held` requires the claim's stop of the function before propagating the failure: bus mastering off, read back, and no request pending, with no reset of the function. If `custody.borrow().stop()` returns `Err`, `hold` parks the thread with [`HELD_IN_REACH`].
 fn raised_or_held<T, E: std::fmt::Debug>(
     custody: &RefCell<Custody>,
     raise: impl FnOnce() -> Result<T, E>,
@@ -340,7 +342,6 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     let proof = stopped.expect("the stop proved once the stall ended");
     assert!(watchdog.expired(), "the stall outlasted the watchdog");
     eprintln!("stop proven late");
-    at(At::Proven, &bound);
     // The case waits for the stop's proof before it checks `inside`, so a missed request fails the case with the port stopped.
     let inside = stalled.load(Ordering::Acquire);
     assert!(
@@ -378,6 +379,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
             panic!("the {name} pool refused its release: {:?}", pool.report())
         });
     }
+    at(At::Proven, &bound);
     // Watchdog expiry blocks unregister after the registration accepts the stop proof.
     let taken = registration.device_stopped(proof);
     taken.expect("the registration takes its own port's proof");
@@ -428,7 +430,7 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
     let acks = BufReader::new(acks);
     let controller = ControllerSupervisor::new(endpoint.clone(), requests, acks).unwrap();
     let controller = Arc::new(controller);
-    let (mappings, _lock) = ena_hardware_tests::mappings();
+    let (mappings, lock) = ena_hardware_tests::mappings();
     let hops = mappings.eni.as_ref().map(|binding| &binding.next_hops[..]);
     let (owner, _) = hops
         .and_then(<[_]>::first)
@@ -459,6 +461,12 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
     let claimed = claim(&Host::system(), &mappings, Command::open);
     let claimed = claimed.expect("the recorded function is claimed ahead of the environment");
     custody.borrow_mut().claim(claimed);
+    // THE BOOT IS MARKED AHEAD OF THE ARENA: the claim held the mappings to the running boot, so their boot ID is the one a standing mark is read against and the case's own mark holds. A mark that is laid and not lifted refuses the directory's next start in the boot.
+    let boot = mappings.boot.as_str();
+    let admitted = lock.admit_boot(Some(boot));
+    admitted.expect("the mappings' directory admits a start in the running boot");
+    let laid = lock.lay_boot_mark(boot);
+    let mut laid = Some(laid.expect("the case lays its mark of the boot ahead of its arena"));
     let (arena_pages, translated) = (Cell::new(0), Cell::new(None));
     let (mut ahead, mut proven) = (None, None);
     contained_behind_a_stalled_stop(
@@ -541,8 +549,14 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                 );
                 ahead = Some(free);
             }
-            // The driver's stop may return pages of its own heap to the host, so the count where the stop proved may stand above the count ahead of the stop.
-            At::Proven => proven = Some(free_pages()),
+            // The driver's stop and the pools' release may return pages of the library's heap to the host, so the count at `Proven` may stand above the count ahead of the stop.
+            At::Proven => {
+                // The port's stop has proved, so the function writes no memory and the directory's next start may be admitted.
+                let laid = laid.take().expect("the case laid its mark once");
+                let lifted = lock.lift_boot_mark(laid);
+                lifted.expect("the mark of the boot lifts behind the port's proven stop");
+                proven = Some(free_pages());
+            }
             At::Held => {
                 let (base, page, iovas) = translated.take().expect("the bring-up read each page");
                 let mut listed = vec![None; iovas.len()];
@@ -558,7 +572,7 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                 }
                 eprintln!("pages verified behind the refused undo: {}", iovas.len());
                 let ahead = ahead.expect("the count ahead of the stop was read");
-                let proven = proven.expect("the proven stop read its count");
+                let proven = proven.expect("the count behind the pools' release was read");
                 let (free, own) = (free_pages(), arena_pages.get());
                 assert_eq!(free, proven, "the held client gave a hugepage back");
                 assert!(
@@ -566,7 +580,7 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                     "{free} free while held, {first} before the arena of {own} pages"
                 );
                 eprintln!(
-                    "hugepages unchanged while held: {free} free, {proven} where the stop proved, {ahead} ahead of the stop, {first} before the arena of {own} pages"
+                    "hugepages unchanged while held: {free} free, {proven} behind the pools' release, {ahead} ahead of the stop, {first} before the arena of {own} pages"
                 );
             }
         },
