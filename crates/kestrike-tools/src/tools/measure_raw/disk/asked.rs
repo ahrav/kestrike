@@ -463,9 +463,10 @@ serves one job of each size, and processor_percent is their sum. parts holds the
 percentiles of each size, and the payload follows from what each size moved. Without a rate one job
 draws the sizes, and size reads \"workload\".",
             "  sustained       as measure-raw sweep --help states it.
-Without --condition the record reads as-found, which is no condition for a ceiling or a share. A
-block that was never written can answer a read without the medium. A drive that was idle can serve a
-burst above the rate it holds, and the 2 s of warm-up need not spend it.
+Without --condition the record reads as-found. measure-host share reads such a point under the condition
+of the condition record that its series names beside it, and no ceiling and no share is read from the
+point alone. A block that was never written can answer a read without the medium. A drive that was idle
+can serve a burst above the rate it holds, and the 2 s of warm-up need not spend it.
 "
         ),
         Word::Condition => usage!(

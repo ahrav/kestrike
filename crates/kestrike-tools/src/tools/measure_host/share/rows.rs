@@ -216,11 +216,19 @@ impl Judged {
         let Some(interval) = interval else {
             return Ok("unknown");
         };
-        Ok(match () {
-            () if interval.low >= DRIVE_BOUND - ROUNDING => "drive",
-            () if self.series.workload.concurrency() < self.ceiling.in_flight => "in-flight",
-            () if self.series.metric == Metric::Mixed => "unknown",
-            () => match self.owner_bound()? {
+        let held = match self.series.metric {
+            Metric::Fill => {
+                let build = self.build.as_ref();
+                build.and_then(|build| build.get("fills in flight").parse().ok())
+            }
+            Metric::Hit | Metric::Mixed => Some(self.series.workload.concurrency()),
+        };
+        Ok(match held {
+            _ if interval.low >= DRIVE_BOUND - ROUNDING => "drive",
+            None => "unstated",
+            Some(held) if held < self.ceiling.in_flight => "in-flight",
+            Some(_) if self.series.metric == Metric::Mixed => "unknown",
+            Some(_) => match self.owner_bound()? {
                 Some(true) => "owner-thread",
                 Some(false) => "unknown",
                 None => "unstated",

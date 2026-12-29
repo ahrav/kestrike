@@ -43,9 +43,10 @@ SHA256, the executable's digest as measure-symbols prints it, is held beside it.
 generator share, of saturation alone, 1 to 1000000 and 250000 where unset. No RUN begins with --.
 A drive can serve a burst to the first load that asks for more than it holds. Beside each phase's own rate
 the record states under settled the rate behind the burst: behind --burst-s seconds of the shared window, 5
-to 86400 and 20 where unset, or for load behind the microsecond by which --burst-bytes bytes had ended in it,
-where given. A completion at settled.begin_us itself counts behind seconds and is left out behind bytes. It
-is null where fewer than five seconds stand behind them. For saturation it counts the hits alone.
+to 86400 and 20 where unset, or for load behind the microsecond by which --burst-bytes bytes, one sum over
+all owners, had ended in it, where given. A completion at settled.begin_us itself counts behind seconds and
+is left out behind bytes. It is null where fewer than five seconds stand behind them. For saturation it
+counts the hits alone.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N, or an N of 0 (no unit); a directory that is absent or not
                  read, a link at DIR being followed; one of its three files that is absent, not read or a
@@ -63,7 +64,8 @@ A refusal prints one word, the unit's serial and the reason:
                  pool_bytes, concurrency, fills_in_flight or journal
   serving        for the kind ebs alone, a record whose serving is absent or null: its owner served under a
                  clock that stood still and sent no Report behind its attach gate
-  queue          an owner whose io.queue states another count of queue pairs than it asked
+  queue          a record whose io.queue states another count of queue pairs than its owner asked; an owner
+                 that was granted fewer ends at its attach, and its record reads missing
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
                  another saturation than the samples'; for a compare other than edges, compared bytes below
                  the hit bytes or beside none; under edges, compared bytes under 128 a hit or over 1 GiB a

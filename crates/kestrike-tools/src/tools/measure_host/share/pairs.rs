@@ -164,7 +164,7 @@ impl Series {
         }))
     }
 
-    fn cache_fault(&self, side: &Side) -> Result<Option<Fault>, String> {
+    fn cache_fault(&self, side: &Side, raw_ran: bool) -> Result<Option<Fault>, String> {
         let record = &side.record;
         if let Some(why) = cut(side)? {
             if side.condition.number("exit")? != 0 {
@@ -183,20 +183,21 @@ impl Series {
             }
             return Ok(Some(fault(word, why, own)));
         }
-        let found = self.ran_fault(side)?;
+        let late = off_time(side, extent(record)?[0]);
         if self.untrusted(side) {
             let why = "its clock lost a segment, and not each pair's did";
-            let own = found.is_some_and(|found| found.own && found.word != "late");
+            let own = self.served_fault(record, raw_ran)?;
+            let own = own.is_some_and(|found| found.own);
             return Ok(Some(fault(UNTRUSTED, why, own)));
         }
-        Ok(found)
+        match late {
+            Some(why) => Ok(Some(fault("late", format!("the cache side: {why}"), true))),
+            None => self.served_fault(record, raw_ran),
+        }
     }
 
-    fn ran_fault(&self, side: &Side) -> Result<Option<Fault>, String> {
-        let (record, (phase, _)) = (&side.record, self.phase());
-        if let Some(why) = off_time(side, extent(record)?[0]) {
-            return Ok(Some(fault("late", format!("the cache side: {why}"), true)));
-        }
+    fn served_fault(&self, record: &Doc, raw_ran: bool) -> Result<Option<Fault>, String> {
+        let (phase, _) = self.phase();
         let number = |name: &str| record.number(&format!("{phase}.{name}"));
         let (all, refused) = (number("requests.all")?, number("requests.refused")?);
         let failed = number("requests.failed")?;
@@ -208,7 +209,7 @@ impl Series {
             return Ok(Some(fault("failed", why, true)));
         }
         if let Some(why) = self.short(record, &format!("{phase}."))? {
-            return Ok(Some(fault("short", why, true)));
+            return Ok(Some(fault("short", why, raw_ran)));
         }
         let (owners, counted) = match (self.load, self.metric) {
             (Load::Saturation, _) => {
@@ -216,7 +217,7 @@ impl Series {
                 let span = span.ok_or(format!("{} settles behind its {phase}", record.name))?;
                 if span < COUNTED_LEAST_US {
                     let why = format!("{} counts {span} us behind the burst", record.name);
-                    return Ok(Some(fault("short", why, true)));
+                    return Ok(Some(fault("short", why, raw_ran)));
                 }
                 ("settled.owners", number("settled.bytes_per_s")?)
             }
@@ -236,16 +237,18 @@ impl Series {
             None => Some(absent("raw", false)),
         };
         let cache = match &pair.cache {
-            Some(cache) => self.cache_fault(&cache.side)?,
+            Some(cache) => self.cache_fault(&cache.side, raw.is_none())?,
             None => {
                 let stopped = raw.as_ref().is_some_and(|fault| fault.word == "cut");
                 let own = pair.raw.is_some() && !(pair.raw_first && stopped);
                 Some(absent("cache", own))
             }
         };
-        let own = |fault: &Fault| fault.own && (fault.word != "short" || raw.is_none());
-        let own = cache.as_ref().is_some_and(own);
-        Ok(raw.or(cache).map(|fault| Fault { own, ..fault }))
+        let (own, other) = match cache {
+            Some(fault) if fault.own => (Some(fault), None),
+            cache => (None, cache),
+        };
+        Ok(own.or(raw).or(other))
     }
 
     fn untrusted(&self, side: &Side) -> bool {
@@ -399,7 +402,7 @@ impl Series {
             }
         }
         let raw_first = whole.iter().filter(|at| self.pairs[**at].raw_first).count();
-        if !whole.is_empty() && (raw_first == 0 || raw_first == whole.len()) {
+        if whole.len() >= PAIRS_LEAST && (raw_first == 0 || raw_first == whole.len()) {
             let why = "every whole pair ran the same side first".to_owned();
             return Err(refusal("order", why));
         }
