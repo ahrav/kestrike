@@ -4920,7 +4920,8 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
   that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the line
   of fio's standard error by which its exit does not show that the drive stopped. A `fio_unstopped` of
-  null is no proof of a stop: it says that none of the known lines stood there.
+  null is no proof of a stop: it says that none of the known lines stood there. It is null also where
+  `overstayed_fio` or `fio_killed_by` was recorded first.
 - `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the command does
   not hold the drive again and that directory may still hold the bind's record, whatever driver the
   drive is on. Where no reboot is asked, release it with `kestrike-bind --release --state-dir DIR`, with
