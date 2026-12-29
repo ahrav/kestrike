@@ -44,14 +44,15 @@
 //! set holds once those of them that can take hold below the first tenure
 //! activated behind that row alone are left out is a member. An entry that
 //! unknown outcomes alone remove stays inconclusive with no such row, with a
-//! binding that leaves an unknown removal of it standing, and with both rows
-//! where neither that restore nor that hit stands. Whoever records an
-//! exclusion has read the page behind the activated tenure's fence of it or
-//! the media of a tenure that is fenced. Whoever records a binding has read
-//! both: the page behind the fence of the first tenure activated behind the
-//! row, and the media of every tenure below that one, each fenced by then. So
-//! no write of a lost owner lands behind the read; the order of the rows
-//! cannot show an invalidation that was in flight at an earlier one.
+//! binding that leaves an unknown removal of it standing, and with both
+//! rows, the binding behind such an invalidation, where neither that restore
+//! nor that hit stands. Whoever records an exclusion has read the page behind
+//! the activated tenure's fence of it or the media of a tenure that is
+//! fenced. Whoever records a binding has read both: the page behind the fence
+//! of the first tenure activated behind the row, and the media of every
+//! tenure below that one, each fenced by then. So no write of a lost owner
+//! lands behind the read; the order of the rows cannot show an invalidation
+//! that was in flight at an earlier one.
 //! Acknowledged effects that remove an entry
 //! in only some legal orders, such as an invalidation or replacement that
 //! overlaps the entry's publication, or an acknowledged invalidation in the
@@ -245,7 +246,7 @@ fn among(set: &[&Row], row: &Row) -> bool {
 /// `activation` was recorded.
 ///
 /// An exclusion stays true once it is true, whatever other effect was open,
-/// whatever binding was read ahead of it and on whichever side of the
+/// whatever binding stands beside it and on whichever side of the
 /// invalidation it was read: a committed page that covers the entry, or the
 /// applied removal of its frozen identity, removes it. So it counts for each
 /// unanswered invalidation invoked ahead of the activation. An exclusion
@@ -316,8 +317,9 @@ fn bound(
 /// hit of it, unless a live publication or replacement of its key and label
 /// may take hold in that very tenure and was invoked ahead of the hit's
 /// answer. Such a publication excuses the hit also where its deadline, the
-/// tenure's clock or a covering invalidation shows that it did not supply
-/// it. `live` holds the history's live rows.
+/// tenure's clock, a covering invalidation or the capture itself, which shows
+/// that the label had landed already, tells that it did not supply it. `live`
+/// holds the history's live rows.
 fn revived<'r>(
     live: &[&'r Row],
     log: &ActivationLog,

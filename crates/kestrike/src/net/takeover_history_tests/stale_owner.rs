@@ -363,9 +363,9 @@ enum Ahead {
 }
 
 /// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a block of
-/// `lost`'s suffix on the media holds one. This reads every block that the shard record names, and a load applies the
-/// record only below the first hole of the suffix, so a history that hands on a removal asserts that its load met no
-/// hole.
+/// `lost`'s suffix on the media holds one. This reads every block that the shard record names. The scan classifies no
+/// hole. A load drops the exclusions behind a tail hole; it keeps those behind a damage hole and refuses to install.
+/// So a history that hands on a removal asserts that its load met no hole.
 ///
 /// # Panics
 ///
@@ -392,9 +392,10 @@ fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
 ///
 /// # Panics
 ///
-/// When the page or its entries do not decode, when it holds another fence, and when it holds another interval of
-/// the key than the INVALIDATE's: a load omits a version 0 entry for any interval of its key, and [`covers`] reads
-/// the INVALIDATE's alone.
+/// When the page or its entries do not decode, when it holds another fence or another interval of the key than the
+/// INVALIDATE's, and when it covers the INVALIDATE and holds no entry of its interval: a load omits a version 0 entry
+/// for any interval of its key, and [`covers`] tests the INVALIDATE's interval on a page with entries, and gives true
+/// for a saturated page.
 fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
     let entry = (object_key(n), super::interval());
     let page = world.page_key(n);
@@ -411,6 +412,10 @@ fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
         "the page holds the INVALIDATE's interval alone"
     );
     if covers(&stored, fence, &entry) {
+        assert!(
+            held.contains(&entry),
+            "the page holds the INVALIDATE's entry"
+        );
         return Left::Covered;
     }
     removal(world, lost, n).map_or(Left::Neither, |frozen| Left::Removed { frozen })
@@ -1045,7 +1050,7 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
     let (n, name) = (2, format!("{cut:?}, removal landed {landed}"));
     let mut world = World::new(OBJECTS, false);
     let page = world.page_key(n);
-    let (left, loaded, served) = serve_taken(&mut world, super::c_host(), |world, c, outcome| {
+    let ran = serve_taken(&mut world, super::c_host(), |world, c, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "{name}: C's load opens");
         assert_eq!(c.read_all(world).len(), usize::from(OBJECTS), "{name}");
         let opened = match landed {
@@ -1108,6 +1113,7 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
         let taken = taken.expect("D's takeover succeeded");
         assert!(c.deposed(), "{name}: C was deposed");
         let (tenure, left) = (c.tenure, left(world, c.tenure, taken.session().get(), n));
+        let fact = recorded(left).filter(|_| cut != Cut::Acknowledged);
         world.events.push(match cut {
             Cut::Acknowledged => Event::Invalidate {
                 n,
@@ -1117,7 +1123,7 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
                 n,
                 label: super::first(n),
                 tenure,
-                left: recorded(left),
+                left: fact,
             },
         });
         let (warm, served) = serve(world, taken, Source::Named, |world, d, outcome| {
@@ -1129,12 +1135,12 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
         // removal's block is the whole suffix, so that load meets no hole and applied the record.
         assert_eq!(warm.suffix_tails, u32::from(!landed), "{name}: {warm:?}");
         assert_eq!(warm.suffix_behind, 0, "{name}: {warm:?}");
-        (left, (warm.installed, warm.omitted), served)
+        (left, fact, (warm.installed, warm.omitted), served)
     });
+    let (left, fact, loaded, served) = ran;
     let judged = world.judged();
     println!(
-        "{name}: left {left:?}, recorded {:?}, installed and omitted {loaded:?}, served {served:?}, judged {judged:?}",
-        recorded(left)
+        "{name}: left {left:?}, fact recorded {fact:?}, installed and omitted {loaded:?}, served {served:?}, judged {judged:?}"
     );
     Lost {
         left,

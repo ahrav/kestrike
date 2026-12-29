@@ -1673,8 +1673,8 @@ enum Step {
     InvalidatedInEvidence,
     /// An acknowledged invalidation of every version of the key.
     InvalidatedKnown,
-    /// The invocation of an invalidation, the owner's or a client's, and its
-    /// timeout, which ends its custody.
+    /// The invocation of an invalidation, the lost owner's or a client's, and
+    /// its timeout, which ends its custody.
     Invoked,
     InvokedByClient,
     TimedOut,
@@ -1702,12 +1702,13 @@ enum Step {
 /// either side of the invalidation takes the entry out of the members, and a
 /// restore of it fails, as does a hit of it, unless a live publication or
 /// replacement of its key and label may take hold in that very tenure and was
-/// invoked ahead of the hit's answer. A binding behind the invalidation makes
-/// it a member that a hit serves or damage excuses. The judgment of an entry
-/// that unknown outcomes alone remove stays inconclusive with the fact behind
-/// the activation or on another label, with both facts and neither that
-/// restore nor that hit, and with a binding beside another unanswered effect
-/// that may have removed the entry or may still remove it. A further
+/// invoked ahead of the hit's answer. With no exclusion, a binding behind the
+/// invalidation makes it a member where retention holds it once the
+/// invalidations that the binding settles are left out. The judgment of an
+/// entry that unknown outcomes alone remove stays inconclusive with the fact
+/// behind the activation or on another label, with both facts and neither
+/// that restore nor that hit, and with a binding beside another unanswered
+/// effect that may have removed the entry or may still remove it. A further
 /// invalidation that cannot cover the entry, and a replacement whose deadline
 /// had passed, leave the binding to decide.
 ///
@@ -1730,7 +1731,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
     // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 27] = [
+    let cases: [(&[Step], Expected); 29] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -1864,6 +1865,18 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         ),
         (
             &[
+                InvokedByClient,
+                Bound,
+                Activated,
+                TimedOut,
+                Bound,
+                ActivatedAbove,
+                Missed,
+            ],
+            Err(Some(unserved)),
+        ),
+        (
+            &[
                 Invalidated,
                 Bound,
                 ActivatedElsewhere,
@@ -1871,6 +1884,17 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 Missed,
             ],
             Err(Some(unserved)),
+        ),
+        (
+            &[
+                InvokedByClient,
+                Bound,
+                ActivatedElsewhere,
+                TimedOut,
+                ActivatedAbove,
+                Missed,
+            ],
+            Err(None),
         ),
     ];
     for (steps, expected) in cases {
@@ -1899,8 +1923,13 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         for &step in steps {
             match step {
                 OtherBound => {}
-                Invoked | InvokedByClient => {
-                    s.by_client((step == InvokedByClient).then_some(ClientId(1)));
+                Invoked => {
+                    s.in_tenure(Some(Tenure::INITIAL));
+                    invoked = Some(s.begin_invalidate(K));
+                    s.in_tenure(None);
+                }
+                InvokedByClient => {
+                    s.by_client(Some(ClientId(1)));
                     invoked = Some(s.begin_invalidate(K));
                     s.by_client(None);
                 }
