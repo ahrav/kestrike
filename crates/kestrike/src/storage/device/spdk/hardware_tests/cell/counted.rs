@@ -419,14 +419,6 @@ fn turn(
     let instance = InstanceId::new(&record.binding().instance);
     let instance = instance.ok_or("the host-local record's instance names no record")?;
     let host = crate::bind::Host::system();
-    let imds = Imds::connect(60);
-    let metadata: &dyn Metadata = match &imds {
-        Ok(imds) => imds,
-        Err(error) => {
-            noted("instance metadata", &error.kind());
-            &Unanswered
-        }
-    };
     let node = |cpu| super::binding::node_of(cpu);
     let seats = Seats {
         ahead: turned.ahead,
@@ -443,15 +435,8 @@ fn turn(
     let state = lock.directory().anchored();
     let plan = Plan::of(&sizes, &mapped, (&state, instance), seats, turned.store_ms)?;
     let store = Behind::new(turned.store_ms);
+    let clock = Provider::named(var)?;
     let marks = Marks::laid(&state).map_err(|error| format!("the watermark's file: {error}"))?;
-    let custody = Custody {
-        env,
-        lock,
-        host: &host,
-        metadata,
-        bytes,
-        clock: Provider::named(var)?,
-    };
     let classes = phases.shape.classes.clone();
     let largest = classes.iter().map(Class::staged).max().unwrap_or(0);
     let pool = Pool::drawn(tape.header().seed, largest, RUN_BYTES)
@@ -503,6 +488,23 @@ fn turn(
     };
     let (asked, mut lives, mut sampled) = (planned.len(), Vec::new(), None);
     for (incarnation, asks) in planned {
+        // The assignment is checked against the instance at each start, and a session ends after 60 s.
+        let imds = Imds::connect(60);
+        let metadata: &dyn Metadata = match &imds {
+            Ok(imds) => imds,
+            Err(error) => {
+                noted("instance metadata", &error.kind());
+                &Unanswered
+            }
+        };
+        let custody = Custody {
+            env,
+            lock,
+            host: &host,
+            metadata,
+            bytes,
+            clock,
+        };
         let control = Control::default();
         let (card, far, wires) = Card::laid(&plan);
         let (mut started, mut unstopped) = (Vec::new(), false);
