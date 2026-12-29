@@ -184,7 +184,9 @@ pub(super) struct Capture {
     /// publication due ahead of the log, and `lets` holds the same run's count.
     asked: Option<Asked>,
     due_ahead: bool,
-    slow: bool,
+    pub(super) slow: bool,
+    pub(super) paced_lets: u64,
+    pub(super) apart: bool,
     takes_ns: u64,
     pass_ns: u64,
     turns: u64,
@@ -502,6 +504,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             asked: None,
             due_ahead: false,
             slow,
+            paced_lets: 0,
+            apart: false,
             takes_ns: 0,
             pass_ns: 0,
             turns: 0,
@@ -601,6 +605,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return ends.then_some(Exit::Rerun(Rerun::Withdrawn));
         };
         let dropped = std::mem::take(&mut capture.dropped);
+        capture.apart |= dropped;
         if std::mem::take(&mut capture.landed) {
             return None;
         }
@@ -801,6 +806,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
                 capture.runs_us = 0;
+                capture.apart = false;
                 #[cfg(any(test, feature = "measure"))]
                 {
                     capture.passes.begun += 1;
@@ -950,6 +956,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.due_ahead,
                 capture.takes_ns,
                 capture.slow,
+                capture.paced_lets,
             ) = asked.projected(share);
             capture.asked = Some(asked);
         }
@@ -961,6 +968,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.due_ahead,
                 capture.takes_ns,
                 capture.slow,
+                capture.paced_lets,
             );
             let differs = kept && stood != ran;
             assert!(
@@ -972,6 +980,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.due_ahead,
                 capture.takes_ns,
                 capture.slow,
+                capture.paced_lets,
             ) = ran;
             capture.asked = Some(asked);
             let (kepts, runs, differed) = AHEAD_TURNS.with(std::cell::Cell::get);
@@ -2142,16 +2151,16 @@ impl Asked {
         last
     }
 
-    fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64, bool) {
+    fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64, bool, u64) {
         let (hurried_ns, longest_ns) = self.unit_ns;
+        let (paced_lets, due, pass_ns) = self.reckoned(hurried_ns, &share);
         if longest_ns > hurried_ns {
             let (lets, due, pass_ns) = self.reckoned(longest_ns, &share);
             if lets.saturating_sub(self.margin) < self.log.reach {
-                return (lets, due, pass_ns, true);
+                return (lets, due, pass_ns, true, paced_lets);
             }
         }
-        let (lets, due, pass_ns) = self.reckoned(hurried_ns, &share);
-        (lets, due, pass_ns, false)
+        (paced_lets, due, pass_ns, false, paced_lets)
     }
 
     fn reckoned(&self, unit_ns: u64, share: &impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64) {

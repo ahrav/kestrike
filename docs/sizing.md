@@ -464,7 +464,11 @@ open, and past its room each PUT fails until that pass publishes: the reach
 is the widest at which that pass fits the room at the pace the tenure
 measured, so no PUT fails for the room while that pace holds. Past the
 reach, and behind a pass's Publish, the
-request waits as a first request does. A transfer, a roll and a restart
+request waits as a first request does. On a rotating disk an exit that meets a
+slow pass whose Publish is unsent reads that wider reach at its first request,
+less what a pass at 64 MiB a second lets in: beside a slow pass the log can
+pass the half on a tenure of a few hundred blocks a second, and the rest of
+the pass can outlast the cap on a loaded volume. Beside any other pass a transfer, a roll and a restart
 request 60 seconds or more behind the resume read the half.
 
 Another session ran a restart request, and a second one 22 s behind it, at

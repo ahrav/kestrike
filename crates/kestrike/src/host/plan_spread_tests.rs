@@ -39,8 +39,8 @@ struct Scene {
     span_us: u64,
     /// The time of each command of a pass behind the tenure's first publication.
     unit_us: u64,
-    /// A restart is asked once the head stands more than half the region above the cut.
-    stop: Option<Meets>,
+    /// A restart is asked once the head stands more than this many blocks above the cut.
+    stop: Option<(Meets, u64)>,
 }
 
 #[derive(Debug)]
@@ -53,6 +53,8 @@ struct Ran {
     /// The time from the request to the tenure's end.
     stopped_us: Option<u64>,
     resumed: u32,
+    /// The record names a later checkpoint at the end than at the request.
+    published: bool,
 }
 
 fn ran(scene: Scene) -> Ran {
@@ -79,7 +81,7 @@ fn ran(scene: Scene) -> Ran {
     let (mut open, mut rounds) = (false, 0_u64);
     let (mut from, mut offered, mut ended_us) = (None::<u64>, 0_u64, 0_u64);
     let (mut taken, mut refused, mut least_left) = (0_u64, (0_u64, 0_u64), u64::MAX);
-    let mut asked_us = None::<u64>;
+    let mut asked = None::<(u64, u64)>;
     let mut commands = UnitCommands::default();
     let script = &mut |round: &mut Round<'_, '_>| {
         let now = round.now;
@@ -103,12 +105,14 @@ fn ran(scene: Scene) -> Ran {
         let elapsed = now - *from.get_or_insert(now);
         least_left = least_left.min(left);
         let running = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
-        let met = scene.stop.map(|meets| running == (meets == Meets::Pass));
-        if asked_us.is_none() && met == Some(true) && head - volume.shard().cut > REGION / 2 {
+        let above = head - volume.shard().cut;
+        let met = (scene.stop)
+            .is_some_and(|(meets, blocks)| running == (meets == Meets::Pass) && above > blocks);
+        if asked.is_none() && met {
             let deadline = NonZeroU32::new(u32::MAX).expect("a deadline above zero");
             let request = transfer_tests::sealed_by(&volume.shard(), Kind::Restart, 1, deadline);
             REQUESTS.with_borrow_mut(|requests| requests.as_mut().expect("a list").push(request));
-            asked_us = Some(now);
+            asked = Some((now, volume.shard().cut));
         }
         while offered < sum(scene.fills, elapsed) {
             offered += 1;
@@ -146,8 +150,9 @@ fn ran(scene: Scene) -> Ran {
             .filter(|now| *now >= from)
             .map(|now| now - from)
             .collect(),
-        stopped_us: asked_us.map(|asked| ended_us - asked),
+        stopped_us: asked.map(|(at, _)| ended_us - at),
         resumed: roll_tests::resumes(),
+        published: asked.is_some_and(|(_, cut)| volume.shard().cut != cut),
     }
 }
 
@@ -219,33 +224,58 @@ fn a_pass_on_a_rotating_disk_keeps_its_long_interval_at_7_150_fills_a_second_up_
 }
 
 #[test]
-fn a_restart_asked_of_an_owner_on_a_rotating_disk_past_half_its_region_ends_inside_its_cap() {
+fn a_restart_asked_inside_a_slow_pass_on_a_rotating_disk_drops_it_past_half_the_region_and_ends_inside_its_cap()
+ {
+    let slow = |members, above| Scene {
+        members,
+        span_us: 300_000_000,
+        unit_us: LOADED_US,
+        stop: Some((Meets::Pass, above)),
+        ..LARGE
+    };
     let runs = each([
-        Scene {
-            members: 630_000,
-            span_us: 250_000_000,
-            stop: Some(Meets::Pass),
-            ..LARGE
-        },
-        Scene {
-            members: 200_000,
-            fills: &[(0, 23_400)],
-            span_us: 100_000_000,
-            stop: Some(Meets::Rest),
-            ..LARGE
-        },
+        slow(1_000_000, 33_042),
+        slow(1_000_000, 33_347),
+        slow(1_000_000, 33_653),
+        slow(1_000_000, 34_188),
+        slow(1_000_000, 34_547),
+        slow(630_000, 33_289),
+    ]);
+    let ended = runs.map(|(scene, run)| {
+        assert!(run.stopped_us.is_some(), "premise, {scene:?}: {run:?}");
+        (run.exit, run.resumed, run.published)
+    });
+    let dropped = || (Exit::Rerun(Rerun::Planned), 0, false);
+    assert_eq!(
+        ended,
+        std::array::from_fn(|_| dropped()),
+        "each exit ends planned ahead of its cap, resumes none and runs no pass, over the checkpoint that stands"
+    );
+}
+
+#[test]
+fn a_restart_past_half_the_region_waits_for_a_pass_at_the_paced_interval_and_runs_its_own_at_it_on_a_rotating_disk()
+ {
+    let row = |members, fills, meets| Scene {
+        members,
+        fills,
+        stop: Some((meets, REGION / 2)),
+        ..LARGE
+    };
+    let runs = each([
+        row(480_000, &[(0, 20_000)], Meets::Pass),
+        row(200_000, &[(0, 23_400)], Meets::Rest),
     ]);
     for (scene, run) in runs {
         assert_eq!(
-            (&run.exit, run.resumed),
-            (&Exit::Rerun(Rerun::Planned), 0),
-            "{scene:?}: {run:?}"
+            (&run.exit, run.resumed, run.published),
+            (&Exit::Rerun(Rerun::Planned), 0, true),
+            "{scene:?}: the exit takes the checkpoint of a pass that ends behind the request: {run:?}"
         );
         let stopped_us = run.stopped_us.expect("premise: the restart was asked");
         assert!(
             stopped_us < 9_000_000,
-            "{scene:?}: the pass that the exit waits for or asks takes 18 s at the long interval, and under a \
-             second at the paced one: {run:?}"
+            "{scene:?}: at the long interval the pass that the exit runs takes 19 s, past the cap of 10: {run:?}"
         );
     }
 }
