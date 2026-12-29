@@ -127,6 +127,31 @@ fn a_kept_start_on_a_host_whose_iommu_contains_the_function_asks_for_its_end_and
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
+fn a_stop_not_shown_under_a_supervisor_that_ends_its_process_names_the_files_and_the_mark() {
+    for stage in [Some(Stage::PortAttach), Some(Stage::Map), None] {
+        let mut process = Process::new();
+        process.script.physical.set(true);
+        process.script.card.resets.set(false);
+        process.supervisor = Arc::new(Recorder::leaving());
+        let kept = Kept::default();
+        let lines = Handoff::over(kept.clone(), "leaving", 16, 4096).unwrap();
+        let (ended, _) =
+            process.start_writing(stage, None, &admitting(), Some(&lines), |dataplane, _| {
+                (Returned::Transport(dataplane.transport), ())
+            });
+        ended.release.expect_err("the release is held");
+        assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0), "{stage:?}");
+        let line = kept.text();
+        let act = "; this process ends with its files left in the hugepage pool and the mark of this boot in place: this owner's next start proves the devices quiet, or asks for a reboot of the host\n";
+        assert!(line.ends_with(act), "{stage:?}: {line}");
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
 fn the_reset_stands_behind_the_driver_s_stop_and_ahead_of_every_return() {
     use ReleaseStage::*;
     let mut process = Process::new();
@@ -222,9 +247,14 @@ fn a_start_whose_probe_left_no_port_names_it_and_a_kept_lease_does_not() {
             Stage::Registration,
             None,
             Cause::Unported,
-            "this start ends",
+            "this process ends",
         ),
-        (Stage::PortAttach, None, Cause::Unported, "this start ends"),
+        (
+            Stage::PortAttach,
+            None,
+            Cause::Unported,
+            "this process ends",
+        ),
         (
             Stage::CallerAttach,
             Some(Plant::KeptAttach),

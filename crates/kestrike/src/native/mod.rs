@@ -288,7 +288,7 @@ pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, Op
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
-    ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
+    ALLOWANCES, EnaConfig, EnaPort, LEFT, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
@@ -296,7 +296,7 @@ pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrat
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;
-pub use handoff::{Handoff, Tally, ignore_write_signals};
+pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 #[cfg(test)]
 pub(crate) use hosted::runtime::in_reach;

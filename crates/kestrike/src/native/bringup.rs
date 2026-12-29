@@ -2310,7 +2310,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                 }
                 Err(Unstopped::Unported(why) | Unstopped::Unproven(why)) => {
                     self.lines
-                        .inspect(|lines| unstopped(lines, &why, self.contained));
+                        .inspect(|lines| unstopped(lines, &why, &*self.supervisor, self.contained));
                     Some(Cause::Unproven)
                 }
             }
