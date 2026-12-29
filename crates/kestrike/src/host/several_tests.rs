@@ -343,7 +343,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
     let places = Places::new(host, &locks, 2);
     let seats: Vec<u32> = (0..2)
         .map(|owner| {
-            let seated = places.seat(owner, names[owner], 1_000, &four);
+            let seated = places.seat(owner, names[owner], 1_000, &four, None);
             seated.expect("each owner enters").0.processor()
         })
         .collect();
@@ -352,7 +352,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         "each owner's thread takes a processor of its own"
     );
     let again = places
-        .seat(0, names[0], 1_000, &four)
+        .seat(0, names[0], 1_000, &four, None)
         .expect("the next start of owner 0");
     assert_eq!(
         again.0.processor(),
@@ -390,7 +390,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         "a refused growth keeps the entry's line"
     );
     assert!(matches!(
-        places.seat(2, names[0], 1, &four),
+        places.seat(2, names[0], 1, &four, None),
         Err(Unplaced::Owner(2))
     ));
     assert!(matches!(places.grow(2, 1), Err(Unplaced::Owner(2))));
@@ -404,7 +404,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         both,
         "premise: the two owners stand on {taken:?}: {seats:?}"
     );
-    let beside = OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken));
+    let beside = OwnerBudgets::admits(host, &locks, &[Path::new("/s")], 1, &seating(taken));
     assert!(
         matches!(
             beside,
@@ -416,8 +416,70 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         "between two starts of an owner its entry holds its processor: {beside:?}"
     );
     drop(places);
-    OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken))
+    OwnerBudgets::admits(host, &locks, &[Path::new("/s")], 1, &seating(taken))
         .expect("the entries end with the process's places");
+}
+
+/// The process lays its ranges' directories on its first thread, and each owner enters the host's table on its own.
+#[test]
+fn the_entries_of_an_ended_process_count_against_another_start_while_its_ranges_files_stand_and_not_against_its_own()
+ {
+    let setup = Setup::new();
+    let host = setup.host();
+    let two = ranges(2);
+    let cost = two.cost().unwrap();
+    let locks = stated(host, cost.memory(), 1_000);
+    let scratch = crate::bind::ScratchStart::new("several-budgets");
+    let count = std::num::NonZeroU32::new(2).unwrap();
+    let held = scratch.lock.held_ranges(scratch.pool(), count).unwrap();
+    let permitted: Vec<u32> = (0..2 * crate::bind::OWNER_PROCESSORS as u32).collect();
+    let seating = Seating {
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        arena: 0,
+        bind: &unbound,
+    };
+    let state = |owner: usize| &*two.owners()[owner].config.state;
+    let places = Places::new(host, &locks, 2);
+    std::thread::scope(|scope| {
+        for owner in 0..2 {
+            let range = held.range(owner as u32).map(std::sync::Arc::as_ref);
+            let (places, permitted) = (&places, &permitted);
+            scope.spawn(move || {
+                let share = crate::bind::share(permitted, 2, owner as u8);
+                let own = Seating {
+                    permitted: &share,
+                    standing: 64,
+                    controller: None,
+                    arena: 1,
+                    bind: &unbound,
+                };
+                let seated = places.seat(owner, state(owner), cost.budgets, &own, range);
+                seated.expect("each owner enters on its own thread");
+                let directory = range.unwrap().directory().unwrap();
+                directory.mapped("arena", 4096, |_| Ok(())).unwrap();
+            });
+        }
+    });
+    drop(places);
+
+    let other = || {
+        let name = Path::new("/var/lib/another");
+        OwnerBudgets::enter(host, &locks, name, 1, &seating)
+    };
+    let refused = other().expect_err("the host's memory holds the ended process alone");
+    let said = refused.to_string();
+    for owner in 0..2 {
+        let range = held.range(owner).unwrap().made().unwrap().path();
+        let ended = format!("(ended, its files stand under {})", range.display());
+        assert!(said.contains(&ended), "{said}");
+    }
+    two.admitted(host, &locks, &seating).expect(
+        "the process's own next start takes the bytes and the processors of its ended entries",
+    );
+    held.clear_behind(true).unwrap();
+    other().expect("no file stands, so the ended entries count nothing");
 }
 
 struct Lone {
@@ -1065,7 +1127,7 @@ fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_proce
             bind: &unbound,
         };
         let name = PathBuf::from(format!("/var/lib/kestrike/owner.{owner}"));
-        let seated = places.seat(owner, &name, 1_000, &seating);
+        let seated = places.seat(owner, &name, 1_000, &seating, None);
         let processor = seated
             .expect("each owner enters on its share")
             .0

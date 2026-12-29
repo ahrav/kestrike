@@ -20,8 +20,8 @@ use super::owners::{self, Ending, Holding, Over, Owners, Ran, WAITED_US};
 use super::plan::{Plan, Refused};
 use super::time_namespace;
 use crate::bind::{
-    BootMark, BudgetsRefusal, Held as HeldFiles, HeldRanges, Host, NvmeBinding, OWNER_PROCESSORS,
-    OwnerBudgets, OwnerLock, Seat, Seating,
+    BootMark, BudgetsRefusal, Held as HeldFiles, HeldRanges, HeldStart, Host, NvmeBinding,
+    OWNER_PROCESSORS, OwnerBudgets, OwnerLock, Seat, Seating,
 };
 use crate::failover::records::delta_blocks;
 use crate::failover::report::Ended;
@@ -185,8 +185,9 @@ impl Several {
             arena: cost.arena,
             ..*seating
         };
-        OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)
-            .map_err(Unfit::Host)?;
+        let states = self.owners.iter().map(|planned| &*planned.config.state);
+        let names: Vec<&Path> = states.collect();
+        OwnerBudgets::admits(host, locks, &names, cost.budgets, &seating).map_err(Unfit::Host)?;
         Ok(Admitted { cost })
     }
 
@@ -642,6 +643,7 @@ pub fn close<'l, 'a, N: Native>(
 pub enum Unplaced {
     Owner(usize),
     Host(BudgetsRefusal),
+    Held(std::io::Error),
 }
 
 impl std::fmt::Display for Unplaced {
@@ -649,6 +651,10 @@ impl std::fmt::Display for Unplaced {
         match self {
             Self::Owner(owner) => write!(f, "the process holds no place for owner {owner}"),
             Self::Host(refused) => write!(f, "{refused}"),
+            Self::Held(error) => write!(
+                f,
+                "the host's table takes no name of the range's held directory: {error}"
+            ),
         }
     }
 }
@@ -679,6 +685,7 @@ impl<'a> Places<'a> {
         name: &Path,
         bytes: u64,
         seating: &Seating<'_>,
+        held: Option<&HeldStart>,
     ) -> Result<(Seat, Option<String>), Unplaced> {
         let mut entry = self.entry(owner)?;
         if let Some(entered) = entry.as_ref() {
@@ -687,6 +694,10 @@ impl<'a> Places<'a> {
         }
         let entered = OwnerBudgets::enter(self.host, self.locks, name, bytes, seating);
         let entered = entered.map_err(Unplaced::Host)?;
+        // The entry is the calling thread's, so its range's directory is named beside it here. A refused name drops
+        // the entry, and the owner's next start enters again.
+        held.map_or(Ok(()), HeldStart::beside_entry)
+            .map_err(Unplaced::Held)?;
         let seat = entered.seat().clone();
         *entry = Some(entered);
         Ok((seat, None))

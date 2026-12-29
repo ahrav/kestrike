@@ -12,7 +12,8 @@
 //!   a malformed held-directory record.
 //! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
-//!   An entry names one start's directory, and `names_held` returns `InvalidInput` for a second.
+//!   An entry names one start's directory, or its range's in a process of several owners, and `names_held` returns
+//!   `InvalidInput` for a second.
 //!   The owner holds the file's lock as long as its entry's. `enter` reads a locked file beside a locked
 //!   entry as one line and removes a file whose lock it takes beside a locked entry, since that file's
 //!   writer ended and the entry is a later owner's.
@@ -34,7 +35,8 @@
 //!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
 //!   contains the caller's other permitted processors, each of which a locked entry names.
 //! - PROCESS-JUDGED: [`OwnerBudgets::admits`] performs a read-only admission check under [`TABLE_LOCK`] for a
-//!   process of several owners.
+//!   process of several owners. It counts neither the bytes nor the processor of an ended entry under a name of that
+//!   process, whose files its own next start gives back.
 //! - KEPT-COUNTED: [`OwnerBudgets::grow`] adds bytes to the caller's entry under [`TABLE_LOCK`].
 
 use std::cell::RefCell;
@@ -533,7 +535,7 @@ impl OwnerBudgets {
         let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
         let Standing {
             owners: standing, ..
-        } = standing(&table, "").map_err(&at)?;
+        } = standing(&table, &[]).map_err(&at)?;
         if summed(&standing, kept) > u128::from(total) {
             return Err(BudgetsRefusal::Kept {
                 host: total,
@@ -557,8 +559,8 @@ impl OwnerBudgets {
         Ok(())
     }
 
-    /// `admits` checks whether a process of `owners` owners can start when each owner passes `bytes` and
-    /// `seating` to [`OwnerBudgets::enter`].
+    /// `admits` checks whether a process of the owners `names` can start when each owner passes its name, `bytes` and
+    /// `seating` to [`OwnerBudgets::enter`]. An ended entry under one of `names` counts against every other start.
     ///
     /// # Errors
     ///
@@ -572,19 +574,25 @@ impl OwnerBudgets {
     pub fn admits(
         host: &Host,
         locks: &Path,
-        owners: u8,
+        names: &[&Path],
         bytes: u64,
         seating: &Seating<'_>,
     ) -> Result<(), BudgetsRefusal> {
+        let owners = u8::try_from(names.len()).unwrap_or(u8::MAX);
         let total = memory(host)?;
         let at = refused(locks);
         let short = |short| BudgetsRefusal::Owners { owners, short };
         let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
+        let names: Vec<String> = names.iter().map(|name| entry_name(name)).collect();
         let Standing {
-            owners: mut standing,
-            mut processors,
+            owners: standing,
+            processors,
+            own,
             ..
-        } = standing(&table, "").map_err(&at)?;
+        } = standing(&table, &names).map_err(&at)?;
+        let held = standing.into_iter().zip(processors).zip(own);
+        let (mut standing, mut processors): (Vec<_>, Vec<_>) =
+            held.filter(|(_, own)| !own).map(|(held, _)| held).unzip();
         let process = u128::from(bytes) * u128::from(owners);
         if summed(&standing, 0) + process > u128::from(total) {
             return Err(short(Short::Memory {
@@ -670,7 +678,7 @@ impl OwnerBudgets {
             processors,
             ended,
             ..
-        } = standing(&table, "").map_err(at)?;
+        } = standing(&table, &[]).map_err(at)?;
         let counted = owners.into_iter().zip(processors).zip(ended);
         Ok(counted
             .map(|(((name, bytes), processor), ended)| Counted {
@@ -691,7 +699,7 @@ impl OwnerBudgets {
         wait: Duration,
     ) -> Result<Self, BudgetsRefusal> {
         let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
-        let name = owner.as_os_str().as_bytes().escape_ascii().to_string();
+        let name = entry_name(owner);
         let longest = format!("{bytes} \"{}\" {name}\n", u32::MAX);
         let at = refused(locks);
         if name.is_empty() || !u64::try_from(longest.len()).is_ok_and(|len| len <= ENTRY_BYTES) {
@@ -713,7 +721,7 @@ impl OwnerBudgets {
             taken,
             ended,
             own,
-        } = standing(&table, &name).map_err(&at)?;
+        } = standing(&table, std::slice::from_ref(&name)).map_err(&at)?;
         // WHAT-STANDS-COUNTS: an ended entry under this start's own name counts against every other start.
         let counted = standing.iter().zip(&own).filter(|(_, own)| !**own);
         let counted: Vec<(String, u64)> = counted.map(|(held, _)| held.clone()).collect();
@@ -784,6 +792,11 @@ pub fn share(permitted: &[u32], owners: u8, index: u8) -> Vec<u32> {
     let own = permitted.into_iter().skip(usize::from(index));
     let step = usize::from(owners.max(1));
     own.step_by(step).filter(|_| index < owners).collect()
+}
+
+/// The name of `owner` as its entry's line spells it.
+fn entry_name(owner: &Path) -> String {
+    owner.as_os_str().as_bytes().escape_ascii().to_string()
 }
 
 fn memory(host: &Host) -> Result<u64, BudgetsRefusal> {
@@ -1117,11 +1130,11 @@ struct Standing {
     processors: Vec<Option<u32>>,
     taken: Vec<u32>,
     ended: Vec<bool>,
-    /// Whether the entry is an ended one under the name `standing` was given.
+    /// Whether the entry is an ended one under a name `standing` was given.
     own: Vec<bool>,
 }
 
-fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
+fn standing(table: &HeldDirectory, starts: &[String]) -> Result<Standing, Failed> {
     let named = std::cell::Cell::new(false);
     let mut numbers = Vec::new();
     let mut beside = Vec::new();
@@ -1156,7 +1169,7 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
             let ended = |stated: Option<Stated>, beside: Option<&File>| {
                 let stated = stated.zip(beside);
                 let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
-                    named.set(owner == start);
+                    named.set(starts.contains(&owner));
                     let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
                     let owner = match text.and_then(|text| read_held(&text)) {
                         Some(dir) if stands(&dir) => {

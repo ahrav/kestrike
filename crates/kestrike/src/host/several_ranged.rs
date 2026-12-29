@@ -211,7 +211,10 @@ where
             bind: self.parts.bind,
         };
         let (name, bytes) = (planned.config.state.as_path(), planned.plan.budgets());
-        let seated = self.parts.places.seat(owner, name, bytes, &seating);
+        let range = u32::try_from(owner).ok();
+        let held = range.and_then(|range| self.parts.held?.range(range));
+        let held = held.map(std::sync::Arc::as_ref);
+        let seated = self.parts.places.seat(owner, name, bytes, &seating, held);
         let (seat, rebound) = seated.map_err(|unplaced| unplaced.to_string())?;
         let mut slot = self.slot(owner)?;
         let first = slot.plan.is_none().then(|| seat.said().iter().cloned());
