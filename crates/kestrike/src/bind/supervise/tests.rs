@@ -3110,6 +3110,26 @@ fn wall_us() -> u64 {
     u64::try_from(since.expect("a wall clock behind the epoch").as_micros()).unwrap()
 }
 
+/// The wall clock beside a reading of a clock that does not step, the two taken less than a millisecond
+/// apart: a pair that a longer stand of the thread fell into is read again, so such a stand is not read as
+/// a step of the wall clock.
+fn wall_beside_steady() -> (u64, Instant) {
+    loop {
+        let steady = Instant::now();
+        let wall = wall_us();
+        if steady.elapsed() < Duration::from_millis(1) {
+            return (wall, steady);
+        }
+    }
+}
+
+/// The boot clock in microseconds, which the shell reads for its agent's turns and so paces the seals, as
+/// a case reads it.
+fn boot_us() -> u64 {
+    let clock = BootClock::default();
+    clock.now_us().expect("a reading of the boot clock")
+}
+
 /// An early end's entry reaches the report file through a child, the status pipe, the shell's turn and the
 /// agent's seal: a stub child writes its `Starting` status and then the final status the setup fault's own
 /// builder made for its run, and exits as a fault; the next child serves and writes no status. The file
@@ -3117,16 +3137,23 @@ fn wall_us() -> u64 {
 /// host key, whose one entry is the builder's, under the phase and the label of the final status, and whose
 /// writer is the host of the store's host number. The report reads its detector 0 of 0, its producer
 /// gauge unavailable and its health bit healthy, as an agent with no sync does. Its stamp is held from
-/// below by a reading of the wall clock on the shell's thread ahead of the first start, which stands behind
-/// the agent's construction and its first seal and ahead of any status, and from above by the script's
-/// reading behind the report's read. Each of the two is taken beside a reading of a clock that does not
-/// step, so a wall clock that stepped between them is told, and the stamp is then held to no bracket: the
-/// writer repeats its last stamp behind a step back. The report's
+/// below by the higher of two readings taken on the shell's thread ahead of the first start, behind the
+/// agent's construction and its first seal and ahead of any status: the first seal's stamp, read from the
+/// file, and the wall clock, read behind it. From above it is held by the script's reading of the wall
+/// clock behind the report's read, or by the first seal's stamp where that stands higher. The writer stamps
+/// a seal with the higher of the wall clock and the stamp before it, so behind a wall clock that stepped
+/// back between the first seal and the reading behind it, a stamp that repeats the first seal's is the
+/// right one, and the bracket admits it. Each reading of the wall clock is taken less than a millisecond
+/// from a reading of a clock that does not step, so the case sees where the two clocks differ by more than
+/// 10 ms over the span between the two pairs, and holds the stamp to no bracket then. It sees no step that
+/// the wall clock made and took back inside that span, and a difference it sees is no proof of a step. The
+/// report's
 /// instance is the one the host shows of itself, which is not the one the stage's configuration names, and
 /// its build is the running executable's. A shell that took nothing
 /// from its cell, an agent built under another key, and a turn that installed no seal each leave no such
 /// report; a turn that gave its agent no wall clock stamps its seals 0, one that kept the wall clock of the
-/// agent's construction stamps them ahead of the first start, an agent that sealed the
+/// agent's construction stamps them below the reading ahead of the first start, on a wall clock that did
+/// not step back behind the construction, an agent that sealed the
 /// configuration's instance names another than the host shows, and an agent built with no build identity
 /// seals no digest. What the host shows of itself is the run's own host's: the agent's construction reads
 /// it with no fixture a case can set. On a host that shows an instance the case holds the sealed one to it;
@@ -3151,7 +3178,8 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
             let ahead = Cell::new(None);
             let first_start = |starts: usize| {
                 if starts == 0 {
-                    ahead.set(Some((wall_us(), Instant::now())));
+                    let first = sealed(&stage).map(|report| report.sealed_at_us);
+                    ahead.set(Some((first, wall_beside_steady())));
                 }
             };
             let staging = Staging {
@@ -3167,27 +3195,30 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
                 let report = until("a report that holds an entry", || {
                     sealed(stage).filter(entered)
                 });
-                read.set((report, wall_us(), Instant::now())).unwrap();
+                read.set((report, wall_beside_steady())).unwrap();
                 until("the second start", || stage.starts().get(1).cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
-            let (report, behind_us, behind) =
+            let (report, (behind_us, behind)) =
                 read.into_inner().expect("the report the script read");
             let first = run_of(&stage.starts()[0]);
             assert_eq!(report.entries, [carried(&setup_fault(&stage, first))]);
             assert_eq!(report.writer.host, Host::new(HOST).unwrap());
-            let (ahead_us, ahead) = ahead.take().expect("the reading ahead of the first start");
+            let (first_us, (ahead_us, ahead)) =
+                ahead.take().expect("the readings ahead of the first start");
+            let first_us = first_us.expect("the first seal's report ahead of the first start");
             let stamp_us = report.sealed_at_us;
             assert_ne!(stamp_us, 0);
-            // The wall clock moved between the two readings as far as the clock that does not step did,
-            // within the slew a disciplined clock is given, or it stepped.
+            // The two clocks agree on the span between the two pairs within the slew a disciplined clock
+            // is given, or the stamp is held to no bracket.
             let steady = i128::try_from(behind.duration_since(ahead).as_micros()).unwrap();
             let walked = i128::from(behind_us) - i128::from(ahead_us);
-            let stepped = (walked - steady).abs() > 10_000;
+            let differ = (walked - steady).abs() > 10_000;
+            let held = ahead_us.max(first_us)..=behind_us.max(first_us);
             assert!(
-                stepped || (ahead_us..=behind_us).contains(&stamp_us),
-                "a stamp of {stamp_us} outside {ahead_us}..={behind_us}"
+                differ || held.contains(&stamp_us),
+                "a stamp of {stamp_us} outside {held:?}"
             );
             let tracked = Members::Known { used: 0, limit: 0 };
             let host = report.host;
@@ -3225,8 +3256,12 @@ struct Handed {
     /// The sequence of the report that stood at the first child's end, read in the exit table on the
     /// shell's thread, behind the turn that reaped the child and ahead of the table's sleep.
     seen: u64,
-    /// The wall clock when the shell asked for the successor's words, read beside `at_start`.
+    /// The boot clock, which paces the agent's seals, when the shell asked for the successor's words, read
+    /// beside `at_start`.
     at_us: u64,
+    /// A reading of the boot clock behind which the seal the script saw ahead of the first child's end was
+    /// installed: the reading ahead of the script's last look at the file that did not show that seal.
+    seal_behind_us: u64,
     /// Whether the cell held no status when the shell asked for the successor's words, behind the start's
     /// turn and ahead of the launch.
     drained: bool,
@@ -3272,7 +3307,7 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
     let ahead = |starts: usize| {
         if starts == 1 {
             at_start.set(sealed(&stage));
-            at_us.set(wall_us());
+            at_us.set(boot_us());
             drained.set(cell.hold().is_none());
         }
     };
@@ -3292,9 +3327,22 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
         stage.recorded("status ", " phase=Parked");
         assert_eq!(*other_side, None, "the held cell refused each frame");
         drop(other_side);
-        let seen = until("a seal", || sealed(stage)).sequence;
-        let next = |report: &HostReport| report.sequence > seen;
-        until("the next seal", || sealed(stage).filter(next));
+        // Each look at the file stands behind a reading of the boot clock, and the reading ahead of the
+        // last look that showed no later seal stands ahead of that seal's install.
+        let mut looked_us = 0;
+        let seen = until("a seal", || {
+            looked_us = boot_us();
+            sealed(stage)
+        })
+        .sequence;
+        until("the next seal", || {
+            let ahead_us = boot_us();
+            let next = sealed(stage).filter(|report| report.sequence > seen);
+            if next.is_none() {
+                looked_us = ahead_us;
+            }
+            next
+        });
         stage.make("go");
         let second = until("the second start", || stage.starts().get(1).cloned());
         let own = format!(
@@ -3308,18 +3356,20 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
         let report = until("two seals behind the successor's first status", || {
             sealed(stage).filter(later)
         });
-        behind.set(report).unwrap();
+        behind.set((report, looked_us)).unwrap();
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
     assert_eq!(said, "");
     let first = run_of(&stage.starts()[0]);
+    let (behind, seal_behind_us) = behind.into_inner().expect("the report the script read");
     Handed {
         entry: carried(&parked(first)),
         seen: at_end.take().expect("a report at the first child's end"),
         at_us: at_us.get(),
+        seal_behind_us,
         drained: drained.get(),
         at_start: at_start.take(),
-        behind: behind.into_inner().expect("the report the script read"),
+        behind,
         told: stage.told(),
     }
 }
@@ -3346,16 +3396,20 @@ fn taken_ahead_of_the_successor(handed: &Handed) -> Result<(), String> {
 
 /// The history of a hand-over with no seal due at the successor's start ([`handed_over`] under
 /// [`PAST_THE_BACKOFF`]), which holds only where less than a report period passed between the last seal
-/// ahead of the first child's end and that start. The premise is read by the time and not by the file alone,
-/// since a shell that takes nothing ahead of a start installs no seal there, whatever fell due: the report
-/// at the start is the one that stood at the end, and the wall clock at the start reads less than a report
-/// period past that report's stamp. Where either fails, a seal fell due in between, on a host that stalled
-/// for most of a period, and the history is run again, three times at the most.
+/// ahead of the first child's end and that start. The premise is read by the boot clock, which paces the
+/// seals, and not by the file alone, since a shell that takes nothing ahead of a start installs no seal
+/// there, whatever fell due: the report at the start is the one that stood at the end, and the boot clock
+/// at the start reads less than a report period past a reading behind which the seal the script saw ahead
+/// of the end was installed. That seal's own reading of the clock stands ahead of its install by the work
+/// of its turn, which no case reads: under a shell that installs nothing at a start the premise is as near
+/// as that, and under a shell that does, the unchanged sequence tells that no seal fell due. Where either
+/// fails, a seal fell due in between, on a host that stalled for most of a period, and the history is run
+/// again, three times at the most.
 fn handed_over_early(tag: &str) -> Handed {
     for history in 1..=3 {
         let handed = handed_over(&format!("{tag}-{history}"), PAST_THE_BACKOFF);
         let early = handed.at_start.as_ref().is_some_and(|report| {
-            report.sequence == handed.seen && handed.at_us < report.sealed_at_us + STATUS_US
+            report.sequence == handed.seen && handed.at_us < handed.seal_behind_us + STATUS_US
         });
         if early {
             return handed;
