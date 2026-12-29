@@ -3586,10 +3586,11 @@ const ANOTHER: &str = "vol0123456789abcdef1";
 /// The refusal of the volume that [`node_shown`] shows where the caller admitted another.
 const UNADMITTED: &str = "KESTRIKE_CELL_DEVICE: the volume's serial reads \"vol0123456789abcdef0\", and KESTRIKE_CELL_ADMITTED_SERIAL names another";
 
-/// The words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, as a part of its own from the front does, its own whole serial admits it, and a caller that names none has nothing compared and the volume admitted.
-pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 4] = [
+/// The words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, as a part of its own from the front does and its own with capital letters, its own whole serial admits it, and a caller that names none has nothing compared and the volume admitted.
+pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 5] = [
     (Some(ANOTHER), Err(UNADMITTED)),
     (Some("vol0123456789abcdef"), Err(UNADMITTED)),
+    (Some("vol0123456789ABCDEF0"), Err(UNADMITTED)),
     (Some(SHOWN), Ok(())),
     (None, Ok(())),
 ];
@@ -3747,7 +3748,7 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
         assert_eq!(name, "KESTRIKE_CELL_RUN", "the caller is not asked again");
         Some(OsString::from("made-run-1"))
     };
-    for read in [Some(SHOWN), None] {
+    for read in [Some(longest.as_str()), None] {
         let var = super::measure::serial_reader(&caller, read);
         let served = var("KESTRIKE_CELL_ADMITTED_SERIAL");
         assert_eq!(served, read.map(OsString::from), "the one value read");
