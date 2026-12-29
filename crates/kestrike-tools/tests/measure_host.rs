@@ -27,8 +27,8 @@ const SHAPE: &str = "{\"read_ops\":8,\"read_commands\":4,\"read_ahead\":0,\"buff
 const MERGE: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs");
 const OPS: &str = include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs");
-const RECORD: &str =
-    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs");
+const JOURNAL: &str =
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/journal.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1706,17 +1706,22 @@ fn each_word_that_the_cell_writes_for_compare_and_journal_passes() {
         .split_once("fn journaled(")
         .expect("the words of journal");
     let (journals, _) = journals.split_once(".contains").expect("their end");
-    let (_, written) = RECORD
-        .split_once("pub(crate) const JOURNAL: &str = ")
-        .expect("the word of journal that the cell writes");
-    let (written, _) = written.split_once(';').expect("its end");
+    let (_, written) = JOURNAL.split_once("impl Word {").expect("the word");
+    let (_, written) = written
+        .split_once("pub(crate) fn word(self) -> &'static str {\n        match self {")
+        .expect("the words of journal that the cell writes");
+    let (written, _) = written.split_once("\n        }").expect("their end");
     let words = |text: &str| -> Vec<String> {
         let words = text.split('"').skip(1).step_by(2);
         words.map(|word| format!("\"{word}\"")).collect()
     };
     let (compares, journals) = (words(compares), words(journals));
     assert_eq!((compares.len(), journals.len()), (2, 2));
-    assert!(journals.contains(&written.to_owned()), "{written}");
+    let written = words(written);
+    assert_eq!(written.len(), 2);
+    for word in &written {
+        assert!(journals.contains(word), "{word}");
+    }
     for (key, word) in compares
         .iter()
         .map(|word| ("compare", word))

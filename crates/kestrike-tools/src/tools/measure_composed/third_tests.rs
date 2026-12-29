@@ -86,14 +86,14 @@ fn a_text_of_another_form_order_or_row_is_refused_at_its_line() {
         refusal(&order),
         "line 10: the phase stands out of its order"
     );
-    let row = "[5190166,5191250,5192250,\"invalidate\",5,200000,\"acked\"]";
+    let row = "[5187166,5188250,5189250,\"invalidate\",5,200000,\"acked\"]";
     for other in [
-        "[5190166,5191250,5192250,\"remove\",5,200000,\"acked\"]",
-        "[5190166,5191250,5192250,\"invalidate\",5,200000,\"hit\"]",
-        "[5191251,5191250,5192250,\"invalidate\",5,200000,\"acked\"]",
-        "[5190166,5192251,5192250,\"invalidate\",5,200000,\"acked\"]",
-        "[5190166,5191250,5192250,\"invalidate\",5,200000]",
-        "[5190166,5191250,5192250,\"invalidate\",\"5\",200000,\"acked\"]",
+        "[5187166,5188250,5189250,\"remove\",5,200000,\"acked\"]",
+        "[5187166,5188250,5189250,\"invalidate\",5,200000,\"hit\"]",
+        "[5188251,5188250,5189250,\"invalidate\",5,200000,\"acked\"]",
+        "[5187166,5189251,5189250,\"invalidate\",5,200000,\"acked\"]",
+        "[5187166,5188250,5189250,\"invalidate\",5,200000]",
+        "[5187166,5188250,5189250,\"invalidate\",\"5\",200000,\"acked\"]",
     ] {
         assert_eq!(refusal(&changed(&golden, row, other)), "line 4", "{other}");
     }
@@ -222,7 +222,7 @@ fn a_phase_of_fills_reads_behind_the_load_and_behind_the_saturation_with_its_cau
 
     let sampled = changed(
         &golden,
-        "\"phase\":\"restart\",\"refused\":{}",
+        "\"phase\":\"restart\",\"refused\":{\"reserve Bootstrapping\":7}",
         "\"phase\":\"restart\",\"refused\":{\"begin InProgress\":2,\"revoked\":3}",
     );
     let restart = &Composed::read(sealed(&sampled).as_bytes()).unwrap().phases[3];
@@ -248,7 +248,7 @@ fn a_phase_of_fills_reads_behind_the_load_and_behind_the_saturation_with_its_cau
 fn a_phase_of_fills_at_another_place_a_second_time_behind_a_row_or_of_another_form_is_refused() {
     let golden = golden();
     let order = |line: usize| format!("line {line}: the phase stands out of its order");
-    let row = "[5023500,5024250,5026500,\"replace\",0,4096,\"acked\"]\n";
+    let row = "[5020500,5021250,5022250,\"replace\",0,4096,\"acked\"]\n";
     let back = changed(FILLS_LOAD, "\"fills-load\"", "\"fills-back\"");
     for (line, added, refused) in [
         (10, FILLS_LOAD.to_owned(), order(11)),

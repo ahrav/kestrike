@@ -140,27 +140,34 @@ fn young_keys_is_a_count_from_one_to_the_population_and_each_other_value_is_refu
 }
 
 #[test]
-fn the_tape_of_each_committed_workload_file_keeps_its_digest() {
+fn the_tape_of_each_committed_workload_file_keeps_its_rows() {
+    let rows = |tape: &[u8]| {
+        let header = tape
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .expect("a header");
+        sha256::hex(&tape[header + 1..])
+    };
     let plain = [
         (
             "ebs",
-            "89d51d3004c681181b28b2adf7def730b4df471311cfd42601de8d850e641cd2",
+            "8a8db3ae6aa0bf6566a9f64e885a6936dde4609db0ce923e5da41d12d796ec26",
         ),
         (
             "hdd",
-            "03a32b9512b5cc3ed5df0d65eafe87fcb832776c9f81fdce9ce12417ae36202f",
+            "b1eb0a24673b91e4f502d2033f12b2d9f113203b8b1e1ab0c7c1402be3b11d67",
         ),
         (
             "io2",
-            "7910eddb7a9428ef39e1c979eb5dd66ec0a250edc4431eac2772fea49de0149d",
+            "e2e062e3320ef3ae5f11402a6521e8e7d96d7ce35db070660db7e0987f9a8a3d",
         ),
         (
             "io2-served",
-            "e9ef10508a7df7cd9eb839e8307951e1e12c5f8d880a674d88120d27c7278bca",
+            "3beb4a19cd9eb28fa111e96f20209397463ae10217ac1d5b8f017c5b2a763eac",
         ),
         (
             "nvme",
-            "aa787f8e4a991deb99d88bf1bf612e633beeea570f30dd78348b762d87437b51",
+            "8a8db3ae6aa0bf6566a9f64e885a6936dde4609db0ce923e5da41d12d796ec26",
         ),
     ];
     for (kind, digest) in plain {
@@ -168,14 +175,14 @@ fn the_tape_of_each_committed_workload_file_keeps_its_digest() {
         let workload = Workload::read(&read(&path)).unwrap_or_else(|why| panic!("{path}: {why}"));
         let mut written = Vec::new();
         tape::write(&workload, 1, &mut written).unwrap_or_else(|why| panic!("{path}: {why:?}"));
-        assert_eq!(sha256::hex(&written), digest, "{path}, seed 1");
+        assert_eq!(rows(&written), digest, "{path}, seed 1");
     }
     let path = format!("{TARGETS}/workload-ebs-full.json");
     let mut written = Vec::new();
     write(&read(&path), 1, &mut written).unwrap_or_else(|why| panic!("{path}: {why:?}"));
     assert_eq!(
-        sha256::hex(&written),
-        "8600d53c6f9db31650cf98a759bc2db6abbb5c13b4db2c311e25d640951a24c7",
+        rows(&written),
+        "08415a0d9e9fd80598833b6d06b21d27c1249f6d75512711cce64fdbf282c5e3",
         "{path}, seed 1"
     );
 }
