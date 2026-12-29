@@ -603,6 +603,15 @@ pub(super) fn raw_body_crc(bytes: &[u8]) -> u32 {
     be32(bytes, BODY_CRC_AT)
 }
 
+/// Callers may trust the fragment index only after [`parse`] and authentication succeed on the same datagram.
+///
+/// # Panics
+///
+/// - If `bytes` ends before the field does.
+pub(super) fn raw_index(bytes: &[u8]) -> u32 {
+    be32(bytes, INDEX_AT)
+}
+
 /// The kind of a whole 192-byte header that passes every check [`checked`] makes from the magic through the field constraints, else `None`; [`parse`] applies the truncation flag and the 192-byte minimum before it.
 ///
 /// It tests the constraints of the fixed-field checks and of [`check_kind`] in one combined pass, combining each kind's zero fields into one value, so a canonical header costs few branches. It accepts only what those checks accept; `None` sends the datagram to [`checked`], which names the failure.
@@ -1220,7 +1229,7 @@ impl<'b> Frame<'b> {
             .expect("a bootstrap kind's body holds its caps")
     }
 
-    /// The MAC input for `endpoint` and `direction`, with the frame's whole body as the covered body. `None` for DATA, whose covered body is the universal hash of its body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
+    /// The MAC input for `endpoint` and `direction`, with the frame's whole body as the covered body. `None` for DATA and PUT DATA, whose covered body is the universal hash of the frame's body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
     pub fn mac_input(&self, endpoint: u32, direction: Direction) -> Option<MacInput<'b>> {
         if digest_direction(self.kind as u8).is_some() {
             return None;
@@ -1269,7 +1278,7 @@ pub struct MacInput<'b> {
     pub endpoint: u32,
     pub direction: Direction,
     pub header: &'b [u8; AUTHENTICATED_LEN],
-    /// The covered body in at most two borrowed slices: the whole body of a frame other than DATA, and a DATA frame's 16-byte body digest.
+    /// The covered body in at most two borrowed slices: the whole body of a frame other than DATA and PUT DATA, and the 16-byte body digest of either of those.
     pub body: [&'b [u8]; MAX_PAYLOAD_SLICES],
 }
 
@@ -1315,7 +1324,7 @@ impl<'b> MacInput<'b> {
 /// The MAC input bytes after header bytes `[0, 112)`.
 #[derive(Clone, Copy)]
 pub(super) enum Suffix {
-    /// For a non-DATA kind byte, when both body slices are empty, the suffix contains header bytes `[112, 160)`, then the body CRC `[164, 168)`.
+    /// For a kind byte other than DATA's and PUT DATA's, when both body slices are empty, the suffix contains header bytes `[112, 160)`, then the body CRC `[164, 168)`.
     Header,
     Digest([u8; DATA_DIGEST_LEN]),
     /// For every other input, the suffix contains header bytes `[112, 176)`, then both body slices.
@@ -1610,7 +1619,7 @@ fn encode_header(
 
 /// The MAC input for the encoded header uses the `payload` slices passed to [`encode`] as its covered body.
 ///
-/// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA, whose covered body is the universal hash of its body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.
+/// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA or PUT DATA, whose covered body is the universal hash of the frame's body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.
 #[inline]
 pub fn mac_input_for<'b>(
     encoded: &'b [u8; HEADER_LEN],

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-generation-rule-closed-evidence-narrower-entry",
+  "kind": "contract-change",
+  "changed": "The invariants of the obligation records single-reach-generation-rule-closed-evidence and loss-decision-and-receipt-successor-rule-verified take fewer parked entries as evidence. An entry that states a serving state or a readiness gives none, and an entry with metadata blank-device gives none under a pending label or under none, where both gave evidence. On Attached reach a complete listing that leaves the active volume out gives none, where it read as a volume in no error, and so does a listing of volumes that came late. On either reach a listing of instances that came late gives none for the entry, where the verdict Live that it led to counted. The proof of the second record states its bounds anew: the second record's attempt and reach are drawn apart from the first's, and the evidence of either form is judged where both gave one. No clause changes for the ended instance, and none for an entry with metadata other-device that states neither.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-generation-rule-closed-evidence",
+    "reason": "The entry is evidence because the process that published it read the roots of another or a blank device short of Live. The status that such a process builds states no serving state and no readiness, and an open reads a blank device under a committed label alone, so an entry of another shape contradicts itself and proves nothing. The table of survey rows holds each of the four forms, and the bounded proof draws both fields. A volume that a listing leaves out is unread, and the hold beside another impaired volume cannot be judged on it. A late listing shows the zone as it stood ahead of a delay that no bound covers, so it proves nothing for either form."
+  }
+}

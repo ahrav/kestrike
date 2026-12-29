@@ -14,6 +14,15 @@ use super::rules::{Arm, Composition, Event, Opening, follows};
 
 pub(crate) const SUPERSEDED: &str = "store-superseded";
 
+pub(crate) const RETIRED: &str = "Exit::Retired";
+
+pub(crate) fn code_of(composition: Composition) -> &'static str {
+    match composition {
+        Composition::Fixture => SUPERSEDED,
+        Composition::Cache { .. } => RETIRED,
+    }
+}
+
 /// `Changed` is the cycle's generation record with its ordinal. `rounds` holds the sessions of the ledger's two rounds when each round is whole and stands under one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Changed {
@@ -71,25 +80,27 @@ fn prefix(pattern: &Pattern, ledger: &Ledger, successor: u64) -> Option<usize> {
     (written > 0 && acts.eq(rows(&ledger.lines[..written]))).then_some(written)
 }
 
+pub(crate) fn succeeded(exercise: &Exercise, opening: &Opening) -> Result<Option<u64>, String> {
+    if !reads(exercise.event) {
+        return Ok(None);
+    }
+    let changed = change_of(&exercise.base.state, &exercise.base)?;
+    let successor = changed
+        .filter(|changed| stepped(&changed.change).is_some())
+        .map(|changed| changed.change.successor.generation);
+    Ok(successor.filter(|_| opening.open != Opened::Refused && opening.generation == successor))
+}
+
 pub(crate) fn second(
     exercise: &Exercise,
     opening: &Opening,
     pattern: Pattern,
 ) -> Result<(Pattern, Option<Book>), String> {
-    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    if !reads(exercise.event) {
-        return Ok((pattern, None));
-    }
-    let change = change_of(dir, base)?.map(|changed| changed.change);
-    let successor = (change.as_ref())
-        .filter(|change| stepped(change).is_some())
-        .map(|change| change.successor.generation);
-    let succeeded = opening.composition == Composition::Fixture
-        && opening.open != Opened::Refused
-        && opening.generation == successor;
+    let dir = exercise.base.state.as_path();
+    let successor = succeeded(exercise, opening)?;
     let recorded = super::state::read(dir, super::commands::PATTERN)
         .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
-    let Some(successor) = successor.filter(|_| succeeded && recorded.is_some()) else {
+    let Some(successor) = successor.filter(|_| recorded.is_some()) else {
         return Ok((pattern, None));
     };
     let Some((ledger, book)) = Book::open(dir, &exercise.header())? else {
@@ -160,22 +171,29 @@ fn start_of(dir: &Path, base: &Base, ordinal: u64) -> Option<Option<Opening>> {
     }
 }
 
-fn held(exercise: &Exercise, last: u64, open: &Opening, changed: &Changed) -> bool {
+fn held(exercise: &Exercise, last: u64, (open, code): (&Opening, &str), changed: &Changed) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let (former, successor) = (&changed.change.former, &changed.change.successor);
     let accepted = |open: &Opening, generation: u64| {
         open.open != Opened::Refused && open.generation == Some(generation)
     };
-    let superseded =
-        |open: &Opening| open.open == Opened::Refused && open.reason_code == SUPERSEDED;
+    let superseded = |open: &Opening| open.open == Opened::Refused && open.reason_code == code;
     let passed = |start: &Option<Option<Opening>>| *start == Some(None);
     let tenure = stepped(&changed.change);
     let named = identity_serial(dir, base).is_ok_and(|serial| serial == former.serial);
-    let tenured = open.generation == Some(former.generation)
-        && tenure.is_some_and(|tenure| open.session == Some(tenure));
     let mut behind = (changed.ordinal..=last).map(|ordinal| start_of(dir, base, ordinal));
     let b = behind.find(|start| !passed(start)).flatten().flatten();
     let b = b.filter(|b| accepted(b, successor.generation));
+    let named_tenure = match open.composition {
+        Composition::Fixture => (Some(former.generation), tenure),
+        Composition::Cache { .. } => (
+            Some(successor.generation),
+            b.as_ref().and_then(|b| b.session),
+        ),
+    };
+    let tenured = tenure.is_some()
+        && open.session.is_some()
+        && (open.generation, open.session) == named_tenure;
     let refused =
         behind.all(|start| start.is_some_and(|open| open.is_none_or(|open| superseded(&open))));
     let mut earlier = (1..changed.ordinal)
@@ -197,15 +215,45 @@ pub(crate) fn recorded(
     open: &Opening,
     changed: Option<&Changed>,
 ) -> Option<bool> {
+    let code = code_of(open.composition);
+    recorded_as(exercise, last, (open, code), changed)
+}
+
+pub(crate) fn recorded_as(
+    exercise: &Exercise,
+    last: u64,
+    (open, code): (&Opening, &str),
+    changed: Option<&Changed>,
+) -> Option<bool> {
     if exercise.event != Event::Return || exercise.arm == Arm::Control {
         return None;
     }
-    let superseded = open.composition == Composition::Fixture
-        && open.open == Opened::Refused
-        && open.reason_code == SUPERSEDED;
+    let named = open.open == Opened::Refused && open.reason_code == code;
     match changed {
-        None => superseded.then_some(false),
-        Some(changed) => Some(superseded && held(exercise, last, open, changed)),
+        None => named.then_some(false),
+        Some(changed) => Some(named && held(exercise, last, (open, code), changed)),
+    }
+}
+
+pub(crate) fn tenured(exercise: &Exercise, open: Opening, changed: Option<&Changed>) -> Opening {
+    let refused = exercise.event == Event::Return
+        && open.open == Opened::Refused
+        && matches!(open.composition, Composition::Cache { .. });
+    let read = |changed: &&Changed| open.generation == Some(changed.change.successor.generation);
+    let former = changed
+        .filter(|_| refused)
+        .filter(read)
+        .and_then(|changed| {
+            let session = stepped(&changed.change)?;
+            Some((changed.change.former.generation, session))
+        });
+    match former {
+        Some((generation, session)) => Opening {
+            generation: Some(generation),
+            session: Some(session),
+            ..open
+        },
+        None => open,
     }
 }
 
@@ -275,73 +323,4 @@ pub(crate) fn readmitted(
     let why = format!("{}: return: {why}", super::inputs::Reader::name("EVENT"));
     cut.set(Some((exit, why.clone())));
     Err(why)
-}
-
-#[cfg(test)]
-fn intended_names(dir: &Path, base: &Base, change: &Change) -> Option<(String, String)> {
-    let made = ordinals(dir, super::replace::INTENT).ok()?;
-    let read = |ordinal: u64| super::replace::intended(dir, ordinal, base).ok().flatten();
-    let mut of = made.into_iter().filter_map(read).filter(|intent| {
-        intent.former.serial == change.former.serial && intent.successor == change.successor.serial
-    });
-    of.next().map(|intent| (intent.active, intent.volume))
-}
-#[cfg(test)]
-fn named(reason: &str) -> Option<(String, String)> {
-    let stated = reason.strip_prefix("soak store: shard ")?;
-    let (_, stated) = stated.split_once(" names ")?;
-    let (active, stated) = stated.split_once(", not ")?;
-    let (volume, _) = stated.split_once("; ")?;
-    Some((active.to_owned(), volume.to_owned()))
-}
-
-#[cfg(test)]
-pub(crate) fn refused(
-    exercise: &Exercise,
-    (serial, volume): (&str, Option<String>),
-    held: impl FnOnce() -> Result<super::replace::Held, String>,
-    record: super::owner::OpenRecord,
-) -> super::owner::OpenRecord {
-    let sessionless =
-        record.open == Opened::Refused && record.reason_code == "store" && record.session.is_none();
-    let said = (record.reason.as_deref().filter(|_| sessionless)).and_then(named);
-    let Some((active, refused)) = said else {
-        return record;
-    };
-    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let Some(changed) = change_of(dir, base).ok().flatten() else {
-        return record;
-    };
-    let (ordinal, change) = (changed.ordinal, changed.change);
-    let tenure = stepped(&change).filter(|_| change.former.serial == serial);
-    let Some(session) = tenure else {
-        return record;
-    };
-    let stated = volume.is_some_and(|volume| volume == refused);
-    if !stated || intended_names(dir, base, &change) != Some((refused, active.clone())) {
-        return record;
-    }
-    let last = super::exercise::last_start(dir).unwrap_or(0);
-    let mut behind = (ordinal..=last).map(|ordinal| start_of(dir, base, ordinal));
-    let b = behind
-        .find(|start| *start != Some(None))
-        .flatten()
-        .flatten();
-    let opened = b.and_then(|b| b.session.filter(|_| b.open != Opened::Refused));
-    let successor = change.successor.generation;
-    let stands = |held: super::replace::Held| {
-        held.generation == successor
-            && held.active == active
-            && opened.is_some()
-            && session_of(held.generation, held.attempts) == opened
-    };
-    if !held().is_ok_and(stands) {
-        return record;
-    }
-    super::owner::OpenRecord {
-        reason_code: SUPERSEDED.to_owned(),
-        generation: Some(change.former.generation),
-        session: Some(session),
-        ..record
-    }
 }

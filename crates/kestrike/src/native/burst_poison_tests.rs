@@ -1,6 +1,7 @@
 //! A chain the device may have kept after a failed native post is
-//! quarantined instead of released, and the transport refuses later sends with
-//! `EIO` while the link stays up, until a proven stop settles the chain.
+//! quarantined instead of released, and the transport takes nothing of a
+//! later send while the link stays up, which it answers with
+//! `DatagramError::RecoveryDue`, until a proven stop settles the chain.
 //!
 //! Each test drives a `Burst` over the mock port and the mock pools through
 //! `Datagrams::send` and `Datagrams::reclaim`. The first send goes to a port
@@ -23,10 +24,8 @@ use crate::storage::{BufferArena, EngineBudget, PoolKind};
 /// The payload pool's descriptors.
 const DESCRIPTORS: u32 = 8;
 
-/// The refusal of a poisoned transport.
-const EIO: Result<usize, DatagramError> = Err(DatagramError::Failed {
-    code: Some(libc::EIO),
-});
+/// The answer of a poisoned transport to a send.
+const RECOVERY_DUE: Result<usize, DatagramError> = Err(DatagramError::RecoveryDue);
 
 struct Fixture {
     arena: &'static BufferArena<TestPlatform>,
@@ -169,18 +168,22 @@ fn send_inline(f: &mut Fixture) -> Result<usize, DatagramError> {
 }
 
 /// After an uncertain post the chain stays held and counted once, and each later send while the link is up is
-/// refused `EIO` before the port sees it: no prepare, no burst, no call at all, and no buffer leaves a pool.
+/// answered `RecoveryDue` before the port sees it: no prepare, no burst, no call at all, and no buffer leaves a pool.
 #[test]
-fn each_send_after_an_uncertain_post_is_refused_eio_and_hands_the_port_nothing() {
+fn each_send_after_an_uncertain_post_is_told_its_recovery_is_due_and_hands_the_port_nothing() {
     let mut f = fixture();
     let (posted, quarantined) = post_uncertain(&mut f);
     let later: Vec<_> = (0..3)
         .map(|_| (send_inline(&mut f), seen(&mut f)))
         .collect();
     drop(f);
-    assert_eq!(posted, Ok(0), "the port took nothing");
+    assert_eq!(
+        posted,
+        Ok(1),
+        "the count holds the datagram the port may hold"
+    );
     assert_eq!(quarantined, QUARANTINED);
-    assert_eq!(later, [(EIO, QUARANTINED); 3]);
+    assert_eq!(later, [(RECOVERY_DUE, QUARANTINED); 3]);
 }
 
 /// The control without the fault: the same port takes nothing and reports no uncertain chain, so the chain is
@@ -236,7 +239,7 @@ fn a_proven_stop_and_restart_settle_the_chain_and_a_send_is_accepted_again() {
     let next = send_inline(&mut f);
     let accepted = seen(&mut f);
     drop(f);
-    assert_eq!((posted, quarantined), (Ok(0), QUARANTINED));
+    assert_eq!((posted, quarantined), (Ok(1), QUARANTINED));
     let settled = Seen {
         poisoned: false,
         quarantine: (1, 0, 1),

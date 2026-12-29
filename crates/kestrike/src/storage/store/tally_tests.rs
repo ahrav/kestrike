@@ -1,12 +1,15 @@
 //! The store client's outcome tally and watermark alarm (MONITORS-OBSERVE): each tallied outcome counts once under
 //! its record class, and the alarm keeps the first cause that withdrew the client.
 
+use super::dynamo::{Dynamo, Exchange, Fault, text};
 use super::sim::{Arm, MemLog, Recorder, Shared};
 use super::{
-    Alarm, Client, Key, Read, RecordClass, Regression, Store, StoreError, Tallied, Tally, Tracked,
-    WatermarkLog,
+    Alarm, Client, Key, Read, RecordClass, Regression, Resends, Store, StoreError, Tallied, Tally,
+    Tracked, WatermarkLog,
 };
-use crate::failover::records::{CoveragePage, NamedCheckpoint, ShardRecord, VolumeId};
+use crate::failover::records::{
+    CoveragePage, NamedCheckpoint, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord,
+};
 use crate::storage::store_tests::{advance, client, other_namespace, seeded, shard, withdrawn};
 
 pub(crate) use super::client::tally_saturation_tests::totals;
@@ -686,4 +689,114 @@ fn a_store_that_returns_fewer_outcomes_than_writes_leaves_every_write_of_the_cal
         );
     }
     assert_eq!(owner.alarm(), Alarm::Clear);
+}
+
+#[test]
+fn a_throttled_reply_is_throttled_to_a_batch_and_unknown_to_every_other_write() {
+    let store = seeded();
+    let mut owner = client(&store);
+    let read = owner.read::<CoveragePage>(page(0)).unwrap();
+    let next = || CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    store.schedule(Arm::Throttled { commit: false });
+    let batch: Vec<Result<(), StoreError>> = owner
+        .replace_all([(&read, next())])
+        .into_iter()
+        .map(|result| result.map(drop))
+        .collect();
+    assert_eq!(batch, [Err(StoreError::Throttled)]);
+    assert!(StoreError::Throttled.may_commit());
+    store.schedule(Arm::Throttled { commit: false });
+    assert_eq!(
+        owner.replace(&read, next()).map(drop),
+        Err(StoreError::Unknown)
+    );
+    let record = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    store.schedule(Arm::Throttled { commit: false });
+    assert_eq!(owner.bump(&record).map(drop), Err(StoreError::Unknown));
+    assert_eq!(
+        nonzero(owner.outcomes()),
+        [
+            (RecordClass::Shard, Tallied::Unknown, 1),
+            (RecordClass::Page, Tallied::Unknown, 2),
+        ]
+    );
+    assert_eq!(owner.alarm(), Alarm::Clear);
+}
+
+struct Replies {
+    replies: std::collections::VecDeque<Vec<Result<Option<super::Item>, Fault>>>,
+    calls: std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
+}
+
+impl Exchange for Replies {
+    fn get(&mut self, key: &str) -> Result<Option<super::Item>, Fault> {
+        let mut read = self.get_all(&[key.to_owned()]);
+        read.pop().unwrap_or(Err(Fault::Transport))
+    }
+
+    fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<super::Item>, Fault>> {
+        self.calls.borrow_mut().push(keys.to_vec());
+        self.replies.pop_front().unwrap_or_default()
+    }
+
+    fn write(&mut self, _: &str, _: &super::Write) -> Result<super::Version, Fault> {
+        Err(Fault::Unsent)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        super::sim::NAMESPACE
+    }
+}
+
+#[test]
+fn a_read_of_several_keys_sends_a_lost_key_once_more_and_a_refused_key_once() {
+    let volumes = ["vol-0a", "vol-0b", "vol-0c"].map(|name| VolumeId::new(name).unwrap());
+    let keys = volumes.map(Key::Volume);
+    let named = keys.map(|key| text(&key)).to_vec();
+    let throttled = "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException";
+    let first = vec![
+        Err(Fault::Transport),
+        Err(Fault::Error(throttled.to_owned())),
+        Ok(None),
+    ];
+    let lost = vec![Err(Fault::Unsent), Ok(None), Ok(None)];
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let replies = Replies {
+        replies: [first, vec![Ok(None)], lost].into(),
+        calls: std::rc::Rc::clone(&calls),
+    };
+    let mut client = Client::open(Dynamo(replies), MemLog::default()).unwrap();
+    let mut clock = || None;
+    let mut resends = Resends::timed(16, (0, 10_000_000), &mut clock);
+    let read = client.read_all_resent::<VolumeRecord>(&keys, VOLUME_MAX, &mut resends);
+    let read: Vec<Result<(), StoreError>> = read.into_iter().map(|read| read.map(drop)).collect();
+    assert_eq!(
+        read,
+        [
+            Err(StoreError::Absent),
+            Err(StoreError::Unavailable),
+            Err(StoreError::Absent)
+        ],
+        "the lost key answers at its second send, and the throttled key keeps its one refusal"
+    );
+    assert_eq!(resends.left(), 15);
+    assert_eq!(*calls.borrow(), [named.clone(), named[..1].to_vec()]);
+    assert_eq!(
+        nonzero(client.outcomes()),
+        [(RecordClass::Volume, Tallied::Unavailable, 2)],
+        "the lost first send and the refused read"
+    );
+    let read = client.read_all::<VolumeRecord>(&keys);
+    let failed = read
+        .iter()
+        .filter(|read| read.as_ref().err() == Some(&StoreError::Unavailable));
+    assert_eq!(
+        failed.count(),
+        1,
+        "a read with no second sends fails at its lost send"
+    );
+    assert_eq!(calls.borrow().len(), 3);
 }

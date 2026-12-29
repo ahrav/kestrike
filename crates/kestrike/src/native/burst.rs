@@ -41,11 +41,19 @@
 //!   before it returns releases every chain the device definitely did not
 //!   accept, so an unaccepted datagram holds no header buffer and no device
 //!   reference. A chain the device may have kept after a failed native post
-//!   is quarantined instead of released, and the transport refuses later
-//!   sends with `EIO` while the link stays up, until a proven stop settles
-//!   the chain. Quarantine records the chain's segments and its header's
+//!   is quarantined instead of released, and the transport takes nothing of
+//!   a later send while the link stays up, which it answers with
+//!   [`DatagramError::RecoveryDue`], until a proven stop settles the chain.
+//!   Quarantine records the chain's segments and its header's
 //!   armed token. A post that unwinds instead of returning loses the link,
 //!   so every chain it was offered stays held.
+//! - A send returns the length of the prefix it took from its caller: the
+//!   datagrams the device accepted and, behind them, the one datagram whose
+//!   chain it quarantined. The quarantined datagram counts as taken from the
+//!   caller with its transmission unconfirmed, since the device may not have
+//!   sent it; the caller covers it as it covers a datagram lost on the link.
+//!   Every datagram behind the count stays with the caller and holds no
+//!   header buffer and no device reference.
 //! - A send separates pressure from refusal: a full ring or empty pools stop
 //!   the accepted prefix, and a leading datagram that meets them yields an
 //!   empty prefix the caller resends; a datagram no send can carry, or one
@@ -283,12 +291,13 @@ pub unsafe trait Port {
 /// Counters of the burst logic.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BurstReport {
+    /// Datagrams the device accepted. A send's returned count also holds the datagram it quarantined, which this counter leaves out, so the returned counts sum to `sent` plus `quarantined`.
     pub sent: u64,
     /// Prepared datagrams the ring did not take, which stayed with the caller.
     pub ring_full: u64,
     /// Datagrams the device's prepare refused.
     pub prepare_refused: u64,
-    /// Chains the device may hold after an uncertain post, each kept off every free stack until a proven stop settles it as `quarantine_returned` or `quarantine_released`.
+    /// Chains the device may hold after an uncertain post, counted at the post, each counted in its send's returned prefix as taken from the caller. A chain's record stays pending until a proven stop settles it as `quarantine_returned` or `quarantine_released`, also where the device returned the chain's buffers ahead of that stop.
     pub quarantined: u64,
     /// Quarantined chains a proven stop found the device returned through the pools' ops.
     pub quarantine_returned: u64,
@@ -472,6 +481,8 @@ pub struct Burst<'a, P: Port> {
     quarantine: Option<Quarantined>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
+    /// Whether the latest service, the reclaim's first half, ran a recovery that left the link up: true exactly where that service added one to the report's `recoveries`. Such a recovery held its caller for its pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
+    recovered: bool,
     report: BurstReport,
 }
 
@@ -625,6 +636,7 @@ impl<'a, P: Port> Burst<'a, P> {
             posted: iter::repeat_n(0, batch).collect(),
             quarantine: None,
             watch,
+            recovered: false,
             report: BurstReport::default(),
         };
         *budget = staged;
@@ -733,11 +745,13 @@ impl<'a, P: Port> Burst<'a, P> {
     /// left them, so it can reach a port whose pending reset no service has
     /// read yet, as a send of the same poll does.
     pub(crate) fn service(&mut self) -> bool {
+        self.recovered = false;
         if self.link != Link::Up {
             return false;
         }
         if self.port.service() == Health::Reset || self.poisoned() {
             self.recover();
+            self.recovered = self.link == Link::Up;
             return false;
         }
         true
@@ -850,9 +864,8 @@ impl<'a, P: Port> Burst<'a, P> {
             return Err(DatagramError::Closed);
         }
         if self.poisoned() {
-            return Err(DatagramError::Failed {
-                code: Some(libc::EIO),
-            });
+            // The quarantined chain waits for the recovery of the next reclaim; nothing of this call was taken or failed.
+            return Err(DatagramError::RecoveryDue);
         }
         // The cached translations are the registration's only while it is verified.
         if !self.registration.ready() {
@@ -923,7 +936,8 @@ impl<'a, P: Port> Burst<'a, P> {
                 code: prepared.error.or(Some(libc::EINVAL)),
             });
         }
-        Ok(accepted)
+        // The prefix taken from the caller ends where the released chains begin: it holds the accepted chains and the quarantined one.
+        Ok(first)
     }
 
     /// Builds one datagram's chain, or the reason with nothing held.
@@ -1363,11 +1377,18 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     /// a reset is pending or a post was uncertain. Otherwise, while the device
     /// holds a transmit segment, a header buffer or a payload descriptor, asks
     /// it to return finished transmits within one turn's budget, whose returns
-    /// release their tokens through the ops.
+    /// release their tokens through the ops. A reclaim whose recovery left the
+    /// link up reads as [`recovered`](Datagrams::recovered) until the next
+    /// reclaim; one whose recovery left the link down or lost does not, since
+    /// its receive and its sends return the transport closed.
     fn reclaim(&mut self) {
         if self.service() {
             self.cleanup();
         }
+    }
+
+    fn recovered(&self) -> bool {
+        self.recovered
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {

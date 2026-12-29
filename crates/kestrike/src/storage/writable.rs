@@ -7,6 +7,7 @@
 //! Each placement of an object of several extents reads the volume's readiness word under the pool gate before it writes, as the claim and the promise do, so a placement after the volume's close or a withdrawal, which move that word, places nothing; a waiting placement's proven no-run `PayloadFull` precedes that read and claims nothing, so after either event the placement meets the word's refusal at its first retry that takes the gate: `Closed` while the readiness reads `Withheld` or `Closed`, and otherwise `Withdrawn` after a withdrawal of the serving authority.
 //! The shard gate is then taken within the caller's tries; under it the cutoff is read once more, in the hold's one read of it, and the readiness word too for a placement completed in an earlier call, and the record is revalidated: it must still carry this attempt's serial, undeparted and unrevoked, and this attempt's key.
 //! Before the shard gate the key's fingerprint is routed again; a route to a shard other than the record's returns `Superseded`.
+//! An installation-state mismatch (`index.hasher.installed() != record.installed`) at that route returns `Superseded`.
 //! After the record check, under the same hold, the `place_claim` module claims the key's index place, one pending pair and one additional key against `V + P_index <= N`, and two `Shared` lease credits, the publisher's and the terminal read right's, and the record's place word names the place; a refused claim takes none of them.
 //! The same hold marks the record's row upload-granted with the allocation and both lengths, so a follower may join the fill from then on.
 //! No gate is held while another is taken.
@@ -21,7 +22,6 @@
 //! An object of several extents streams each extent's record in order, each extent's locator read from its sequence's block under a quiet pool gate try, a later extent's once the previous extent's header segment was accepted; a busy gate refuses `TableFull`.
 //! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of the volume's write command length: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
 //! The first segment's buffer holds the header's bytes and the extent's first payload bytes and stays staged until the extent's last payload byte arrives; each later segment's buffer submits once it is full or the record is complete, so the fill holds at most two buffers outside the table.
-//! Attach requires at least `sum(F[s]) + 1` receive-write buffers, so while every live fill holds its first segment's buffer one more is left for some fill's later segment, and that segment's terminal returns it.
 //! Copying folds each chunk's crc32c, over its record-aligned window, with the volume's mechanism, and stores it in the first buffer's chunk table.
 //! For an input of at least `DERIVE_MIN` bytes that [`WritableFill::receive_verified`] takes with its verified crc32c, the fill copies each run of the input within one chunk that is at least as long as the input after it and derives that run's register from the crc32c; the chunk checksums it stores are the ones the fold stores.
 //! When an extent's last payload byte arrives the fill encodes its header, carrying the key, the allocation's slot and incarnation, the volume's session, the object's cache version, the extent's index and payload offset and the whole lengths, with its context and header crc32c, into the first buffer and submits that buffer last: its chunk table needs every checksum.
@@ -118,7 +118,7 @@ use super::row::FillFailure;
 use super::volume::{Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
-/// Refusals of [`FillAttempt::reserve_storage`]; every variant consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed.
+/// Refusals of a FILL's reservation. Every variant that [`FillAttempt::reserve_storage`], [`FillAttempt::promise_storage`] or [`PlacingFill::reserve_storage`] returns consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed. The two history causes are the answers of [`Storage::admits_fill_record`], which a placement of several extents asks ahead of its shard hold, and `HistoryFull` is the answer of [`Storage::admits_prepare`] as well, which a PUT's first PREPARE asks ahead of its claim, alone: those calls hold no attempt and claim nothing, so their caller ends the attempt or the placement it holds, and no storage-level fill returns either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillReserveError {
     Withdrawn,
@@ -149,6 +149,7 @@ pub enum FillReserveError {
     /// claimed no slot or extent, and an incumbent stays current.
     RetiredPressure,
     /// The decision was made for other lengths or under another record format, the key's fingerprint routes to a shard other than the record's or to no enabled shard, or the record no longer carries this attempt's unrevoked serial and key.
+    /// An installation-state mismatch (`index.hasher.installed() != record.installed`) supersedes the attempt.
     Superseded,
     /// The shard's fill table, chain, free stack or sequence is malformed; the gate is poisoned.
     Corrupt,
@@ -156,6 +157,10 @@ pub enum FillReserveError {
     IndexFull,
     /// Fewer than two lease credits are free, so the publisher's lease or the terminal read right has none; the attempt holds no place and no credit, and its extent was disposed of.
     LeaseLimit,
+    /// At the shard hold of a placement of several extents alone: the tenure's suffix log is required and has not opened, or the widest record for the fill's count of extents, a REPLACE, would end at or past the log's reserved end or its certified end plus the uncertified allowance, where that end lies below the log's capacity. A PUT's first PREPARE reads each of these states as the journal's room and refuses nothing under this cause. The tenure's open, or the end of the capture pass that holds the log, clears the first; behind an open that stopped ahead of the log's opening, nothing clears it for the rest of the tenure. A store step that raises the end clears the others, and the duties submit a step only while the tenure's open reads opened: behind an open that stopped, both ends stand for the rest of the tenure.
+    HistoryUnready,
+    /// The widest record for the fill's count of extents, a REPLACE, would end at or past the bound of the tenure's suffix log, at a PUT's first PREPARE or at the shard hold of a placement of several extents, or, at such a shard hold alone, at or past the capacity the log holds, which a PREPARE reads as the journal's room. The bound is `J` blocks from the log's start for a log that does not turn, the capacity it had, where that lies higher, for one whose ring ended, and `LSN_LIMIT + 1` for a log that turns (`SuffixLog::exhausted`). A new tenure clears the bound of a log that does not turn or whose ring ended; nothing clears the bound of a log that turns. A store step clears the capacity once a settled checkpoint publication raised the floor, while the tenure's open reads opened: on a log that turns each such floor raises the capacity to the floor plus `J`, and on one that does not, only while the floor stood below the log's start.
+    HistoryFull,
 }
 
 impl From<ReserveError> for FillReserveError {
@@ -390,8 +395,29 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<WritableFill<'s, 'a, P>, FillReserveError> {
+        // A kept attempt dropped here departs its record.
+        self.reserve_or_keep(admitted, metadata_len, body_len, tries, budget)
+            .map_err(|(error, _)| error)
+    }
+
+    /// An owner that waits for a free run uses `reserve_or_keep` to retain the attempt across retries.
+    ///
+    /// # Errors
+    ///
+    /// If a single-extent `claim` returns `PayloadFull`, `CleanReserve`, `RetiredPressure`, or `Contended`, `reserve_or_keep` returns `(refusal, Some(attempt))`. The attempt retains only its occupied record, so the owner can retry the claim or drop the attempt to release the record. Every other failure consumes the attempt and returns `(error, None)`.
+    #[inline(always)]
+    pub fn reserve_or_keep<'a>(
+        self,
+        admitted: Admitted,
+        metadata_len: Option<usize>,
+        body_len: Option<usize>,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<WritableFill<'s, 'a, P>, (FillReserveError, Option<Self>)> {
         if admitted.extents() > 1 {
-            return self.reserve_sequence(admitted, metadata_len, body_len, tries, budget);
+            return self
+                .reserve_sequence(admitted, metadata_len, body_len, tries, budget)
+                .map_err(|error| (error, None));
         }
         let storage = self.storage();
         let fingerprint = self.fingerprint();
@@ -408,9 +434,18 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         // Held without a destructor, like the record, so no unwinding path drops it by address; a refusal disposes of it explicitly, and a panic in the revalidation leaves the extent charged and the record occupied.
         let reservation = match claimed {
             Ok(reservation) => ManuallyDrop::new(reservation),
+            Err(
+                refusal @ (FillReserveError::PayloadFull
+                | FillReserveError::CleanReserve
+                | FillReserveError::RetiredPressure
+                | FillReserveError::Contended),
+            ) => {
+                let kept = Self::from_record(storage, record);
+                return Err((refusal, Some(kept)));
+            }
             Err(error) => {
                 record.depart();
-                return Err(error);
+                return Err((error, None));
             }
         };
         revalidated(
@@ -421,6 +456,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
             tries,
             budget,
         )
+        .map_err(|error| (error, None))
     }
 
     /// [`reserve_storage`](Self::reserve_storage) for an object of several
@@ -811,6 +847,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Some(ReceiveError::of_submit(refusal, volume.is_lost()))
     }
 
+    pub(crate) fn tag_writes<D: Disk>(&self, volume: &mut Volume<'s, 'a, P, D>, tag: u32) -> bool {
+        let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage));
+        let tagged = staging.zip(u16::try_from(tag).ok());
+        tagged.is_some_and(|(staging, tag)| volume.tag_write(staging.set, tag))
+    }
+
     /// Write commands of this fill awaiting their terminals on `volume`; zero
     /// before staging or on another volume.
     pub(crate) fn outstanding_commands<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> u32 {
@@ -939,7 +981,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if self.staging.is_none() {
             let locator = self.locate(0).ok_or(ReceiveError::TableFull)?;
             let first = volume
-                .acquire_write_buffer()
+                .acquire_fill_buffer(locator.len_units())
                 .map_err(|_| ReceiveError::PoolExhausted)?;
             let id = self.reservation.id();
             let units = self.object.units();
@@ -1167,7 +1209,12 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     if end >= layout.record_len() {
         buffer.bytes_mut()[(layout.record_len() - start) as usize..(end - start) as usize].fill(0);
     }
-    if let Err((buffer, refusal)) = volume.write_at(set, buffer, (start / unit) as u32) {
+    let submitted = if layout.payload_len() == 0 {
+        volume.write_empty_record(set, buffer)
+    } else {
+        volume.write_at(set, buffer, (start / unit) as u32)
+    };
+    if let Err((buffer, refusal)) = submitted {
         return Err((buffer, ReceiveError::of_submit(refusal, volume.is_lost())));
     }
     reservation.mark_written();
@@ -1484,7 +1531,7 @@ fn revalidate<P: Platform>(
 ) -> Result<(), FillReserveError> {
     let shard = record.shard;
     let index = storage.index().ok_or(FillReserveError::Superseded)?;
-    let (_, root) = storage.live().ok_or(FillReserveError::TornDown)?;
+    let (live, root) = storage.live().ok_or(FillReserveError::TornDown)?;
     let route = index
         .hasher
         .reroute_prefetching(record.fingerprint, &index.geometry, budget, Prefetch::NONE)
@@ -1494,7 +1541,7 @@ fn revalidate<P: Platform>(
         })?;
     // The grant routed this fingerprint to `shard`; a different route
     // supersedes the attempt.
-    if route.shard() != shard {
+    if route.shard() != shard || index.hasher.installed() != record.installed {
         return Err(FillReserveError::Superseded);
     }
     let table = storage
@@ -1528,6 +1575,9 @@ fn revalidate<P: Platform>(
     match outcome {
         Err(FillReserveError::Corrupt) => guard.poison(),
         _ => guard.release(),
+    }
+    if matches!(outcome, Err(FillReserveError::IndexFull)) {
+        live.ask_sweep();
     }
     outcome
 }

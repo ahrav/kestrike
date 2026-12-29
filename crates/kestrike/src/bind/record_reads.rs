@@ -3,10 +3,10 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::binder::Trusted;
+use super::binder::{Trusted, owned};
 use super::eni::is_eni_id;
 use super::held_directory::HeldDirectory;
-use super::host::{Host, Kernel, volume_id_of};
+use super::host::{Host, InstanceMark, Kernel, volume_id_of};
 use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +96,7 @@ fn said(out: &mut impl Write, line: &str) -> io::Result<()> {
 fn device(
     host: &Host,
     bdf: &str,
+    recorded: Option<InstanceMark>,
     sysfs: &impl Fn(Sysfs<'_>) -> io::Result<String>,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -108,7 +109,14 @@ fn device(
         host.kernel(&attribute)
             .and_then(|own| sysfs(Sysfs::Text(own))),
     );
-    said(out, &format!("{bdf} override: {held}"))
+    said(out, &format!("{bdf} override: {held}"))?;
+    let function = match (recorded, host.instance_mark(bdf)) {
+        (None, _) => "unstated: the record states no mark",
+        (Some(_), None) => "unread: the host shows no mark",
+        (Some(recorded), Some(shown)) if shown == recorded => "the one that the bind moved",
+        (Some(_), Some(_)) => "another one than the bind moved",
+    };
+    said(out, &format!("{bdf} function: {function}"))
 }
 
 pub fn record_reads(
@@ -129,14 +137,23 @@ pub fn record_reads(
         Err(error) => return said(out, &format!("record: refused: the caller's user: {error}")),
     };
     let walked = Trusted::read(owner)
-        .map_err(|_| dir.to_owned())
+        .map_err(|_| (dir.to_owned(), None))
         .and_then(|owners| match owners.canonical(dir) {
             Ok(_) => Ok(owners),
-            Err(refused) => Err(refused.path),
+            Err(refused) => Err((refused.path, refused.cause)),
         });
     let owners = match walked {
         Ok(owners) => owners,
-        Err(path) => {
+        Err((path, Some(cause))) => {
+            return said(
+                out,
+                &format!(
+                    "record: refused: {path:?} could not be examined: {}",
+                    one_line(&cause.to_string())
+                ),
+            );
+        }
+        Err((path, None)) => {
             return said(
                 out,
                 &format!(
@@ -145,7 +162,7 @@ pub fn record_reads(
             );
         }
     };
-    let trusted = |entry: &fs::Metadata| owners.admits_entry(entry).is_ok();
+    let trusted = |entry: &fs::Metadata| owned(entry, owners);
     let held = match HeldDirectory::open(dir) {
         Ok(held) => held,
         Err(error) => {
@@ -213,9 +230,11 @@ pub fn record_reads(
             ),
         );
     }
-    device(host, &nvme.bdf, &sysfs, out)?;
+    device(host, &nvme.bdf, record.marks.nvme, &sysfs, out)?;
     match (eni, asked.eni.as_deref()) {
-        (Some(bound), Some(given)) if given == bound.id => device(host, &bound.bdf, &sysfs, out),
+        (Some(bound), Some(given)) if given == bound.id => {
+            device(host, &bound.bdf, record.marks.eni, &sysfs, out)
+        }
         (Some(bound), _) => said(
             out,
             &format!(

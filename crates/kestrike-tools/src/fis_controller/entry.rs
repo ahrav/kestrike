@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use super::bounds::{check_grace, check_profiles, episode_bound};
-use super::close_out::{encoded, episode};
+use super::close_out::episode;
 use super::command::{Command, TOOL, Word, read_with_lane};
 use super::episode::{Invocation, Stopped};
 use super::error::{Error, Rejected};
@@ -27,7 +27,7 @@ use crate::hardware_lane::{self, HELD, INTERRUPTED, platform_refusal, read_manif
 use crate::host_stop::{Delivered, Disk, Files};
 use crate::host_stop_controller::os_error_class;
 use crate::json::{self, Value};
-use crate::python::{format_g, hexdigest, repr, truthy};
+use crate::python::{format_g, hexdigest, repr, say, truthy};
 use crate::text::{Text, text};
 use crate::tools::fis_controller::writable_and_searchable;
 
@@ -169,8 +169,13 @@ pub fn run<S: Seam>(
     if err.failed { STREAM_FAILED } else { code }
 }
 
-fn written_line(out: &mut dyn Write, line: &Text) -> io::Result<()> {
-    out.write_all(&encoded(line))
+/// `written_line` writes `line` and a line feed in one write through [`say`] and makes no flush.
+/// `say` escapes each code point of U+0000 to U+001F, U+007F to U+009F, U+2028 and U+2029 as
+/// Python's `repr` does and writes each surrogate as `\udXXX`, the surrogate that stands for a
+/// byte that is no UTF-8 among them, so the line is one line whatever a name, a path or a text in
+/// it holds.
+fn written_line(mut out: &mut dyn Write, line: &Text) -> io::Result<()> {
+    say(&mut out, line)
 }
 
 fn rejected(rejected: Rejected) -> Ended {

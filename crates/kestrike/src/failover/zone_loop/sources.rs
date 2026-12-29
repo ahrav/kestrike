@@ -112,6 +112,10 @@ pub trait VolumeSource {
     fn late(&mut self) -> bool {
         false
     }
+
+    fn spent_us(&mut self) -> Option<u64> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,10 +137,6 @@ pub enum AttachReply {
     Refused(AttachRefusal),
     /// The control plane may have attached the volume.
     Unknown,
-}
-
-pub trait LoopClock {
-    fn read_us(&mut self) -> Option<u64>;
 }
 
 /// The loop relies on the provider to create at most one attachment per volume and instance pair across repeated or

@@ -11,14 +11,14 @@ use super::{Handoff, Tally, UNFINISHED, ignore_write_signals};
 use crate::net::serving::Serving;
 
 /// The longest a case waits for another thread or for its child.
-const DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
 
 /// A sink that keeps what it is given, for a case to read behind the handoff's end.
 #[derive(Clone, Default)]
-struct Kept(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Kept(Arc<Mutex<Vec<u8>>>);
 
 impl Kept {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         String::from_utf8(bytes.clone()).expect("the lines are text")
     }
@@ -40,13 +40,13 @@ impl Write for Kept {
 /// and `false` refuses them. A case that drops its end lets every later write through, and so does a word
 /// that has not come at the case's deadline: a call under test that waited for the sink then returns, and the
 /// case fails at its next assertion.
-struct Gated {
+pub(crate) struct Gated {
     began: Sender<()>,
     word: Receiver<bool>,
     kept: Kept,
 }
 
-fn gated() -> (Gated, Receiver<()>, Sender<bool>, Kept) {
+pub(crate) fn gated() -> (Gated, Receiver<()>, Sender<bool>, Kept) {
     let ((began, begun), (say, word)) = (mpsc::channel(), mpsc::channel());
     let kept = Kept::default();
     let sink = Gated {
@@ -71,7 +71,7 @@ impl Write for Gated {
     }
 }
 
-fn tally(taken: u64, refused: u64, written: u64, failed: u64) -> Tally {
+pub(crate) fn tally(taken: u64, refused: u64, written: u64, failed: u64) -> Tally {
     Tally {
         taken,
         refused,

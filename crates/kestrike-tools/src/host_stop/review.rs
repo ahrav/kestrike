@@ -298,10 +298,11 @@ pub fn check_stopped(
     stopped_path: &Path,
     stop: &Request,
     now: Number,
+    reader: &str,
     limit: u64,
 ) -> Result<Number, Refusal> {
     let name = Text::from("injection/stopped.json");
-    check_stopped_loaded(&read_bytes(stopped_path, &name, limit)?, stop, now)
+    check_stopped_loaded(&read_bytes(stopped_path, &name, limit)?, stop, now, reader)
 }
 
 /// `check_stopped_loaded` applies the checks of [`check_stopped`] to `stopped`, the bytes of a
@@ -315,6 +316,7 @@ pub fn check_stopped_loaded(
     stopped: &[u8],
     stop: &Request,
     now: Number,
+    reader: &str,
 ) -> Result<Number, Refusal> {
     let name = Text::from("injection/stopped.json");
     let stopped = parsed(stopped, &name)?;
@@ -335,7 +337,9 @@ pub fn check_stopped_loaded(
         sentence!(
             "injection/stopped.json is dated ",
             at,
-            ", after restore's start ",
+            ", after ",
+            reader,
+            "'s start ",
             now
         )
     })?;

@@ -512,6 +512,16 @@ fn placed(value: &Value, places: &[(Text, Text)]) -> Value {
     }
 }
 
+/// For the run record's `error`, `error_of` applies `places` to `shown`, replaces each host value
+/// by its word and keeps the first 2,000 code points of that text.
+fn error_of(shown: &Text, places: &[(Text, Text)]) -> Text {
+    let placed = relative(shown, places);
+    cut(
+        &Text::from(crate::hook::unhosted(&placed.to_string())),
+        2000,
+    )
+}
+
 fn members(object: &Object, places: &[(Text, Text)]) -> Object {
     let mut found = Object::new();
     for (name, value) in object.iter() {
@@ -915,9 +925,10 @@ impl Run<'_> {
             notes.push((2, text!("run_scenario: ", LOCK_HELD)));
         }
         let complete = complete.unwrap_or_else(|fault| {
-            let error = cut(&fault.shown(), 2000);
-            notes.push((2, text!("run_scenario: the run stopped early: ", error)));
-            end.error = Some(error);
+            let shown = fault.shown();
+            let early = cut(&shown, 2000);
+            notes.push((2, text!("run_scenario: the run stopped early: ", early)));
+            end.error = Some(error_of(&shown, &recorded.places));
             false
         });
         process::mask(libc::SIG_BLOCK, &handled).map_err(failed)?;

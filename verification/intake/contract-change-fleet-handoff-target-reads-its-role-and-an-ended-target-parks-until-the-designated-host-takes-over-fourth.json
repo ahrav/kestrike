@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over-fourth",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over in verification/obligations.json, on the handoff case of a fence end inside the transfer. The old words: \"the target's restart refuses Unfenced and holds at each of its five incarnations\". The target starts six times in that case: five restarts hold Unfenced, and a sixth, behind the third host's takeover, refuses its local record. The new words: \"the target's restart refuses Unfenced and holds at each of its first five incarnations\" and, at the clause's end, \"and the target's sixth incarnation, behind that takeover, refuses its local record\". No code, case or rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over",
+    "reason": "The invariant states the count in the clause that begins \"with the takeover fence's End of the outgoing owner writing the volume record\". The case net::takeover_history_tests::fleet::handoff_tests::a_fence_end_inside_the_transfer_holds_the_target_and_a_third_host_takes_the_shard_over asserts it: the shard's blockers read Unfenced five times and then Local, the host log holds one held entry of the shard for the target, and the hosts that activate a tenure are the outgoing owner and the third host alone. The record's words counted the five holds as all of the target's incarnations."
+  }
+}

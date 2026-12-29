@@ -1851,7 +1851,7 @@ fn a_stop_request_read_at_a_turn_s_start_counts_its_drain_from_the_reading_behin
 }
 
 #[test]
-fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_misses_that_fill()
+fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_serves_that_fill()
 {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -1891,7 +1891,11 @@ fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure
     assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
     let seen = replied(&replies);
     assert_eq!(hit(&seen[0]), Some(&bytes(4, 1, 0)[..]));
-    assert_eq!(seen[1], Replied::Miss, "{seen:?}");
+    assert_eq!(
+        hit(&seen[1]),
+        Some(&bytes(5, 1, 0)[..]),
+        "the teardown behind the unfinished drain writes the journal's open block: {seen:?}"
+    );
 }
 
 #[test]
@@ -2405,6 +2409,7 @@ fn an_invalidated_acknowledges_only_its_key_its_interval_and_a_request_it_sent()
         key,
         low: 1,
         high,
+        epoch: 1,
     };
     let sent = [4, 7];
     assert!(ops::acknowledges(&key, 3, &sent, &of(4, key, 3)));

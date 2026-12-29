@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-short-requests-stage-ahead-of-a-shaper-held-data-round",
+  "kind": "contract-change",
+  "changed": "Two items of crates/kestrike/src/net/serve.rs that verification/models/links.json cites for tla/Identity.tla. ServeCore::settle, cited for the actions End and Unbind, returns an unsent frame that the short-request pass staged to its request and sets that pass's cursor to the request's slot, where for every other unsent request frame it sets the data round's cursor and open burst and sets to zero the count of frames the pass may stage. ServeCore::release_drained, cited for the action Release, clears the released slot's bit in the set of requests whose manifest counts two fragments or more, beside the slot's ready and ended bits. The rows of End, Unbind and Release record the items' new digests, and their notes stand as they were. No invariant of verification/obligations.json changes, and no rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The model holds no staging order. End, Unbind and Release of tla/Identity.tla act on a request's wire binding, its retained row and its table slot, and the change leaves each as it was: a COMPLETE or an ERROR inside the sent prefix ends or unbinds its request whichever pass staged it, an unsent frame regains its request's state as before, and a release frees the slot and the peer's share under the same conditions. Which request's frame a poll stages first is outside the model, and the cases of crates/kestrike/src/net/short_request_pass_tests.rs hold that order."
+  }
+}

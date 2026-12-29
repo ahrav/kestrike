@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call",
+  "kind": "contract-change",
+  "changed": "The record stated the fence's budget of store calls as the fence's whole bound. Fencing::fenced of crates/kestrike/src/storage/cache/coverage.rs charges a pass two store calls for each sixteen pages it carries and charges nothing for a pass whose pages left unfenced were all throttled. Behind a pass with a throttled write it waits FENCE_WAIT_US on the store class's clock, carries in the next pass at most as many pages as that pass had writes that committed or failed their condition where at least half of its writes were throttled, and starts that pass only while the clock reads less than FENCE_SPAN_US above its reading at the fence's start, and never at a store class that keeps no clock. A pass with no throttled write doubles the page limit and is followed by the next within the budget whatever the clock reads. The invariant gains those clauses with the five cases of failover/fencing_tests.rs that hold them, and its sentence on the budget now charges the pages a pass carries where it said the pages still unfenced.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call"
+  }
+}

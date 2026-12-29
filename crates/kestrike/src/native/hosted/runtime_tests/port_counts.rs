@@ -123,7 +123,7 @@ pub(super) fn over_watched_mock_port(
     };
     let parts = Parts {
         view,
-        releases,
+        releases: std::slice::from_ref(releases),
         arena,
     };
     let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);
@@ -154,7 +154,7 @@ pub(super) fn over_watched_mock_port(
     (burst.link(), burst.report())
 }
 
-/// Each count is carried. Over the native transport on the mock port, through the loan's second word, the shell's one write and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next turn makes the one read. The case scripts the clock: the turn takes the note with the clock at the caller's instant, and the mock port's read moves the clock on inside the read, as a device call takes time. The instant is the reading the turn took with the note, so it is the caller's instant and not the later reading behind the read. A report that wrote every count as zero, or every count absent, fails here, and so does an instant read behind the port's read.
+/// Each count is carried. Over the native transport on the mock port, through the loan's word, the shell's one write and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next turn makes the one read. The case scripts the clock: the turn takes the note with the clock at the caller's instant, and the mock port's read moves the clock on inside the read, as a device call takes time. The instant is the reading the turn took with the note, so it is the caller's instant and not the later reading behind the read. A report that wrote every count as zero, or every count absent, fails here, and so does an instant read behind the port's read.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -428,7 +428,7 @@ fn the_seven_read_absent_over_the_transport_that_no_datagram_crosses() {
     let scene = Scripted::new();
     let runtime = dark_start(&scene, None);
     absent_at_each_look(&runtime.handle(), &scene.gate, "the silent transport");
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// The other transports, the second: over the simulated link, beside an owner whose session is open, there is no port read, and the six and the instant read absent at every look.
@@ -441,5 +441,5 @@ fn the_seven_read_absent_over_the_simulated_link() {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
     absent_at_each_look(&runtime.handle(), &gate, "the simulated link");
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }

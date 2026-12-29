@@ -91,14 +91,20 @@ fn bound(fixture: &Fixture) -> Binder<FakeKernel> {
     binder
 }
 
-fn untrusted(path: &Path, fault: PathFault) -> Option<Untrusted> {
-    let path = path.to_owned();
-    Some(Untrusted { path, fault })
+/// The entry and the check of a refusal by the rule, as a case names them.
+fn untrusted(path: &Path, fault: PathFault) -> Option<(PathBuf, PathFault)> {
+    Some((path.to_owned(), fault))
 }
 
-fn refusal<T>(result: Result<T, BindError>) -> Option<Untrusted> {
+/// The entry and the check of a refusal by the rule, which carries the error of no call: a refusal
+/// of an entry that could not be examined is none of a case here.
+fn refusal<T>(result: Result<T, BindError>) -> Option<(PathBuf, PathFault)> {
     match result {
-        Err(BindError::Untrusted(refused)) => Some(refused),
+        Err(BindError::Untrusted(Untrusted {
+            path,
+            fault,
+            cause: None,
+        })) => Some((path, fault)),
         _ => None,
     }
 }
@@ -129,7 +135,7 @@ fn refused_bind(
     fixture: &Fixture,
     binder: &Binder<FakeKernel>,
     others: &[PathBuf],
-) -> (Option<Untrusted>, bool) {
+) -> (Option<(PathBuf, PathFault)>, bool) {
     let (tried, nothing) = tried_bind(fixture, binder, others);
     (refusal(tried), nothing)
 }
@@ -157,7 +163,7 @@ fn refused_release(
     fixture: &Fixture,
     binder: &Binder<FakeKernel>,
     others: &[PathBuf],
-) -> (Option<Untrusted>, bool) {
+) -> (Option<(PathBuf, PathFault)>, bool) {
     let (tried, nothing) = tried_release(fixture, binder, others);
     (refusal(tried), nothing)
 }
@@ -476,7 +482,7 @@ fn a_consult_decides_from_the_bytes_of_the_inventory_its_read_pinned() {
         assert!(
             matches!(
                 &tried,
-                Err(BindError::OtherOwner { bdf, state_dir }) if bdf == ENI_BDF && *state_dir == peer
+                Err(BindError::OtherOwner { bdf, state_dir, .. }) if bdf == ENI_BDF && *state_dir == peer
             ),
             "{call}: {tried:?}"
         );

@@ -485,7 +485,7 @@ fn identity_without_a_declared_model_exits_1() {
 }
 
 #[test]
-fn identity_on_a_litmus_directory_it_cannot_look_up_exits_2_and_writes_nothing() {
+fn identity_on_a_litmus_directory_it_cannot_look_up_or_list_exits_2_and_writes_nothing() {
     // SAFETY: `geteuid` takes no argument, reads no memory of the caller and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("a directory of mode 0 is searchable to root; the case is left out");
@@ -524,24 +524,21 @@ fn identity_on_a_litmus_directory_it_cannot_look_up_exits_2_and_writes_nothing()
     let looked_up = ran(&top.path, &args, &Environ::new());
     let held = written.exists();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("sets");
-    assert_eq!(
-        looked_up,
-        (
-            2,
-            String::new(),
-            format!(
-                "judge-rc11: [Errno 13] Permission denied: '{}'\n",
-                litmus.display()
-            )
-        )
+    let refused = (
+        2,
+        String::new(),
+        format!(
+            "judge-rc11: [Errno 13] Permission denied: '{}'\n",
+            litmus.display()
+        ),
     );
+    assert_eq!(looked_up, refused);
     assert!(!held);
     fs::set_permissions(&moved, fs::Permissions::from_mode(0o0)).expect("sets");
     let scanned = ran(&top.path, &args, &Environ::new());
     fs::set_permissions(&moved, fs::Permissions::from_mode(0o700)).expect("sets");
-    assert_eq!((scanned.0, scanned.2.as_str()), (0, ""));
-    let identity = fs::read_to_string(written.join("identity.json")).expect("reads");
-    assert!(identity.contains("\"tests\": {}"), "{identity}");
+    assert_eq!(scanned, refused);
+    assert!(!written.exists());
 }
 
 #[test]
