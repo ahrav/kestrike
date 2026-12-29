@@ -1441,7 +1441,7 @@ fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
 }
 
 #[test]
-fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
+fn the_attach_budget_of_nvme_and_hdd_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
     use super::binding::attach_budget;
     use super::owner::ENGINE_BUDGET;
     let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
@@ -1452,9 +1452,10 @@ fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_read
     assert_eq!(recipe.matches("| `attach_budget` | ").count(), 1);
     let own = if head == start { 1 << 28 } else { 1 << 30 };
     assert_eq!((ENGINE_BUDGET, attach_budget("nvme")), (1 << 28, own));
+    assert_eq!(attach_budget("hdd"), own);
     for kind in [
         "ebs",
-        "hdd",
+        "HDD",
         "io2",
         "io2-served",
         "",
@@ -3150,7 +3151,7 @@ const REPLACEMENTS: [(&str, &str, &str); 84] = [
         concat!(
             "pub(crate) fn attach_budget(kind: &str) -> usize {\n",
             "    match kind {\n",
-            "        \"nvme\" => 1 << 30,\n",
+            "        \"nvme\" | \"hdd\" => 1 << 30,\n",
             "        _ => super::owner::ENGINE_BUDGET,\n",
             "    }\n",
         ),

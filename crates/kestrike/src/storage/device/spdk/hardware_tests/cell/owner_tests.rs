@@ -13656,15 +13656,16 @@ fn the_seam_s_work_follows_the_volume_s_counters_through_failed_writes_and_count
 }
 
 #[test]
-fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone()
+fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_nvme_and_hdd_alone()
  {
     use super::owner::ENGINE_BUDGET;
     use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
     let nvme = super::binding::attach_budget("nvme");
     assert_eq!(nvme, if head { 1 << 30 } else { ENGINE_BUDGET });
-    let others = ["ebs", "hdd", "io2"].map(super::binding::attach_budget);
-    assert_eq!(others, [ENGINE_BUDGET; 3]);
+    assert_eq!(super::binding::attach_budget("hdd"), nvme);
+    let others = ["ebs", "io2"].map(super::binding::attach_budget);
+    assert_eq!(others, [ENGINE_BUDGET; 2]);
     if !head {
         return;
     }

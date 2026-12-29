@@ -2113,7 +2113,7 @@ pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
 
 pub(crate) fn attach_budget(kind: &str) -> usize {
     match kind {
-        "nvme" => 1 << 30,
+        "nvme" | "hdd" => 1 << 30,
         _ => super::owner::ENGINE_BUDGET,
     }
 }

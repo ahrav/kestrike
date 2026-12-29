@@ -438,6 +438,16 @@ fn a_phase_states_the_passes_between_its_own_ends_and_the_longest_that_ended_ins
 }
 
 #[test]
+fn the_cell_attaches_nvme_and_hdd_under_the_allowance_of_the_product_s_plan() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let planned = ground(kind, 0).plan.product().allowance();
+        let budget = super::binding::attach_budget(kind.name());
+        assert_eq!(budget, planned, "{kind:?}");
+    }
+}
+
+#[test]
 fn a_send_is_late_from_a_millisecond_on_hdd_and_from_a_microsecond_on_nvme_and_ebs() {
     let bounds = [DeviceKind::Hdd, DeviceKind::Nvme, DeviceKind::Ebs].map(late_ns);
     assert_eq!(bounds, [1_000_000, 1_000, 1_000]);
