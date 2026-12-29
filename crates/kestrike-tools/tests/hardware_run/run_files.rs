@@ -47,7 +47,7 @@ use super::ways_out::{
     release_state, runnable,
 };
 use super::{integer, member, packages};
-use crate::process_support::{Pinned, marker};
+use crate::process_support::{Pinned, answered, marker};
 
 /// `credited` runs the controller-reset role with its observer directory at the sweep's default
 /// place, and returns the state, the case's ID and the receipt's path once the judge has credited
@@ -1371,8 +1371,11 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 /// a FIFO that has no writer at the log's path and the lane's call returned, it ends with the
 /// panic of a lane that returned with no exit event; with a log that holds an exit event and
 /// such a FIFO in the place of the stand-in's file, it ends with the panic of that file's read.
-/// Each helper runs in a thread of its own and has ten seconds: behind them this case opens the
-/// FIFO for writing, which lets an open that waits on it go on, and fails. A helper that opens
+/// Each helper runs in a thread of its own and has ten seconds to answer, by [`answered`]:
+/// behind them this case opens the FIFO for writing, again and again for up to twenty seconds
+/// more, which lets an open that waits on it go on, and then fails by those ten seconds. It
+/// joins a helper only once the helper has answered or ended, and a helper that has done
+/// neither at that bound stays detached. A helper that opens
 /// either file with a blocking open waits there for a writer, past its own deadline and past
 /// the lane's return.
 #[test]
@@ -1405,15 +1408,10 @@ fn the_interrupter_waits_on_no_fifo_in_the_place_of_the_log_or_of_the_stand_in_s
                 let _ = ends.send(said);
             })
         };
-        let said = ended.recv_timeout(Duration::from_secs(10));
-        if said.is_err() {
-            let mut writer = fs::OpenOptions::new();
-            let _ = writer
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&fifo);
+        let (said, released) = answered(&fifo, &ended);
+        if released {
+            helper.join().expect("the helper's thread ends");
         }
-        helper.join().expect("the helper's thread ends");
         let said = said.expect("the helper waits on no FIFO");
         let said = said.expect("the helper ends with a panic");
         assert!(said.contains(refusal), "{said}, not {refusal}");
