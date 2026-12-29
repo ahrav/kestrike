@@ -7,7 +7,8 @@
 //! the stop path of the lock cases passes its `wait` what remains of [`LIMIT`] from a reading
 //! taken before the lane's start.
 //!
-//! The lane's environment is the test process's own, with `PATH` led by `bin/`, the twelve pins,
+//! The lane's environment is the test process's own, with `PATH` as `bin/` and then `shell/`, which
+//! holds a link to each program of [`SHELL`], the twelve pins,
 //! a `RUNNER_TRACKING_ID` drawn for each [`Lane`] and `PYTHONDONTWRITEBYTECODE` set to `1`.
 //! `EVIDENCE`, `GITHUB_STEP_SUMMARY` and `STUB_PIDS` name the evidence directory, the summary file
 //! and the pids file inside the scratch directory and `TMPDIR` its directory `tmp`, so a lane's
@@ -46,7 +47,7 @@ mod verus;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -54,7 +55,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::genmc::configuration::shapes_as_variable;
 
 use crate::fis_support::process::{Running, spawn};
-use crate::pre_push_checks::push::{Run, signal, top};
+use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat, marker as read_marker};
 use crate::restart::{bounded, bounded_by_work, executable};
 use crate::rust_lane_workflows::workflow::checkout_lane_commands;
@@ -188,6 +189,14 @@ fn ran(output: Output) -> Run {
     }
 }
 
+/// The programs of the shell, of its text tools and of Git that a lane, its launcher and the stand-ins start, with
+/// `rustup`, `cc` and its assembler, linker and archive readers, which each host that builds these tests has.
+const SHELL: &str = "ar as awk basename bash cat cc chmod cmp comm cp cut date diff dirname echo env expr \
+    false find flock git grep head id install kill ld ln ls mkdir mkfifo mktemp mount \
+    mountpoint mv nice nm nproc objdump od paste printf ps pwd readelf readlink realpath \
+    rm rmdir rustup sed seq setsid sh sha256sum sleep sort stat tail tar tee timeout \
+    touch tr true umount uname unshare wc xargs yes";
+
 impl Lane {
     /// `new` makes the scratch directory with `bin/cargo` and `bin/rustc` in it and builds the
     /// lane's environment.
@@ -235,7 +244,12 @@ impl Lane {
         lane.tree.create(Path::new("git-config"), b"")?;
         executable(&bin.join("cargo"), STUB_CARGO);
         executable(&bin.join("rustc"), STUB_RUSTC);
-        let mut env = vec![(OsString::from("PATH"), led_by(&bin))];
+        let shell = dir.join("shell");
+        made(&shell);
+        for name in SHELL.split(' ') {
+            symlink(which(name), shell.join(name))?;
+        }
+        let mut env = vec![(OsString::from("PATH"), lane.led_by(&bin))];
         env.extend(PINS.map(|(name, value)| (name.into(), value.into())));
         let inside = [
             ("SPDK_PKG_CONFIG_PATH", "pkgconfig"),
@@ -261,6 +275,12 @@ impl Lane {
 
     pub(crate) fn bin(&self) -> PathBuf {
         self.dir.join("bin")
+    }
+
+    /// `led_by` is a `PATH` of `directory` and then the lane's `shell/`. A lane that starts another
+    /// program than a stand-in of the case or one of [`SHELL`] finds none, whatever the host holds.
+    pub(crate) fn led_by(&self, directory: &Path) -> OsString {
+        led_over(directory, self.path("shell").into())
     }
 
     pub(crate) fn path(&self, relative: &str) -> PathBuf {
@@ -753,6 +773,10 @@ fn made(path: &Path) {
 /// `led_by` puts `directory` ahead of the test process's `PATH`. It panics where `directory`
 /// holds a `:`, which would split it into two entries of `PATH`.
 pub(crate) fn led_by(directory: &Path) -> OsString {
+    led_over(directory, own_path())
+}
+
+fn led_over(directory: &Path, rest: OsString) -> OsString {
     assert!(
         !directory.as_os_str().as_encoded_bytes().contains(&b':'),
         "{} holds a colon",
@@ -760,7 +784,7 @@ pub(crate) fn led_by(directory: &Path) -> OsString {
     );
     let mut path = OsString::from(directory);
     path.push(":");
-    path.push(own_path());
+    path.push(rest);
     path
 }
 
