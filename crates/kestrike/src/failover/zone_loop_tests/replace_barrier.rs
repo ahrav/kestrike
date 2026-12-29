@@ -2320,7 +2320,13 @@ fn a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_
         let cell = &mut *runs.borrow_mut();
         assert_eq!(turn(cell).detaches, [(displaced, owner)]);
         let mut kept = None;
+        let mut ticks = 0..2 * FLIP_TICKS;
         while kept.is_none_or(|kept| cell.now_us < kept + SETTLE_US) {
+            let listing = cell.zone.fence_kept(shard(1));
+            assert!(
+                ticks.next().is_some(),
+                "no settled first listing: {listing:?}"
+            );
             assert_eq!(turn(cell).detaches, []);
             kept = cell.zone.fence_kept(shard(1)).flatten();
         }
