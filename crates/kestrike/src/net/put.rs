@@ -1134,6 +1134,10 @@ impl<'m> PutCore<'m> {
         self.marked_waiters[slot / 64] & (1 << (slot % 64)) != 0
     }
 
+    pub(super) fn awaits_run(&self) -> bool {
+        self.marked_waiters.iter().any(|word| *word != 0)
+    }
+
     fn mark_waiter(&mut self, slot: u16, units: u64) {
         let slot = usize::from(slot);
         self.marked_waiters[slot / 64] |= 1 << (slot % 64);

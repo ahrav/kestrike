@@ -937,6 +937,10 @@ impl<P: Platform> Storage<P> {
         tried
     }
 
+    pub(crate) fn hasten_returns(&self) {
+        let _ = self.with_suffix_counted(super::recovery::suffix::SuffixLog::hasten);
+    }
+
     /// Whether the tenure's suffix log can take the widest record of a FILL of `extents` extents, a REPLACE, as
     /// the log stands. A placement of several extents asks ahead of its shard hold, so a FILL that a required and
     /// unopened log or the plan of that record refuses there writes no payload; a PUT's first PREPARE asks

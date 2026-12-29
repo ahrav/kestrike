@@ -225,6 +225,9 @@ pub struct SuffixLog {
     sent: usize,
     run: (usize, u64),
     urged: u64,
+    /// One past the last block of the latest record that removes an identity, zero while the log has recorded none.
+    removes: u64,
+    hasty: bool,
     durable: u64,
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
@@ -500,8 +503,13 @@ impl SuffixLog {
 
     pub fn due(&self) -> Option<u64> {
         self.run_at().or_else(|| {
-            self.opened
-                .map(|opened| (opened.saturating_add(self.flush_ns())).max(self.paced(opened)))
+            self.opened.map(|opened| {
+                let aged = match self.hasty {
+                    true => opened,
+                    false => opened.saturating_add(self.flush_ns()),
+                };
+                aged.max(self.paced(opened))
+            })
         })
     }
 
@@ -511,6 +519,15 @@ impl SuffixLog {
 
     pub fn ask(&mut self) {
         self.urged = self.head;
+    }
+
+    /// Sets `hasty` when the latest removing record ends in the open block, and sets `urged` to the head when that
+    /// record's last block is at or past the durable end.
+    pub fn hasten(&mut self) {
+        if self.removes > self.durable {
+            self.urged = self.head;
+        }
+        self.hasty |= self.removes > self.head && self.opened.is_some();
     }
 
     pub fn ready(&self, now: u64) -> bool {
@@ -732,6 +749,9 @@ impl SuffixLog {
             return Err(SuffixRefusal::Stalled);
         }
         self.opened.get_or_insert(now);
+        if change.removed.is_some() {
+            self.removes = last.saturating_add(1);
+        }
         self.packer
             .push(self.seq, (kind, len), |out| change.write(out));
         self.seq += 1;
@@ -817,6 +837,7 @@ impl SuffixLog {
                 payload,
             });
             self.head += 1;
+            self.hasty = false;
             let (cost, lead) = self.pace;
             let most = since
                 .saturating_add(lead)
@@ -847,15 +868,18 @@ impl SuffixLog {
         self.collect(self.opened.unwrap_or_default());
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
-    /// durability.
+    /// Seals the open block when no sealed block awaits durability, `now >= self.paced(opened)`, and either its
+    /// oldest record has waited the flush interval or `hasty` is set.
     pub fn flush_due(&mut self, now: u64) {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
             && self.sealed.is_empty()
-            && now.saturating_sub(opened) >= limits.flush_ns
+            && (self.hasty || now.saturating_sub(opened) >= limits.flush_ns)
             && now >= self.paced(opened)
         {
-            self.seal_open();
+            match self.hasty {
+                true => self.seal(),
+                false => self.seal_open(),
+            }
         }
     }
 

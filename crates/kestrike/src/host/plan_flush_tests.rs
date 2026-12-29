@@ -16,10 +16,10 @@ use crate::host::lane::Plane;
 use crate::host::plan::{SUFFIX, SUFFIX_SMALL};
 use crate::host::recover::Role;
 use crate::net::owner_tests::OWNER;
-use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
-use crate::storage::SuffixRefusal;
+use crate::net::{FRAGMENT_LEN, Outcome as Fetched, RequestId, SessionState, UploadOutcome};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::owner_fixture::set_clock;
+use crate::storage::{CacheVersion, SuffixRefusal};
 
 /// `None` plans a shared volume.
 fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
@@ -34,7 +34,7 @@ fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
 }
 
 #[test]
-fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond_on_the_other_kinds_and_paces_none_on_ebs()
+fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_at_two_milliseconds_on_ebs_and_at_one_nanosecond_on_hdd()
  {
     let config = configured();
     let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
@@ -43,17 +43,17 @@ fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond
         (250_000, 50_000_000)
     );
     assert_eq!(SUFFIX.limits.rest_ns, 50_000_000);
-    let unpaced = SuffixBounds {
+    let gathered = SuffixBounds {
         limits: SuffixLimits {
-            rest_ns: 0,
+            flush_ns: 2_000_000,
+            rest_ns: 10_000_000,
             ..SUFFIX.limits
         },
         ..SUFFIX
     };
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(bounds_of(&config, kind), unpaced, "{kind:?}");
+        assert_eq!(bounds_of(&config, kind), gathered, "{kind:?}");
     }
-    assert_eq!(unpaced.limits.flush_ns, 1);
     let hdd = bounds_of(&config, Some(DeviceKind::Hdd));
     assert_eq!((hdd.limits.flush_ns, hdd.limits.rest_ns), (1, 50_000_000));
 }
@@ -122,8 +122,8 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
     assert_eq!(2 * (256 + 128) + 256, 1_024);
     let queued = (WIDE.0, 144, WIDE.2, WIDE.3);
     let kinds = [
-        (None, WIDE, 1),
-        (Some(DeviceKind::Ebs), WIDE, 1),
+        (None, WIDE, 2_000_000),
+        (Some(DeviceKind::Ebs), WIDE, 2_000_000),
         (Some(DeviceKind::Hdd), queued, 1),
         (Some(DeviceKind::Nvme), WIDE, 250_000),
     ];
@@ -154,8 +154,8 @@ fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_81
     let queued = (WIDE.0, 144, WIDE.2, WIDE.3);
     assert_eq!(sized(2_047, hdd), (8_191, queued, 1));
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
-        assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(4_096, kind), (16_387, WIDE, 2_000_000), "{kind:?}");
+        assert_eq!(sized(2_048, kind), (8_195, WIDE, 2_000_000), "{kind:?}");
     }
 }
 
@@ -216,13 +216,19 @@ fn blocks_of(bounds: SuffixBounds) -> u64 {
 }
 
 #[test]
-fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_two_on_the_other_kinds()
+fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_by_two_on_hdd_and_fill_each_block_on_ebs()
  {
     let config = configured();
     let blocks = |kind| blocks_of(bounds_of(&config, kind));
     assert_eq!(blocks(Some(DeviceKind::Nvme)), CHANGES / 14);
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
-        assert_eq!(blocks(kind), CHANGES / 2, "{kind:?}");
+    assert_eq!(blocks(Some(DeviceKind::Hdd)), CHANGES / 2);
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(
+            blocks(kind),
+            CHANGES.div_ceil(54),
+            "{kind:?}: two milliseconds hold a hundred of these changes and a block holds 54 of them, so each \
+             block is sealed when the 55th does not fit it and not when its first is two milliseconds old"
+        );
     }
 }
 
@@ -978,4 +984,197 @@ fn an_nvme_plan_and_an_hdd_plan_of_a_million_keys_keep_3906_object_slots_free_an
     for kind in [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)] {
         assert_eq!(floor(1_024, kind), (1_088, 64), "{kind:?}");
     }
+}
+
+const BODIES: [usize; 4] = [4_096, 30_000, 200_000, 253_888];
+const FILLING: u64 = 3_000;
+const COUNTED: u64 = 3_000;
+
+#[derive(Debug, Default)]
+struct Granted {
+    large: u64,
+    waited: u64,
+    longest_us: u64,
+    failed: u64,
+    blocks: u64,
+}
+
+struct Offered {
+    id: RequestId,
+    number: u64,
+    body: usize,
+    prepared: Option<u64>,
+    supplied: u32,
+    waited: bool,
+}
+
+fn puts_on_a_full_volume(flush_ns: u64) -> Granted {
+    let config = Config {
+        keys_max: 4_096,
+        endpoint: OWNER.endpoint,
+        volume_bytes: 256 << 20,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let bounds = SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns,
+            ..plan.suffix.limits
+        },
+        ..plan.suffix
+    };
+    let objects = BODIES.map(|body| vec![0x5A_u8; body]);
+    let mut state = 7_u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut draw = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (mut rounds, mut open, mut first_head) = (0_u64, false, None::<u64>);
+    let (mut offered, mut ended, mut next_due, mut next_get) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let mut queue = std::collections::VecDeque::<(u64, usize)>::new();
+    let mut uploads: [Vec<Offered>; 2] = [Vec::new(), Vec::new()];
+    let mut fetches: [Option<(RequestId, Vec<u8>)>; 2] = [None, None];
+    let mut published = Vec::<u64>::new();
+    let mut granted = Granted::default();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        round.control.advance_to(round.now);
+        if round.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            assert!(rounds < 20 * CEILING_ROUNDS, "the suffix never opened");
+            return;
+        }
+        for token in round.control.ready(Stage::Post) {
+            let _ = round.control.try_delay(token, round.now + 400);
+        }
+        let now = round.now;
+        if next_due == 0 {
+            next_due = now;
+        }
+        while offered < FILLING + COUNTED && next_due <= now {
+            let uniform = ((draw() >> 11) as f64 + 1.0) / (1_u64 << 53) as f64;
+            let gap = (-uniform.ln() * 1_000_000.0 / 330.0) as u64;
+            queue.push_back((offered, (draw() >> 33) as usize % BODIES.len()));
+            offered += 1;
+            next_due += gap.max(1);
+        }
+        let head = round.storage.with_suffix(|log| log.head());
+        let head = head.expect("the capture mutex is free ahead of the poll");
+        granted.blocks = head - *first_head.get_or_insert(head);
+        let waiters = PUTS.take().map_or(0, |report| report.run_waiters);
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            if fetches[peer].is_some() {
+                let _ = get(client, &mut fetches[peer], [0; 32], now);
+            } else if next_get <= now && !published.is_empty() {
+                let back = draw() % 1_000.min(published.len() as u64);
+                let number = published[published.len() - 1 - back as usize];
+                let _ = get(client, &mut fetches[peer], full_key(number), now);
+                next_get = next_get.max(now.saturating_sub(10_000)) + 1_000;
+            }
+            let mine = &mut uploads[peer];
+            let mut at = 0;
+            while at < mine.len() {
+                let put = &mut mine[at];
+                let large = put.body >= 2 && put.number >= FILLING;
+                if let Some(outcome) = client.put_outcome(put.id) {
+                    if outcome == UploadOutcome::Unknown {
+                        client.abandon(put.id);
+                    }
+                    assert!(client.retire(put.id), "an ended upload retires");
+                    ended += 1;
+                    match outcome {
+                        UploadOutcome::Published => published.push(put.number),
+                        _ => granted.failed += 1,
+                    }
+                    mine.swap_remove(at);
+                    continue;
+                }
+                let object = &objects[put.body];
+                match put.prepared {
+                    None => {
+                        let prepared = client.prepare(put.id, 0, object.len() as u32, 60_000);
+                        put.prepared = prepared.is_ok().then_some(now);
+                    }
+                    Some(prepared) => {
+                        put.waited |= put.supplied == 0 && waiters > 0;
+                        let pieces = object.chunks(FRAGMENT_LEN as usize);
+                        for piece in pieces.skip(put.supplied as usize) {
+                            if client.supply(put.id, put.supplied, piece).is_err() {
+                                break;
+                            }
+                            if put.supplied == 0 && large {
+                                granted.large += 1;
+                                granted.waited += u64::from(put.waited);
+                                granted.longest_us = granted.longest_us.max(now - prepared);
+                            }
+                            put.supplied += 1;
+                        }
+                    }
+                }
+                at += 1;
+            }
+            while mine.len() < 2 {
+                let Some(&(number, body)) = queue.front() else {
+                    break;
+                };
+                let sent = client.put(full_key(number), CacheVersion(0), now, 2_000_000);
+                let Ok(id) = sent else {
+                    break;
+                };
+                queue.pop_front();
+                mine.push(Offered {
+                    id,
+                    number,
+                    body,
+                    prepared: None,
+                    supplied: 0,
+                    waited: false,
+                });
+            }
+        }
+        if ended == FILLING + COUNTED {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        bounds: Some(bounds),
+        ..LAB
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(
+        &plan,
+        config.volume_bytes,
+        fresh,
+        (2, Some(stepping)),
+        script,
+    );
+    assert_eq!(exit, Exit::Stopped);
+    granted
+}
+
+fn full_key(number: u64) -> [u8; 32] {
+    let mut key = [0x4C_u8; 32];
+    key[..8].copy_from_slice(&number.to_le_bytes());
+    key
+}
+
+#[test]
+fn a_large_put_that_waits_for_a_free_run_on_a_full_volume_is_granted_inside_two_flush_ages_of_two_milliseconds_and_the_journal_still_gathers()
+ {
+    let each = puts_on_a_full_volume(1);
+    let gathered = puts_on_a_full_volume(2_000_000);
+    println!("{each:?}\n{gathered:?}");
+    assert_eq!((each.failed, gathered.failed), (0, 0), "{gathered:?}");
+    assert!(gathered.waited >= 20, "{gathered:?}");
+    assert!(gathered.longest_us < 4_000, "{gathered:?}");
+    assert!(
+        gathered.blocks * 10 <= each.blocks * 6,
+        "{gathered:?} beside {each:?}"
+    );
 }

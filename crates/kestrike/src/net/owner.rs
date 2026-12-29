@@ -2514,6 +2514,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.admission.lose();
         }
         self.maintain(now_us);
+        if self.put.awaits_run() && self.admission != Admission::Closed {
+            use crate::storage::device::AttachShape;
+            let facts = self.volume.attach_facts();
+            let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+            if AttachShape::suffix_hastens(kind) {
+                self.volume.storage().hasten_returns();
+            }
+        }
         self.end_turn_sources();
         self.armed = false;
     }
