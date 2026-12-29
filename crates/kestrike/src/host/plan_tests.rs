@@ -4897,6 +4897,9 @@ mod life;
 #[path = "plan_places_tests.rs"]
 mod places;
 
+#[path = "plan_ahead_tests.rs"]
+mod ahead;
+
 #[path = "plan_parts_tests.rs"]
 mod parts;
 

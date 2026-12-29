@@ -110,7 +110,9 @@ ten times 2,097,152 are 20,971,520. A case of the crate reads the
 The response buffers are the client's source slots: a put copies each
 fragment into one and holds it until the owner receipts it. The unit lends
 eight for its one endpoint, 131,072 bytes. A client of several endpoints
-divides the pool, so it lends eight for each. With one slot the puts in
+divides the pool, so it lends eight for each. Under four slots an endpoint
+the client sends no fragment ahead of READY; from four on, `k` puts of one
+fragment go ahead at once with `k + 1` slots. With one slot the puts in
 flight leave one behind another:
 
 | Source slots a client | 1 | 2 | 4 | 6 | 8 | 16 |
@@ -119,8 +121,9 @@ flight leave one behind another:
 | `nvme`, 11 puts a client in flight | not read | 19,993 | 27,490 | 27,492 | 27,492 | 25,201 |
 
 The cells are puts of 4,096 bytes published a second by a planned owner of
-1,024 keys under two clients, over 2 s. They come from the crate's simulated link and
-device in virtual time, one run a cell, and state no host's rate.
+1,024 keys under two clients, over 2 s, each fragment behind READY. They come
+from the crate's simulated link and device in virtual time, one run a cell,
+and state no host's rate.
 
 The program's window is 32 fragments, for its session and for each get: one
 more than the 31 fragments of the largest object, so that an owner sends a
