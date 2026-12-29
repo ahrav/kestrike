@@ -409,6 +409,11 @@ ran.
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
 
+`kestrike-client --version` prints the frame version that the program reads
+and writes, in its line `family=Frame reads=<low>-<high> writes=<low>-<high>`,
+and an owner whose build reads and writes another frame version exchanges no
+frame with it.
+
 ## Requests across an owner's restart
 
 A client's requests meet each restart of its owner. The hosted client's
