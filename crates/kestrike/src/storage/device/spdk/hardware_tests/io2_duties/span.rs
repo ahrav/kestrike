@@ -60,6 +60,7 @@ pub(super) struct Spanned {
 impl Spanned {
     /// The word of why the span prints no line whatever the judge says: it was cut, one of its requests was refused or
     /// failed, its reads bound no share, or the bound or the time that the storage showed in flight falls under the share.
+    /// A span whose bound's premise broke stands by the time shown alone, and with none shown it prints no line.
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let counts = &self.counts;
         let ends = [
@@ -72,8 +73,11 @@ impl Spanned {
             _ if self.cut.is_some() => Some("cut"),
             _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
             Err(_) => Some("passes"),
-            Ok(flight) if !flight.held() => Some("share"),
-            Ok(flight) => (!flight.witnessed()).then_some("witness"),
+            Ok(flight) => match flight.in_flight_us() {
+                None if flight.shown.is_none() => Some("premise"),
+                Some(_) if !flight.held() => Some("share"),
+                _ => (!flight.witnessed()).then_some("witness"),
+            },
         }
     }
 
@@ -96,8 +100,9 @@ impl Spanned {
         let (bound, seen) = flight.percents();
         let kept = flight.gaps_kept().map(|kept| kept.to_string());
         let beside = format!(
-            "SPAN {{\"target\": \"{}\", \"in_flight_percent\": {bound}, \"seen_percent\": {}, \"gaps_kept\": {}, \"adopted\": {}, \"captures_refused\": {}, \"captures_abandoned\": {}, \"requests_refused\": {}, \"requests_failed\": {}}}",
+            "SPAN {{\"target\": \"{}\", \"in_flight_percent\": {}, \"seen_percent\": {}, \"gaps_kept\": {}, \"adopted\": {}, \"captures_refused\": {}, \"captures_abandoned\": {}, \"requests_refused\": {}, \"requests_failed\": {}}}",
             id(kind, self.row),
+            bound.unwrap_or_else(null),
             seen.unwrap_or_else(null),
             kept.unwrap_or_else(null),
             flight.adopted,
@@ -149,10 +154,12 @@ impl Spanned {
             "flight": flight.map(|flight| json!({
                 "length_us": flight.length_us,
                 "in_flight_us": flight.in_flight_us(),
-                "in_flight_percent": number(&flight.percents().0),
+                "in_flight_percent": flight.percents().0.as_deref().and_then(number),
+                "premise": flight.gaps_kept().map(|kept| if kept { "kept" } else { "broke" }),
                 "gaps": flight.gaps(),
                 "gap_us": GAP_US,
                 "late_us": flight.late_us,
+                "longest_turn_us": flight.longest_us,
                 "adopted": flight.adopted,
                 "captures_refused": flight.refused,
                 "captures_abandoned": flight.abandoned,

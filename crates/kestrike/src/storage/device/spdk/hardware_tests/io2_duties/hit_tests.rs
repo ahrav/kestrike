@@ -281,7 +281,7 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
     assert_eq!(row, judged(text).replace("p99", "p99-duties-capture"));
     assert!(flight.adopted >= 2, "{flight:?}");
     let ((percent, seen), shown) = (flight.percents(), flight.shown.unwrap());
-    let (seen, kept) = (seen.unwrap(), flight.gaps_kept().unwrap());
+    let (percent, seen, kept) = (percent.unwrap(), seen.unwrap(), flight.gaps_kept().unwrap());
     let (adopted, (refused, abandoned)) = (flight.adopted, (counts.0.unwrap(), counts.1.unwrap()));
     assert_eq!(
         beside,
@@ -293,7 +293,7 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
     assert!((95.0..97.0).contains(&percent), "{percent}");
     let seen_us = shown.flown_us;
     assert!(
-        seen_us > flight.in_flight_us() && seen_us < flight.length_us,
+        seen_us > flight.in_flight_us().unwrap() && seen_us < flight.length_us,
         "{flight:?}"
     );
     assert!(!left.waits);

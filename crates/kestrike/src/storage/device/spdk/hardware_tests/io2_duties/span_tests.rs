@@ -6,7 +6,7 @@ use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::Row;
 use super::super::io2::tenure::Counted;
-use super::passes::Flight;
+use super::passes::{Flight, Passes, Requests};
 use super::record::{Built, TEST_BUILD, record};
 use super::rows::HIT;
 use super::sizing::Plan;
@@ -55,6 +55,7 @@ fn spanned() -> Spanned {
             length_us: 8_000_000,
             adopted: 2,
             late_us: 0,
+            longest_us: 5_000,
             refused: 3,
             abandoned: 1,
             shown: Some(Shown {
@@ -78,9 +79,8 @@ const JUDGED: &str =
 
 /// A span at the share prints the judge's line under the row's own id, with the judge's figures, and beside it the bound
 /// and the time seen in flight, the adoptions, the duties' counts and the span's counts. The judge's lines of other
-/// measures are no line of the span. A stretch with no pass seen that is a microsecond longer than the bound takes for a
-/// gap keeps no row back, and the line says that the gaps were not kept. A span that asked the storage nothing prints its
-/// row on the bound alone, and its line states no time seen.
+/// measures are no line of the span. A span that asked the storage nothing prints its row on the bound alone, and its line
+/// states no time seen.
 #[test]
 fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
     let judged = [JUDGED.replace("p99", "p50"), JUDGED.to_owned()];
@@ -97,19 +97,70 @@ fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
             ),
         ]
     );
-    let shown = |span: &mut Spanned, change: fn(&mut Option<Shown>)| {
-        change(&mut span.flight.as_mut().unwrap().shown);
-        span.lines("io2", &judged).unwrap()
-    };
-    let longer = shown(&mut span, |shown| shown.as_mut().unwrap().unseen_us += 1);
-    let told = |kept: &str, seen: &str| {
-        let [line, beside] = lines.clone();
-        let beside = beside.replace("\"gaps_kept\": true", &format!("\"gaps_kept\": {kept}"));
-        [line, beside.replace("98.75", seen)]
-    };
-    assert_eq!(longer, told("false", "98.75"));
-    let unasked = shown(&mut span, |shown| *shown = None);
-    assert_eq!(unasked, told("null", "null"));
+    span.flight.as_mut().unwrap().shown = None;
+    let [line, beside] = lines;
+    let beside = beside.replace("true", "null").replace("98.75", "null");
+    assert_eq!(span.lines("io2", &judged), Ok([line, beside]));
+}
+
+/// A stretch with no pass seen in flight, or a turn, that is a microsecond longer than the bound takes for a gap breaks the
+/// bound's premise. The span then states no bound, in its line and in `RECORD`, and its row stands by the witness alone: at
+/// a time seen of 95 percent it prints, also where its gaps would put the bound under the share, and a microsecond under
+/// it prints none. A row printed with the bound's figure rests on a broken premise.
+#[test]
+fn a_span_whose_premise_broke_states_no_bound_and_stands_by_its_witness() {
+    let judged = [JUDGED.to_owned()];
+    let unseen: fn(&mut Flight) = |flight| flight.shown.as_mut().unwrap().unseen_us = 100_001;
+    let turn: fn(&mut Flight) = |flight| flight.longest_us = 100_001;
+    for (breaks, adopted) in [(unseen, 2), (turn, 2), (unseen, 9)] {
+        let mut span = spanned();
+        let flight = span.flight.as_mut().unwrap();
+        breaks(flight);
+        flight.adopted = adopted;
+        flight.shown.as_mut().unwrap().flown_us = 7_600_000;
+        let [_, beside] = span.lines("io2", &judged).unwrap();
+        let told = r#""in_flight_percent": null, "seen_percent": 95.00, "gaps_kept": false, "#;
+        assert!(beside.contains(told), "{beside}");
+        let stated = &span.json("io2", None, Some(&Ok(judged.to_vec())))["flight"];
+        let bound = ["premise", "in_flight_us", "in_flight_percent"].map(|member| &stated[member]);
+        assert_eq!(json!(bound), json!(["broke", null, null]));
+        let flight = span.flight.as_mut().unwrap();
+        flight.shown.as_mut().unwrap().flown_us -= 1;
+        assert_eq!(span.lines("io2", &judged), Err("witness"), "{span:?}");
+    }
+}
+
+/// The readings of a watch over a span of fills of 12 s, which asks the storage nothing, a turn of 5 ms each but for one.
+/// Where that one takes 100 ms the bound reads the share and the row prints. Where it takes a millisecond more the
+/// premise broke, and with no witness to stand by the span prints no row under the word `premise`.
+#[test]
+fn a_span_with_no_witness_whose_premise_broke_prints_no_row() {
+    let judged = [JUDGED.to_owned()];
+    for (turn_ms, printed) in [(100, None), (101, Some("premise"))] {
+        let (mut passes, mut at_ms) = (Passes::default(), 0);
+        let mut read = |passes: &mut Passes, turn_ms, named| {
+            at_ms += turn_ms;
+            passes.read(at_ms * 1_000, Some(named), Some((0, 0)));
+        };
+        read(&mut passes, 5, 1);
+        read(&mut passes, 5, 2);
+        assert_eq!(passes.opens(), Ok(true));
+        passes.open(Requests::Fills);
+        for nth in 0..2_400 {
+            read(&mut passes, if nth == 1_200 { turn_ms } else { 5 }, 2);
+        }
+        passes.close();
+        read(&mut passes, 5, 3);
+        let span = Spanned {
+            flight: passes.flight(),
+            ..spanned()
+        };
+        assert_eq!(span.lines("io2", &judged).err(), printed, "{span:?}");
+        let stated = span.json("io2", None, Some(&Ok(judged.to_vec())));
+        assert_eq!(stated["withheld"], json!(printed));
+        let broke = printed.map(|_| "broke");
+        assert_eq!(stated["flight"]["premise"], json!(broke));
+    }
 }
 
 /// Each end that keeps the row back prints no line, though the judge printed one, and `RECORD` states its word and keeps
@@ -228,9 +279,11 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
                 "length_us": 8_000_000,
                 "in_flight_us": 7_600_000,
                 "in_flight_percent": 95.0,
+                "premise": "kept",
                 "gaps": 4,
                 "gap_us": 100_000,
                 "late_us": 0,
+                "longest_turn_us": 5_000,
                 "adopted": 2,
                 "captures_refused": 3,
                 "captures_abandoned": 1,

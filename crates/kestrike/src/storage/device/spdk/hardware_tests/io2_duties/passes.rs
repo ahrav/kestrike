@@ -34,8 +34,10 @@
 //! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes
 //!   nothing runs one pass behind the other. A pass owed ahead of the last one's end would be held a view period.
 //! - WITNESSED: the bound rests on the lane's deadline, so the storage's own word stands beside it ([`Witness`]). A span
-//!   whose bound and whose time seen in flight both read the share or more stands. Where it holds a stretch with no pass
-//!   seen that is longer than [`GAP_US`], the bound's premise did not hold on it, and its line says so.
+//!   whose bound and whose time seen in flight both read the share or more stands. Where a turn of the span, or a stretch
+//!   with no pass seen, is longer than [`GAP_US`], the bound's premise did not hold on it, and the bound can stand above
+//!   the truth by an amount that no read shows. Such a span states no bound. It stands by the time seen in flight alone,
+//!   and with no witness it does not stand.
 
 use super::super::io2::tenure::SHARE_PERCENT;
 use super::sizing::TIME_CEILING_NS;
@@ -62,6 +64,8 @@ pub(super) struct Flight {
     pub(super) adopted: u64,
     /// The time that the span's turns took past [`TURN_US`] each.
     pub(super) late_us: u64,
+    /// The longest time between two readings of the watch inside the span.
+    pub(super) longest_us: u64,
     /// The duties' counts at the last reading, of the whole tenure. Neither moved while the span stood open.
     pub(super) refused: u64,
     pub(super) abandoned: u64,
@@ -75,10 +79,10 @@ impl Flight {
         self.adopted + 2
     }
 
-    /// The least time of the span for which a pass stood in flight.
-    pub(super) fn in_flight_us(&self) -> u64 {
+    /// The least time of the span for which a pass stood in flight, and none where the bound's premise broke.
+    pub(super) fn in_flight_us(&self) -> Option<u64> {
         let idle = (self.gaps().saturating_mul(GAP_US)).saturating_add(self.late_us);
-        self.length_us.saturating_sub(idle)
+        (self.gaps_kept() != Some(false)).then(|| self.length_us.saturating_sub(idle))
     }
 
     /// Whether `part` of the span comes to [`SHARE_PERCENT`] of it or more. A span of no length holds no share.
@@ -95,7 +99,7 @@ impl Flight {
 
     /// Whether the bound reads the share or more.
     pub(super) fn held(&self) -> bool {
-        self.shares(self.in_flight_us())
+        (self.in_flight_us()).is_some_and(|part_us| self.shares(part_us))
     }
 
     /// Whether the storage's answers show the share or more. A span that asked no question stands on its bound alone.
@@ -103,15 +107,20 @@ impl Flight {
         (self.shown).is_none_or(|shown| self.shares(shown.flown_us))
     }
 
-    /// Whether no stretch without a pass seen in flight is longer than the bound takes for a gap.
+    /// Whether the bound's premise held on the span: false where a turn, or a stretch without a pass seen in flight, is
+    /// longer than the bound takes for a gap. None where no turn is and the span asked no question.
     pub(super) fn gaps_kept(&self) -> Option<bool> {
-        self.shown.map(|shown| shown.unseen_us <= GAP_US)
+        match self.longest_us <= GAP_US {
+            true => self.shown.map(|shown| shown.unseen_us <= GAP_US),
+            false => Some(false),
+        }
     }
 
     /// The bound and the time seen in flight, each in percent of the span.
-    pub(super) fn percents(&self) -> (String, Option<String>) {
-        let seen = self.shown.map(|shown| self.percent(shown.flown_us));
-        (self.percent(self.in_flight_us()), seen)
+    pub(super) fn percents(&self) -> (Option<String>, Option<String>) {
+        let seen_us = self.shown.map(|shown| shown.flown_us);
+        let percent = |part_us| self.percent(part_us);
+        (self.in_flight_us().map(percent), seen_us.map(percent))
     }
 }
 
@@ -131,6 +140,7 @@ struct Open {
     end_us: Option<u64>,
     adopted: u64,
     late_us: u64,
+    longest_us: u64,
     witness: Option<Witness>,
     /// What the witness showed, from the close on.
     shown: Option<Shown>,
@@ -202,6 +212,7 @@ impl Passes {
             // The turn that ends at the closing reading is counted ahead of the close, and no turn behind it reaches in.
             if span.end_us.is_none() {
                 span.late_us += turn_us.saturating_sub(TURN_US);
+                span.longest_us = span.longest_us.max(turn_us);
             }
             if moved {
                 let why = format!("the duties' counts moved to {counts:?}");
@@ -247,6 +258,7 @@ impl Passes {
             end_us: None,
             adopted: 0,
             late_us: 0,
+            longest_us: 0,
             witness: (requests == Requests::Hits).then(|| Witness::begun(self.at_us)),
             shown: None,
             named: false,
@@ -291,6 +303,7 @@ impl Passes {
                 length_us: end_us.saturating_sub(span.begin_us),
                 adopted: span.adopted,
                 late_us: span.late_us,
+                longest_us: span.longest_us,
                 refused,
                 abandoned,
                 shown: span.shown,
