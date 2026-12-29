@@ -79,7 +79,7 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
-use crate::failover::records::{Host, Reach, VolumeId};
+use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{
     BOOTS, BootAdmission, Ended, Health as HostHealth, HostReport, Metadata, Phase, RecordedRole,
     VolumeEntry,
@@ -1310,12 +1310,12 @@ impl VolumeMemory {
         tick: u64,
     ) -> VolumeJudgement {
         let own = BTreeSet::from([volume]);
-        self.judge_each(&[(volume, own, Reach::Shared)], named, tick)[0]
+        self.judge_each(&[(volume, own)], named, tick)[0]
     }
 
     pub fn judge_each(
         &self,
-        subjects: &[(VolumeId, BTreeSet<VolumeId>, Reach)],
+        subjects: &[(VolumeId, BTreeSet<VolumeId>)],
         named: &BTreeSet<VolumeId>,
         tick: u64,
     ) -> Vec<VolumeJudgement> {
@@ -1332,22 +1332,14 @@ impl VolumeMemory {
             })
         };
         let (impaired_total, missing_total) = count(&mut health.values().copied());
-        let failed: BTreeSet<VolumeId> = (health.iter())
-            .filter(|(other, seen)| seen.is_none() && self.error_views(**other, tick) > Some(0))
-            .map(|(&other, _)| other)
-            .collect();
         let current = self.current(tick).is_some();
-        let judged = |(volume, own, reach): &(VolumeId, BTreeSet<VolumeId>, Reach)| {
-            let beside = match reach {
-                Reach::Attached => failed.difference(own).count(),
-                Reach::Shared | Reach::Instance => 0,
-            };
+        let judged = |(volume, own): &(VolumeId, BTreeSet<VolumeId>)| {
             let mut own_health = own.iter().filter_map(|other| health.get(other).copied());
             let (own_impaired, own_missing) = count(&mut own_health);
             VolumeJudgement {
                 health: self.health(*volume, tick),
-                others: impaired_total - own_impaired + beside,
-                complete: current && missing_total == own_missing + beside,
+                others: impaired_total - own_impaired,
+                complete: current && missing_total == own_missing,
                 streak: 0,
                 confirmed: false,
             }

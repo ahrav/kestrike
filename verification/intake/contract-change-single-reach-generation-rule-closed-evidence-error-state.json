@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-generation-rule-closed-evidence-error-state",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-generation-rule-closed-evidence changes in the clause on a shard of Shared reach, its retained case, and in the words on a second failed volume. A volume in state error reads by its state and its error run under every status, so the active volume of a Shared shard whose status is unread reads impaired on its first complete listing and lost on its second, with a complete judgement on both, and the shared loss rule plans its replacement. Before, it kept an unknown health and an incomplete judgement over 40 ticks and no replacement was planned: the provider states of its volume status that it does not indicate volumes in the error state, so the loss decision of a Shared shard rested on a value that no volume in that state is promised to list. The judgement of an Attached shard counts a second volume in error with no status as impaired by the same rule, in place of a count of its own, and VolumeMemory::judge_each reads no reach. The two evidence forms of single reach, the runs they ask and the holds of the rule stay as they are.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-generation-rule-closed-evidence",
+    "reason": "Its invariant states the change in the clause that begins \"the same volume of a shard of Shared reach, its status unread, reads impaired on its first complete listing\". The case a_failed_volume_of_a_shared_shard_with_no_status_is_lost_at_its_second_listing_and_replaced holds it and takes the place of the case that held the former clause; a_failed_volume_with_no_status_counts_as_known_and_lost_for_itself_and_beside_every_other holds the judgement."
+  }
+}

@@ -3539,7 +3539,7 @@
             "failover::zone_loop::tests::single_reach::only_a_terminated_row_of_the_bound_instance_on_a_whole_and_timely_listing_is_evidence",
             "failover::zone_loop::tests::single_reach::an_ended_instance_at_attempt_0_is_evidence_where_the_first_attach_event_names_it",
             "failover::zone_loop::tests::single_reach::a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second_fact_alone",
-            "failover::zone_loop::tests::single_reach::a_failed_volume_of_a_shared_shard_with_no_status_keeps_its_unknown_health_and_plans_no_replacement",
+            "failover::zone_loop::tests::single_reach::a_failed_volume_of_a_shared_shard_with_no_status_is_lost_at_its_second_listing_and_replaced",
             "failover::zone_loop::tests::single_reach::negative_control_a_listing_that_reads_a_stopped_instance_as_ended",
             "failover::zone_loop::tests::single_reach::a_replacement_attach_planned_before_the_record_reads_single_reach_waits_moved",
             "failover::zone_loop::tests::single_reach::a_retirement_request_keeps_a_single_reach_shard_in_its_slot_with_no_clock_at_the_loop",
