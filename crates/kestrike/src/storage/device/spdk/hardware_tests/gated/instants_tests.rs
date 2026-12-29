@@ -1465,6 +1465,7 @@ fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + 16,
@@ -1932,6 +1933,7 @@ fn opened(log: &mut crate::storage::recovery::suffix::SuffixLog) -> bool {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + 16,
