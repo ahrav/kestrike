@@ -1586,7 +1586,10 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
         let _ = released.recv();
     });
     let token = handle_of(runtime);
-    let stopping = thread::spawn(move || stop(runtime, &mut sentinel::<StopReport>()));
+    let (end, ended) = mpsc::channel();
+    let stopping = thread::spawn(move || {
+        let _ = end.send(stop(runtime, &mut sentinel::<StopReport>()));
+    });
     (at_close.recv_timeout(PROMPT)).expect("the stop closed admission and waits on its thread");
 
     let (refuse, refused) = mpsc::channel();
@@ -1614,7 +1617,9 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
         "a second stop is refused while the first waits"
     );
     assert_eq!(codes, Ok((OK, OK)), "both answered while the stop waited");
-    assert_eq!(stopping.join().expect("the stopping thread ends"), OK);
+    let ended = ended.recv_timeout(PROMPT);
+    assert_eq!(ended, Ok(OK), "the first stop returns once released");
+    stopping.join().expect("the stopping thread ends");
     again.join().expect("the second stop's thread ends");
     reading.join().expect("the reading thread ends");
 }

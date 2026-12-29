@@ -6,6 +6,7 @@
 //! - BAR: The base bar is [`PAGE_TOUCHES`] times the slot's extent in units, clamped to `1..=MOST`. START-DRAW reduces the first bar.
 //! - START-DRAW: After a fill or attach, the slot's first bar equals the base bar minus a draw in `0..bar`. The draw uses the slot number plus the tenure's session, as `drawn_slot` does for warm-load order, to stagger first bars across slots.
 //! - EARLIER-UNKNOWN: Enabling in-place rewrites starts the read counts. [`ReadCount::earlier`] reports `None` if the volume installed a warm object or finished a read command before counting began.
+//! - FIRST-FAILURE: After the first failed or abandoned rewrite, the table keeps counting reads, and `due_now` and `source` return `false` until the next attach.
 
 pub(super) const BLOCK: u64 = 65_536;
 
@@ -132,7 +133,7 @@ impl Touches {
             let count = word & COUNT;
             count != SPENT && count >= first_bar(*word, slot, units, session)
         });
-        at_bar && whole && len > UNIT && self.eligible()
+        at_bar && whole && len > UNIT && self.eligible() && self.unbroken()
     }
 
     pub(super) fn laid(&mut self, slot: usize) {
@@ -145,8 +146,12 @@ impl Touches {
         self.bytes >= self.blocks.saturating_mul(HIT_BYTES)
     }
 
+    fn unbroken(&self) -> bool {
+        self.failed == 0 && self.abandoned == 0
+    }
+
     pub(super) fn source(&mut self, at_bar: bool, whole: bool, len: u32) -> bool {
-        let due = at_bar && whole && len > UNIT && self.eligible();
+        let due = at_bar && whole && len > UNIT && self.eligible() && self.unbroken();
         self.due += u64::from(due);
         due
     }

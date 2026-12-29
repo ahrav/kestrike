@@ -1106,11 +1106,17 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
             })
         })
         .collect();
+    let (end, stopped) = mpsc::channel();
     let stopping = thread::spawn(move || {
         (gone.recv_timeout(PROMPT)).expect("the first gets completed");
         let mut report = sentinel::<StopReport>();
-        (stop(runtime, &mut report), report.outcome_present)
+        let code = stop(runtime, &mut report);
+        let _ = end.send((code, report.outcome_present));
     });
+    // A stop that does not return leaves the getting threads' gets with no terminal, so its return is waited for ahead of their joins: one PROMPT for the first gets and one for the stop.
+    let stop = stopped.recv_timeout(2 * PROMPT);
+    assert_eq!(stop, Ok((OK, PRESENT)), "the fifth thread's stop returns");
+    stopping.join().expect("the stopping thread ends");
 
     let (mut complete, mut ended) = (0, 0);
     for getter in getting {
@@ -1118,8 +1124,6 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
         complete += done;
         ended += done + stopped + refused;
     }
-    let stop = stopping.join().expect("the stopping thread ends");
-    assert_eq!(stop, (OK, PRESENT));
     assert_eq!(ended, 4 * GETS, "each get reached a terminal or a refusal");
     assert!(complete >= 8, "the gets ahead of the stop completed");
 

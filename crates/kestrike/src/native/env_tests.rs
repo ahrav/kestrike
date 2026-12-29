@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::env::probed;
+use super::env::{probe_words, probed};
 use super::{
     ArenaRegistration, DeviceStopped, DmaMode, DmaPolicy, EnvConfig, EnvError, Environment,
     MempoolError, PacketMempool, Supervisor, Watchdog,
@@ -1097,4 +1097,43 @@ fn a_probe_is_read_from_the_bus_s_line_for_its_function_alone() {
     assert!(!probed(log, "0000:00:06.1"));
     assert!(!probed("EAL: Detected NUMA nodes: 1\n", "0000:00:06.0"));
     assert!(probed("", "0000:00:06.0"));
+}
+
+#[test]
+fn a_capture_whose_stream_failed_reads_as_an_empty_log() {
+    let written = |fails: bool| {
+        let ((), log) = super::env::capture(|| {
+            let line = c"EAL: a line ahead of the failure\n";
+            // SAFETY: `rte_log_get_stream` returns the open capture stream, `line` is a C string, and a stream of the C library opens with its flags word.
+            unsafe {
+                let stream = spdk_sys::rte_log_get_stream().cast::<libc::FILE>();
+                libc::fputs(line.as_ptr(), stream);
+                if fails {
+                    const IO_ERR_SEEN: libc::c_int = 0x20;
+                    *stream.cast::<libc::c_int>() |= IO_ERR_SEEN;
+                    assert_ne!(libc::ferror(stream), 0, "premise: the stream reads failed");
+                }
+            }
+        });
+        log
+    };
+    assert_eq!(written(false), "EAL: a line ahead of the failure\n");
+    assert_eq!(written(true), "");
+    assert_eq!(written(false), "EAL: a line ahead of the failure\n");
+}
+
+#[test]
+fn the_words_of_a_failed_probe_are_the_lines_behind_its_call() {
+    let log = "EAL: Detected NUMA nodes: 1\n\
+               PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:06.0 (socket 0)\n\
+               ENA_DRIVER: ena_device_init(): Cannot initialize ENA admin queue\n\
+               PCI_BUS: Requested device 0000:00:06.0 cannot be used\n\
+               PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:07.0 (socket 0)\n\
+               ENA_DRIVER: another function's line\n";
+    assert_eq!(
+        probe_words(log, "0000:00:06.0"),
+        "ENA_DRIVER: ena_device_init(): Cannot initialize ENA admin queue | PCI_BUS: Requested \
+         device 0000:00:06.0 cannot be used"
+    );
+    assert_eq!(probe_words("", "0000:00:06.0"), "it wrote no line");
 }

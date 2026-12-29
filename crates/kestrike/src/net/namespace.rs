@@ -488,13 +488,10 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         self.binding(at, wire)?;
         self.table.room(peer).map_err(Refusal::Pressure)?;
         // `admit` holds exclusive access to `self` while `build` runs, preserving the room `room` confirmed.
-        let record = build();
-        let put = match record.operation() {
-            Operation::Get => 0,
-            Operation::Put => BOUND_PUT,
-        };
-        let Ok(id) = self.table.admit(peer, record) else {
-            unreachable!("the table has room for the peer")
+        let id = self.table.place(peer, build);
+        let put = match self.table.get(id).map(Operated::operation) {
+            Some(Operation::Put) => BOUND_PUT,
+            _ => 0,
         };
         self.marks[at] = Mark {
             seen: (wire.generation() + 1) | BOUND | put,
