@@ -1822,7 +1822,7 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     };
     let count = |text: &str, call: &str| text.matches(call).count();
     let (receive, look) = (method("receive_batch"), method("look"));
-    let (keep, hand) = (method("keep_places"), method("hand_over"));
+    let (keep, hand) = (method("keep_place"), method("hand_over"));
     let groups = [receive, look, method("take_aged")];
     let groups = groups.map(|body| count(body, "self.take_group("));
     for (call, within) in [
@@ -1834,8 +1834,8 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
             count(keep, "self.handing[") + count(hand, "self.handing["),
         ),
         (
-            "self.keep_places(",
-            count(method("accept_data"), "self.keep_places("),
+            "self.keep_place(",
+            count(method("accept_data"), "self.keep_place("),
         ),
         (
             "self.accept_data(",

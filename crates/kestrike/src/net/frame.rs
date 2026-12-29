@@ -925,6 +925,19 @@ pub(super) fn put_body_at(bytes: &[u8]) -> usize {
     HEADER_LEN + lead_len(Kind::PutData, head)
 }
 
+/// The header of a PUT DATA datagram that passed [`parse`], from the datagram's own bytes.
+///
+/// # Panics
+///
+/// - If `bytes` ends before the header does.
+#[inline(always)]
+pub(super) fn put_data_header(bytes: &[u8]) -> Header {
+    let head = bytes
+        .first_chunk()
+        .expect("a datagram holds a whole header");
+    decode(Kind::PutData, head)
+}
+
 #[inline(always)]
 fn bad(kind: Kind, field: Field) -> FrameError {
     FrameError::Field { kind, field }

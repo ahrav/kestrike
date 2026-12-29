@@ -71,7 +71,7 @@ use super::datagram::{
 use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, KIND_AT, Kind,
     MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status, encode, encode_with_body_crc, parse,
-    principal_and_key_epoch, put_body_at, raw_count_and_flags, raw_sequence, seal,
+    principal_and_key_epoch, put_body_at, put_data_header, raw_count_and_flags, raw_sequence, seal,
 };
 use super::geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
@@ -4243,8 +4243,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         group: [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
         now_us: u64,
     ) -> [Option<Result<(), DropReason>>; DATA_GROUP] {
-        let mut opened: [Option<Result<(Opened, Header), DropReason>>; DATA_GROUP] =
-            [None; DATA_GROUP];
+        let mut opened: [Option<Result<Opened, DropReason>>; DATA_GROUP] = [None; DATA_GROUP];
         {
             let parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = std::array::from_fn(|at| {
                 let (lease, meta) = group[at].as_ref()?;
@@ -4261,81 +4260,74 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let mut outcomes = [None; DATA_GROUP];
         let mut places = [None; DATA_GROUP];
-        let mut holds: [Option<(NicHold<'a>, PeerId)>; DATA_GROUP] = [None, None, None, None];
         let mut resent: [Option<(PacketLease<'m>, Received)>; DATA_GROUP] =
             [None, None, None, None];
         for (at, entry) in group.into_iter().enumerate() {
             let (Some((mut lease, meta)), Some(opened)) = (entry, opened[at]) else {
                 continue;
             };
-            match opened {
+            let session = match opened {
                 Err(reason) => {
                     if reason == DropReason::Version {
                         self.note_foreign(lease.bytes(), meta, now_us);
                     }
                     outcomes[at] = Some(Err(reason));
+                    continue;
                 }
-                Ok((session, header)) => {
-                    let len = lease.len();
-                    let body_at = put_body_at(lease.bytes());
-                    let hold = self.receive.hold_inner(&mut lease, body_at..len).ok();
-                    match self.put.claim_place(
-                        &mut self.requests,
-                        (session, &header),
-                        lease,
-                        now_us,
-                    ) {
-                        Claim::Claimed(place) => {
-                            places[at] = Some(place);
-                            holds[at] = hold.map(|hold| (hold, session.peer));
-                            self.offered[at] = Some(place.table());
+                Ok(session) => session,
+            };
+            let header = put_data_header(lease.bytes());
+            let len = lease.len();
+            let body_at = put_body_at(lease.bytes());
+            let hold = self.receive.hold_inner(&mut lease, body_at..len).ok();
+            let claim =
+                (self.put).claim_place(&mut self.requests, (session, &header), lease, now_us);
+            match claim {
+                Claim::Claimed(place) => {
+                    self.offered[at] = Some(place.table());
+                    #[cfg(test)]
+                    let held = HELD_PLACES.with(|held| match held.borrow_mut().as_mut() {
+                        Some(held) => {
+                            held.push(place);
+                            true
                         }
-                        Claim::Resent(lease) => resent[at] = Some((lease, meta)),
-                        Claim::Dropped => outcomes[at] = Some(Err(DropReason::Declined)),
-                        Claim::Held => outcomes[at] = Some(Ok(())),
+                        None => false,
+                    });
+                    #[cfg(test)]
+                    if held {
+                        continue;
+                    }
+                    match hold {
+                        Some(hold) => {
+                            self.keep_place(place, hold, session.peer, now_us);
+                            outcomes[at] = Some(Ok(()));
+                        }
+                        None => places[at] = Some(place),
                     }
                 }
+                Claim::Resent(lease) => resent[at] = Some((lease, meta)),
+                Claim::Dropped => outcomes[at] = Some(Err(DropReason::Declined)),
+                Claim::Held => outcomes[at] = Some(Ok(())),
             }
         }
-        #[cfg(test)]
-        let places = HELD_PLACES.with(|held| match held.borrow_mut().as_mut() {
-            Some(held) => {
-                held.extend(places.iter().flatten());
-                [None; DATA_GROUP]
-            }
-            None => places,
-        });
-        let places = self.keep_places(places, holds, &mut outcomes, now_us);
         if places.iter().any(Option::is_some) || resent.iter().any(Option::is_some) {
             self.settle_data(places, resent, &mut outcomes, now_us);
         }
         outcomes
     }
 
-    fn keep_places(
-        &mut self,
-        mut places: [Option<Place>; DATA_GROUP],
-        holds: [Option<(NicHold<'a>, PeerId)>; DATA_GROUP],
-        outcomes: &mut [Option<Result<(), DropReason>>; DATA_GROUP],
-        now_us: u64,
-    ) -> [Option<Place>; DATA_GROUP] {
-        for (at, hold) in holds.into_iter().enumerate() {
-            let (Some(place), Some((hold, peer))) = (places[at], hold) else {
-                continue;
-            };
-            #[cfg(not(test))]
-            let full = HAND_OVER;
-            #[cfg(test)]
-            let full = HAND_OVER_AT.get().min(HAND_OVER);
-            if self.handed == full {
-                self.hand_over(now_us);
-            }
-            self.handing[self.handed] = Some((place, hold, peer));
-            self.handed += 1;
-            places[at] = None;
-            outcomes[at] = Some(Ok(()));
+    /// Keeps `place` and its packet's `hold` for the hand over at the batch's end, behind one hand over of the places kept so far where no slot is left.
+    #[inline]
+    fn keep_place(&mut self, place: Place, hold: NicHold<'a>, peer: PeerId, now_us: u64) {
+        #[cfg(not(test))]
+        let full = HAND_OVER;
+        #[cfg(test)]
+        let full = HAND_OVER_AT.get().min(HAND_OVER);
+        if self.handed == full {
+            self.hand_over(now_us);
         }
-        places
+        self.handing[self.handed] = Some((place, hold, peer));
+        self.handed += 1;
     }
 
     /// `hand_over` processes pending fragments in reverse insertion order.
@@ -4497,13 +4489,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn open_put_data(
         &mut self,
         verified: Result<HeaderAuthenticated<'_, '_>, AuthError>,
-    ) -> Result<(Opened, Header), DropReason> {
+    ) -> Result<Opened, DropReason> {
         let frame = verified.map_err(|_| DropReason::Unauthenticated)?;
-        let session = self
-            .sessions
+        self.sessions
             .admit_header(&frame)
-            .map_err(|_| DropReason::Session)?;
-        Ok((session, frame.header()))
+            .map_err(|_| DropReason::Session)
     }
 
     fn settle_data(
