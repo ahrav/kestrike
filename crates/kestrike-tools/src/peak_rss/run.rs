@@ -27,7 +27,7 @@ pub(super) const OUTCOMES: &str = "PEAK_RSS_OUTCOMES";
 pub(super) const THREADS: &str = "PEAK_RSS_THREADS";
 const LOG: &str = "log";
 
-struct Place {
+pub(super) struct Place {
     directory: PathBuf,
     path: PathBuf,
     file: File,
@@ -51,32 +51,27 @@ pub(super) fn scratch_parent(named: Option<OsString>) -> Result<PathBuf, String>
 fn place() -> Result<Place, String> {
     let base = scratch_parent(env::var_os("TMPDIR"))?;
     let directory = make_temp_dir("peak-rss-own-", &base).map_err(|e| e.to_string())?;
+    placed(directory).map_err(|e| strerror(&e).to_string())
+}
+
+pub(super) fn placed(directory: PathBuf) -> io::Result<Place> {
     let path = directory.join("own");
-    let made = fs::set_permissions(&directory, Permissions::from_mode(0o700))
-        .and_then(|()| {
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-        })
-        .and_then(|file| {
-            file.set_permissions(Permissions::from_mode(0o600))?;
-            Ok(file)
-        });
-    match made {
-        Ok(file) => Ok(Place {
-            directory,
-            path,
-            file,
-        }),
-        Err(e) => {
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_dir(&directory);
-            Err(strerror(&e).to_string())
-        }
-    }
+    let made = fs::set_permissions(&directory, Permissions::from_mode(0o700)).and_then(|()| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+    });
+    let file = made.inspect_err(|_| drop(fs::remove_dir(&directory)))?;
+    let place = Place {
+        directory,
+        path,
+        file,
+    };
+    place.file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(place)
 }
 
 pub(super) fn own_peak(text: &[u8]) -> Result<Option<u64>, ()> {

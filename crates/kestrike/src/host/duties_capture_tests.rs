@@ -73,7 +73,7 @@ use crate::storage::{
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
-pub(crate) const EVERY_INPUT: u16 = (1 << 12) - 1;
+pub(crate) const EVERY_INPUT: u16 = (1 << 13) - 1;
 
 pub(crate) fn ahead_turns() -> (u64, u64, u64) {
     super::capture::AHEAD_TURNS.with(Cell::take)
@@ -1760,7 +1760,12 @@ fn a_fill_refused_while_the_open_confirms_reserves_and_publishes_once_the_log_op
     );
 }
 
-fn stopped_behind_its_publication(left: &Left) -> (Left, Option<FillReserveError>) {
+/// A start over a record whose earlier suffix fills the region. Returns what it left, the refusal that a FILL's
+/// reservation meets ahead of the Publish, and the units that the FILL of object 11 writes once the tenure's own
+/// suffix is on record behind the Publish and its log opened. The tenure stops ahead of that FILL's publication.
+fn stopped_behind_its_publication(
+    left: &Left,
+) -> (Left, Option<FillReserveError>, Option<(u64, u32)>) {
     let ((store, media), registry) = left;
     let volume = (store.clone(), media.clone());
     staged_reading_on(volume, registry.clone(), UNTRUSTED, |staged| {
@@ -1769,7 +1774,10 @@ fn stopped_behind_its_publication(left: &Left) -> (Left, Option<FillReserveError
         let storage = stage.storage;
         let recorded = stage.store.clone();
         let prior = shard_record(&recorded).checkpoint;
-        let mut refused = None;
+        let body = content(13, 13).len() - 4;
+        let mut filling: Filling<'_> = None;
+        let (mut refused, mut units) = (None, None);
+        let mut holding = None;
         let done = Cell::new(false);
         let (ending, _) = stage.serve_until(
             |_, _, stop| {
@@ -1785,7 +1793,6 @@ fn stopped_behind_its_publication(left: &Left) -> (Left, Option<FillReserveError
                 if duties.open == Open::Opened && refused.is_none() {
                     assert!(!log_open(storage), "the region has no room for a suffix");
                     duties.lane.inline_mut().hold();
-                    let body = content(13, 13).len() - 4;
                     let held = reserve_at(storage, &object_key(13), CacheVersion(0), 4, body);
                     refused = held.err();
                     assert!(
@@ -1794,25 +1801,39 @@ fn stopped_behind_its_publication(left: &Left) -> (Left, Option<FillReserveError
                     );
                 }
                 let committed = shard_record(&recorded).checkpoint != prior;
-                if refused.is_some() && !committed {
+                if refused.is_some() {
                     duties.lane.inline_mut().release();
                 }
-                done.set(committed);
+                if !log_open(storage) {
+                    return exit;
+                }
                 assert!(
-                    !committed || (refused.is_some() && !log_open(storage)),
-                    "the Publish commits behind the FILL's refusal and ahead of the tenure's suffix"
+                    committed && refused.is_some(),
+                    "the log opens behind the Publish, which commits behind the FILL's refusal"
                 );
+                if holding.is_none() {
+                    let held = reserve_at(storage, &object_key(14), CacheVersion(0), 4, body);
+                    holding = Some(held.expect("a FILL reserves once the log is open"));
+                }
+                let written = |(fill, _): &&(_, usize)| owner.fill_progress(fill).is_ready();
+                match filling.as_ref().filter(written) {
+                    Some((fill, _)) => units = Some(held_units(storage, fill.id())),
+                    None => assert_eq!(fill_step(owner, storage, &mut filling, 11), None),
+                }
+                done.set(units.is_some());
                 exit
             },
         );
         assert_eq!(ending.exit, Exit::Stopped);
-        (left_by(&stage), refused)
+        (left_by(&stage), refused, units)
     })
 }
 
 #[test]
 fn a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region() {
-    let _never = caller_never_maintains("no step of the case asks for a returned run");
+    let _never = caller_never_maintains(
+        "the third start's FILL reuses object 10's units before any retired run returns",
+    );
     let (second, last, tail) = present_tail();
     let ((store, media), _) = &second.left;
     rewrite::<ShardRecord>(store, Key::Shard(shard()), |record| {
@@ -1826,7 +1847,7 @@ fn a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region(
     let before = shard_record(store);
     let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
     media.borrow_mut()[at] ^= 0xff;
-    let (left, refused) = stopped_behind_its_publication(&second.left);
+    let (left, refused, units) = stopped_behind_its_publication(&second.left);
     assert_eq!(
         refused,
         Some(FillReserveError::Bootstrapping),
@@ -1834,11 +1855,20 @@ fn a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region(
     );
     let after = shard_record(&left.0.0);
     let end = before.ancestry.as_slice().last().unwrap().end;
-    assert_ne!(after.checkpoint, before.checkpoint, "the Publish committed");
     assert_eq!(
-        (after.cut, after.ancestry.as_slice()),
-        (end, &[][..]),
-        "its cut lies at the end of session {}'s suffix, and the record keeps no suffix",
+        units,
+        Some(second.ran.filled[1].1),
+        "behind the Publish a FILL wrote object 10's units"
+    );
+    assert_ne!(after.checkpoint, before.checkpoint, "the Publish committed");
+    let kept = after.ancestry.as_slice().iter();
+    let kept: Vec<_> = kept
+        .map(|suffix| (suffix.session == last.session, suffix.start))
+        .collect();
+    assert_eq!(
+        (after.cut, kept),
+        (end, vec![(false, end)]),
+        "its cut lies at the end of session {}'s suffix, and the record keeps the tenure's own alone",
         last.session
     );
     media.borrow_mut()[at] ^= 0xff;

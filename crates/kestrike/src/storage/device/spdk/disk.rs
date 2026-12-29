@@ -1661,7 +1661,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         drop(unsafe { Box::from_raw(request.as_ptr()) });
         let ready = registration.readiness();
         // SAFETY: `ctrlr` is the attached controller, which stays valid until this driver detaches it.
-        let segments = unsafe { N::list_segments(ctrlr.as_ptr()) };
+        let segments = unsafe { N::pointers(ctrlr.as_ptr()) }.segments();
         Ok(Self {
             authority: None,
             ctrlr,
@@ -2100,7 +2100,8 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             turn: 0,
             lane: None,
             segments: super::disk_tests::SCRIPT
-                .with_borrow(|script| script.segments.unwrap_or(250)),
+                .with_borrow(super::disk_tests::Script::pointers)
+                .segments(),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(slots),

@@ -899,6 +899,18 @@ impl Tables<'_> {
         (head != POLICY_NONE).then_some(head as usize)
     }
 
+    /// `order_slots` returns the order's slots from head to tail.
+    #[cfg(test)]
+    pub(crate) fn order_slots(&self) -> Vec<usize> {
+        let mut slots = Vec::new();
+        let mut next = self.state.order.0;
+        while next != POLICY_NONE {
+            slots.push(next as usize);
+            next = self.records[next as usize].prev();
+        }
+        slots
+    }
+
     /// Takes `slot`, the order's first, out of the order, clears its link and its waiting mark, and returns whether
     /// the waiting set marked it.
     #[inline(always)]
