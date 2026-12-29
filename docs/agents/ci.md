@@ -2370,14 +2370,14 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,672 cases comes to 38,452 case-seconds in shard 0, with
-  1,828 cases, and to 34,860 in shard 1, with 1,844, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,685 of the cases ran there. The
+  The registry of 3,715 cases comes to 39,720 case-seconds in shard 0, with
+  1,853 cases, and to 35,810 in shard 1, with 1,862, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,728 of the cases ran there. The
   other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
   seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 535 and 485 minutes on it. The longer one ends at 89
+  shards come to about 553 and 498 minutes on it. The longer one ends at 92
   percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
@@ -2561,11 +2561,12 @@ when the step's test selection or the nightly pin changes.
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
   and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
-  the 75 tail cases, which took 1,898 case-seconds at eight workers on eight CPUs,
+  the 118 tail cases, which took 4,116 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
-  `tail-broad-any-role-two-fills-safety` 285 seconds for 6,566,507 distinct states
-  and `tail-broad-later-version-third-tenure-safety` 270 for 6,780,217,
+  `tail-broad-any-role-two-fills-safety` 429 seconds for 8,304,519 distinct states
+  and `tail-broad-answered-first-later-version-third-tenure-safety`
+  379 for 7,555,557,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
