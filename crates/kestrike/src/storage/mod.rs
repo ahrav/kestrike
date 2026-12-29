@@ -1077,6 +1077,10 @@ mod superseded_session_tests;
 mod tables;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tables_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod tail_page;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod tail_read_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_era_pin_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
