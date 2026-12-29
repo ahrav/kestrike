@@ -4914,6 +4914,7 @@ fn open_log_to(scene: &Scene<'_, '_>, end: u64) {
         queue_blocks: 8,
         oldest_ns: 1 << 41,
         uncertified: end,
+        rest_ns: 50_000_000,
     };
     let layout = crate::failover::records::Layout {
         units: (4 * end).max(64),

@@ -106,7 +106,7 @@ extern "C" {
  * The generation of the interface's ABI: this constant, the second head word
  * that KESTRIKE_CONFIG_INIT writes, and the number kestrike_version returns.
  */
-#define KESTRIKE_ABI_VERSION 3
+#define KESTRIKE_ABI_VERSION 4
 
 /* What a call returns. */
 #define KESTRIKE_OK 0
@@ -438,6 +438,7 @@ extern "C" {
 #define KESTRIKE_POOL_PACKET_RECEIVE 4
 #define KESTRIKE_POOL_PACKET_HEADER 5
 #define KESTRIKE_POOL_RESERVATION 6
+#define KESTRIKE_POOL_RECEIVE_SMALL 7
 
 /* The hugepage size that backs the arena: 2 MiB or 1 GiB. */
 #define KESTRIKE_PAGE_2M 1

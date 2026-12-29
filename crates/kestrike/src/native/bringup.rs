@@ -177,7 +177,34 @@
 //!   what the registration can still refuse: the environment chooses the
 //!   effective address mode, and VFIO's parameter can change between the
 //!   two reads, so the registration's own check of the mode stands.
-//! - With [`MarkKeeper::Start`], `run` writes the boot mark before the arena stage maps device memory. After a successful release, `lifted` attempts removal if the report records [`ReleaseStage::PortStop`], the arena stage failed, or the environment refused the start before probing. A start that claimed the network function alone beside a recorded controller keeps its mark where the registration or the caller's attach refuses it. A retained mark blocks later starts in the same directory during the same boot.
+//! - On a posture that gives a device frames the pin stands ahead of the
+//!   environment. Behind the arena's stage and ahead of the environment's,
+//!   a start whose first read showed no guest IOMMU unit and VFIO in its
+//!   no-IOMMU mode pins the arena's pages at their frames and gives the
+//!   native libraries their page hold ([`Stages::pin`]). A pin that fails
+//!   returns [`StartError::Pin`] with the
+//!   arena released and the environment given no address, as a refused
+//!   arena does. WHO LAID THE RING ENDS IT: [`Stages::pin`] tells whether
+//!   its call made the process's ring, and the start ends a ring it made
+//!   ahead of the arena's release ([`Stages::unpin`]), where the
+//!   environment finished or its initialization made no native call. Behind
+//!   an initialization that may have probed and that no finish followed,
+//!   the arena's range alone leaves the table, and the libraries' pages
+//!   stay pinned for the life of the process. A ring the environment's own
+//!   initialization made is the environment's, whose finish ends it. A
+//!   release that holds ahead of the arena's release reaches no
+//!   [`Stages::unpin`], so the ring and its pins stand; one that holds at
+//!   the arena's release has ended them, behind the devices' proven stop.
+//! - A page hold refused inside an initialization that returned 0 leaves
+//!   the environment live and not ready
+//!   ([`Environment::unheld`](super::env::Environment::unheld)). The start
+//!   ends as [`StartError::Environment`] with that hold's name, by the
+//!   release of a start that attached no port: the stop of the functions
+//!   the environment was allowed, at [`ReleaseStage::PortStop`], then the
+//!   environment's finish behind that proof. A stop that gives no proof
+//!   holds the release there, with the environment live, the ring standing
+//!   and the arena mapped.
+//! - With [`MarkKeeper::Start`], `run` writes the boot mark before the arena stage maps device memory. After a successful release, `lifted` attempts removal if the report records [`ReleaseStage::PortStop`], the arena stage failed, or the environment refused the start before probing. A start that claimed the network function alone beside a recorded controller keeps its mark where the registration or the caller's attach refuses it, and where a refused page hold left its environment live and not ready. A retained mark blocks later starts in the same directory during the same boot.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -203,6 +230,7 @@ use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
+use super::pin::{self, PinError};
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, Retained,
@@ -409,6 +437,8 @@ pub enum StartError<E> {
     BootMark(String),
     Unheld,
     Arena(ArenaFailure),
+    /// When `guest_iommu` is `Some(false)`, a pinning error sends startup directly to arena cleanup before environment initialization. Cleanup attempts to release the arena.
+    Pin(PinError),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
     /// nothing registered it, and a later start needs a fresh process.
@@ -423,7 +453,13 @@ pub enum StartError<E> {
     /// exit proves the device's writes stopped.
     /// A
     /// refused configuration ([`EnvError::Config`]) started nothing and
-    /// leaves the process's one environment unspent.
+    /// leaves the process's one environment unspent, and so does a posture
+    /// the environment could not read. A page hold refused inside an
+    /// initialization that returned 0 ([`EnvError::Pin`] at
+    /// [`PinStep::Page`](super::pin::PinStep::Page)) left the environment
+    /// live: its release stops the functions the environment was allowed,
+    /// at [`ReleaseStage::PortStop`], and finishes the environment behind
+    /// that proof, or is held there as unproven.
     Environment(EnvError),
     /// The registration refused. The environment's probe may have reached
     /// the network function by then. This refusal's release stops no port.
@@ -485,7 +521,7 @@ impl<E> StartError<E> {
             | Self::Dma(_)
             | Self::BootMark(_)
             | Self::Unheld => return None,
-            Self::Config(_) | Self::Arena(_) => Stage::Arena,
+            Self::Config(_) | Self::Arena(_) | Self::Pin(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
             Self::CallerAttach(_) => Stage::CallerAttach,
@@ -1008,6 +1044,10 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
+    /// When `guest_iommu` is `Some(false)`, environment initialization requires the arena's frames to remain stable for device access. `Ok(true)` tells that this call made the process's ring, which this start then ends; `Ok(false)` that a ring stood, which its maker ends.
+    fn pin(&mut self, arena: &BufferArena<P>) -> Result<bool, PinError>;
+    /// Ends the ring with every pin when `ring`; otherwise ends the arena's pin alone.
+    fn unpin(&mut self, arena: &BufferArena<P>, ring: bool);
     /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The claim is of the network function alone: it refuses an inventory that records a storage controller beside it. A caller that claims over the network function's record alone and starts over an inventory that records a controller leaves that controller to its caller's stage: under the claim the release makes no stop of it. The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
     ///
     /// # Errors
@@ -1447,6 +1487,19 @@ impl<P: Platform> Stages<P> for Native {
         arena.release()
     }
 
+    fn pin(&mut self, arena: &BufferArena<P>) -> Result<bool, PinError> {
+        let backing = arena.backing();
+        pin::begin(backing.base().as_ptr().addr(), backing.extent())
+    }
+
+    fn unpin(&mut self, arena: &BufferArena<P>, ring: bool) {
+        if ring {
+            return pin::end();
+        }
+        let backing = arena.backing();
+        pin::release(backing.base().as_ptr().addr(), backing.extent());
+    }
+
     fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
         self.custody
             .claim(claim(&Host::system(), mappings, Command::open)?);
@@ -1815,23 +1868,54 @@ where
         ran: Vec::new(),
         platform: PhantomData,
     };
-    let (body, ended) = match start.stages.environment(&environment, &mut reservation.0) {
-        Err(error) => (Err(StartError::Environment(error)), Ok(())),
+    // With the guest IOMMU disabled, devices address physical frames directly. Pinning before environment initialization keeps those addresses stable during probing.
+    // `ring` holds whether this start's pin made the process's ring: `None` where the first look gave no device a frame and the start pinned nothing.
+    let ring = match observed.frames() {
+        Some(true) => start.stages.pin(&arena).map(Some),
+        _ => Ok(None),
+    };
+    let environment = match ring {
+        Err(refused) => Err(StartError::Pin(refused)),
+        Ok(_) => {
+            let environment = start.stages.environment(&environment, &mut reservation.0);
+            environment.map_err(StartError::Environment)
+        }
+    };
+    let (body, ended) = match environment {
+        Err(error) => (Err(error), Ok(())),
         Ok(env) => {
             // SHOWN CONTROL: read here, with the environment live and ahead of every stage that can refuse, so that a start refused at its registration has the answer as one refused at its port's attach has.
             start.stages.shown(&env);
-            caller.completed(Stage::Environment);
             let mut view = None;
-            let (body, devices) = start.devices(budget, &env, &arena, &mut view, caller, body);
+            let (body, devices) = match env.unheld() {
+                // The environment is live and not ready: its probe ran, so the stop of what it was allowed stands ahead of its finish, as for a start that attached no port.
+                Some(refused) => {
+                    let stopped = start.stop_allowed(&env, caller).map(|()| None);
+                    let refused = StartError::Environment(EnvError::Pin(refused));
+                    (Err(refused), stopped)
+                }
+                None => {
+                    caller.completed(Stage::Environment);
+                    start.devices(budget, &env, &arena, &mut view, caller, body)
+                }
+            };
             let ended = devices.and_then(|watchdog| start.finish(env, view, watchdog));
             (body, ended)
         }
     };
     // The caller's place between the finish and the arena's release: behind a finish that returned, and where the environment's stage refused, behind which no finish runs. A release that held gets no call. The finish records the view's drop last, and only for a view the start made. An unwind out of the call leaves the arena mapped and the reservation kept.
-    if ended.is_ok() {
+    if ended.is_ok() && !matches!(body, Err(StartError::Pin(_))) {
         caller.ahead_of_arena_release(start.ran.last() == Some(&ReleaseStage::ViewDrop));
     }
-    let released = ended.and_then(|()| start.release_arena(ManuallyDrop::into_inner(arena)));
+    let released = ended.and_then(|()| {
+        if let Ok(Some(made)) = ring {
+            // Behind an environment's stage that may have probed and that no finish followed, the libraries' pages stay pinned, because a device may still write to them.
+            let probed = matches!(&body, Err(StartError::Environment(refused)) if refused.probed());
+            let finished = start.ran.contains(&ReleaseStage::EnvironmentFinish);
+            start.stages.unpin(&arena, made && (finished || !probed));
+        }
+        start.release_arena(ManuallyDrop::into_inner(arena))
+    });
     let release = match released {
         Ok(()) => Ok(ReleaseReport { stages: start.ran }),
         Err((stage, cause)) => Err(Held {
@@ -1847,20 +1931,20 @@ where
     lifted(Ended { body, release }, laid, alone)
 }
 
-/// A successful release permits a lift after an arena failure or a pre-probe environment refusal. Otherwise, the release must record `PortStop`. With `alone` set, `PortStop` proves only that the claimed network function stopped, so `Registration` and `CallerAttach` errors keep the mark for the next start. `lifted` returns `ended` even if the lift fails.
+/// A successful release permits a lift after an arena failure or a pre-probe environment refusal. Otherwise, the release must record `PortStop`. With `alone` set, `PortStop` proves only that the claimed network function stopped, so `Registration` and `CallerAttach` errors, and an `Environment` error behind a probe, keep the mark for the next start. `lifted` returns `ended` even if the lift fails.
 fn lifted<R, E>(
     ended: Ended<R, E>,
     laid: Option<(&OwnerLock, BootMark)>,
     alone: bool,
 ) -> Ended<R, E> {
     let unprobed = match &ended.body {
-        Err(StartError::Arena(_)) => true,
+        Err(StartError::Arena(_) | StartError::Pin(_)) => true,
         Err(StartError::Environment(refused)) => !refused.probed(),
         _ => false,
     };
     let refused = matches!(
         ended.body,
-        Err(StartError::Registration(_) | StartError::CallerAttach(_))
+        Err(StartError::Environment(_) | StartError::Registration(_) | StartError::CallerAttach(_))
     );
     let covers = !(alone && refused);
     let stopped = |report: &ReleaseReport| {

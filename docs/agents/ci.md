@@ -97,6 +97,13 @@ Pull requests and pushes to `main` run, in dependency order:
    runs of 2026-12-28, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
+   The reading of 2026-12-22 was taken ahead of `opt-level = 2` for the
+   tools crate in the dev profile: the launcher passes its build no
+   profile value, so the fresh build compiles the tools crate at that
+   level. One reading at each level, 4,732 MiB at level 0 and 5,098 MiB
+   at level 2, stands with its frame in the entry of 2026-12-27 on the
+   dev profile's level for the tools crate, under "Tooling" in
+   `docs/DECISIONS.md`.
    A test executable of the `kestrike` crate fixes glibc's trim
    threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
    `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
@@ -665,13 +672,20 @@ Pull requests and pushes to `main` run, in dependency order:
    and in such a cgroup, on four test threads and from the built test
    binaries of the first of the two runs of that day, the lane's suite
    command took 5,453 seconds outside the lane, and the watchdog holds
-   1.35 times that run. In
-   that frame a profile of the `tools` executable read 0.13 percent of
+   1.35 times that run. On 2026-12-28, at `main`'s commit `499f1ac11c`,
+   on an aarch64 host of 64 CPUs with other work beside it, in the
+   frame of 18 GiB and on four test threads, it took 6,625 seconds,
+   `net_unit` 1,115 of them. One case there builds the tools twice from
+   an empty directory, and since the tools crate builds at optimization
+   level 2 each build takes about 330 seconds at two Cargo jobs. The
+   two builds ran one behind the other; they now run beside each other, and
+   `net_unit` took 791 seconds in that frame, whose processes held
+   11,587 MiB of anonymous memory at the most. In the frame of
+   2026-12-19 a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its
-   time is that binary's work and its cases' waits and no build. The lane's
-   deadlines, the
-   60 seconds of the run of the mount cases, the 30 seconds of the probe
+   time is that binary's work and its cases' waits and no build. The
+   lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
    `same_features` among them, sum to 361 minutes, 58 minutes above the
    workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
@@ -5036,7 +5050,9 @@ directory that an earlier attempt filled a failing run leaves neither that
 attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
 other fuzz logs stay. The lane's start empties `seeds/` and `artifacts/` of
 the evidence, so a second run there loads the tracked seeds alone and counts
-no crash input of the first. A fuzz lane's receipt binds no digest of
+no crash input of the first. Where a mount stands at or below a directory that
+a fuzz lane or the ThreadSanitizer lane removes from the evidence, the lane
+fails ahead of the removal. A fuzz lane's receipt binds no digest of
 `doctests.txt`, and the step credits no obligation record. The step's
 6-minute deadline holds four times its longest cold run on an aarch64 host,
 and the comment at the step states the figures. The x86-64 runner classes

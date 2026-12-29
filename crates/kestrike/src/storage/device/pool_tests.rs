@@ -43,7 +43,10 @@ fn expected_span(kind: PoolKind) -> (usize, usize, usize) {
         PoolKind::ReadResponse => (0, 4, 4096),
         PoolKind::ReceiveWrite => (4 * 4096, 2, 8192),
         PoolKind::Maintenance => (4 * 4096 + 2 * 8192, 1, 4096),
-        PoolKind::Reservation | PoolKind::PacketReceive | PoolKind::PacketHeader => (0, 0, 0),
+        PoolKind::Reservation
+        | PoolKind::PacketReceive
+        | PoolKind::PacketHeader
+        | PoolKind::ReceiveSmall => (0, 0, 0),
     }
 }
 

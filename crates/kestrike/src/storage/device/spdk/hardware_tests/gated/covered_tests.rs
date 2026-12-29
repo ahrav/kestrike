@@ -408,22 +408,136 @@ fn a_refused_reply_carries_the_owner_s_status_and_no_other_outcome_does() {
         told(&mut desk, Outcome::Refused),
         Ok((Replied::Refused, None))
     );
+    use super::endings::Phase;
     use super::ops::refused_as;
     use crate::net::{Status, UploadOutcome};
+    let begin = Some(Phase::Begin);
     assert_eq!(
-        refused_as(UploadOutcome::Failed(Status::Contended)).map(|status| format!("{status:?}")),
+        refused_as(UploadOutcome::Failed(Status::Contended), begin),
         Some("Contended".to_owned())
     );
     assert_eq!(
-        refused_as(UploadOutcome::Failed(Status::DeviceError)),
-        Some(Status::DeviceError)
+        refused_as(UploadOutcome::Failed(Status::DeviceError), begin),
+        Some("DeviceError".to_owned())
     );
     for other in [
         UploadOutcome::Published,
         UploadOutcome::NotStarted,
         UploadOutcome::Unknown,
     ] {
-        assert_eq!(refused_as(other), None, "{other:?}");
+        assert_eq!(refused_as(other, begin), None, "{other:?}");
+    }
+}
+
+/// An owner whose every fill ends as a put that failed `Contended` with the client's put at one stage, and whose
+/// every read misses. Each reply is what a gated owner's serving turn makes of such an end: the operations fold
+/// the failed put into the outcome and state its status, the channel's desk writes the reply's line, and the
+/// client's reader takes the reply and the stated status from that line.
+struct Contending {
+    desk: super::super::cell::channel::Desk,
+    phase: super::endings::Phase,
+    stated: Option<String>,
+    asked: usize,
+}
+
+impl Contending {
+    fn at(phase: super::endings::Phase) -> Self {
+        Self {
+            desk: super::super::cell::channel::Desk::new(RUN, CYCLE, BEHIND),
+            phase,
+            stated: None,
+            asked: 0,
+        }
+    }
+}
+
+impl Call for Contending {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        use super::super::cell::channel::stated_reply;
+        use super::super::cell::ops::Outcome;
+        use super::ops::{refused_as, uploaded};
+        use crate::net::{Status, UploadOutcome};
+        self.asked += 1;
+        let outcome = match request.op {
+            Op::Fill => {
+                let failed = UploadOutcome::Failed(Status::Contended);
+                self.desk.stating(refused_as(failed, Some(self.phase)));
+                uploaded(failed)
+            }
+            Op::Get | Op::Invalidate => Outcome::Miss,
+        };
+        let line = self.desk.ended(outcome, None, None);
+        let (reply, stated) = stated_reply(line.trim_end(), 0)?;
+        self.stated = stated;
+        Ok(reply)
+    }
+
+    fn refused_as(&self) -> Option<&str> {
+        self.stated.as_deref()
+    }
+}
+
+/// The owner refuses a covered fill at the BEGIN, where it reads the version's coverage. A put that fails
+/// `Contended` behind its BEGIN was refused for another cause, as a reservation whose record the tenure's suffix
+/// log cannot take, and shows nothing of the coverage. So a fill that ends `Contended` at its reservation, or
+/// with a fragment taken, ends the check with an error at the first key, where the same end at the BEGIN passes
+/// each key.
+#[test]
+fn a_fill_refused_as_contended_behind_its_begin_ends_the_check_with_an_error() {
+    use super::endings::Phase;
+    let acts = acts();
+    let open = cold(BEHIND);
+    let keys = [(3, 1), (5, 1)];
+    let mut at_begin = Contending::at(Phase::Begin);
+    assert_eq!(admitted(&acts, &keys, &open, &mut at_begin), Ok(None));
+    assert_eq!(at_begin.asked, 4, "a fill and a read for each key");
+    for phase in [Phase::Reserve, Phase::Data] {
+        let mut behind = Contending::at(phase);
+        let ended = admitted(&acts, &keys, &open, &mut behind);
+        let stage = behind.phase;
+        let ended = ended.expect_err(&format!("a fill refused as contended at {stage:?} passed"));
+        assert!(
+            ended.starts_with("the owner refused the covered fill of key 3 as"),
+            "{stage:?}: {ended}"
+        );
+        assert_eq!(behind.asked, 1, "{stage:?}");
+    }
+}
+
+/// The word a client reads beside the reply of a fill whose put failed with `status` at `phase`: what the
+/// operations state of that end, as the channel's desk writes it into the reply's line and the reply's reader
+/// takes it from that line.
+fn stated(status: crate::net::Status, phase: super::endings::Phase) -> Option<String> {
+    use super::super::cell::channel::{Desk, stated_reply};
+    use super::ops::{refused_as, uploaded};
+    let failed = crate::net::UploadOutcome::Failed(status);
+    let mut desk = Desk::new(RUN, CYCLE, BEHIND);
+    desk.stating(refused_as(failed, Some(phase)));
+    let line = desk.ended(uploaded(failed), None, None);
+    let (_, stated) = stated_reply(line.trim_end(), 0).expect("the desk's line is a reply");
+    stated
+}
+
+/// A failed put states its status at every stage, so the caller of a fill reads the cause of a refusal that
+/// arose at the reservation or later, as an object pressure does. The word of a put that failed behind its
+/// BEGIN carries a mark, so the check of a covered fill, which passes the bare `Contended` alone, takes no
+/// such refusal for the owner's answer on a version's coverage.
+#[test]
+fn a_failed_put_states_its_status_at_every_stage_and_marks_it_behind_the_begin() {
+    use super::endings::Phase;
+    use crate::net::Status;
+    let rows = [
+        (
+            Status::ObjectPressure,
+            Phase::Reserve,
+            "ObjectPressure behind the BEGIN",
+        ),
+        (Status::Contended, Phase::Data, "Contended behind the BEGIN"),
+        (Status::Contended, Phase::Begin, "Contended"),
+    ];
+    for (status, phase, word) in rows {
+        let read = stated(status, phase);
+        assert_eq!(read.as_deref(), Some(word), "{status:?} at {phase:?}");
     }
 }
 

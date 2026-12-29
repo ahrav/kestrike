@@ -35,7 +35,7 @@ use crate::acceptance::{Context, LANE_TIMEOUT, check, context};
 use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane::{ENVELOPE, judge_profile, profile_lane};
-use crate::heap::limited;
+use crate::heap::{asked, limited};
 use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, repeated, top};
 use crate::hit_gate::{self, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
 use crate::json::{self, Object, Value};
@@ -1473,6 +1473,21 @@ fn a_top_that_does_not_resolve_is_refused_on_one_line() {
         refused(&mut Failing, &unresolved(Path::new("/a"), &error)),
         120
     );
+}
+
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a marked
+/// refusal and returns 2, returns 120 where the stream refuses the write, and asks for no byte.
+#[test]
+fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
+    let mark = Refusal::unfit();
+    let mut err = Vec::with_capacity(64);
+    let ((taken, failed), bytes) = limited(0, || {
+        asked(|| (refused(&mut err, &mark), refused(&mut Failing, &mark)))
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(std::str::from_utf8(&err), Ok("acceptance: refused: \n"));
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 #[test]
