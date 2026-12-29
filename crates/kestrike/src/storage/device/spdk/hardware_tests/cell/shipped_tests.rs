@@ -251,7 +251,7 @@ const CLASSES: [Class; 2] = [
     },
 ];
 
-fn load() -> Load {
+fn load(keys: u64) -> Load {
     let rows = |op| {
         let row = |key| Row {
             offset_us: None,
@@ -262,7 +262,7 @@ fn load() -> Load {
                 class: (key % 2) as usize,
             },
         };
-        (0..KEYS).map(row).collect::<Vec<_>>()
+        (0..keys).map(row).collect::<Vec<_>>()
     };
     let pool = Pool::drawn(7, 200_064, BLOCKS * BLOCK * 64).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
@@ -286,7 +286,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
     let mut records = Vec::new();
     let kind = DeviceKind::Nvme;
     let _supplied = crate::storage::device::assume_supplies(kind);
-    let (mut ground, mut load) = (ground(kind, 0), load());
+    let (mut ground, mut load) = (ground(kind, 0), load(KEYS));
     let hits = Ask::Hits {
         pace: Pace::Closed,
         sends: KEYS,
@@ -402,6 +402,16 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
 fn a_send_is_late_from_a_millisecond_on_hdd_and_from_a_microsecond_on_nvme_and_ebs() {
     let bounds = [DeviceKind::Hdd, DeviceKind::Nvme, DeviceKind::Ebs].map(late_ns);
     assert_eq!(bounds, [1_000_000, 1_000, 1_000]);
+}
+
+/// The plan admits several fills of a session at once, so a fill takes the place of one that ended while others are
+/// under way. What the peer noted for the ended fill then meets a fill whose serial the owner has not named.
+#[test]
+fn a_lay_of_more_fills_than_the_plan_has_places_ends_with_each_one_stored() {
+    let kind = DeviceKind::Nvme;
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let tenure = lived(&mut ground(kind, 0), 1, &mut load(400), &[Ask::Standing]);
+    assert_eq!((&tenure.cut, tenure.phases[0].ended), (&None, 400));
 }
 
 /// Two nodes of eight processors, two a core: `n` and `n + 8` share a core, and node 1 holds the odd numbers.

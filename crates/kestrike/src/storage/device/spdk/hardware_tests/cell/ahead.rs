@@ -777,8 +777,9 @@ impl<'e> Ahead<'e> {
         };
         let planned = flight.planned;
         let request = Self::wire_id(slot, flight.generation);
-        let Work::Put(put) = &mut flight.work else {
-            return Ok(false);
+        let put = match &mut flight.work {
+            Work::Put(put) if put.step != Step::Begin => put,
+            _ => return Ok(false),
         };
         let (cut, first, serial) = (put.cut, put.sent, put.serial);
         let laid = put.laid.take();
