@@ -177,9 +177,12 @@ struct Day {
     restarts: usize,
     bumps_dead: bool,
     braked_ticks: usize,
+    alone: BTreeMap<u32, usize>,
+    rises: BTreeMap<u32, Vec<(u64, u32)>>,
     heard: Option<Vec<(u64, controls::Step)>>,
     early: bool,
     staged: bool,
+    by_hand: BTreeSet<u64>,
     all_old_us: Option<u64>,
     rows: bool,
 }
@@ -285,9 +288,12 @@ impl Day {
             restarts: 0,
             bumps_dead: number_of("BAD_BUMPS", 1) == 1,
             braked_ticks: 0,
+            alone: BTreeMap::new(),
+            rises: BTreeMap::new(),
             heard: None,
             early: number_of("BAD_EARLY", 0) == 1,
             staged: false,
+            by_hand: BTreeSet::new(),
             all_old_us: None,
             rows: number_of("BAD_ROWS", 0) == 1,
         };
@@ -376,7 +382,7 @@ impl Day {
     }
 
     fn artifact(&self, at: Host) -> [u8; 32] {
-        match self.staged {
+        match self.staged || self.by_hand.contains(&at.get()) {
             true => OLD,
             false => self.cell.fixture.digests[&at.get()],
         }
@@ -433,6 +439,10 @@ impl Day {
             self.bump(number);
         }
         let attempts = self.cell.shard(number).attempts;
+        self.rises
+            .entry(number)
+            .or_default()
+            .push((at_us, attempts));
         let process = self.processes.get_mut(&number).unwrap();
         process.bumps = true;
         if dies {
@@ -512,7 +522,9 @@ impl Day {
             let gone = self.lost.contains(&owner.get());
             if gone || (doubted && !self.attached(number, owner)) {
                 if self.processes[&number].stage != Stage::Away {
-                    self.processes.get_mut(&number).unwrap().stage = Stage::Away;
+                    let process = self.processes.get_mut(&number).unwrap();
+                    process.stage = Stage::Away;
+                    process.unshown_since_us.get_or_insert(now_us);
                     self.darken(number, now_us);
                     self.show(number, now_us, View::Nothing);
                 }
@@ -647,6 +659,11 @@ impl Day {
             self.stories[&record.shard.get()].dark_since_us.is_some() && record.standby.is_some()
         });
         self.braked_ticks += usize::from(declared.len() >= BRAKE && stopped);
+        if !self.faulty.is_empty() {
+            for held in shards.iter().filter(|held| !stands(&self.cell, held)) {
+                *self.alone.entry(held.0.shard.get()).or_insert(0) += 1;
+            }
+        }
         let mut entries: BTreeMap<u64, Vec<VolumeEntry>> = BTreeMap::new();
         for (record, volume) in &shards {
             let sealed_us = self.sealed_us(record.owner);
@@ -659,7 +676,7 @@ impl Day {
                     continue;
                 }
                 let waits = match nominated && record.standby == Some(waiting) {
-                    true => nominating(record, FRESH_US),
+                    true => nominating(&self.known(record, waiting), FRESH_US),
                     false => self.wait_entry(record, volume, waiting),
                 };
                 entries.entry(waiting.get()).or_default().push(waits);
@@ -689,6 +706,23 @@ impl Day {
                 heard.push((self.cell.now_us, step));
             }
             self.cell.fixture.publish(number, &sealed);
+        }
+    }
+
+    /// The record as the standby's host read it when it sealed its last report: its attempt count then.
+    fn known(&self, record: &ShardRecord, at: Host) -> ShardRecord {
+        let sealed_us = self.sealed_us(at);
+        let rises = self.rises.get(&record.shard.get());
+        let rises = rises.map_or(&[][..], Vec::as_slice);
+        let read = rises.iter().rev().find(|(at_us, _)| *at_us <= sealed_us);
+        let attempts = match (read, rises.first()) {
+            (Some(&(_, attempts)), _) => attempts,
+            (None, Some(&(_, first))) => first - 1,
+            (None, None) => record.attempts,
+        };
+        ShardRecord {
+            attempts,
+            ..*record
         }
     }
 
@@ -795,6 +829,9 @@ impl Day {
                 .unwrap();
             let now_us = self.cell.now_us;
             self.stories.get_mut(&number).unwrap().takeovers += 1;
+            let attempts = self.cell.shard(number).attempts;
+            let rises = self.rises.entry(number).or_default();
+            rises.push((now_us, attempts));
             self.darken(number, now_us);
             let process = self.processes.get_mut(&number).unwrap();
             process.kind = RecoveryKind::Takeover;
@@ -944,6 +981,18 @@ impl Day {
         })
     }
 
+    /// A person puts the earlier build in the file that the owner's unit starts and starts the unit again.
+    fn hand_back(&mut self, number: u32) {
+        let now_us = self.cell.now_us;
+        self.by_hand.insert(self.cell.shard(number).owner.get());
+        self.darken(number, now_us);
+        let process = self.processes.get_mut(&number).unwrap();
+        (process.starts, process.turned, process.bumps) = (0, false, true);
+        process.unshown_since_us = None;
+        self.show(number, now_us, View::Nothing);
+        self.start(number, now_us);
+    }
+
     /// A person stops the owner's unit and keeps it stopped.
     fn stop_unit(&mut self, number: u32) {
         let now_us = self.cell.now_us;
@@ -1076,6 +1125,8 @@ struct Person {
     acts: Vec<(usize, String)>,
     ends_hosts: bool,
     stops_units: bool,
+    ends_some: bool,
+    hands_back: bool,
     served_counts: bool,
     replaced: BTreeSet<u64>,
     retired: BTreeSet<u64>,
@@ -1093,6 +1144,8 @@ impl Person {
             acts: Vec::new(),
             ends_hosts,
             stops_units: number_of("BAD_STOP_UNITS", 0) == 1,
+            ends_some: number_of("BAD_END_SOME", 0) == 1,
+            hands_back: number_of("BAD_BY_HAND", 0) == 1,
             served_counts: number_of("BAD_SERVED_COUNTS", 0) == 1,
             replaced: BTreeSet::new(),
             retired: BTreeSet::new(),
@@ -1117,17 +1170,21 @@ impl Person {
         record.owner != action.host || record.generation != generation
     }
 
-    /// Whether proof 2 or 3 of RB-emergency-stop step 4 stands for the abandoned restart.
-    fn accounted(day: &Day, action: &Action) -> bool {
+    /// Whether the record stands past the restart's tenure and its owner serves at the record's tenure.
+    fn served_past(day: &Day, action: &Action) -> bool {
         let (shard, generation, attempts) = action.shard;
         let record = day.cell.shard(shard.get());
         let later = (record.generation, record.attempts) > (generation, attempts);
         let process = &day.processes[&shard.get()];
-        let serves =
-            matches!(process.stage, Stage::Serving { .. }) && process.unshown_since_us.is_none();
+        let serves = matches!(process.stage, Stage::Serving { .. });
+        later && serves && process.unshown_since_us.is_none()
+    }
+
+    /// Whether proof 2 or 3 of RB-emergency-stop step 4 stands for the abandoned restart.
+    fn accounted(day: &Day, action: &Action) -> bool {
         let gate = day.cell.zone.gate().unwrap();
         let listed = gate.abandoned().any(|held| held.id == action.id);
-        (later && serves) || day.lost.contains(&action.host.get()) || !listed
+        Self::served_past(day, action) || day.lost.contains(&action.host.get()) || !listed
     }
 
     fn abandon(&mut self, day: &mut Day, actions: Vec<Action>, proof: &str) {
@@ -1164,6 +1221,27 @@ impl Person {
             Step::Hold => {
                 day.hold(true);
                 self.note(day, "set the zone hold");
+                if self.hands_back {
+                    for record in day.records() {
+                        let number = record.shard.get();
+                        let dark = day.stories[&number].dark_since_us.is_some();
+                        if day.bad(number) && dark && !day.quiet(record.owner) {
+                            day.hand_back(number);
+                            self.note(
+                                day,
+                                format!("start shard {number} on the old build by hand"),
+                            );
+                        }
+                    }
+                }
+                if self.ends_some {
+                    let records = day.records();
+                    let declared = day.declared(&records);
+                    for &at in declared.iter().skip(BRAKE - 1) {
+                        day.lose(host(at));
+                        self.note(day, format!("END host {at}: more than two hosts declare"));
+                    }
+                }
                 if self.stops_units {
                     for record in day.records() {
                         let number = record.shard.get();
@@ -1180,7 +1258,7 @@ impl Person {
             Step::Count | Step::Stop => {
                 let counts = self.served_counts;
                 let moved = |action: &Action| {
-                    Self::moved(day, action) || (counts && Self::accounted(day, action))
+                    Self::moved(day, action) || (counts && Self::served_past(day, action))
                 };
                 let proved: Vec<Action> = unreleased.iter().copied().filter(moved).collect();
                 let all = day.cell.now_us >= day.until_us;
@@ -1423,6 +1501,7 @@ struct Case {
     times: Times,
     fault: Fault,
     served_counts: bool,
+    ends_ahead: bool,
 }
 
 struct Told {
@@ -1435,6 +1514,7 @@ struct Told {
     dark_at_end: usize,
     takeovers: u32,
     braked: usize,
+    alone: (usize, usize),
     back: Option<Result<usize, String>>,
     whole_s: u64,
     old_s: Option<u64>,
@@ -1446,6 +1526,7 @@ struct Told {
 fn play(case: &Case, idle: usize, comes_back: bool, ends_hosts: bool, trace: bool) -> (Day, Told) {
     let mut day = Day::new(case.hosts, case.times, case.fault, case.from).opened();
     day.only = case.only;
+    day.bumps_dead &= !case.ends_ahead;
     let stands = number_of("BAD_STANDS", 360) as usize;
     if number_of("BAD_ALARMS", 0) == 1 {
         day.heard = Some(Vec::new());
@@ -1473,6 +1554,7 @@ fn play(case: &Case, idle: usize, comes_back: bool, ends_hosts: bool, trace: boo
         dark_at_end: still_dark(&day),
         takeovers: 0,
         braked: 0,
+        alone: (0, 0),
         back: None,
         whole_s: 0,
         old_s: None,
@@ -1496,6 +1578,8 @@ fn play(case: &Case, idle: usize, comes_back: bool, ends_hosts: bool, trace: boo
     }
     told.takeovers = day.stories.values().map(|story| story.takeovers).sum();
     told.braked = day.braked_ticks;
+    let longest = day.alone.values().copied().max();
+    told.alone = (day.alone.len(), longest.unwrap_or(0));
     told.whole_s = (day.cell.now_us - first_us) / S;
     told.old_s = day.all_old_us.map(|at_us| (at_us - first_us) / S);
     told.dark = dark_of(&day);
@@ -1511,7 +1595,7 @@ fn print_row(case: &Case, told: &Told) {
     let (dark, longest, sum) = told.dark;
     println!(
         "ROW {name} hosts {} cap {} from {}{} lose {} dark_s {} | {:?} at tick {} behind {} | reached {} on {} \
-         hosts, {} of {} on the new build, {} dark then | takeovers {} braked {} | dark {dark} longest {longest} s \
+         hosts, {} of {} on the new build, {} dark then | takeovers {} braked {} alone {:?} | dark {dark} longest {longest} s \
          sum {sum} s | back {:?} whole {} s old {:?}",
         case.hosts,
         case.times.cap,
@@ -1529,6 +1613,7 @@ fn print_row(case: &Case, told: &Told) {
         told.dark_at_end,
         told.takeovers,
         told.braked,
+        told.alone,
         told.back,
         told.whole_s,
         told.old_s,
@@ -1560,6 +1645,7 @@ fn outside_bad_build_rows() {
                         times,
                         fault,
                         served_counts: false,
+                        ends_ahead: false,
                     };
                     let idle = number_of("BAD_IDLE", 0) as usize;
                     let comes_back = number_of("BAD_BACK", 1) == 1;
@@ -1616,6 +1702,7 @@ const EIGHT: Case = Case {
     times: TIMES,
     fault: Fault::Good,
     served_counts: false,
+    ends_ahead: false,
 };
 
 const HOUR_S: u64 = 3_600;
@@ -1661,4 +1748,133 @@ fn outside_the_cold_canary_s_zone_is_back_within_the_hour_where_its_served_tenur
     };
     let whole_s = back_s(&case, Reason::LoadDamage);
     assert!(whole_s <= HOUR_S, "back behind {whole_s} s");
+}
+
+/// The shards that a bad owner left with no serving owner 1,000 s behind the gate's halt, with nobody acting.
+fn left_dark(case: &Case) -> usize {
+    let (day, told) = play(case, 100, false, false, false);
+    println!(
+        "{:?} at tick {}, reached {}, takeovers {}, braked {} ticks, longest {} s",
+        told.end, told.ticks, told.reached, told.takeovers, told.braked, told.dark.1
+    );
+    assert!(matches!(told.end, End::Halted(_)), "{:?}", told.end);
+    still_dark(&day)
+}
+
+fn darkens_behind_its_canary(cap: u32) -> Case {
+    Case {
+        hosts: 24,
+        from: 2,
+        times: Times { cap, ..TIMES },
+        fault: Fault::AtStart,
+        ..EIGHT
+    }
+}
+
+#[test]
+fn outside_each_shard_that_a_bad_build_darkens_at_a_cap_of_three_is_taken_over() {
+    let dark = left_dark(&darkens_behind_its_canary(3));
+    assert_eq!(dark, 0, "shards with no serving owner");
+}
+
+#[test]
+fn outside_each_shard_that_a_bad_build_darkens_at_a_cap_of_two_is_taken_over() {
+    let dark = left_dark(&darkens_behind_its_canary(2));
+    assert_eq!(dark, 0, "shards with no serving owner");
+}
+
+fn loses_its_standby(ends_ahead: bool) -> Case {
+    Case {
+        lose: "standby".to_owned(),
+        fault: Fault::AtStart,
+        ends_ahead,
+        ..EIGHT
+    }
+}
+
+#[test]
+fn outside_a_shard_whose_owner_ends_at_each_start_gets_a_standby_for_the_one_it_lost() {
+    let dark = left_dark(&loses_its_standby(false));
+    assert_eq!(dark, 0, "shards with no serving owner");
+}
+
+#[test]
+fn outside_a_shard_whose_owner_ends_ahead_of_each_bump_gets_a_standby_for_the_one_it_lost() {
+    let dark = left_dark(&loses_its_standby(true));
+    assert_eq!(dark, 0, "shards with no serving owner");
+}
+
+fn wave_of(fault: Fault, ends_us: u64) -> (End, bool) {
+    let case = Case {
+        times: Times { ends_us, ..TIMES },
+        fault,
+        ..EIGHT
+    };
+    let mut day = Day::new(case.hosts, case.times, case.fault, case.from).opened();
+    let (end, reads) = wave(&mut day, 360, "", false);
+    let ends: u32 = day.stories.values().map(|story| story.ends).sum();
+    let reached = day
+        .stories
+        .values()
+        .filter(|story| story.reached_us.is_some());
+    println!(
+        "{end:?} at tick {}, {} shards on a bad owner, {ends} ends",
+        reads.len(),
+        reached.count()
+    );
+    (end, reads.iter().any(|read| read.alarm))
+}
+
+#[test]
+fn outside_a_build_whose_owners_end_every_five_minutes_reads_no_done() {
+    let (end, _) = wave_of(Fault::Ends, 300 * S);
+    assert_ne!(end, End::Done);
+}
+
+#[test]
+fn outside_a_build_whose_owners_open_cold_reads_no_done() {
+    let (end, _) = wave_of(Fault::Cold, 0);
+    assert_ne!(end, End::Done);
+}
+
+#[test]
+fn outside_a_canary_that_ends_ahead_of_each_checkpoint_halts_the_wave_or_raises_its_alarm() {
+    let (end, alarm) = wave_of(Fault::Ends, 30 * S);
+    assert!(matches!(end, End::Halted(_)) || alarm, "{end:?}");
+}
+
+#[test]
+fn outside_a_canary_that_parks_halts_the_wave_or_raises_its_alarm() {
+    let (end, alarm) = wave_of(Fault::Parks, 0);
+    assert!(matches!(end, End::Halted(_)) || alarm, "{end:?}");
+}
+
+fn meets_a_second_bad_owner() -> Case {
+    Case {
+        from: 17,
+        only: true,
+        fault: Fault::AtStart,
+        ..EIGHT
+    }
+}
+
+/// The first restart of the release's second color: the shard's standby runs the new build by then.
+#[test]
+fn outside_a_shard_that_no_owner_on_the_new_build_can_serve_comes_back_by_the_pages() {
+    let (_, told) = play(&meets_a_second_bad_owner(), 0, true, false, false);
+    println!("{:?} acts {:?}", told.end, told.acts);
+    assert_eq!(told.end, End::Halted(Reason::Takeover));
+    assert!(matches!(told.back, Some(Ok(_))), "{:?}", told.back);
+}
+
+#[test]
+fn outside_a_shard_that_one_owner_on_the_new_build_cannot_serve_comes_back_by_the_pages() {
+    let case = Case {
+        from: 16,
+        ..meets_a_second_bad_owner()
+    };
+    let (_, told) = play(&case, 0, true, false, false);
+    println!("{:?} acts {:?}", told.end, told.acts);
+    assert_eq!(told.end, End::Halted(Reason::Takeover));
+    assert!(matches!(told.back, Some(Ok(_))), "{:?}", told.back);
 }
