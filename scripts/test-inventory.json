@@ -10141,7 +10141,7 @@
             "storage::device::spdk::limits_tests::a_slice_is_held_to_whole_units_then_to_the_capacity_then_to_the_lengths_of_its_base",
             "storage::device::spdk::disk::drive::tests::the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_stop",
             "storage::device::spdk::disk::drive::tests::an_owner_s_end_returns_its_arena_on_the_proof_of_its_own_tenure_beside_a_serving_sibling",
-            "storage::device::spdk::disk::drive::tests::the_holder_names_an_ended_range_s_proof_for_the_range_s_last_tenure",
+            "storage::device::spdk::disk::drive::tests::the_holder_names_an_ended_range_s_proof_for_the_tenure_that_left_the_lease",
             "storage::volume::warm::two_ranges_sim_tests::two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they_acknowledged",
             "storage::volume::warm::two_ranges_sim_tests::control_a_restart_that_serves_an_object_behind_its_recorded_invalidation_is_read"
           ]

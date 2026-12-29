@@ -40,6 +40,8 @@ use crate::storage::device::DeviceAcceptance;
 /// The bound of a range's stop, in microseconds of the clock that [`Drive::turn`] receives.
 pub const DRAIN_BOUND_US: u64 = 30_000_000;
 
+type Left = Mutex<Option<(u64, DeviceLease)>>;
+
 #[derive(Debug)]
 pub struct Shared {
     lost: Arc<AtomicBool>,
@@ -47,7 +49,7 @@ pub struct Shared {
     /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
     phases: Box<[AtomicU64]>,
     /// Each range retains its driver's `DeviceLease` after the driver drops.
-    leases: Box<[Mutex<Option<DeviceLease>>]>,
+    leases: Box<[Left]>,
 }
 
 impl Shared {
@@ -147,7 +149,7 @@ impl Holder for Lent {
 
     fn left(&self, lease: DeviceLease) {
         let slot = &self.shared.leases[self.range];
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((self.tenure, lease));
     }
 }
 
@@ -527,11 +529,11 @@ impl<'l, N: Native> Drive<'l, N> {
 
     pub fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         let slot = self.shared.leases.get(range)?;
-        let word = self.shared.phases[range].load(Ordering::Acquire);
-        let ended = self.disk.state == State::Stopped || word & 7 == SeatPhase::Free as u64;
-        let lease = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        let tenure = word >> 3;
-        (ended.then_some(lease)?.take()).map(|lease| lease.drained(RangeTenure { range, tenure }))
+        let ended =
+            self.disk.state == State::Stopped || self.shared.phase(range) == SeatPhase::Free;
+        let left = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let (tenure, lease) = ended.then_some(left)?.take()?;
+        Some(lease.drained(RangeTenure { range, tenure }))
     }
 }
 

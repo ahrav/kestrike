@@ -1167,7 +1167,7 @@ fn an_owner_s_end_returns_its_arena_on_the_proof_of_its_own_tenure_beside_a_serv
 }
 
 #[test]
-fn the_holder_names_an_ended_range_s_proof_for_the_range_s_last_tenure() {
+fn the_holder_names_an_ended_range_s_proof_for_the_tenure_that_left_the_lease() {
     for later in [false, true] {
         let mut drive = lender(&format!("left-lease-{later}"));
         let mut ended = owner(&mut drive, 0);
@@ -1189,15 +1189,16 @@ fn the_holder_names_an_ended_range_s_proof_for_the_range_s_last_tenure() {
             assert_eq!(drive.turn(1), Turn::Lending);
         }
         let proof = drive.ended_proof(0).unwrap();
-        let tenure = 1 + u64::from(later);
-        assert_eq!(proof.tenure(), Some(RangeTenure { range: 0, tenure }));
+        let left = RangeTenure {
+            range: 0,
+            tenure: 1,
+        };
+        assert_eq!(proof.tenure(), Some(left), "later {later}");
+        registration.device_stopped(proof).unwrap();
         assert_eq!(
-            (
-                registration.device_stopped(proof).is_ok(),
-                registration.devices()
-            ),
-            (!later, u32::from(later)),
-            "the lease of tenure 1 returns as the proof of tenure 1 alone"
+            registration.devices(),
+            0,
+            "later {later}: the lease of tenure 1 returns as the proof of tenure 1"
         );
         drop(pages);
     }
