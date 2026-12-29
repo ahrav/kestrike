@@ -169,7 +169,10 @@ pub(super) use disk::DriverWitness;
 pub use disk::drive::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, Turn};
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
-pub(crate) use disk_tests::{Call, Scripted, calls, pause};
+pub(crate) use disk_tests::{
+    Call, Scripted, calls, pause, refuse_submit_as_gone, scripted_answers, scripted_registrants,
+    scripted_reservations,
+};
 #[cfg(test)]
 pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[cfg(all(feature = "measure", not(test)))]

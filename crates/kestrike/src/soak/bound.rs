@@ -2040,14 +2040,15 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     let Closed::Drained(volume) = ended.closed else {
         parked(ended.failure, "the volume's stop stayed unproven")
     };
-    let disk = match volume.release_driver() {
-        Ok((_proof, disk)) => disk,
+    let (proof, disk) = match volume.release_driver() {
+        Ok(released) => released,
         Err(kept) => {
             let _kept = kept;
             parked(ended.failure, "the quiesced volume kept its driver")
         }
     };
-    (Ok(ended.failure), disk)
+    let depth = shape.table_depth;
+    super::release::released(ended.failure, proof, disk, arena, depth, config.patience)
 }
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
@@ -2069,7 +2070,7 @@ pub(super) fn parks_behind(outcome: &Outcome) {
     connect::ahead_of_a_park(Some(lines));
 }
 
-fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+pub(super) fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
     crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
     complain(park_lines(failure));

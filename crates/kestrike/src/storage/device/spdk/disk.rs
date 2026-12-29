@@ -37,7 +37,9 @@ use super::super::identify::{
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::profile::PersistenceProfile;
-use super::super::reservation::{ReservationCommand, ReservationLimits, check_report_identity};
+use super::super::reservation::{
+    KEY_DATA_BYTES, ReservationCommand, ReservationLimits, check_report_identity,
+};
 use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
@@ -3212,6 +3214,66 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         // SAFETY: `ctrlr` is the controller attach connected, and a `Running` driver has not detached it.
         !fatal && !unsafe { N::is_failed(self.ctrlr.as_ptr()) }
     }
+
+    pub(crate) unsafe fn submit_own_key(
+        &mut self,
+        token: CommandToken,
+        memory: DmaRange,
+        send: impl FnOnce(OwnKeyCall) -> i32,
+    ) -> Result<(), SubmitRefusal> {
+        if self.state != State::Running {
+            return Err(self.gone_refusal());
+        }
+        let Some(own) = self.own else {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        };
+        if self.reservation_limits.is_none() {
+            return Err(refusal(RefusalReason::Unsupported, None));
+        }
+        if memory.byte_len() != KEY_DATA_BYTES {
+            return Err(refusal(RefusalReason::InvalidRange, None));
+        }
+        let registered = self
+            .reservation_registered
+            .filter(|_| self.ready.get())
+            .ok_or(refusal(RefusalReason::NotVerified, None))?;
+        if !within(registered, memory) {
+            return Err(refusal(RefusalReason::InvalidRange, None));
+        }
+        let mut keys = [0; KEY_DATA_BYTES as usize];
+        keys[..8].copy_from_slice(&own.key.encode().to_le_bytes());
+        // SAFETY: the caller grants exclusive live memory, and its 16-byte length and registered range were checked above.
+        unsafe { std::ptr::copy_nonoverlapping(keys.as_ptr(), memory.addr().as_ptr(), keys.len()) };
+        let index = self
+            .staging()
+            .accept(token.raw())
+            .ok_or(refusal(RefusalReason::QueueFull, None))?;
+        let placed = self.staging().placed(index);
+        let call = OwnKeyCall {
+            ns: self.ns.as_ptr(),
+            qpair: self.pairs[placed].as_ptr(),
+            payload: memory.addr().as_ptr().cast(),
+            callback: Some(staging::complete),
+            arg: self
+                .slots
+                .as_ref()
+                .expect("slots live until detach")
+                .context(index),
+        };
+        let rc = self.outside_poll(|| send(call));
+        if rc == 0 {
+            return Ok(());
+        }
+        Err(self.refused_native(index, rc))
+    }
+}
+
+pub(crate) struct OwnKeyCall {
+    pub(crate) ns: *mut sys::spdk_nvme_ns,
+    pub(crate) qpair: *mut sys::spdk_nvme_qpair,
+    pub(crate) payload: *mut sys::spdk_nvme_reservation_register_data,
+    pub(crate) callback: sys::spdk_nvme_cmd_cb,
+    pub(crate) arg: *mut c_void,
 }
 
 // SAFETY: the driver upholds I1 to I10: a refusal returns before SPDK queues
