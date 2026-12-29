@@ -937,10 +937,10 @@ impl<'l, N: Native> Leased<'l, N> {
     pub(in crate::storage::device::spdk) fn installed(
         self,
         authority: crate::bind::AttachAuthority,
-    ) -> Result<SpdkDisk<'l, N, Lent>, SpdkDisk<'l, N, Lent>> {
+    ) -> Result<SpdkDisk<'l, N, Lent>, Box<SpdkDisk<'l, N, Lent>>> {
         let Self { mut disk, entry } = self;
         if authority.mapped() != &entry {
-            return Err(disk);
+            return Err(Box::new(disk));
         }
         disk.install_authority(authority.into_record());
         Ok(disk)
