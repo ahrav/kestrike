@@ -3,6 +3,11 @@
 //! row's build is then held to the adapted file by `--locked`. The adapted lock may leave packages
 //! of `HEAD`'s out; a package it adds, or holds at another version, source or checksum, refuses the
 //! row, since the build would then compile a dependency that `HEAD`'s lock does not name.
+//!
+//! The reader takes a lock as Cargo writes one. It refuses a lock in which it finds no package and
+//! one that opens a table other than `[[package]]`, `[metadata]` and `[[patch.unused]]`, so a
+//! package under another opening text is not passed uncompared; the last two tables hold no
+//! package of the build.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -18,16 +23,41 @@ type Package = [String; 4];
 
 const MEMBERS: [&str; 4] = ["name", "version", "source", "checksum"];
 
+/// The header of a package's table.
+const PACKAGE: &str = "[[package]]";
+
+/// The other table headers that Cargo writes in a lock. Neither opens a package of the build:
+/// `[metadata]` holds the checksums of a lock of the first format, and `[[patch.unused]]` a patch
+/// that the resolution did not use.
+const PASSED: [&str; 2] = ["[metadata]", "[[patch.unused]]"];
+
 /// `packages` returns the packages of a lock's text in ascending order: one for each `[[package]]`
-/// table, with the members of [`MEMBERS`] that the table states on a line of their own.
-pub(super) fn packages(lock: &str) -> Vec<Package> {
+/// table, with the members of [`MEMBERS`] that the table states on a line of their own. A table
+/// header is a line whose first character that is no space and no tab is `[`. The lines of a
+/// `[metadata]` and of a `[[patch.unused]]` table are passed over, and so is each line of a
+/// package that states no member of [`MEMBERS`], its dependencies among them.
+///
+/// # Errors
+///
+/// The words that follow the lock's name. `: line N opens the table TEXT, which is none of
+/// [[package]], [metadata] and [[patch.unused]]` for each other header, with the line counted
+/// from 1 and `TEXT` the line as it stands: a header that is indented, one with a space inside its
+/// brackets and one with a comment behind it, none of which Cargo writes, and `[root]`, which
+/// Cargo reads as a package. ` holds no package` for a lock with no `[[package]]` table.
+pub(super) fn packages(lock: &str) -> Result<Vec<Package>, String> {
     let mut rows: Vec<Package> = Vec::new();
     let mut open = false;
-    for line in lock.lines() {
-        if line.starts_with('[') {
-            open = line == "[[package]]";
+    for (at, line) in lock.lines().enumerate() {
+        if line.trim_start_matches([' ', '\t']).starts_with('[') {
+            open = line == PACKAGE;
             if open {
                 rows.push(Package::default());
+            } else if !PASSED.contains(&line) {
+                return Err(format!(
+                    ": line {} opens the table {line}, which is none of [[package]], [metadata] \
+                     and [[patch.unused]]",
+                    at + 1
+                ));
             }
             continue;
         }
@@ -44,8 +74,11 @@ pub(super) fn packages(lock: &str) -> Vec<Package> {
             }
         }
     }
+    if rows.is_empty() {
+        return Err(" holds no package".to_owned());
+    }
     rows.sort();
-    rows
+    Ok(rows)
 }
 
 /// `adapted` writes `head`'s `Cargo.lock` into the start tree at `tree`, which holds none, runs
@@ -57,7 +90,9 @@ pub(super) fn packages(lock: &str) -> Vec<Package> {
 /// Git's refusal where `head` tracks no `Cargo.lock`; the path and the error's kind for a lock
 /// that cannot be written or read, an entry that stands at the lock's name among them; `Cargo does
 /// not adapt HEAD's lock: LINE`, with the last line of Cargo's standard error, for a Cargo that
-/// does not start or fails; and `Cargo adds or moves the package NAME VERSION in the lock it
+/// does not start or fails; the refusal of [`packages`] for either lock, behind `HEAD's Cargo.lock`
+/// for the tracked one and `the lock Cargo adapts from HEAD's` for the adapted one; and `Cargo adds
+/// or moves the package NAME VERSION in the lock it
 /// adapts from HEAD's` for the first package of the adapted lock that `head`'s lock does not hold
 /// with the same version, source and checksum.
 pub(super) fn adapted(
@@ -107,11 +142,11 @@ pub(super) fn adapted(
         return Err(format!("Cargo does not adapt HEAD's lock: {last}"));
     }
     let own = fs::read_to_string(&path).map_err(unwritten)?;
-    let held = packages(&String::from_utf8_lossy(&tracked.stdout));
-    match packages(&own)
-        .into_iter()
-        .find(|row| held.binary_search(row).is_err())
-    {
+    let held = packages(&String::from_utf8_lossy(&tracked.stdout))
+        .map_err(|words| format!("HEAD's Cargo.lock{words}"))?;
+    let own =
+        packages(&own).map_err(|words| format!("the lock Cargo adapts from HEAD's{words}"))?;
+    match own.into_iter().find(|row| held.binary_search(row).is_err()) {
         None => Ok(()),
         Some([name, version, ..]) => Err(format!(
             "Cargo adds or moves the package {name} {version} in the lock it adapts from HEAD's"

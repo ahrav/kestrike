@@ -4737,6 +4737,8 @@ One line a row goes to standard output, in the table's order, and each notice to
 | The Cargo configuration in effect for the start tree sets `build.target` to another platform than the host's | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to another platform than this host's, HOST`, with `HOST` the host's triple | 3 |
 | It sets `build.target` to a list with no member | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to an empty list, which names no platform, so Cargo compiles no unit` | 3 |
 | Cargo adds or moves a package in the lock it adapts | `ROW: no verdict: Cargo adds or moves the package NAME VERSION in the lock it adapts from HEAD's` | 3 |
+| A lock, `HEAD`'s or the one Cargo adapts, opens a table that is none of `[[package]]`, `[metadata]` and `[[patch.unused]]` | `ROW: no verdict: LOCK: line N opens the table TEXT, which is none of [[package]], [metadata] and [[patch.unused]]`, with `LOCK` as `HEAD's Cargo.lock` or `the lock Cargo adapts from HEAD's` | 3 |
+| Such a lock holds no package | `ROW: no verdict: LOCK holds no package` | 3 |
 | The lay's own refusal | `ROW: no verdict: the lay failed: WORDS` | 3 |
 | A change under a path the row reads is not committed | `ROW: no verdict: PATH is changed and not committed` | 3 |
 | A file under such a path carries an index mark, assume-unchanged or skip-worktree | `ROW: no verdict: PATH carries an index mark, so its working file is not compared` | 3 |
@@ -4832,6 +4834,9 @@ What a pass does not show:
 - It compiles for the host's platform alone. It compares the configured target's text with the host's
   triple and reads no target file, and it reads the configuration once, ahead of the build: a file that
   changes between that read and the build is not seen.
+- It reads a lock by its lines, as Cargo writes one: a package is a table `[[package]]` with its name,
+  version, source and checksum each on a line of its own. A package stated in a form that is no table
+  header, as an inline array, is compared with nothing; Cargo writes no such form.
 - It compiles with the test profile's debug assertions on, where the measured executable is a release
   build. A line under `cfg(not(debug_assertions))` is read by no run of the check; neither directory
   holds one.
@@ -4852,7 +4857,8 @@ limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
 with no verdict in both orders, a configured target of another platform, of the host's own and in a
-list, a configuration and a host that do not read, the lock, each refused lay, each scratch directory the tool refuses, a
+list, a configuration and a host that do not read, the lock, a lock with an unknown table or with no
+package and the two tables that add no package, each refused lay, each scratch directory the tool refuses, a
 recorded signal and a refused line of a passing run, a stop of the build that the supervisor's end does
 not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
 that stays beside it, and what each end of the supervisor confirms, the table against the cell's recipe, the walk
