@@ -564,7 +564,7 @@ park's reads `parked` and `refused`. A read that fails behind the attempt's bump
 
 A `host-id` or a `register` command that the device refuses behind the bump parks its start with a retirement request,
 and a park starts no process again. Once the cause is removed, the restart of
-[RB-retirement step 5](RB-retirement.md#step-5-exit-a-restart-the-owner) finishes the acquisition.
+[RB-retirement step 5](RB-retirement.md#step-5-exit-a-restart-the-owner-unit) finishes the acquisition.
 
 Each start that bumps takes one attempt of the record's generation, which holds 2,147,483,646 of them (`ATTEMPTS_MAX` in
 `failover/records.rs`), one a second for 68 years. In the last one a refused closing write costs the attempt that would
