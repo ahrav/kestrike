@@ -41,8 +41,8 @@ pub(super) const RECORD: &str = r#"{"read_ops":16,"read_commands":4,"read_ahead"
 /// publication that the journal owes makes one due sooner. The ceiling spaces the starts and not the Publishes: the
 /// record view, which comes due every 50 ms, reads the newest named checkpoint, and two Publishes between two views
 /// leave the first one unreported.
-const TIME_CEILING_NS: u64 = 100_000_000;
-/// The least time between two unit writes of a pass.
+pub(super) const TIME_CEILING_NS: u64 = 100_000_000;
+/// The pace of a plan's passes where its caller sets no other ([`Plan::paced_unit_ns`]).
 const PACED_UNIT_NS: u64 = 100_000;
 /// The clean reserve of the storage, in units.
 const RESERVE_UNITS: u64 = 1;
@@ -100,6 +100,9 @@ pub(super) struct Plan {
     pub(super) layout: Layout,
     /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT in flight.
     retired_units: u64,
+    /// The least time between two unit writes of a pass. A caller that asks passes of another length sets another
+    /// pace: over a simulated device a pass of a small pool ends in about a millisecond at the plan's own.
+    pub(super) paced_unit_ns: u64,
 }
 
 impl Plan {
@@ -184,6 +187,7 @@ impl Plan {
             shape: shape.clone(),
             layout,
             retired_units,
+            paced_unit_ns: PACED_UNIT_NS,
         })
     }
 
@@ -366,8 +370,8 @@ impl Plan {
             slot_bound: slots,
             byte_trigger: u64::MAX,
             time_ceiling_ns: TIME_CEILING_NS,
-            paced_unit_ns: PACED_UNIT_NS,
-            fast_unit_ns: PACED_UNIT_NS,
+            paced_unit_ns: self.paced_unit_ns,
+            fast_unit_ns: self.paced_unit_ns,
             decision_ns: 1,
             max_removals_per_second: 1,
             q_cap: slots,
