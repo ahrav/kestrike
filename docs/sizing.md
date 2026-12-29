@@ -318,7 +318,8 @@ from the layout's entries:
   policy's side list, the arena's backing, the pool's lists of slots by
   place, 4,096 bytes for each block of the journal's queue, a fifth of
   1,073,741,824 bytes for the shard's coverage, and a thirty-second of that
-  sum. The queue is 8 blocks on an EBS volume, 256 on a rotating disk whose
+  sum. The queue is 32 blocks on an EBS volume whose delta region holds its row
+  and 8 over a smaller one, 256 on a rotating disk whose
   delta region holds 1,024 blocks or more and 1,100 where it holds its row,
   and 128 on an NVMe device whose delta region holds its row
   (`suffix_queue` in `crates/kestrike/src/storage/device/shape.rs`). The
@@ -338,13 +339,13 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,056,909 at 1,000,000
-and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,158,285 at 1,000,000
+and 1,713,393,240 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 93,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,640,822,380 bytes more for their starts
-than under that charge, and 219 such owners 75,405,003,615.
+28 owners of 1,000,000 keys ask 9,643,660,908 bytes more for their starts
+than under that charge, and 219 such owners 75,427,204,959.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
@@ -574,8 +575,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,719,589,060 bytes and the three
-  budgets hold 3,061,766,340 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,719,690,436 bytes and the three
+  budgets hold 3,061,867,716 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -1558,7 +1559,7 @@ every reach:
   blocks ahead of each bound, and its roll is due 1,024 blocks ahead of the
   last. A rotating disk holds 2,048 and 1,100 over such a region, with the
   step and the margin of an NVMe device, and 256 and 256 over a smaller one
-  of 1,024 blocks or more. An EBS volume holds 2,048 and 8 over such a
+  of 1,024 blocks or more. An EBS volume holds 2,048 and 32 over such a
   region, with the step and the margin of an NVMe device, and 256 and 8 over
   a smaller one of 1,024 blocks or more. A region that does not hold its kind's row keeps
   256, 256 and 128 from 1,024 blocks (`SUFFIX`), with a queue of 8 and on a
@@ -1582,8 +1583,8 @@ every reach:
   stalled the log goes on taking records until the queue is full, and a
   power cut or a killed process then loses the queue's blocks: at most 128
   on an NVMe device, 2,816 fills where a block holds 22, 1,100 on a rotating
-  disk, 24,200 fills, and 8 blocks on
-  an EBS volume. Each lost fill is a cached object that the next start
+  disk, 24,200 fills, and 32 blocks on
+  an EBS volume, 704 fills. Each lost fill is a cached object that the next start
   reads missing. An acknowledged INVALIDATE is not among them: its coverage
   write commits in the store ahead of its acknowledgment, and the
   successor's fenced coverage leaves the version out. A PUT that finds the
@@ -1655,13 +1656,15 @@ every reach:
   block waits up to 215 milliseconds for more and goes at once when 256
   blocks wait, at a pass's cut, at a planned exit, when half the queue's
   blocks wait, when the Headroom stage waits for a retired extent and when
-  it finds no free slot while an evicted slot awaits its block. On an NVMe
-  device one write command carries up to 16 sealed blocks, and a sealed
+  it finds no free slot while an evicted slot awaits its block. On an NVMe device and
+  on an EBS volume one write command carries up to 16 sealed blocks, and a sealed
   block waits for no further block: a command goes when the one before it
-  ends, with the blocks that are sealed then. A
+  ends, with the blocks that are sealed then. On an EBS volume a command that
+  takes every sealed block takes the open one along where that block already
+  held a record when the command before it was taken. A
   plan on a rotating disk whose delta region holds 1,024 blocks or more
   lets 256 sealed blocks await their write, where a plan on an EBS
-  volume lets 8. On the plan's
+  volume lets 32 where its region holds its row and 8 over a smaller one. On the plan's
   simulated disk, which answered each command in 3,356 microseconds, 7,150
   fills a second filled 306 blocks a second. With one block a command and
   the bounds of 8 and 64 blocks the journal made 294 commands a second and
@@ -2043,8 +2046,10 @@ behind such a write:
   fill refused in a minute at 4,100 blocks a second with 1.5 million objects,
   3,100 with 2.0 million, 2,200 with 3.0 million and 1,500 with 4.4 million, one
   run each; no device has run it.
-  The journal of an `ebs` owner sends one block a command, and no run on a
-  device took more than 3,400 blocks a second.
+  These figures, the simulated ones among them, are of builds whose journal on
+  `ebs` sent one block a command, and no run of them on a
+  device took more than 3,400 blocks a second. No run on a device stands here
+  for a journal that sends up to 16.
 
   At a moderate rate a block carries one to five records, and a fill that evicts
   writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks
@@ -2714,7 +2719,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,691,440 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,555,705,200 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
