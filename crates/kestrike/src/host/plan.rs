@@ -973,6 +973,30 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
+        let free = Self::free(config);
+        let whole = Self::with_free(config, recovery, mapped, free);
+        let most = free.map_or(0, |free| free.saturating_sub(SPARE) / 2);
+        if whole.is_ok() || most == 0 {
+            return whole;
+        }
+        let mut plan = Self::with_free(config, recovery, mapped, None)?;
+        let (mut admitted, mut refused) = (0, most);
+        while refused - admitted > 1 {
+            let middle = admitted + (refused - admitted) / 2;
+            match Self::with_free(config, recovery, mapped, Some(SPARE + 2 * middle)) {
+                Ok(fewer) => (admitted, plan) = (middle, fewer),
+                Err(_) => refused = middle,
+            }
+        }
+        Ok(plan)
+    }
+
+    fn with_free(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        free_slots: Option<u32>,
+    ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
@@ -990,7 +1014,7 @@ impl Plan {
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             open_writes: OPEN_WRITES,
-            free_slots: Self::free(config),
+            free_slots,
             ..HostGrant::planned(kind)
         };
         let driver = DriverGrant::expected(kind, report);

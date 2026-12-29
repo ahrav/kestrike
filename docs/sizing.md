@@ -128,11 +128,11 @@ slot in such a stop ends `StoragePressure` at its start and stores nothing.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 426,459 | 170,515 | 50,071 | 13,432 |
-| 16 GiB | 1,831,821 | 1,830,861 | 799,721 | 235,131 | 63,365 |
-| 20 GiB | 1,830,647 | 1,829,687 | 1,009,460 | 296,819 | 80,010 |
-| 64 GiB | 1,817,612 | 1,816,652 | 1,816,652 | 975,384 | 263,115 |
-| 256 GiB | 1,760,879 | 1,759,919 | 1,759,919 | 1,759,919 | 1,062,118 |
+| 4 GiB | 1,834,944 | 425,805 | 170,012 | 49,995 | 13,416 |
+| 16 GiB | 1,831,821 | 1,830,861 | 799,700 | 235,125 | 63,363 |
+| 20 GiB | 1,830,647 | 1,829,687 | 1,009,439 | 296,813 | 80,009 |
+| 64 GiB | 1,817,612 | 1,816,652 | 1,816,652 | 975,378 | 263,114 |
+| 256 GiB | 1,760,879 | 1,759,919 | 1,759,919 | 1,759,919 | 1,062,117 |
 | 1 TiB | 1,533,878 | 1,532,918 | 1,532,918 | 1,532,918 | 1,532,918 |
 
 - **Under the absent `engine_bytes` the plan admits a `keys_max` under two
@@ -213,20 +213,20 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,914,415 at 1,000,000
-and 1,713,257,082 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 99,000, 1,415,410,646 at 1,000,000
+and 1,713,257,618 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 99,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,384,832,548 bytes more for their starts
-than under that charge, and 219 such owners 73,402,797,429.
+28 owners of 1,000,000 keys ask 9,566,727,016 bytes more for their starts
+than under that charge, and 219 such owners 74,825,472,018.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,520 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 8,488 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 16,663 MB.
+3,109,453,096 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+allowance is about 8,494 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 16,669 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -365,8 +365,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,713,057,263 bytes and the three
-  budgets hold 3,055,234,543 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,719,553,494 bytes and the three
+  budgets hold 3,061,730,774 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -626,6 +626,17 @@ maintenance keeps free past 64, and 224 of them from 524,224 keys on, 112
 for each of two clients. Its arena then holds a small buffer of 16,384
 bytes for each small put and 1,560 receive buffers in all, and its low-unit
 mark is 8,738 units.
+An owner on `ebs` holds small puts by the same rule beside its 4, or beside
+the 32 of a plan with stated rates: 252 of them from 581,568 keys on, where
+its arena holds 1,168 receive buffers and takes 50,331,648 bytes, 24 pages
+of 2 MiB.
+A plan holds as many small puts as its engine budget leaves fill records
+for, and none where it leaves none: 26 on `ebs` at the most keys of the
+table's rows from 16 GiB on.
+The low-unit mark of a plan with small puts stands higher by their units
+and their retired allowance, so a volume that such a plan opens again rests
+a few objects fewer than it held, 21 of 20,000 bytes at the most keys on
+16 GiB, and its maintenance evicts down to the mark.
 
 On `hdd` the low-unit mark is 6,050 units, so up to 60 fewer objects of
 253,888 bytes rest on its volume than the table above gives, and the
@@ -1547,7 +1558,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,343,620 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,554,348,980 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

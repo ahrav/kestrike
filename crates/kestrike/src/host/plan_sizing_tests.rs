@@ -1094,6 +1094,63 @@ fn the_sizing_page_states_the_plan_s_figures() {
         )),
         grouped(marks.low_units)
     ));
+    let shared = |keys_max: u64, volume_iops: Option<u64>| {
+        let config = Config {
+            keys_max,
+            volume_iops,
+            ..two.clone()
+        };
+        Plan::of(&config, CpuSet::empty(), None).expect("the key count plans on ebs")
+    };
+    let (few, rated) = (
+        shared(1024, None).shaped(),
+        shared(1024, Some(16_000)).shaped(),
+    );
+    let most = crate::storage::PUTS_ALL - few.puts;
+    let fewer = largest(
+        |keys| shared(keys, None).shaped().small_puts < most,
+        1024,
+        1 << 20,
+    );
+    let full = shared(fewer + 1, None);
+    let pools = full
+        .dataplane()
+        .arena
+        .validate()
+        .expect("the arena validates");
+    page.states(&format!(
+        "An owner on `ebs` holds small puts by the same rule beside its {}, or beside the {} of a plan with \
+         stated rates: {} of them from {} keys on, where its arena holds {} receive buffers and takes {} \
+         bytes, {} pages of 2 MiB.",
+        few.puts,
+        rated.puts,
+        full.shaped().small_puts,
+        grouped(fewer + 1),
+        grouped(u64::from(
+            pools.pool(crate::storage::PoolKind::PacketReceive).count
+        )),
+        grouped(pools.backing_len() as u64),
+        pools.backing_len() as u64 / huge
+    ));
+    let left = |volume: u64| {
+        let most = configured(volume, most_keys(volume, 4096), 4096, ENGINE_BYTES);
+        planned(&most.unwrap()).shaped().small_puts
+    };
+    assert_eq!(left(16 * GIB), left(1024 * GIB));
+    page.states(&format!(
+        "A plan holds as many small puts as its engine budget leaves fill records for, and none where it \
+         leaves none: {} on `ebs` at the most keys of the table's rows from 16 GiB on.",
+        left(16 * GIB)
+    ));
+    let most = configured(16 * GIB, most_keys(16 * GIB, 20_000), 20_000, ENGINE_BYTES).unwrap();
+    let bare = Plan::with_free(&most, CpuSet::empty(), None, None);
+    let bare = rest(&bare.expect("the plan with no small put").storage);
+    let fewer = bare.unwrap() - rest(&planned(&most).storage).unwrap();
+    page.states(&format!(
+        "The low-unit mark of a plan with small puts stands higher by their units and their retired \
+         allowance, so a volume that such a plan opens again rests a few objects fewer than it held, \
+         {fewer} of 20,000 bytes at the most keys on 16 GiB, and its maintenance evicts down to the mark."
+    ));
     let plans = |mib: u64, kind| {
         let entry = crate::host::recover_reach_tests::mapped(kind);
         (configured(mib << 20, 1024, 253_888, ENGINE_BYTES).ok())
@@ -1864,13 +1921,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         hosts * max - roles
     ));
     let role = example.budgets;
+    let example_keys = most_keys(64 * GIB, 20_000);
+    let example_plan = planned(&configured(64 * GIB, example_keys, 20_000, ENGINE_BYTES).unwrap());
+    let example_arena = example_plan.dataplane().arena.validate();
+    let example_backing = example_arena.expect("the arena validates").backing_len() as u64;
     page.states(&format!(
         "A host of {max} roles takes {} network interfaces, {} CPUs, {max} volume attachments, {} bytes \
          of memory and {} hugepages of 2 MiB",
         max + 1,
         max + 1,
         grouped(max * role),
-        max * (backing / huge)
+        max * (example_backing / huge)
     ));
     page.states("An owner's coverage stands beside both: at most 208 bytes for each entry of its shard's pages");
     page.states(&format!(

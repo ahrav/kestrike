@@ -577,7 +577,7 @@ impl AttachShape {
                 reads: None,
                 write_join: 0,
                 whole_unit: false,
-                classes: false,
+                classes: true,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
