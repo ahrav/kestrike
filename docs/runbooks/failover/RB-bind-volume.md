@@ -3227,7 +3227,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
 - A start refused at the state directory or at its record names the path and the act.
-  `kestrike-soak: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`
+  `kestrike-soak: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here`
   is the mark of the boot, which a run and an acceptance under `KESTRIKE_ALLOW_NO_IOMMU=1` read on a host with no
   guest IOMMU ahead of the receipt: an earlier soak or owner of the directory ended with its devices not shown
   stopped, so take the rule of an abrupt end, below. On such a host both modes keep their memory in files under
@@ -3512,9 +3512,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   memory from files under `/dev/hugepages/kestrike-held-<device>-<inode>`, named by the numbers of the state
   directory, and the kernel gives the pages of a standing file to no other process. The mark of the boot, the entry
   `cell-unstopped` of the state directory, stands beside them and refuses the directory's next soak, bind and
-  release in that boot ([RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses)). No device
-  run has shown the files behind a kill. Remove neither the files nor the mark, start no other program on the
-  host, and ask in the escalation for a restart of the host ahead of any other use of it.
+  release in that boot ([RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses)). On one
+  host five kills of a soak changed no page outside those files. Remove neither the files nor the mark, and start no
+  other program on the host. Ask in the escalation for one start of the owner whose configuration names the state directory, whose line
+  ends `the next start goes on` where its proofs lifted the mark, or, where no owner's configuration names it or
+  that start is refused, for a restart of the host ahead of any other use of it.
 - The verdict's reach: the device acceptance mode judges S1 and S2, and neither S3, whose line prints
   `reservations=`, nor S4, which holds no reading at attach. Its
   own attach has checked bit 0 of CTRATT, and the reservation share for two registrants. An inspection passes
