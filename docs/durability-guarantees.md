@@ -548,9 +548,11 @@ On a device of every kind and reach, the suffix paces the seals of a journal tha
 open block there rests one charge behind its first record at the most, the time of a capture pass over three
 quarters of the blocks one pass may take, and 50 milliseconds at the most, 10 on an EBS volume (`rest_ns` of `SuffixLimits`, `suffix_rest_ns` in
 `crates/kestrike/src/storage/device/shape.rs`), where it
-rested the age of the device's kind. That age is 2 milliseconds on an EBS volume. A block there that has rested it goes
-with the command that takes the last block sealed ahead of it (OPEN-JOINS in
-`crates/kestrike/src/storage/recovery/suffix.rs`). A sealed block then waits for its share of the
+rested the age of the device's kind. On an EBS volume an open block seals two milliseconds
+behind its first record (`suffix_flush_ns` in the same file), once its pace has passed and every block sealed ahead of it is written, or with the command
+that carries the last of those blocks. A full block seals at once, and a stop, a
+planned restart and a transfer seal the open block with no wait. A sealed
+block then waits for its share of the
 recovery's I/O ahead of its write: on an `io2` volume such a block, with
 nothing ahead of it in the queue, waited 10 to 18 milliseconds, 9 of 73,189 blocks over 5 milliseconds. That is a
 time seen in another session's runs and no bound. Clients that drive a volume to its full rate lengthen that
@@ -561,7 +563,12 @@ anything under 16 commands at the full rate. These are times seen in raw command
 acknowledged ahead of its block's write, so there a crash can take records that are older by that wait. The
 read-back of a checkpoint unit holds the journal's one
 command place as a write does. In kills of an owner on an `io2` volume that answered some of those reads after 5
-to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound either. Where
+to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound either. So a
+crash on an EBS volume can take the PUTs acknowledged in the last two milliseconds and in up to two writes of the
+volume ahead of them, some 4 milliseconds together where a write takes 1 millisecond. That is a time and no bound.
+Where a write takes longer than 1 millisecond this page gives no such time: more than two writes can stand ahead
+of the block, and it can wait for its share. A lost PUT that replaced a version which no INVALIDATE named leaves
+that older version to answer. Where
 the charge is longer than 50 milliseconds,
 and on an EBS volume, the tenure can seal more blocks during a pass than the pass gives back, and a change that
 finds the journal's room taken waits or is refused ahead of its acknowledgment: a PUT at its grant (`SuffixLog::admits_puts`) and every change
