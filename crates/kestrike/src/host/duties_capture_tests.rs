@@ -99,13 +99,23 @@ pub(super) fn policy_sized(
     (n_max, slot_bound): (usize, usize),
     q_cap: usize,
 ) -> CapturePolicy {
+    policy_paced(time_ceiling_ns, (n_max, slot_bound), q_cap, 100_000)
+}
+
+/// [`policy_sized`] whose passes stage one unit write each `unit_ns` nanoseconds, boosted or paced.
+pub(super) fn policy_paced(
+    time_ceiling_ns: u64,
+    (n_max, slot_bound): (usize, usize),
+    q_cap: usize,
+    unit_ns: u64,
+) -> CapturePolicy {
     let config = CaptureConfig {
         n_max,
         slot_bound,
         byte_trigger: u64::MAX,
         time_ceiling_ns,
-        paced_unit_ns: 100_000,
-        fast_unit_ns: 100_000,
+        paced_unit_ns: unit_ns,
+        fast_unit_ns: unit_ns,
         decision_ns: 1,
         max_removals_per_second: 1,
         q_cap,

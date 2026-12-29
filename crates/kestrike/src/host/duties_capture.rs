@@ -44,6 +44,8 @@
 //!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits the policy's
 //!   `walk_slots` a turn, [`UNIT_ENTRIES`] or [`WALK_SLOTS_MOST`], so removals ahead of the cursor can reach every member
 //!   of the snapshot.
+//! - `StandingServesExit`: A transfer, a requested restart, or a roll that falls due during a pass can use the
+//!   standing checkpoint.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
 //!   read at the call. A pass starts only once the open reached `Opened`, which follows `Live`; a storage attaches
 //!   once, and its attach, every restored install and its load commit run before `Live`. So no replacement of the
@@ -142,6 +144,8 @@ pub(super) struct Capture {
     /// The volume's capture pool is discarding kept unit buffers. They remain allocated until
     /// [`Owner::discarded`] reads `true`, so the walk waits for that before reserving a chunk against those bytes.
     yielding: bool,
+    /// `dropped` requests abandonment of the running pass (`StandingServesExit`).
+    pub(super) dropped: bool,
     began: u64,
     units_from: Option<u64>,
     proved: Option<(u64, u64)>,
@@ -413,6 +417,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             spare: Cut::new(),
             kept: Vec::new(),
             yielding: false,
+            dropped: false,
             began: 0,
             units_from: None,
             proved: None,
@@ -473,6 +478,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Option<Exit> {
         let capture = self.capture.as_mut()?;
+        let dropped = std::mem::take(&mut capture.dropped);
         if std::mem::take(&mut capture.landed) {
             return None;
         }
@@ -491,6 +497,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let pass = std::mem::replace(&mut capture.pass, Pass::Idle);
         let next = match pass {
             Pass::Idle => unreachable!("the idle pass returned above"),
+            Pass::Walking { counter, cut } | Pass::Walked { counter, cut, .. } if dropped => {
+                self.retire(owner, cut);
+                self.abandon(counter)
+            }
+            Pass::Writing {
+                counter,
+                staged,
+                unit: Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..),
+                ..
+            } if dropped && self.set_here() => {
+                owner.release_unit_turn();
+                self.end_stage(staged);
+                self.abandon(counter)
+            }
+            Pass::Proving { counter, staged } if dropped && !self.writing && self.set_here() => {
+                self.end_stage(staged);
+                self.abandon(counter)
+            }
             Pass::Walking { counter, cut } => self.walk(owner, counter, cut),
             Pass::Walked {
                 counter,

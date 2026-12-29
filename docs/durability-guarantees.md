@@ -632,6 +632,9 @@ The places differ on three more points.
   at most half the delta region above that checkpoint's cut, takes that checkpoint: on that clock input the
   machine stops mutations and asks for no capture (`Planned::skips_capture` in the same file and
   `publication_stands` in `crates/kestrike/src/host/duties_roll.rs`).
+  A transfer whose request meets a capture pass under way over such a checkpoint, with that pass's Publish
+  unsubmitted, starts behind the pass's end: the duties abandon the pass on its next turn that holds no unit
+  command at the device (`drop_for_exit` in the same file).
   When a shard and volume view submitted after the ledger accepts the transfer request returns both records,
   with capture starts enabled, the duties' open state other than `Open::Stopped` and the target enrolled on the
   active volume, the duties perform the stop as a drain of the fills; on a later turn they take the capture

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 112 |
+| Revision | 113 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -239,11 +239,12 @@
   most half its delta region above that record's cut, 8,193 blocks under a plan of 4,096 keys or more, and no
   capture pass runs at the request, the drain
   runs no capture pass (`publication_stands` in `host/duties_roll.rs`): the floor is the stop of mutations, the
-  seal of the journal's open block and one certify of the store. A capture pass under way at the request is
-  waited for, whatever checkpoint stands: a transfer takes it as its own and a restart starts behind it, and
-  the tenure's time ceiling starts one once more than a quarter of its delta region stands above its checkpoint's cut,
+  seal of the journal's open block and one certify of the store. A capture pass under way at the request ends
+  unpublished over such a checkpoint (`drop_for_exit` in the same file): it ends on its next turn with no command
+  of it at the device, the request starts behind that end, and a pass whose Publish is sent is waited for. The
+  tenure's time ceiling starts a pass once more than a quarter of its delta region stands above its checkpoint's cut,
   4,096 blocks under that plan. Where no such checkpoint stands, the drain takes
-  the capture pass that runs already, or starts one. In both cases the floor is the pass that is left: behind a walk of the
+  the capture pass that runs already, a transfer as its own and a restart by starting behind it, or starts one. There, and behind a Publish that is sent, the floor is the pass that is left: behind a walk of the
   pool's slots, one write command and one read-back command, one at a time, for each run of up to 64 units on an
   EBS volume, of one unit and one more for each 41 residents of the shard:
   `2 * ceil((1 + ceil(residents / 41)) / 64)` commands, 700 for a shard of 917,504 residents, whose units the
@@ -253,8 +254,8 @@
   more than the margin under its bound publishes at its open, so behind its first
   publication near the bound such a shard stands in the first case; it stands in the second until that
   publication, and a tenure whose pass lets in more than the whole region stands in the second wherever its log has passed half the
-  region above its checkpoint's cut. A roll that comes due while a capture pass runs waits for the pass's end, and
-  the roll's cap of 10 seconds counts from the roll's own start and holds no part of that wait. A request sent again behind a `resumed-deadline` takes the pass the earlier try left running, or
+  region above its checkpoint's cut. A roll that comes due while a capture pass runs drops that pass over a checkpoint
+  that stands so, once its other start conditions hold, and waits for the pass's end over any other; the roll's cap of 10 seconds counts from the roll's own start and holds no part of that wait. A request sent again behind a `resumed-deadline` takes the pass the earlier try left running, or
   its checkpoint once it stands, and starts no second pass.
   The wait for the command's decision has an escalation bound of its own, counted from the submission's recorded
   time, for which the tree fixes no value: `TBD - BLOCKS EXECUTION` until the owner sets it. No count of ticks
