@@ -1479,16 +1479,17 @@ fn process<'a>(permitted: &'a [u32]) -> Seating<'a> {
 fn unseated_process(owners: u8, permitted: usize, free: usize, held: &str) -> String {
     let limit = spdk_sys::RTE_MAX_LCORE;
     format!(
-        "this start's {owners} owners take {} processors, 2 an owner for its thread and its checking thread; \
+        "this start's {owners} owners take {} processors, 3 an owner for its thread and its 2 checking threads; \
          the host's running owners leave {free} of this start's {permitted} permitted processors free, \
          {free} of them below {limit}, the native environment's limit on a core's number, below which each \
          owner's thread takes its own;{held} no owner of this start has started",
-        2 * usize::from(owners)
+        3 * usize::from(owners)
     )
 }
 
 #[test]
-fn a_process_of_three_owners_on_two_free_processors_is_refused_ahead_of_its_first_entry() {
+fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_three_free_processors_an_owner()
+ {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
     pages(host, 0, "9");
@@ -1503,22 +1504,26 @@ fn a_process_of_three_owners_on_two_free_processors_is_refused_ahead_of_its_firs
         BudgetsRefusal::Owners {
             owners: 3,
             short: Short::Processors {
-                asked: 6,
+                asked: 9,
                 free: 2,
                 ..
             }
         }
     ));
     assert_eq!(names(&locks), [TABLE_LOCK], "the judgment makes no entry");
-    let pair = OwnerBudgets::admits(host, &locks, 2, 1, &two).expect_err("two owners take four");
+    let pair = OwnerBudgets::admits(host, &locks, 2, 1, &two).expect_err("two owners take six");
     assert_eq!(pair.to_string(), unseated_process(2, 2, 2, ""));
-    OwnerBudgets::admits(host, &locks, 1, 1, &two).expect("one owner takes both processors");
-    let six = process(&[0, 1, 2, 3, 4, 5]);
-    OwnerBudgets::admits(host, &locks, 3, 1, &six).expect("three owners take six processors");
-    let _a = seated(host, &locks, A, &[0, 1, 2, 3, 4, 5], None).expect("a running owner");
-    let beside = OwnerBudgets::admits(host, &locks, 3, 1, &six).expect_err("five are left free");
-    let held = format!(" {A} holds processor 5,");
-    assert_eq!(beside.to_string(), unseated_process(3, 6, 5, &held));
+    OwnerBudgets::admits(host, &locks, 1, 1, &two)
+        .expect("one owner on two processors runs no checking thread, as its own start does");
+    let six = OwnerBudgets::admits(host, &locks, 3, 1, &process(&[0, 1, 2, 3, 4, 5]));
+    let six = six.expect_err("six leave each owner one checking thread of its two");
+    assert_eq!(six.to_string(), unseated_process(3, 6, 6, ""));
+    let nine = process(&[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    OwnerBudgets::admits(host, &locks, 3, 1, &nine).expect("three owners take nine processors");
+    let _a = seated(host, &locks, A, &[0, 1, 2, 3, 4, 5, 6, 7, 8], None).expect("a running owner");
+    let beside = OwnerBudgets::admits(host, &locks, 3, 1, &nine).expect_err("eight are left free");
+    let held = format!(" {A} holds processor 8,");
+    assert_eq!(beside.to_string(), unseated_process(3, 9, 8, &held));
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
     let entered = [B, C].map(|owner| seated(host, &locks, owner, &[0, 1], None));
     let [second, third] = entered.map(|entered| entered.map(drop).map_err(kind));
@@ -1535,10 +1540,12 @@ fn a_process_is_judged_on_the_bytes_of_all_its_owners_beside_the_running_ones() 
     let host = &fixture.host;
     pages(host, 0, "9");
     let _a = enter(host, &locks, A, 2_000).expect("a running owner");
-    let eight = process(&[0, 1, 2, 3, 4, 5, 6, 7]);
-    OwnerBudgets::admits(host, &locks, 3, 2_064, &eight)
+    let twelve: Vec<u32> = (0..12).collect();
+    let twelve = process(&twelve);
+    OwnerBudgets::admits(host, &locks, 3, 2_064, &twelve)
         .expect("2,000 and 3 times 2,064 are 8,192");
-    let over = OwnerBudgets::admits(host, &locks, 3, 2_065, &eight).expect_err("three bytes above");
+    let over =
+        OwnerBudgets::admits(host, &locks, 3, 2_065, &twelve).expect_err("three bytes above");
     assert_eq!(
         over.to_string(),
         format!(
@@ -1566,13 +1573,17 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
  {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
-    topology(host, &[(0, &[0, 1, 2, 3]), (1, &[4, 5, 6, 7])]);
+    topology(
+        host,
+        &[(0, &[0, 1, 2, 3, 4, 5]), (1, &[6, 7, 8, 9, 10, 11])],
+    );
     pages(host, 0, "6");
     pages(host, 1, "3");
-    let eight = process(&[0, 1, 2, 3, 4, 5, 6, 7]);
-    OwnerBudgets::admits(host, &locks, 3, 1, &eight)
+    let twelve: Vec<u32> = (0..12).collect();
+    let twelve = process(&twelve);
+    OwnerBudgets::admits(host, &locks, 3, 1, &twelve)
         .expect("one arena on node 1 and two on node 0");
-    let four = OwnerBudgets::admits(host, &locks, 4, 1, &eight).expect_err("a fourth arena");
+    let four = OwnerBudgets::admits(host, &locks, 4, 1, &twelve).expect_err("a fourth arena");
     assert_eq!(
         four.to_string(),
         "the arenas of this start's 4 owners ask 6 free 2 MiB hugepages of node 1, which reports 3: each \
@@ -1583,7 +1594,7 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
     let mut nodes = Vec::new();
     let mut entries = Vec::new();
     for (owner, left) in [(A, (1, "0")), (B, (0, "3")), (C, (0, "0"))] {
-        let entry = seated(host, &locks, owner, &[0, 1, 2, 3, 4, 5, 6, 7], None).unwrap();
+        let entry = seated(host, &locks, owner, twelve.permitted, None).unwrap();
         nodes.push(entry.seat().node());
         pages(host, left.0, left.1);
         entries.push(entry);
@@ -1601,7 +1612,7 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
     .unwrap();
     drop(entries);
     let unread =
-        OwnerBudgets::admits(host, &locks, 2, 1, &eight).expect_err("a count that is gone");
+        OwnerBudgets::admits(host, &locks, 2, 1, &twelve).expect_err("a count that is gone");
     assert_eq!(
         unread.to_string(),
         "the arenas of this start's 2 owners ask 3 free 2 MiB hugepages of node 1, whose count of free 2 MiB \
