@@ -37,7 +37,12 @@
 //! the driver's thread, and the count of the client's runtime where it states a thread of that
 //! runtime and the runtime gives a count. A line holds no such count where the answer states
 //! neither thread or the runtime gives none.
-//! The read-back writes those two lines and no row between them.
+//! The read-back writes those two lines and no row between them. For the saturation alone the
+//! driver also asks the client for a reading of the volume's statistics page at each bound:
+//! the open ahead of the ask of the counters that stands ahead of the begin, and the close
+//! behind the ask that stands behind the end, so no span holds either. It writes each
+//! answer's lines as given, outside the phase's two lines, and no line for a client that
+//! answers none.
 //!
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
 //! driver stops. It takes the other decisions of that turn, whose requests ended with it, writes

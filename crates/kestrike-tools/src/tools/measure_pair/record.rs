@@ -86,7 +86,23 @@
 //! again gives a difference under its true rise. The member is `null` for a file of the earlier
 //! form, whose phase lines state no counters. The record names no regime and no tenth of a
 //! phase, and neither the read-back's two lines nor the client's own counters of a phase line
-//! enter it. For a driver's file read beside the client class's sustained rate, which the
+//! enter it. For a driver's file `volume_page`, the two readings of the volume's statistics
+//! page that the file holds around its saturation span: under `open` the group of page lines
+//! directly ahead of the saturation's opening line and under `close` the one directly behind
+//! its closing line. A side that states a page holds the members of its three lines in the
+//! lines' order, `page`, `asked_us`, `returned_us`, `sequence`, `read`, `write`, `exceeded`,
+//! `page_read_latency` and `page_write_latency`; a side whose reading gave no page holds its
+//! `state` and, as `failed`, its reason; and a side the file does not hold has the state
+//! `missing` and `null` for the reason. `note` is `null` where the two sides are a pair, and
+//! otherwise `the saturation span has no attribution: ` with the first cause that holds: a
+//! side is missing; a side holds no page; a group stands in the other's place, which is out
+//! of order; the close's sequence is not above the open's, which is stale; or the stamps do
+//! not run open asked, open returned, close asked, close returned, which is out of order. The
+//! stamps stand on the clock of the owner that read the page, and the record holds them to
+//! no stamp of a row. `returned_us` is the time of a reading's return, and no time at which
+//! the device refreshed its page. The record states no difference of the two pages and no
+//! queue length, and no cause refuses the file or moves a line. For a driver's file read
+//! beside the client class's sustained rate, which the
 //! command requires, `sustained_bits_per_second`, that rate as given, and `throughput`: for
 //! each of the three phases, in the file's order, the `cap` that applies to it, as `cap`
 //! derives it from that rate and the workload file, the fills' cap for the load and the hits'

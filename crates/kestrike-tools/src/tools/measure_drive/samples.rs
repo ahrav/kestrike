@@ -13,6 +13,15 @@
 //! none. The read-back opens no phase of rows: its opening and its closing line stand next to
 //! each other and hold the same members.
 //!
+//! Around the saturation's two lines a file may hold two readings of the volume's statistics
+//! page, each as the lines the driver's client gave for it: the open's directly ahead of the
+//! phase's opening line and the close's directly behind its closing line, so no such line
+//! stands between a phase's opening line and its rows. A reading is the three lines of a page
+//! or the one line of a reading that gave none, in the forms the raw volume case writes. The
+//! writer writes each line as given and holds it to no form and no bound. A client that has no
+//! volume gives no reading, and its file holds no such line; the form's number is the same
+//! with those lines and without.
+//!
 //! The header and a phase's opening and closing line hold the client's names, the members of
 //! the one and the counters of the other. The writer holds each of them, the whole line ahead
 //! of its line feed, to [`NAMED_LINE_MAX_BYTES`], the most the reader of a driver's file takes

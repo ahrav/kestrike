@@ -1,4 +1,4 @@
-//! The client interface of the measuring driver: the seven operations through which the driver
+//! The client interface of the measuring driver: the eight operations through which the driver
 //! reaches a cache. The driver reads time through [`Client::now_us`] and [`Client::unix_us`] alone,
 //! and the interface names no type of a client runtime.
 

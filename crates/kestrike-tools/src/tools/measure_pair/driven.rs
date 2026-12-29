@@ -62,6 +62,23 @@
 //! the opening one at or behind the end of `steady`, the closing one at or behind the opening
 //! one and the begin of `saturation` at or behind the closing one, and keeps nothing of them.
 //!
+//! In a file that states counters one group of page lines may stand directly ahead of the
+//! opening line of `saturation`, behind the read-back's pair, and one directly behind its
+//! closing line: a reading of the volume's statistics page that the driver's client gave at
+//! that bound of the span, in the raw volume case's forms. A group is the three lines of a
+//! reading that returned a page, `{"page":AT,"asked_us":N,"returned_us":N,"sequence":N,
+//! "read":{...},"write":{...},"exceeded":{...}}`, `{"page_read_latency":[...]}` and
+//! `{"page_write_latency":[...]}`, or the one line `{"page":AT,"state":WORD,"failed":REASON}`
+//! of a reading that gave none, with `open` or `close` for `AT` and `unanswered`,
+//! `out-of-sequence`, `unasked`, `lost` or `failed` for `WORD`. The raw pair's reader of those
+//! lines reads them here as well, so a line's members stand in that form's order. A group is
+//! held to its form alone: either word at either place, any sequence number and any stamps
+//! are taken, and the record states what the two groups give the span. A second group at a
+//! place, a group at another place or in a file of the earlier form, and a line of another
+//! word, state or order are refused as every line outside the form is, and a page's first
+//! line at the line behind it where that is no line of its bins. No `MEASURE` line and no
+//! note reads a group.
+//!
 //! A driver's file of the earlier form states no counters: each phase line is
 //! `{"phase":NAME,"begin_us":N}` or `{"phase":NAME,"end_us":N}`, and no line of `read_back`
 //! stands in it. The first phase line of a file, the opening line of `load`, decides which of

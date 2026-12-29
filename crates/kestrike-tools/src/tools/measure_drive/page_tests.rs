@@ -1,7 +1,7 @@
 //! The driver's asks of the volume's statistics page. A client that answers writes its two
 //! groups around the saturation's two lines, each line as given; neither ask stands inside the
-//! span and no other phase asks; a client that answers none writes the bytes the driver wrote
-//! ahead of the call; and a group outside the interface's form stops the run. The groups are
+//! span and no other phase asks; a client that answers none writes the bytes of a run with no
+//! ask; and a group outside the interface's form stops the run. The groups are
 //! written here in the raw volume case's forms.
 
 use std::collections::BTreeMap;
