@@ -2,7 +2,7 @@
   "id": "i9-slice-base",
   "row": 21,
   "fix": {
-    "commit": "e51c54259385cccb0a5f9ce5fe84c09a432a19ce"
+    "commit": "40c3207ddc536ee917a5680a4e455c82221250ec"
   },
   "files": [
     "crates/kestrike/src/storage/device/spdk/disk.rs"

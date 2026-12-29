@@ -2,7 +2,7 @@
   "id": "i13-cancel-keeps-tag",
   "row": 25,
   "fix": {
-    "commit": "b3412b95f7cd0376be3f47ec380d227e562e2335"
+    "commit": "40c3207ddc536ee917a5680a4e455c82221250ec"
   },
   "files": [
     "crates/kestrike/src/storage/volume/helpers.rs"
