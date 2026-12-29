@@ -278,6 +278,7 @@ impl Zone {
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
+                unread: None,
             };
             let out = agent.turn(now, inputs);
             for (to, bytes) in out.heartbeats {

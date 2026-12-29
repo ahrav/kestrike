@@ -347,6 +347,7 @@ impl Hosts {
             clock: Clock::Trusted { sampled_at: now },
             wall_us: now,
             host: HostSample::UNAVAILABLE,
+            unread: None,
         };
         let out = node.agent.turn(now, inputs);
         for (volume, message) in &out.messages {

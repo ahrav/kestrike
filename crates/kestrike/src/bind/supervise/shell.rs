@@ -737,6 +737,9 @@ impl Shell<'_> {
                         if std::mem::replace(&mut child.versioned, true) {
                             continue;
                         }
+                        if let Some(sealer) = &mut self.sealer {
+                            sealer.unread(volume, running);
+                        }
                     }
                     let counted = match versioned {
                         true => {

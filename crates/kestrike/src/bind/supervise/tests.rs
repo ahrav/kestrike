@@ -4168,6 +4168,146 @@ fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
     );
 }
 
+/// A held entry leaves the report behind the restart grace of the first frame a later child wrote that the
+/// shell refused for its link version, on the path from the child's frame to the report file. The first
+/// child writes the final status of a restart that held and exits; the second writes one frame of another
+/// link version, waits for the script, writes a second one and serves on, and publishes no status. The case
+/// gives the agent a restart grace of three report periods. While the first child waits, the report carries
+/// its entry and counts no refused status. Behind the second child's first frame the count reads 1 and,
+/// once the grace has passed, a report carries no entry of the volume; behind its second frame the count
+/// reads 2, and that report and a later one carry none either. All are reports of one writer boot, in the
+/// order of their sequences. A shell that counted and dropped the frames and told the agent of no later
+/// child would seal the first child's entry in every report for as long as the second child runs, and one
+/// that told it of each frame would start the grace again at the second.
+#[test]
+fn a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_entry_behind_the_grace()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_entry_behind_the_grace",
+        CHILD_DEADLINE,
+        || {
+            super::agent::GRACE_US.set(Some(3 * STATUS_US));
+            let stage = Stage::keyed("supervise-unread-successor");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                vec![("final", held_restart(&stage, incarnation, 1))]
+            };
+            let read = OnceLock::new();
+            let acts = ["f=final,b,w=go,x=6", "t,f=later,b,w=more,f=later,b,i"];
+            let (ended, _) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let says = |count: u64, entries: usize| {
+                    move |report: &HostReport| {
+                        report.host.other_version_statuses == Some(count)
+                            && report.entries.len() == entries
+                    }
+                };
+                let held = until("a report with the first child's entry", || {
+                    sealed(stage).filter(says(0, 1))
+                });
+                stage.make("go");
+                let left = until("a report with no entry behind the first frame", || {
+                    sealed(stage).filter(says(1, 0))
+                });
+                stage.make("more");
+                let second = until("a report with no entry behind the second frame", || {
+                    sealed(stage).filter(says(2, 0))
+                });
+                let behind = |report: &HostReport| report.sequence > second.sequence;
+                let later = until("a seal behind that report", || sealed(stage).filter(behind));
+                read.set([held, left, second, later]).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let read = read.into_inner().expect("the reports the script read");
+            let first = run_of(&stage.starts()[0]);
+            assert_eq!(read[0].entries, [carried(&held_restart(&stage, first, 1))]);
+            assert_eq!(read[3].entries, []);
+            assert_eq!(read[3].host.other_version_statuses, Some(2));
+            assert!(read.windows(2).all(|two| two[0].writer == two[1].writer));
+            assert!(read.is_sorted_by(|one, next| one.sequence < next.sequence));
+            let told = [
+                "start 1",
+                "status 1 phase=Held",
+                "end 1 exit=6 label=fault",
+                "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+/// The restart grace of a held entry runs from the agent's first evidence of a later child and is started
+/// once. A sealer is given the final status of a held restart of run 1 in its first turn, and one turn a
+/// report period behind it, at times the case sets, under the product's grace of 60 s. Each row gives what
+/// else the sealer hears and the last turn whose report carries the entry; every later turn's report
+/// carries none, and the case reads four turns behind the grace of the latest row. Heard at turn 2, the
+/// first refused frame of run 2 leaves the entry in the report of turn 62, 60 s behind it, and in no later
+/// one. The first refused frame of a run 3 at turn 30, and a readable `Starting` status labelled `held` of
+/// that run there, start no second grace. A `Starting` status of run 2 labelled `held` starts it as the
+/// frame does, and a refused frame of run 3 behind that status starts none. A frame refused half a period
+/// ahead of turn 3, where no seal is due, is heard then and not at turn 3: 60.5 s have passed at turn 63. A
+/// frame heard in the turn that takes the final status itself starts the grace at that turn. With no
+/// notice the entry stands in every report, however many refused frames the cell counted, and a notice of
+/// the held run itself starts nothing. A sealer that held a notice back until a seal is due would carry the
+/// entry in turn 63 of that row, and an agent that started the grace again at each notice would carry it up
+/// to turn 90.
+#[test]
+fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_child() {
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let (grace, last) = (RESTART_GRACE_US / STATUS_US, 94);
+    assert_eq!(grace, 60, "the turns below are counted under this grace");
+    // What a row hears: at a time in half periods, a refused frame of a run or a readable start of it.
+    enum Heard {
+        Unread(u64, u64),
+        Started(u64, u64),
+    }
+    use Heard::{Started, Unread};
+    let rows: [(&str, &[Heard], u64); 8] = [
+        ("one later child", &[Unread(4, 2)], 62),
+        ("two later children", &[Unread(4, 2), Unread(60, 3)], 62),
+        ("a start behind", &[Unread(4, 2), Started(60, 3)], 62),
+        ("a start ahead", &[Started(4, 2), Unread(60, 3)], 62),
+        ("between two seals", &[Unread(5, 2)], 62),
+        ("in the final status's turn", &[Unread(2, 2)], 61),
+        ("no notice", &[], last),
+        ("the held run itself", &[Unread(4, 1)], last),
+    ];
+    for (name, heard, carries) in rows {
+        let stage = Stage::keyed("supervise-held-grace");
+        let (mut sealer, state, cell) = sealer_over(&stage);
+        let held = held_restart(&stage, run(1), 1);
+        assert!(cell.publish(held), "{name}");
+        for half in 2..=2 * last {
+            for at in heard {
+                match *at {
+                    Unread(at, incarnation) if at == half => {
+                        cell.count_other_version();
+                        sealer.unread(stage.volume(), run(incarnation));
+                    }
+                    Started(at, incarnation) if at == half => {
+                        let status = starting(&stage, run(incarnation), Some(Ended::Held));
+                        assert!(cell.publish(status), "{name}");
+                    }
+                    _ => {}
+                }
+            }
+            let turned = sealer.turn(&cell, &state, half * STATUS_US / 2);
+            assert!(turned.is_ok(), "{name}, half period {half}: {turned:?}");
+            let report = sealed(&stage).expect("a report behind the first turn");
+            assert_eq!(report.sequence, half / 2, "{name}, half period {half}");
+            let turn = half / 2;
+            let entries: &[VolumeEntry] = match turn <= carries {
+                true => &[carried(&held)],
+                false => &[],
+            };
+            assert_eq!(report.entries, entries, "{name}, turn {turn}");
+        }
+        let unread = heard.iter().filter(|heard| matches!(heard, Unread(..)));
+        let counted = sealed(&stage).unwrap().host.other_version_statuses;
+        assert_eq!(counted, Some(unread.count() as u64), "{name}");
+    }
+}
+
 /// Foreign bytes left at the report file's name ahead of a supervision change no line of the supervisor's
 /// record and no start: over a state directory whose report file holds bytes of another writer, the shell
 /// says nothing, its record and the labels of its starts are those of a supervision over a directory with

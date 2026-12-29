@@ -103,7 +103,7 @@ use crate::failover::arbiter::{ArbiterBounds, QUORUM_MIN};
 use crate::failover::assignment::AuthenticatedAssignment;
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::WatchBounds;
-use crate::failover::records::Host;
+use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{BuildIdentity, SealError, Writer, shown_instance};
 use crate::host::agent::{Agent, Inputs, Keys, SELF_SUSPECT, Unbuilt};
 use crate::host::duties::STATUS_US;
@@ -214,6 +214,15 @@ pub(super) struct Sealer {
     due_us: Option<u64>,
     /// Whether the last seal that fell due was refused or its report not installed (LATEST-INSTALLED).
     failed: bool,
+    /// The supervised volume with the running child's incarnation, from the shell's first refusal of a frame
+    /// of that child for its link version until a turn of the agent took it.
+    unread: Option<(VolumeId, Incarnation)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The restart grace a case gives the agents built on the calling thread, in the place of the product's.
+    pub(super) static GRACE_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 impl Sealer {
@@ -242,22 +251,37 @@ impl Sealer {
             (WATCH, Keys::of(key)),
             (writer, BuildIdentity::running(), instance),
         );
+        #[cfg(test)]
+        let built = built.map(|mut agent| {
+            if let Some(grace_us) = GRACE_US.get() {
+                agent.set_restart_grace(grace_us);
+            }
+            agent
+        });
         match built {
             Ok(agent) => Ok(Self {
                 agent,
                 attempts: Attempts::default(),
                 due_us: None,
                 failed: false,
+                unread: None,
             }),
             Err(Unbuilt::TimeNamespace(_)) => Err(Refused::TimeNamespace),
             Err(Unbuilt::Watch(_)) => Err(Refused::Watch),
         }
     }
 
+    /// Notes that the child that runs as `incarnation` of `volume` wrote a frame the shell refused for its link
+    /// version. The next call of [`Sealer::turn`] gives the agent the notice (`Inputs::unread` of
+    /// `host::agent`), whatever else that call finds.
+    pub(super) fn unread(&mut self, volume: VolumeId, incarnation: Incarnation) {
+        self.unread = Some((volume, incarnation));
+    }
+
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
-    /// (TWO-TAKES) and, where they gave a status or the agent has work due (DUE-TURN), the agent's turn over
-    /// what they gave and the cell's count (COUNT-ONCE, ATTEMPTS-SINCE-BOOT), and the install of a report the
-    /// turn sealed as the report file of `state`
+    /// (TWO-TAKES) and, where they gave a status, a notice of [`Sealer::unread`] stands or the agent has work
+    /// due (DUE-TURN), the agent's turn over what they gave, the notice and the cell's count (COUNT-ONCE,
+    /// ATTEMPTS-SINCE-BOOT), and the install of a report the turn sealed as the report file of `state`
     /// (LATEST-INSTALLED).
     ///
     /// # Errors
@@ -272,7 +296,8 @@ impl Sealer {
         now_us: u64,
     ) -> Result<(), Unsealed> {
         let first = cell.take();
-        if first.is_none() && self.due_us.is_some_and(|due_us| now_us < due_us) {
+        let idle = first.is_none() && self.unread.is_none();
+        if idle && self.due_us.is_some_and(|due_us| now_us < due_us) {
             return Ok(());
         }
         let second = first.and_then(|_| cell.take());
@@ -282,6 +307,7 @@ impl Sealer {
             statuses: &taken,
             wall_us: wall_us(),
             other_version_statuses: cell.take_other_version(),
+            unread: self.unread.take(),
             ..Inputs::NONE
         };
         let turned = self.agent.turn(now_us, inputs);

@@ -271,6 +271,7 @@ impl Walk {
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
+                unread: None,
             };
             let out = agent.turn(now, inputs);
             if let Some(report) = &out.report {

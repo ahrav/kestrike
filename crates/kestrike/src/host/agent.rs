@@ -248,6 +248,16 @@ pub struct Inputs<'a> {
     /// The wall clock in microseconds since the Unix epoch, which stamps a sealed report.
     pub wall_us: u64,
     pub host: HostSample,
+    /// A volume with the incarnation of its running process, once the caller refused a frame of that process
+    /// for its link version: the process stands and its statuses are not read. The turn reads the notice
+    /// behind `statuses`: a predecessor's final held status that the same turn takes latches first, and the
+    /// notice then starts its restart grace (HELD-RESTART-LATCH), as a `Starting` status labelled `held` of
+    /// that incarnation does. It says no phase, and it changes no row, no order of incarnations and nothing
+    /// of the host's health. A final held status that arrives in a turn behind its successor's notice latches
+    /// with no time running: the caller gives a volume's statuses ahead of its successor's notice, as the
+    /// supervisor's shell does, which takes the cell ahead of each start. An agent with a sync reads the
+    /// notice by the same rule, and no caller gives one to such an agent.
+    pub unread: Option<(VolumeId, Incarnation)>,
 }
 
 impl Inputs<'_> {
@@ -260,6 +270,7 @@ impl Inputs<'_> {
         clock: Clock::Untrusted,
         wall_us: 0,
         host: HostSample::UNAVAILABLE,
+        unread: None,
     };
 }
 
@@ -536,9 +547,10 @@ pub struct Agent {
     /// volume. The latch of a hold on a `collided` or `metadata-failed` load stands with no row of its own in
     /// `statuses`.
     latched: Vec<Status>,
-    /// The time the agent took the first `Starting` status labelled `held` that kept a volume's latch since that
-    /// latch was set, one entry a volume, each for a volume in `latched`. [`Agent::expire`] ends the latch once
-    /// that time is more than the restart grace old.
+    /// The time the agent took the first evidence of a later incarnation behind which a volume's latch stood,
+    /// since that latch was set: a `Starting` status labelled `held`, or a notice of a process whose statuses
+    /// are not read ([`Inputs::unread`]). One entry a volume, each for a volume in `latched`.
+    /// [`Agent::expire`] ends the latch once that time is more than the restart grace old.
     carried: Vec<(VolumeId, u64)>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
@@ -674,6 +686,9 @@ impl Agent {
         }
         self.expire(now);
         self.receive(inputs.statuses, now);
+        if let Some((volume, incarnation)) = inputs.unread {
+            self.succeeded(volume, incarnation, now);
+        }
         self.other_version_statuses =
             (self.other_version_statuses).saturating_add(inputs.other_version_statuses);
         self.turned_at = now;
@@ -1285,12 +1300,28 @@ impl Agent {
             }
             (true, None) => self.latched.push(*status),
             (false, Some(at)) if carries(&self.latched[at]) => {
-                if !(self.carried.iter()).any(|&(volume, _)| volume == status.volume) {
-                    self.carried.push((status.volume, now));
-                }
+                self.carry(status.volume, now);
             }
             (false, Some(_)) => self.unlatch(status.volume),
             (false, None) => {}
+        }
+    }
+
+    /// Starts the restart grace of the latch of `volume` at `now`, where it does not run: the first evidence of
+    /// a later incarnation starts it and no later one renews it.
+    fn carry(&mut self, volume: VolumeId, now: u64) {
+        if !(self.carried.iter()).any(|&(of, _)| of == volume) {
+            self.carried.push((volume, now));
+        }
+    }
+
+    /// HELD-RESTART-LATCH for a process of `volume` that runs as `incarnation` and whose statuses the caller
+    /// cannot read ([`Inputs::unread`]): a latch of a lower incarnation of the volume stands for the restart
+    /// grace from the first such notice, or from the `Starting` status that carried it before.
+    fn succeeded(&mut self, volume: VolumeId, incarnation: Incarnation, now: u64) {
+        let older = |held: &Status| held.volume == volume && held.incarnation < incarnation;
+        if self.latched.iter().any(older) {
+            self.carry(volume, now);
         }
     }
 
