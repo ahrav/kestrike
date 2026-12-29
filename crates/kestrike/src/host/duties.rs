@@ -776,6 +776,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             paged = matches!(done, Done::Page { .. } | Done::PageStep { .. });
             stepped = matches!(done, Done::Step { .. } | Done::PageStep { .. });
             let exit = self.adopt(owner, done, now);
+            if let Some(monitors) = self.lane.monitors() {
+                owner.note_store_calls(monitors.silent, monitors.calls);
+            }
             let latch = self.spent;
             #[cfg(test)]
             let latch = latch

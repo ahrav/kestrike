@@ -872,6 +872,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
+    store_calls: Option<(u64, Option<crate::storage::store::CallTimes>)>,
     /// The entries of INVALIDATEs whose removal ran and whose page write has not been acknowledged; with `kept`, at most [`INVALIDATIONS`].
     invalidations: Vec<Held>,
     /// The INVALIDATED answers of acknowledged page writes that their askers' full reply rings refused, each kept under its asker's live session, in the order the owner offered them. Each poll offers them again behind its send, and a retired peer's leave with its ring. Once a ring takes one it is that ring's reply, which a send round sends or, behind a latched device loss, withholds as it does every INVALIDATED. No drop of the held entries discards one: its entry's coverage stands committed.
@@ -2083,6 +2084,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             coverage: None,
             warm_read: None,
             published_locally: false,
+            store_calls: None,
             invalidations: Vec::with_capacity(INVALIDATIONS),
             kept: Vec::with_capacity(INVALIDATIONS),
             page_entries: Vec::with_capacity(INVALIDATIONS),
@@ -6548,6 +6550,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub fn fills_held(&self) -> Option<crate::storage::FillHold> {
         self.volume.fills_held()
+    }
+
+    pub fn fills_waiting(&self) -> Option<(u32, u64)> {
+        self.put.room_waiting()
+    }
+
+    pub(crate) fn note_store_calls(
+        &mut self,
+        silent: u64,
+        calls: Option<crate::storage::store::CallTimes>,
+    ) {
+        self.store_calls = Some((silent, calls));
+    }
+
+    pub fn store_calls(&self) -> Option<(u64, Option<crate::storage::store::CallTimes>)> {
+        self.store_calls
     }
 
     pub(crate) fn replacing(&self) -> bool {
