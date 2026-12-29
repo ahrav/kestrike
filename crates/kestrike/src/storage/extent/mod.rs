@@ -64,11 +64,9 @@ mod unfunded_reserve_tests;
 #[cfg(test)]
 mod work_limit_tests;
 
-#[cfg(test)]
-pub(crate) use allocator::hold_unit_limit;
 pub(crate) use allocator::{
     ExtentAllocator, ExtentRefusal, ExtentRoot, HOLD_LIMIT, HoldFloor, empty_placeable,
-    index_capacity, index_table_nodes, space_words, work_bound,
+    hold_unit_limit, index_capacity, index_table_nodes, space_words, work_bound,
 };
 pub(crate) use index::RunNode;
 pub use locator::{ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError};

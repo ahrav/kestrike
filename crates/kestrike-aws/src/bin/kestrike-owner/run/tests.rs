@@ -316,6 +316,14 @@ fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
     })
 }
 
+const PAGES: &str = "kestrike-owner: run: bytes in 2 MiB pages: ";
+
+fn unpaged(direct: Vec<u8>) -> String {
+    let text = String::from_utf8(direct).expect("the lines are text");
+    let lines = text.split_inclusive('\n');
+    lines.filter(|line| !line.starts_with(PAGES)).collect()
+}
+
 /// One run of `line` on a thread of its own, on a host whose boot reads as `boot`.
 fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -338,7 +346,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
         };
         let status = start.run(&words(line));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         Ran {
             status,
             err: format!("{direct}{}", err.text()),
@@ -515,8 +523,11 @@ const UNSTARTED: &str = "kestrike-owner: run: the assignment: ";
 /// owner lock held and no lock file in the state directory and leaves every entry of the two directories as
 /// it stood, so a run that takes the lock ahead of a refusal, the plan's among them, leaves the lock's file
 /// and fails the case; a run that takes it over the configuration at the staging name also has the lock's
-/// sweep remove that file. The last run, of the host's own configuration, stands under the lock the case
-/// then holds: behind accepted values it ends at that lock with status 1 and changes no entry.
+/// sweep remove that file. A configuration that states a rate of 100 operations a second for its `ebs` volume
+/// is refused by the plan with both numbers. The last runs, of the host's own configuration and of that
+/// configuration with an io2 volume's two rates, stand under the lock the case then holds: behind accepted
+/// values each ends at that lock with status 1 and changes no entry. A start that refused every stated rate
+/// ends the second at status 2.
 #[test]
 fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock() {
     let _locks = locking();
@@ -564,19 +575,26 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
         status == 2 && lines.starts_with(refused),
         "{status}: {lines}"
     );
+    // A volume of 100 operations a second ends 4 commands in the 45 ms that half the Report deadline of 100 ms
+    // leaves beside a Report's own 5 ms.
+    let rates = "port=4000\nvolume_iops=100\nvolume_bytes_per_sec=4194304000\n";
+    let slow = changed(&config, "slow.conf", "port=4000\n", rates);
+    let stated = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the \
+                  values of volume_iops, volume_bytes_per_sec, report_deadline_us are refused: the rate stated of \
+                  the volume ends 4 commands in half the Report deadline of 100000 microseconds less the 5000 of a \
+                  Report's own service, under the 16 commands of the kind's table: a Report behind a full table \
+                  would pass half its deadline, the rule's target, so the plan raises the table to no such \
+                  rate; state the rate the volume is provisioned for, or state none and plan the kind's table\n";
+    let refused = kept(dirs, &line(&slow, "1", "none"));
+    assert_eq!(refused, (2, stated.to_owned()));
     let rates = "port=4000\nvolume_iops=16000\nvolume_bytes_per_sec=4194304000\n";
     let rated = changed(&config, "rated.conf", "port=4000\n", rates);
-    let stated = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the \
-                  values of volume_iops, volume_bytes_per_sec are refused: no owner starts from a stated rate of \
-                  its volume: the table a rate derives waits for the stop that ends an owner's open writes ahead \
-                  of the disable, and for its runs on a device; take both keys out of the configuration, and the \
-                  owner starts with the shape of its kind\n";
-    let refused = kept(dirs, &line(&rated, "1", "none"));
-    assert_eq!(refused, (2, stated.to_owned()));
     let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
     let locked = "kestrike-owner: run: refused: the state directory's lock is held\n";
-    let accepted = kept(dirs, &line(&config, "7", "rerun"));
-    assert_eq!(accepted, (1, locked.to_owned()));
+    for accepted in [&config, &rated] {
+        let accepted = kept(dirs, &line(accepted, "7", "rerun"));
+        assert_eq!(accepted, (1, locked.to_owned()));
+    }
     drop(held);
     removed([files, state]);
 }
@@ -634,7 +652,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
         };
         let status = start.run(&words(&line(&config, "1", "none")));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, format!("{direct}{}", err.text()), cpus(&behind))
     };
     let threaded = |sample, made| {
@@ -743,8 +761,22 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
     assert_eq!(snapshot([&files, &state]), before);
     let (status, direct, lines, counts) = given(&config, Ok(BUDGETS));
     assert!(
-        status == 1 && direct.is_empty() && lines.starts_with(UNSTARTED),
+        status == 1 && lines.starts_with(UNSTARTED),
         "a start that asks one byte above the budgets ends this run short: {status}: {direct}{lines}"
+    );
+    let paged = |text: &str| {
+        let shares = text.strip_prefix(PAGES)?.strip_suffix(" bytes\n")?;
+        let (control, index) = shares.split_once(" bytes, ")?;
+        let control = control.strip_prefix("0 of the control mapping's ")?;
+        let index = index.strip_prefix("0 of the index mapping's ")?;
+        Some([control, index].map(|bytes| bytes.parse::<usize>().ok()))
+    };
+    assert!(
+        matches!(
+            paged(&direct),
+            Some([Some(4_096..2_097_152), Some(4_096..2_097_152)])
+        ),
+        "a table of less than 2 MiB lies in no page of 2 MiB, and the start's one line states both: {direct}"
     );
     assert_eq!(counts, (1, 1, false));
     assert_eq!(snapshot([&files, &state]), before);
@@ -880,7 +912,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             lines: &handoffs,
         };
         let status = start.run(&words(&line(config, "1", "none")));
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, format!("{direct}{}", err.text()), readings.get())
     };
     std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
@@ -964,7 +996,7 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
     let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
     let loaded = kestrike::host::lab::lab_provision(&config, &Host::system());
-    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64;
+    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64 + 68;
     let other = format!(
         "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
          storage's {slots} slots\n\
@@ -1158,7 +1190,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         };
         let line = words(&line(&config, "1", "none"));
         let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, direct, err.text(), held.get())
     };
     let ended = {
@@ -1329,7 +1361,7 @@ fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_agai
     let unread = StartError::Environment(EnvError::Pin(at(PinStep::Posture, 0)));
     let ringless = StartError::Pin(at(PinStep::Ring, libc::EPERM));
     for (refused, cause) in [
-        (unread, "could not be read"),
+        (unread, "enable_unsafe_noiommu_mode is absent or reads"),
         (ringless, "kernel.io_uring_disabled"),
     ] {
         let (ended, at_bring_up, behind) = ruled(refused, &[ArenaRelease]);
@@ -1711,6 +1743,7 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         left: None,
         cycle: Cycle::Whole,
         install: None,
+        late: None,
     };
     assert_eq!(
         read(None),
@@ -1813,12 +1846,8 @@ fn a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expect
     assert_eq!(permits_format(Content::Format), Ok(()));
 }
 
-/// The lab configuration, which a lab host's owner starts from, names a largest object that rests in one
-/// extent, as the plan lays it out: the plan builds no sequence arena, and the storage refuses each fill of
-/// two extents or more. The size is an extent's payload, 62 units of 4,096 bytes, less the 64 bytes an
-/// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each key and 64 spare
-/// entries, so the lab configuration's 1,024 keys lay out 1,088 entries. A lab
-/// configuration whose largest object spans two extents fails it.
+/// The lab configuration caps each object at 253,888 bytes so it fits in one extent: 62 × 4,096 payload bytes
+/// minus 64 bytes for metadata.
 #[test]
 fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     let (files, state, config) = lab_host("run-extent", None);
@@ -1829,7 +1858,7 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
         let plan = Plan::of(config, recovery, None).map_err(|refused| refused.to_string());
         plan.map(|plan| plan.layout().entries)
     };
-    assert_eq!(entries(&loaded), Ok(1_088));
+    assert_eq!(entries(&loaded), Ok(1_156));
     let wider = Config {
         object_bytes: 253_889,
         ..loaded
@@ -1837,7 +1866,7 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     let refused = "the values of object_bytes are refused: the largest object of 253889 bytes passes its limit of \
                    253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
                    object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume \
-                   that a larger value laid out set keys_max to the volume record's entries less 64";
+                   that a larger value laid out set keys_max to the count the start then names for the volume's record";
     assert_eq!(entries(&wider), Err(refused.to_owned()));
     removed([files, state]);
 }
@@ -1895,6 +1924,7 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
         left,
         cycle,
         install,
+        late: None,
     };
     let told = |outcome| {
         let (end, line) = closed(outcome);
@@ -1910,6 +1940,17 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
     let uninstalled = ended(Exit::Deposed, None, Cycle::Whole, Some("Fenced".to_owned()));
     let line = "ended deposed: Deposed; the connect's install is refused: Fenced";
     assert_eq!(told(uninstalled), (5, line.to_owned()));
+    let late = "restart::Check::Preempt failed=Failed(None) deadline=passed";
+    let held = Exit::Held { recovery: target() };
+    let line = format!("ended held: {held:?}; a device command passed its deadline: {late}");
+    let timed_out = Outcome::Ended {
+        exit: held,
+        left: None,
+        cycle: Cycle::Whole,
+        install: None,
+        late: Some(late.to_owned()),
+    };
+    assert_eq!(told(timed_out), (4, line));
 
     let cycles = [
         (CycleEnd::Unknown, "cycle: a store request ended unknown"),

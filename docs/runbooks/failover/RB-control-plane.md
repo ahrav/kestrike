@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 91 |
+| Revision | 95 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -58,6 +58,7 @@
   A request that the ended gate sent stays in transit to its owner, and a restart recalls none.
   On this tree the service opens no deploy phase and passes the gate no command, so `gate` reads `null` in every document and a restart ends no wave.
   Under a deploy controller, which this tree does not ship ([the deploy controller](../../agents/deploy-controller.md)), the controller opens the new process's phase by the start order of [RB-wave](RB-wave.md) step 3: a gate opened with the gate before it named unread reads `Halted` with `halted`, `wave-halted` pages, RB-wave step 5 reads that halt. While the gate's record has no stored form, a controller in a new process holds no `ZoneLoop::handover` reading, so that step's stop stands and no `Resume` goes out ahead of the escalation's answer. The new gate then holds no wave, and a restart that the lost gate had not sent waits for a `Start` of its release (RB-wave step 2).
+  The hold of a pair of a restarted host ([RB-wave](RB-wave.md#the-code-at-step-4)) stands in the rows of the gate that holds the wave, so it ends with that gate. The new gate reads `owner-not-serving` or `stale` for such a pair only once it holds the release and its restarts again, by the controller's record at its rebuild and a `Start` of the release; a gate that holds the release with none of its earlier restarts holds for none of their pairs.
 - The executable holds the native layer, whose CPU check runs ahead of the service's own first instruction
   ([the reconciler guide](../../agents/reconciler.md#exit-codes) names its source). On a host whose CPU lacks a feature that the check
   compares for the executable's native install, the check prints one line on standard error and the process exits 126:
@@ -514,7 +515,13 @@
     line's `(step: <step>)` names the part where it holds one: make the two reads of
     [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
     times each, with EC2's endpoint `ec2.{region}.amazonaws.com` in the place of the store's, escalate to
-    `{escalation_network}` with the line and both readings, and tell `{escalation_owner}`. A `(step: lookup)` of another kind than `WouldBlock` and each cause of the TLS handshake, `(step: expired)` and `(step: not-valid-yet)` among them, go through [RB-store-degraded step H1](RB-store-degraded.md#step-h1-read-the-hosts-resolver-clock-and-peer) with EC2's endpoint and keep the escalation that step selects, `{escalation_owner}` for a host clock that reads wrong. A line that reads
+    `{escalation_network}` with the line and both readings, and tell `{escalation_owner}`. A line of that
+    branch that reads `failed at Connect after <time>: timed out` with no `(step: <step>)` is the exception:
+    the listing's deadline ran out on `{reconciler_host}` ahead of that request's send, as behind a slow
+    credential read, and no connection was tried for it
+    (`Client::signed` and `Https::send` of the listing's client). Make the two reads and escalate to `{escalation_owner}` with the line
+    and both readings, to check the listing's deadline; the line goes to `{escalation_network}` only where a
+    reading shows a failed connection. A `(step: lookup)` of another kind than `WouldBlock` and each cause of the TLS handshake, `(step: expired)` and `(step: not-valid-yet)` among them, go through [RB-store-degraded step H1](RB-store-degraded.md#step-h1-read-the-hosts-resolver-clock-and-peer) with EC2's endpoint and keep the escalation that step selects, `{escalation_owner}` for a host clock that reads wrong. A line that reads
     `(step: lookup) after <time>: operation would block` is the exception: the unit's task limit or its
     lookup helpers, held by lookups that have not returned, refused the lookup
     ([the reconciler guide](../../agents/reconciler.md#name-service-and-network-path)), so escalate it to
@@ -1007,7 +1014,7 @@
     made ahead of a restart as well. Where the restart command exits above 0, or has not returned at 600 s, the
     unit's `TimeoutStopSec` of 300 s and a start's 300 s, no run is shown, as behind a start command.
 
-    A wave at work. Ahead of a start, and ahead of the restart of a running unit, read `gate` in the last `status.json` of the run that ended or is to end ([reading the reconciler status](README.md#reading-the-reconciler-status)), and where it is an object record it whole: its `state`, `reason`, `halt`, `unreleased`, `moves` and `release`. `null` shows no deploy phase at that document alone. Where no controller serves the zone, as on this tree's service, the start ends no wave. Where one does, ask the wave's owner, also where the unit restarted by itself: the new run's first document has then replaced the last one of the run that ended. An object shows the deploy gate of that run, which ends with the run ([What the code does](#what-the-code-does)): the new run's documents read `gate` `null` until a deploy controller opens its phase, and the gate of that phase holds no command that the earlier run had queued. Behind the start read `gate` in each document that counts, and take the wave up at [RB-wave](RB-wave.md) step 4 or step 5, by its state, at the page `wave-halted` or at the first document whose `gate` is an object. Where an object was recorded ahead of the start and the second document that counts behind it still reads `null`, escalate to `{escalation_owner}` with that object. With none recorded, as on this tree's service, `null` asks no act. This step sends the gate no command.
+    A wave at work. Ahead of a start, and ahead of the restart of a running unit, read `gate` in the last `status.json` of the run that ended or is to end ([reading the reconciler status](README.md#reading-the-reconciler-status)), and where it is an object record it whole: its `state`, `reason`, `halt`, `unreleased`, `moves` and `release`. `null` shows no deploy phase at that document alone. Where no controller serves the zone, as on this tree's service, the start ends no wave. Where one does, ask the wave's owner, also where the unit restarted by itself: the new run's first document has then replaced the last one of the run that ended. An object shows the deploy gate of that run, which ends with the run ([What the code does](#what-the-code-does)): the new run's documents read `gate` `null` until a deploy controller opens its phase, and the gate of that phase holds no command that the earlier run had queued. Behind the start read `gate` in each document that counts, and take the wave up at [RB-wave](RB-wave.md) step 4 or step 5, by its state, at the page `wave-halted` or at the first document whose `gate` is an object. Where an object was recorded ahead of the start and the second document that counts behind it still reads `null`, escalate to `{escalation_owner}` with that object. With none recorded, as on this tree's service, `null` asks no act. This step sends the gate no command. Where the recorded `reason` reads `owner-not-serving` or `stale` beside `Held`, record as well each shard whose record names a restarted host `standby` and whose owner serves nothing, found as [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5 finds the owner of a `withdrawal`: the hold ends with the run, and the wave's owner sends no `Start` of the release until each such owner serves.
 
     Two runs in a row, for the Deviation. Another `InvocationID`, or another last `Started` line, shows a
     later run and does not show the next one. Two runs that ended by exit 1, by another status outside 2
@@ -1122,11 +1129,12 @@
       equals the file at `{config}` in `state`, `region`, `table`, `zone`, `name`, `directory`,
       `status_key` and `writer` goes back: a copy of it at `{config}.kept`, the installed executable's
       `verdict --config {config}.kept` as `{reconciler_user}`, under the sudo rule that the Required access
-      row names for that name, and a rename over `{config}` only where that run exits 0 or 5. The run
+      row names for that name, and a rename over `{config}` only where that run exits 0 or 5 and its first
+      line prints as `name=<name>` the zone in which the instances of `{directory_file}` run. The run
       needs no document of step 2, since the unit is stopped, and gives leave for this rename alone; its
       standard error takes step 2's capture. Every other exit renames nothing, that of a `sudo` that
-      started no run among them: keep the unit stopped and escalate to `{escalation_owner}` with the exit
-      status. Each other field in which the copy differs from the file at `{config}`, `format` and
+      started no run among them, and so does a first line that prints another zone: keep the unit stopped and
+      escalate to `{escalation_owner}` with the exit status and that line. Each other field in which the copy differs from the file at `{config}`, `format` and
       `replacement` apart, is a change made since the copy was kept, as a `population_cap` that
       [RB-census step 3](RB-census.md#step-3-raise-the-cap) raised: `{approver}` rules for each whether
       the copy at `{config}.kept` takes it ahead of the `verdict`. Where none is at hand and the installed
@@ -1284,7 +1292,11 @@
         operator's own, where it is read. That line,
         naming `{directory_file}` and the journal's error, opens the repair, and `check` and `install` then run
         with `--uncompared`, as [the rules state](README.md#editing-the-directory-file). Then
-        start.
+        start. Under that word both commands
+        hold the candidate to the hosts of the file as found, where its values read: every host stays listed,
+        every host but the one that the error names keeps its row and its keys, and `version` lies above the
+        file's. A refusal there names the host, and a change that belongs to another host than the error names
+        has no repair in this step: keep the unit stopped and escalate to `{escalation_owner}`.
       - An error of `disks` or of one of its entries, `host 0` where that entry is one of them included, takes the
         same repair by the same rules, and the change is a removal alone: take out each entry that the line's
         condition fits, and for `DuplicateDisk(..)` each entry of that volume, since no field of the file shows
@@ -1432,7 +1444,10 @@
     asks, and the last admitted status can be older than the bad file. In its place `{approver}` checks the change
     against the document's `directory_read` and the last content the loop admitted, which is the previous file where
     an edit broke it (the rules' words: restore the previous content at a version above both the admitted version
-    and the refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those
+    and the refused version, by their repair with `--prior` and the kept copy). `check` and `install` take that
+    copy only where the unit's document, written inside three tick periods, reads `refused` for the file as it
+    stands and states the copy's SHA-256 as `directory_held`; a copy that they refuse with two digests is not
+    the content that the loop holds, and the copy to name is the one of the first digest. The refusal counts only as those
     rules hold it, read afresh under the lock: with `{directory_lock}` held, take their reading, whose baseline is
     the first document that carries the `InvocationID` of the `active` reply as its `run.invocation`, and whose
     deadline is three tick periods behind the read of that baseline. Read `run.directory` of the baseline and of each
@@ -1518,13 +1533,18 @@
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start. First read the line
-    `store table "<table>" at <endpoint>: opened, TableId <id>` of the stopped run and of each run that the
+    `store table "<table>" at <endpoint>: opened, TableId <id>, state <path>` of the stopped run and of each run that the
     journal holds ahead of it, with each run's line of the times in force
     (`journalctl -u kestrike-reconciler --no-pager | grep -E 'times in force|opened, TableId'`), and record
     them. A run prints the line once, directly behind its line of the times in force, and it is the one read
     of the table that run opened ([the reconciler guide](../../agents/reconciler.md#configuration-file)); a
     line of the times in force with no such line behind it is the run of a build that prints none, and its
-    table is unread.
+    table is unread. A line with no `state` behind its `<id>` is an earlier build's.
+    Where one of those lines names another `<path>` than the others, the `state` word of `{config}` changed
+    between two runs, and the run under it held `{store_table}` to the marks of another service or of an
+    earlier time. A withdrawal of that run alone shows no store that went back. Keep the unit stopped, open no
+    step of the store restore on it, and escalate to `{escalation_owner}` with the lines and the `state` word of
+    `{config}`.
     Where one of those lines names another `<table>` or `<endpoint>` than the others, the `table` or the
     `region` word of `{config}` changed between two runs, and the run under the other words read another
     table: it raised the watermark to each record of that table that passed the watermark's checks, also where

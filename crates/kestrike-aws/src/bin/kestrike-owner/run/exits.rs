@@ -1,7 +1,7 @@
 //! The one table of the statuses `run` ends with, and the words of its command line.
 //!
 //! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
-//! starter reads and the text an operator reads cannot differ. The closed set of labels holds eight, of which three park, and a park leaves through a stop or a
+//! starter reads and the text an operator reads cannot differ. A park leaves through a stop or a
 //! rerun, so the table holds no status for a label that parks. A run that keeps its process has no end and no
 //! status, and the usage text says so in one line behind the table's. [`exited`] is the supervisor's reading
 //! of the same table: the label of an end and whether a next start follows it.
@@ -139,9 +139,8 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
 ];
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
-/// start and behind an end by a signal, and the labels. The table is the one table of the exit labels'
-/// words, which the supervisor's shell holds (`kestrike::bind::supervise`): the word a starter gives a run
-/// is the word the supervisor's record states for the volume's last end.
+/// start, and the labels. The table is the one table of the exit labels'
+/// words, which the supervisor's shell holds (`kestrike::bind::supervise`).
 pub(crate) use kestrike::bind::supervise::LABELS;
 /// The word of [`LABELS`] that names a label.
 pub(crate) use kestrike::bind::supervise::word;

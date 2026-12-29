@@ -411,6 +411,14 @@ pub(super) fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
 }
 
 pub(super) fn at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
+    let mut out = asking_at(agent, now, probes);
+    out.probes.retain(|(_, bytes)| bytes[2] != ASK);
+    out
+}
+
+pub(super) const ASK: u8 = 3;
+
+pub(super) fn asking_at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
     agent.turn(
         now,
         Inputs {
@@ -2731,7 +2739,7 @@ fn probing() -> (Agent, Outputs) {
 
 pub(super) fn sent_request(out: &Outputs, to: u64) -> ProbeRequest {
     let (_, bytes) = (out.probes.iter())
-        .find(|(prober, _)| *prober == host(to))
+        .find(|(prober, bytes)| *prober == host(to) && bytes[2] != ASK)
         .unwrap_or_else(|| panic!("no request to {to}"));
     match probe::decode(bytes, host(to), |h| Some(probe_key(h))).unwrap() {
         (from, boot, Message::Request(request)) if (from, boot) == (host(OWN), BOOT) => request,
@@ -4430,7 +4438,8 @@ fn standby_over(
 }
 
 fn asked_by(out: &Outputs) -> Vec<u64> {
-    let mut to: Vec<u64> = out.probes.iter().map(|(prober, _)| prober.get()).collect();
+    let requests = out.probes.iter().filter(|(_, bytes)| bytes[2] != ASK);
+    let mut to: Vec<u64> = requests.map(|(prober, _)| prober.get()).collect();
     to.sort_unstable();
     to
 }

@@ -152,11 +152,13 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the forty-seven cases that mount, `MOUNT_CASE`
+   own user namespace, so the fifty-two cases that mount, `MOUNT_CASE`
    in `scripts/rust-lane.sh`, each take their
-   `not run` path held and pass without their bodies: twenty-six of the
+   `not run` path held and pass without their bodies: twenty-eight of the
    kernel crate's suite, ten of the reconciler's library, four of the
-   campaign supervisor's library and seven of
+   campaign supervisor's library, three of the tools crate's test target
+   `tools`, whose lanes end ahead of the removal of a directory that holds
+   a mount, and seven of
    `crates/kept-threads/src/descriptor_tests.rs`,
    `a_thread_names_itself_under_a_read_only_proc`,
    `a_directory_takes_the_kind_of_the_mount_it_stands_on`,
@@ -211,14 +213,17 @@ Pull requests and pushes to `main` run, in dependency order:
    four start `mount` and `umount` by name, for a bind mount and a tmpfs
    mount in that namespace; the seven of `kept-threads` make tmpfs
    mounts and bind mounts there, and one remounts `/proc` read-only.
-   Four of the listed cases, those of `bind::fuse_base_tests`, mount a
+   Five of the listed cases, the four of `bind::fuse_base_tests` and
+   `a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name`
+   of `bind::equated_names_tests`, mount a
    FUSE file system that a thread of the case's forked copy serves. For them the
    lane's host needs a user and mount namespace that the lane's user can
-   make, and in it a tmpfs mount, a recursive bind of `/proc` and
-   `chroot`; a `/dev/fuse` that the lane's user opens for reading and
+   make; a `/dev/fuse` that the lane's user opens for reading and
    writing; and a kernel that mounts FUSE for the root of a user
-   namespace, as Linux does from 4.18 on. On a host that lacks one of
-   these, each of the four takes
+   namespace, as Linux does from 4.18 on. The four need in that
+   namespace a tmpfs mount, a recursive bind of `/proc` and `chroot` as
+   well. On a host that lacks one of
+   these, each case that needs it takes
    its `not run` path, which fails the case under
    `KESTRIKE_REQUIRE_BODY` with the premise it names, and the lane fails.
    Its headline names the first listed case, in the list's order, that
@@ -424,7 +429,7 @@ Pull requests and pushes to `main` run, in dependency order:
    that holds 1.8 times the step's build in the record of 2026-12-28
    below; the lane's
    deadlines stand
-   85 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   87 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -609,9 +614,10 @@ Pull requests and pushes to `main` run, in dependency order:
    was taken at two Cargo jobs on that host. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 1 minute; in a hand run at two Cargo jobs in a
-   runner service's cgroup on an aarch64 host of 16 CPUs `fmt` itself
-   took 25 seconds. The table `[profile.dev.package.kestrike-tools]` of
+   ahead of that step's 3 minutes. `fmt` itself is one thread over every
+   source of the workspace: on 2026-12-29 it took 49 seconds over 4.3
+   million lines in a cgroup of four CPUs on an aarch64 host of 64 CPUs
+   (Neoverse V2), and 25 seconds on an earlier tree. The table `[profile.dev.package.kestrike-tools]` of
    the workspace's `Cargo.toml`, which sets that level, also outranks the
    `workspace` lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1`, so the lane's steps
    `build-tools-library` and `build` compile the tools crate's library
@@ -688,7 +694,7 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 388 minutes, 85 minutes above the
+   `same_features` among them, sum to 390 minutes, 87 minutes above the
    workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
    to 60 seconds, stand outside that sum. The job holds
    323. The workflow's file stays as it is while the workflow is switched
@@ -775,7 +781,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 388 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 390 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -952,7 +958,7 @@ Pull requests and pushes to `main` run, in dependency order:
    measured. The `took` lines of the first `workspace` job on each
    class are the figures these five deadlines are judged by: a step
    whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 388 minutes of deadlines.
+   to hold is rebalanced inside the lane's 390 minutes of deadlines.
 
    The steps behind the suite have a record in the lane's present
    frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
@@ -2367,15 +2373,15 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,463 cases comes to 36,412 case-seconds in shard 0, with
-  1,725 cases, and to 31,747 in shard 1, with 1,738, at eight workers on a
-  32-vCPU Graviton4 host beside other runs. 2,476 of the cases ran there. The
-  other 987 are reckoned, at 12,792 seconds in all, by the medians of 6.8
+  The registry of 3,647 cases comes to 38,214 case-seconds in shard 0, with
+  1,816 cases, and to 34,138 in shard 1, with 1,831, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,660 of the cases ran there. The
+  other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
   seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
-  `b047608e677d` come to 27,239 and 24,877 by the same seconds, so a minute there
-  stands for 0.83 on the 16-core host, and the shards come to about 506 and 441
-  minutes on it. The longer one ends at 84 percent of the deadline. No shard of
-  this registry has run on that host.
+  `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
+  of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
+  shards come to about 531 and 475 minutes on it. The longer one ends at 89
+  percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -2535,12 +2541,13 @@ when the step's test selection or the nightly pin changes.
   and 719 seconds for 5,531,324 distinct states each, the two that share
   `closedSafety` 753 and 746 for 21,132,893 each, `suffix-attempt-safety` 473 for
   8,605,150 and the two searches behind a lost tenure 652 and 480,
-  the 94 cases of the family `displaced`, which took 3,763 case-seconds at eight
-  workers one case at a time on eight CPUs of that host under the same
-  versions, beside other searches there, `displaced-cleared-no-end` 2,019
-  seconds for 54,914,131 distinct states and `displaced-bad-end` 179 for
-  3,980,354 on shard 0, `displaced-bad-end-no-end` 325 for 10,935,008 and
-  `displaced-attempts-no-end` 225 for 5,177,059 on shard 1,
+  the 103 cases of the family `displaced` beside its replay, which took 3,973
+  case-seconds at eight workers one case at a time on eight CPUs of that host
+  under the same versions, beside other searches there,
+  `displaced-cleared-no-end` 2,109 seconds for 57,392,069 distinct states and
+  `displaced-bad-end` 181 for 4,117,772 on shard 0, `displaced-bad-end-no-end`
+  322 for 11,405,686 and `displaced-attempts-no-end` 247 for 5,358,687 on
+  shard 1,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,
@@ -2548,10 +2555,20 @@ when the step's test selection or the nightly pin changes.
   614 case-seconds at eight workers one case at a time on that host under the
   same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
   distinct states,
-  the 100 payload cases, which took 1,793 case-seconds at eight workers one case
-  at a time on a 32-vCPU share of a Graviton4 host under the same versions,
-  `payload-safety` 416 seconds for 9,039,731 distinct states and
-  `payload-beside-safety` 314 for 6,917,100,
+  the 112 payload cases, which took 2,727 case-seconds at eight workers, three
+  cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
+  same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
+  `payload-beside-safety` 520 for 10,684,597,
+  the 74 rewrite cases, which took 1,513 case-seconds at eight workers on eight
+  CPUs, one case at a time beside three such runs on the other CPUs of a 32-vCPU
+  share of a Graviton4 host under the same versions,
+  `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
+  and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
+  the 50 tail cases, which took 938 case-seconds at eight workers on eight CPUs,
+  one case at a time beside three such runs on the other CPUs of a 32-vCPU share
+  of a Graviton4 host under the same versions,
+  `tail-broad-any-role-two-fills-safety` 213 seconds for 6,566,507 distinct states
+  and `tail-broad-any-role-third-tenure-safety` 143 for 4,555,416,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of

@@ -78,6 +78,8 @@ pub(crate) struct ReturnWords {
     /// Whether the storage asks the store for a certified end. Service sets and clears it under the pool gate, and a
     /// claim refused for room sets it there while a slot is retired.
     pub(crate) asks: AtomicBool,
+    /// `presses` is true when the request reported by `asks` serves a claim.
+    pub(crate) presses: AtomicBool,
     /// Whether a retired slot awaits its return: a retirement sets it under the pool gate, and service clears it
     /// there once no slot is retired.
     pub(crate) awaited: AtomicBool,
