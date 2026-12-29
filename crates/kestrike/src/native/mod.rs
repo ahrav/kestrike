@@ -290,6 +290,10 @@ pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, Op
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_shown};
+#[cfg(test)]
+pub(crate) use ena_reset::{DEV_RESET, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS};
 #[cfg(test)]
 pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
 #[cfg(test)]

@@ -602,7 +602,9 @@ pub(crate) use held_directory::{
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use held_memory::ScratchStart;
-pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing, apart};
+pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
+#[cfg(test)]
+pub(crate) use held_memory::{KILLED_AT, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
