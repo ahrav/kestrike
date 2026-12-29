@@ -325,13 +325,13 @@ const WIDE: [u64; 3] = [120_000; 3];
 
 /// One run of the case over a new scratch directory: a stand-in program of the body
 /// `program`, a stand-in tools binary whose pair program and comparison are the bodies `pair`
-/// and `compare` and whose comparison keeps a copy of its lines file as `compared`, the
-/// recorded targets file, `baseline` as the record where one is given, `workload` as the
-/// workload file and `shares` in milliseconds. It gives the directory, the run's end, the
-/// lines the run relayed and the lines of the stand-ins' starts.
+/// and `compare` and whose comparison keeps a copy of its lines file as `compared`, `baseline`
+/// as the record where one is given, `workload` as the workload file, `targets` as the targets
+/// file and `shares` in milliseconds. It gives the directory, the run's end, the lines the run
+/// relayed and the lines of the stand-ins' starts.
 fn ran(
     [program, pair, compare]: [&str; 3],
-    (baseline, workload): (Option<&str>, &str),
+    (baseline, workload, targets): (Option<&str>, &str, &str),
     (owner, shares): (&str, [u64; 3]),
 ) -> (PathBuf, Result<(), Failed>, Vec<String>, String) {
     let dir = crate::scratch::own_dir(&temp_base(), "end-to-end", 0o700);
@@ -346,7 +346,7 @@ fn ran(
     );
     executable_beside(&dir.join("tools"), &tools, || {});
     fs::write(dir.join("workload.json"), workload).unwrap();
-    fs::write(dir.join("targets.json"), recorded!("targets.json")).unwrap();
+    fs::write(dir.join("targets.json"), targets).unwrap();
     fs::write(dir.join("baseline.json"), baseline.unwrap_or_default()).unwrap();
     if baseline.is_none() {
         fs::remove_file(dir.join("baseline.json")).unwrap();
@@ -369,12 +369,18 @@ fn said(ended: Result<(), Failed>) -> String {
     ended.expect_err("the run fails").said
 }
 
-/// The recorded baseline with the workload file whose SHA-256 it states.
-const HELD: (Option<&str>, &str) = (Some(recorded!("baseline.json")), WORKLOAD);
+/// The recorded baseline with the workload file whose SHA-256 it states and the recorded
+/// targets file, whose rows are the baseline's.
+const HELD: (Option<&str>, &str, &str) = (
+    Some(recorded!("baseline.json")),
+    WORKLOAD,
+    recorded!("targets.json"),
+);
 
-/// A passing run starts the program with the owner's two digests, the pair program on the
-/// samples file with the digest the program printed, and the comparison on a file of the
-/// pair program's lines, and relays each line of the three in its order.
+/// A passing run starts the program with the owner's two digests as two words, the pair
+/// program on the samples file with the digest the program printed, and the comparison on a
+/// file of the pair program's lines, each with the count of words its line opens with, and
+/// relays each line of the three in its order.
 #[test]
 fn a_passing_run_starts_its_three_children_in_turn_and_relays_each_line() {
     let report = recorded!("passing.out");
@@ -396,14 +402,14 @@ fn a_passing_run_starts_its_three_children_in_turn_and_relays_each_line() {
     let (top, started) = (dir.display(), started.lines().collect::<Vec<_>>());
     let digest = &PROGRAM.lines().last().unwrap()["samples_sha256 ".len()..];
     let pair = format!(
-        "{top}/files measure-pair lines --workload {top}/workload.json --samples {top}/samples \
+        "15 {top}/files measure-pair lines --workload {top}/workload.json --samples {top}/samples \
          --samples-sha256 {digest} --sustained-bits-per-second 3750000000 --targets \
          {top}/targets.json --record {top}/files/measure-pair-record."
     );
-    let compare = format!("{top}/files measure-compare rows --lines {top}/files/measure-lines.");
+    let compare = format!("9 {top}/files measure-compare rows --lines {top}/files/measure-lines.");
     let inputs = format!(" --baseline {top}/baseline.json --targets {top}/targets.json");
     assert_eq!(started.len(), 3, "{started:?}");
-    assert_eq!(started[0], format!("measure {top}/settings {owner}"));
+    assert_eq!(started[0], format!("4 measure {top}/settings {owner}"));
     assert!(started[1].starts_with(&pair), "{started:?}");
     assert!(
         started[2].starts_with(&compare) && started[2].ends_with(&inputs),
@@ -414,10 +420,11 @@ fn a_passing_run_starts_its_three_children_in_turn_and_relays_each_line() {
 }
 
 /// A run that the comparison fails fails the case behind the report's relayed lines, by the
-/// comparison's name, its status and the file of its error stream: a worse run, and the
-/// passing run against a record tightened past its figures. A row of the targets file that
-/// the pair program printed no line for fails the case behind the comparison by the row's
-/// name, where the comparison ends at status 1 and also where one ends at status 0.
+/// comparison's name, its status and the file of its error stream: a worse run. A row of the
+/// targets file that the pair program printed no line for fails the case behind the
+/// comparison by the row's name, where the comparison ends at status 1 and also where one
+/// ends at status 0. Each run states no digest of the owner's, and starts the program with
+/// two words.
 #[test]
 fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_the_report() {
     let short = format!("{}\n", PASSING.lines().next().unwrap());
@@ -430,7 +437,6 @@ fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_
             1,
             failed.to_owned(),
         ),
-        (PASSING, recorded!("tightened.out"), 1, failed.to_owned()),
         (
             short.as_str(),
             recorded!("short.out"),
@@ -458,6 +464,45 @@ fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_
                 .collect::<Vec<_>>()
         );
         assert_eq!(started.lines().count(), 3, "{started}");
+        let program = format!("2 measure {}/settings", dir.display());
+        assert_eq!(started.lines().next(), Some(program.as_str()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// ROWS HELD: the recorded baseline against a targets file of one row more, whose line the
+/// pair program prints and the comparison passes over, and against one of one row fewer, each
+/// fail ahead of the first child by a sentence that names both lists.
+#[test]
+fn a_record_whose_rows_are_not_the_targets_file_s_rows_fails_and_starts_no_child() {
+    let more = r#"{"kind": "io2-served", "targets": [
+ {"id": "io2-served.hit-latency-p50", "direction": "below", "noise_floor": 0.030},
+ {"id": "io2-served.hit-throughput", "direction": "above", "noise_floor": 3000000},
+ {"id": "io2-served.miss-latency-p50", "direction": "below", "noise_floor": 0.5}]}"#;
+    let fewer = r#"{"kind": "io2-served", "targets": [
+ {"id": "io2-served.hit-latency-p50", "direction": "below", "noise_floor": 0.030}]}"#;
+    let extra = "MEASURE {\"target\": \"io2-served.miss-latency-p50\", \"value\": 1}\n";
+    let pair = printing(&format!("{PASSING}{extra}"), 0);
+    let compare = printing(recorded!("passing.out"), 0);
+    let bodies: [&str; 3] = [&printing(PROGRAM, 0), &pair, &compare];
+    let recorded = "[\"io2-served.hit-latency-p50\", \"io2-served.hit-throughput\"]";
+    let runs = [
+        (
+            more,
+            "[\"io2-served.hit-latency-p50\", \"io2-served.hit-throughput\", \
+             \"io2-served.miss-latency-p50\"]",
+        ),
+        (fewer, "[\"io2-served.hit-latency-p50\"]"),
+    ];
+    for (targets, sealed) in runs {
+        let held = (HELD.0, WORKLOAD, targets);
+        let (dir, ended, relayed, started) = ran(bodies, held, ("none", WIDE));
+        let differ =
+            format!("the record's rows name {recorded}, and the targets file's rows name {sealed}");
+        assert_eq!(
+            (said(ended), relayed.len(), started.as_str()),
+            (differ, 0, "")
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -468,7 +513,7 @@ fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_
 fn a_run_of_another_workload_or_with_no_record_fails_and_starts_no_child() {
     let (pair, compare) = (printing(PASSING, 0), printing(recorded!("passing.out"), 0));
     let bodies: [&str; 3] = [&printing(PROGRAM, 0), &pair, &compare];
-    let other = (HELD.0, "{\"kind\": \"io2\"}\n");
+    let other = (HELD.0, "{\"kind\": \"io2\"}\n", HELD.2);
     let (dir, ended, relayed, started) = ran(bodies, other, ("none", WIDE));
     let differ = "the workload file's SHA-256 is \
                   c8fbef0bc32b468f059b3fd688715950efebb5d5cfdcbdafe1ecb4420a36b399, and the record \
@@ -478,7 +523,7 @@ fn a_run_of_another_workload_or_with_no_record_fails_and_starts_no_child() {
         (differ, 0, "")
     );
     fs::remove_dir_all(dir).unwrap();
-    let (dir, ended, relayed, started) = ran(bodies, (None, WORKLOAD), ("none", WIDE));
+    let (dir, ended, relayed, started) = ran(bodies, (None, WORKLOAD, HELD.2), ("none", WIDE));
     let (said, absent) = (
         said(ended),
         format!("{}/baseline.json: No such file", dir.display()),

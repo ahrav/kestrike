@@ -1,7 +1,8 @@
-//! The cases of the comparison: a boundary table for both directions, worked by hand; a
-//! property over drawn rows against a predicate over whole thousandths; two controls, each a
-//! planted comparison that a row of the table rejects; and the case that holds the two marks
-//! that refuse a line to the pair program's texts.
+//! The cases of the comparison: a boundary table for both directions, worked by hand, whose
+//! rows are judged together and each alone; a property over drawn rows against a predicate
+//! over whole thousandths; two controls, each a planted comparison that a row of the table
+//! rejects; and the case that holds the two marks that refuse a line to the pair program's
+//! texts.
 
 use super::{Compared, REFUSED_MARKS, compared};
 use crate::measure::tape::draw;
@@ -83,8 +84,9 @@ fn judged(judge: Judge, table: &str) -> Compared {
 }
 
 /// Fails unless `judge` gives each row of [`TABLE`] its word, counts the words in the closing
-/// line, notes the line whose target the record lacks, fails the run, and passes the run of
-/// the table's clear rows alone.
+/// line, notes the line whose target the record lacks, fails the run, passes the run of the
+/// table's clear rows alone, and fails the run of each row alone exactly where the row's word
+/// is not `clear`.
 fn each_row_of_the_table_takes_its_word(judge: Judge) {
     let report = judged(judge, TABLE);
     for row in TABLE.lines() {
@@ -108,6 +110,15 @@ fn each_row_of_the_table_takes_its_word(judge: Judge) {
         .collect();
     let passed = !judged(judge, &clear.join("\n")).failed;
     assert!(passed, "a run of clear rows passes");
+    for row in TABLE.lines() {
+        let (name, word) = (row.split(' ').next(), row.split(' ').next_back());
+        assert_eq!(
+            judged(judge, row).failed,
+            word != Some("clear"),
+            "whether the run of the row {} alone fails",
+            name.expect("a name")
+        );
+    }
 }
 
 /// COMPARED: each row of the boundary table takes its word, in both directions.

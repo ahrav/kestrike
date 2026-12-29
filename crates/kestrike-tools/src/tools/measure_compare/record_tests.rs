@@ -1,7 +1,8 @@
 //! The cases of the record's reader. [`RECORD`] is written by hand. One table takes one member
 //! out of it at a time, at each depth of the form, and requires the refusal that names the
 //! member; a second changes one point of it at a time, for a member that is unknown or of
-//! another type and for a figure or a spread that the runs do not give.
+//! another type, for a digest outside its form and for a figure or a spread that the runs do not
+//! give.
 
 use super::Record;
 use crate::json::{self, Value};
@@ -108,10 +109,14 @@ fn negative_control_a_reader_that_defaults_a_missing_member_takes_the_record() {
 
 /// One change of [`RECORD`] a line: a text that stands in it once, the text in its place and
 /// the refusal. The figure's two rows are a run's token that is not the median, and the
-/// median's value under a token that no run printed.
+/// median's value under a token that no run printed. The two digests' rows are 64 digits with
+/// one of them uppercase, and 63 digits.
 const CHANGED: &str = r#""form": 1 => "form": 2 => form: is not 1
 "kind": "k", => "kind": "k", "note": 1, => note: the member is unknown
 "client": "c7g" => "client": 7 => hosts.client: is not a string
+"volume": "io2"} => "volume": "io2", "zone": "z"} => hosts.zone: the member is unknown
+000aa" => 000aA" => workload_sha256: is not 64 lowercase hexadecimal digits
+000bb" => 00bb" => seal.sha256: is not 64 lowercase hexadecimal digits
 "sizes": {"8192": 7} => "sizes": [] => runs[0].sizes: is not an object
 "seed": 5 => "seed": 4 => runs[4].seed: repeats an earlier run's seed
 "g1", => "g0", "g1", => gate_runs: holds another count of entries than five

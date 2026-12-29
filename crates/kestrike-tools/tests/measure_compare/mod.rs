@@ -111,7 +111,8 @@ floor|targets.json|, "noise_floor": 3000000||targets[1]: states no noise_floor
 other-line|lines|MEASURE {"target": "io2-served.hit-t|GETS {"target": "io2-served.hit-t|line 2: is no MEASURE line
 twice|lines|io2-served.hit-throughput|io2-served.hit-latency-p50|line 2: repeats the target of an earlier line
 no-install|lines|{"owner_unstated": 1}|{"owner_unstated": 1, "no_install": 1}|line 2: carries the mark no_install
-no-digests|lines|"high": 0.440|"high": 0.440, "members": {"no_digests": 1}|line 1: carries the mark no_digests"#;
+no-digests|lines|"high": 0.440|"high": 0.440, "members": {"no_digests": 1}|line 1: carries the mark no_digests
+marks-unread|lines|{"owner_unstated": 1}|["no_install"]|line 2: is no MEASURE line"#;
 
 /// An input that cannot be judged ends the tool at status 1 with an empty standard output and
 /// one line on standard error, which names the file and the reason: a run with no record, a
