@@ -1083,6 +1083,18 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     let dangling = scratch.path("dangling.conf");
     std::os::unix::fs::symlink(scratch.path("absent.conf"), &dangling).unwrap();
     assert_eq!(load(&dangling), refused(FileError::Link));
+    // The loader's walk has no proc arm: a file below a link of the process file system is refused by the entry
+    // of that file system the walk read. The walk with the arm would name the file's parent as given.
+    let through = Path::new("/proc/self/root").join(valid.strip_prefix("/").unwrap());
+    assert_eq!(
+        fs::read(&through).ok().as_deref(),
+        Some(VALID.as_bytes()),
+        "the premise: the path through /proc/self/root leads to the valid file"
+    );
+    assert_eq!(
+        load(&through),
+        refused(FileError::Above(PathBuf::from("/proc/self/root")))
+    );
     // A path through a directory closed to search is one the kernel does not resolve for a caller that is not
     // root, so the loader refuses it as `Open`; each expected value is the kernel's own answer for the path.
     let closed = scratch.path("closed");
