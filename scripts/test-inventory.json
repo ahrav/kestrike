@@ -546,6 +546,7 @@
             "failover::rollout::tests::ended::a_sealed_exit_that_lost_to_a_takeover_is_read_against_its_transfer",
             "failover::rollout::tests::ended::a_role_changed_lineage_read_ahead_of_the_ended_exit_counts_once_the_exit_is_read",
             "failover::rollout::tests::standstill::a_halt_a_done_color_and_a_gate_with_no_wave_run_no_count_but_under_a_hold",
+            "failover::rollout::tests::standstill::a_hold_counts_from_its_first_tick_and_no_step_under_it_sets_the_count_back",
             "failover::rollout::tests::standstill::a_step_of_the_wave_starts_the_count_and_a_handoff_or_a_host_that_rolls_does_not",
             "failover::rollout::tests::standstill::a_wave_that_stands_still_raises_the_hold_alarm_whatever_it_waits_for",
             "failover::rollout::tests::wide::a_transfer_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format",
