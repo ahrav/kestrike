@@ -10,7 +10,7 @@ use super::inputs::Reader;
 use super::loads::{
     self, Answer, Ask, Beside, Flags, Load, Pace, Peer as _, Planned, Said, Stated, Tenure, Waits,
 };
-use super::memory::Far;
+use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
 use super::peer::{Peer, Setup, Wire};
@@ -32,6 +32,8 @@ pub(crate) const STORE: &str = "STORE_MS";
 pub(crate) const SENDS: &str = "SENDS";
 const WAIT_NS: u64 = 600_000_000_000;
 const LAY: &str = "lay";
+/// The processors that a peer's thread leaves: one for the checks and one for the lane and the recovery's helpers.
+const BESIDE_A_PEER: usize = 2;
 
 /// The words of a run of the shipped owner beside those of the measure command.
 pub(crate) struct Turned {
@@ -108,7 +110,7 @@ struct Dialed<'s, 'e> {
     laid: Option<(Far, Receiver<Wire>)>,
     bodies: &'e [u8],
     classes: &'e [Class],
-    cpu: Option<usize>,
+    cpus: Vec<usize>,
     peer: Option<Peer<'s>>,
 }
 
@@ -142,7 +144,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 wire,
                 bodies: self.bodies,
                 classes: self.classes,
-                cpu: self.cpu,
+                cpus: std::mem::take(&mut self.cpus),
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -180,14 +182,13 @@ pub(super) fn beside<R: Send>(
         true => Err("the owner's life ended ahead of the load's stop".to_owned()),
         false => Ok(()),
     };
-    let (cpu, aside) = (seats.peers.first().copied(), seats.recovery);
+    let (cpus, aside) = (seats.peers.clone(), seats.recovery);
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
-            let placed = if cpu.is_some() {
-                aside.apply_current()
-            } else {
-                Ok(())
+            let placed = match cpus.is_empty() {
+                true => Ok(()),
+                false => aside.apply_current(),
             };
             std::thread::scope(|scope| {
                 let mut peer = Dialed {
@@ -196,7 +197,7 @@ pub(super) fn beside<R: Send>(
                     laid: Some(laid),
                     bodies,
                     classes,
-                    cpu,
+                    cpus,
                     peer: None,
                 };
                 let waits = Waits {
@@ -273,7 +274,8 @@ fn core(cpu: usize) -> Result<Vec<usize>, String> {
 }
 
 /// Seats of the owner on `owner` and of the other threads on `rest`, on the owner's memory node where the host states
-/// one. The owner's core and the peer's core run no other thread of the run.
+/// one. The owner's core and each peer thread's core run no other thread of the run. A session of the peer has a
+/// thread of its own where two processors are left behind it for the checks and the lane.
 pub(super) fn seated(
     owner: u32,
     rest: CpuSet,
@@ -286,16 +288,29 @@ pub(super) fn seated(
     let mut free: Vec<usize> = (rest.cpus().filter(near))
         .filter(|cpu| !held.contains(cpu))
         .collect();
-    let peer = free
-        .pop()
-        .ok_or("seats: no processor is left for the peer")?;
-    let held = core(peer)?;
-    free.retain(|cpu| !held.contains(cpu));
+    let mut peers = Vec::new();
+    for _ in 0..PEERS {
+        let Some(peer) = free.last().copied() else {
+            break;
+        };
+        let held = core(peer)?;
+        let left: Vec<usize> = (free.iter().copied())
+            .filter(|cpu| !held.contains(cpu))
+            .collect();
+        if left.len() < BESIDE_A_PEER {
+            break;
+        }
+        free = left;
+        peers.push(peer);
+    }
+    if peers.is_empty() {
+        return Err("seats: no processor is left for the peer".to_owned());
+    }
     Ok(Seats {
         owner: Some(owner),
         recovery: CpuSet::from_cpus(&free).ok_or("seats: a processor is beyond the mask")?,
         node,
-        peers: vec![peer],
+        peers,
     })
 }
 

@@ -337,9 +337,13 @@ fn seats_keep_the_owner_s_core_and_the_peer_s_core_to_themselves_on_the_owner_s_
     let recovery: Vec<usize> = seats.recovery.cpus().collect();
     assert_eq!(
         (seats.owner, seats.node, seats.peers),
-        (Some(2), Some(0), vec![14])
+        (Some(2), Some(0), vec![14, 12])
     );
-    assert_eq!(recovery, [0, 4, 8, 12]);
+    assert_eq!(recovery, [0, 8]);
+    let few = CpuSet::from_cpus(&[0, 4, 8, 12]).unwrap();
+    let seats = seated(2, few, &node, &core).expect("seats of one peer");
+    assert_eq!(seats.peers, [12]);
+    assert_eq!(seats.recovery.cpus().collect::<Vec<_>>(), [0, 8]);
     let alone = CpuSet::from_cpus(&[1, 3, 10]).unwrap();
     assert!(
         seated(2, alone, &node, &core).is_err(),
