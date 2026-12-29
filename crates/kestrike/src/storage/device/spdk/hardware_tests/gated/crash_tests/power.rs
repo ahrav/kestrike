@@ -424,17 +424,25 @@ fn foreign(at: (&Path, &Base), state: State) -> [Trip; 5] {
 }
 
 /// A connection to no owner whose first call runs `plant` behind the fill's whole request. Each call is then
-/// acknowledged by `acks`, or with none ends as a channel that ended. Its look at the peer's end gives `ended`'s
-/// first flag, or fails with `ended`'s words where it holds some, and each look raises the second flag.
+/// acknowledged by `acks`, or with none ends as a channel that ended. Its look at the peer's end is `ended`'s.
 struct Planting<'c, P> {
     plant: Option<P>,
     acks: Option<Counting<'c>>,
     ended: Option<Ended>,
 }
 
-/// What a connection's look at its peer's end gives: the flag of whether the peer has ended, the flag that the
-/// look was taken, and the words of a look that fails.
-type Ended = (Arc<AtomicBool>, Arc<AtomicBool>, Option<&'static str>);
+/// What a connection's look at its peer's end gives, and the flags it raises.
+#[derive(Clone, Default)]
+struct Ended {
+    /// Whether the peer has ended.
+    gone: Arc<AtomicBool>,
+    /// Raised by each look.
+    looked: Arc<AtomicBool>,
+    /// Raised as the thread that looked ends: the fill's watcher has then decided.
+    left: Arc<AtomicBool>,
+    /// The words of a look that fails.
+    failure: Option<&'static str>,
+}
 
 impl<P: FnOnce()> Call for Planting<'_, P> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
@@ -448,9 +456,15 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
     }
 
     fn ending(&self) -> Option<Box<dyn Fn() -> Result<bool, String> + Send>> {
-        let (gone, looked, failure) = self.ended.clone()?;
+        let Ended {
+            gone,
+            looked,
+            left,
+            failure,
+        } = self.ended.clone()?;
         Some(Box::new(move || {
             looked.store(true, Ordering::Release);
+            raised_at_the_thread_s_end(&left);
             match failure {
                 Some(why) => Err(why.to_owned()),
                 None => Ok(gone.load(Ordering::Acquire)),
@@ -463,7 +477,7 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
 /// that armed the state, over a connection to no owner whose first call runs `plant` with the cycle's state
 /// directory and base and the flag that the fill's one line raises, and that acknowledges every act where
 /// `acks` is set. With a clock `now` the fill is the relay's on that clock, [`held_fill_at`], and with `ended`
-/// the connection gives the look of those flags at its peer's end. It returns the fill's exit and what it wrote.
+/// the connection gives that look at its peer's end. It returns the fill's exit and what it wrote.
 fn planted(
     ((state, name), acks): ((State, &str), bool),
     (now, ended): (Option<Shared<'_>>, Option<Ended>),
@@ -503,43 +517,77 @@ fn planted(
     filled
 }
 
+thread_local! {
+    /// The flag that this thread raises as it ends, once a clock or a look of a case lodged one with it.
+    static AT_END: RefCell<Option<AtEnd>> = const { RefCell::new(None) };
+}
+
+/// Raises its flag at its drop.
+struct AtEnd(Arc<AtomicBool>);
+
+impl Drop for AtEnd {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// Lodges `ended` with the calling thread, which raises it as it ends. A clock or a look of a case calls this
+/// on the thread of the fill's watcher: that thread ends behind what the watcher decided, so a call that stays
+/// outstanding until the flag stands is released behind that decision and not behind the watcher's question.
+fn raised_at_the_thread_s_end(ended: &Arc<AtomicBool>) {
+    AT_END.with_borrow_mut(|lodged| {
+        lodged.get_or_insert_with(|| AtEnd(Arc::clone(ended)));
+    });
+}
+
 /// While a call is outstanding the fill takes a hold only inside the end of that call: one limit, 160 s here,
 /// behind the reading of the fill's clock ahead of the request. A confirmed trip record that the watcher first
 /// reads at that end gives no `INSTANT` line, and the fill exits 1 behind the call's error. The same record read
 /// a microsecond inside the end gives the line, and the fill exits 0 behind its cut. The clock reads 0 ahead of
-/// the request and the row's reading behind it, which the watcher takes behind the record. The call stays
-/// outstanding until the watcher read the clock or the line stands, or until [`SPAN`] of the real clock, which
-/// bounds a watcher that reads neither: the row holds that the clock was read.
+/// the request, on the fill's thread, and the row's reading on every other thread, where the watcher takes it
+/// behind the record. The call stays outstanding until the line stands or the watcher's thread has ended, so
+/// its error closes the word behind the watcher's decision alone: a watcher that took the record at the end
+/// finds the word open and prints. [`SPAN`] of the real clock bounds a watcher that does neither, and the row
+/// holds that the call was released ahead of that bound.
 #[test]
 fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_call_and_its_line_a_microsecond_inside()
  {
     const END: u64 = 160_000_000;
     let at = FILLS[0];
     for (reading, exit, line) in [(END, 1, ""), (END - 1, 0, "\nINSTANT segment-write\n")] {
-        let (readings, read) = (AtomicU64::new(0), AtomicBool::new(false));
-        let now = || match readings.fetch_add(1, Ordering::AcqRel) {
-            0 => Some(0),
-            _ => {
-                read.store(true, Ordering::Release);
-                Some(reading)
+        let (read, decided) = (AtomicBool::new(false), AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
+        let fill = std::sync::OnceLock::new();
+        let now = || {
+            let thread = std::thread::current().id();
+            if *fill.get_or_init(|| thread) == thread {
+                return Some(0);
             }
+            raised_at_the_thread_s_end(&ended);
+            read.store(true, Ordering::Release);
+            Some(reading)
         };
         let filled = planted((at, false), (Some(&now), None), |(dir, base), seen| {
             let trip = trip_of((dir, base), (1, at.0));
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
             let begun = Reading::now();
-            let decided = || match exit {
+            let released = || match exit {
                 0 => seen.load(Ordering::Acquire),
-                _ => seen.load(Ordering::Acquire) || read.load(Ordering::Acquire),
+                _ => seen.load(Ordering::Acquire) || ended.load(Ordering::Acquire),
             };
-            while !decided() && begun.elapsed() < SPAN {
+            while !released() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            decided.store(released(), Ordering::Release);
         });
         assert_eq!(filled, (exit, line.to_owned()), "read at {reading}");
         assert!(
             read.load(Ordering::Acquire),
             "read at {reading}: the watcher read the clock behind the record"
+        );
+        assert!(
+            decided.load(Ordering::Acquire),
+            "read at {reading}: the call stayed outstanding until the watcher had decided"
         );
     }
 }
@@ -549,35 +597,40 @@ fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_cal
 /// and the fill exits 1 behind its call, which ends with no reply. Beside an owner that has not ended at the
 /// look, the same record gives the line and the fill exits 0 behind its cut. The connection's flag of the end
 /// stands ahead of the record here, so the look that follows the record's read finds it. The call stays
-/// outstanding until the look was taken or the line stands, or until [`SPAN`] of the real clock, which bounds a
-/// watcher that does neither: the row holds that the look was taken.
+/// outstanding until the line stands or the watcher's thread has ended, so its error closes the word behind the
+/// watcher's decision alone: a watcher that passed over the look's answer finds the word open and prints.
+/// [`SPAN`] of the real clock bounds a watcher that does neither, and the row holds that the look was taken and
+/// that the call was released ahead of that bound.
 #[test]
 fn a_fill_prints_no_line_for_an_owner_that_ended_behind_its_confirmed_record_and_ahead_of_the_fill_s_look()
  {
     let at = FILLS[0];
     for (ends, exit, line) in [(true, 1, ""), (false, 0, "\nINSTANT segment-write\n")] {
-        let (gone, looked) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let ended = (Arc::clone(&gone), Arc::clone(&looked), None);
+        let ended = Ended::default();
+        let (gone, looked) = (Arc::clone(&ended.gone), Arc::clone(&ended.looked));
+        let (left, decided) = (Arc::clone(&ended.left), AtomicBool::new(false));
         let filled = planted((at, false), (None, Some(ended)), |(dir, base), seen| {
             gone.store(ends, Ordering::Release);
             let trip = trip_of((dir, base), (1, at.0));
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
             let begun = Reading::now();
-            let decided = || match ends {
-                true => seen.load(Ordering::Acquire) || looked.load(Ordering::Acquire),
+            let released = || match ends {
+                true => seen.load(Ordering::Acquire) || left.load(Ordering::Acquire),
                 false => seen.load(Ordering::Acquire),
             };
-            while !decided() && begun.elapsed() < SPAN {
+            while !released() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            decided.store(released(), Ordering::Release);
         });
         assert_eq!(filled, (exit, line.to_owned()), "the owner ended: {ends}");
         assert!(
             looked.load(Ordering::Acquire),
             "the owner ended: {ends}: the fill looked at its connection's end"
+        );
+        assert!(
+            decided.load(Ordering::Acquire),
+            "the owner ended: {ends}: the call stayed outstanding until the watcher had decided"
         );
     }
 }
@@ -602,12 +655,11 @@ fn a_fill_prints_no_line_behind_a_look_at_its_owner_s_end_that_failed_and_exits_
                 "the poll of the connection: InvalidInput",
             ] {
                 let words = format!("the fill's look at its owner's end: {failure}");
-                let looked = Arc::new(AtomicBool::new(false));
-                let ended = (
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::clone(&looked),
-                    Some(failure),
-                );
+                let ended = Ended {
+                    failure: Some(failure),
+                    ..Ended::default()
+                };
+                let looked = Arc::clone(&ended.looked);
                 let fill = || {
                     planted((at, true), (None, Some(ended)), |(dir, base), _| {
                         let trip = trip_of((dir, base), (1, at.0));
