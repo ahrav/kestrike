@@ -10,15 +10,18 @@
 //!   behind that open, the process table shows under that ID the start tick and the command line that the
 //!   child's `start` line holds and the descriptor then reads its process as not ended. From its open on,
 //!   the descriptor names one process, whatever its ID names later, so the signal cannot move to another
-//!   process, and that process ran through both reads, so they read it and no other. Ahead of the open
-//!   the identity is the agreement of the three, the process ID, the start tick and the command line: a
-//!   process that took the ID behind the recorded child's end, in the same tick and under the same
-//!   command line, would pass it, and so would one of another boot, since the record holds no mark of
-//!   its boot. The comparison holds for a program that keeps the command line it was launched with: a
-//!   child started through an interpreter line, or one that rewrites its arguments, shows another
-//!   command line than its `start` line holds, so it is never held, never signalled and never read as
-//!   one that runs. A process that ends between the comparison and the signal takes the signal as an
-//!   ended process does, or the kernel answers that none is there.
+//!   process. The tick and the command line are read by the process table's path, under that ID: the
+//!   process ran through both reads, so they are the held process's where no mount covers that process's
+//!   entry of the table, and no further. The caller stands in the PID namespace of the supervisor that
+//!   wrote the record, as in its time namespace (CLOCK-OF-THE-RECORD): in another one the recorded ID
+//!   names another process, or none. Ahead of the open the identity is the agreement of the three, the
+//!   process ID, the start tick and the command line: a process that took the ID behind the recorded
+//!   child's end, in the same tick and under the same command line, would pass it, and so would one of
+//!   another boot, since the record holds no mark of its boot. The comparison holds for a program that
+//!   keeps the command line it was launched with: a child started through an interpreter line, or one
+//!   that rewrites its arguments, shows another command line than its `start` line holds, so it is never
+//!   held, never signalled and never read as one that runs. A process that ends between the comparison
+//!   and the signal takes the signal as an ended process does, or the kernel answers that none is there.
 //! - ONE-SIGNAL: a call sends one `SIGKILL`, to that one process. The supervisor, the other processes of
 //!   its unit and a process group are sent nothing. The supervisor's shell sends no `SIGKILL`
 //!   (DESCRIPTOR-ONLY of `shell`); this module is no part of the shell.
@@ -71,9 +74,11 @@ pub struct Killed {
     pub pid: u32,
     /// The time of the child's `start` line in the supervisor's record.
     pub start_us: u64,
-    /// The boot clock's reading right ahead of the signal.
+    /// The boot clock's reading right ahead of the signal, and 0 where the clock refused that reading
+    /// twice.
     pub before_us: u64,
-    /// The boot clock's reading right behind the call that sent it.
+    /// The boot clock's reading right behind the call that sent it, and the first reading where the clock
+    /// refused this one twice.
     pub after_us: u64,
 }
 
@@ -140,7 +145,8 @@ pub enum Unkilled {
     Descriptor(io::Error),
     /// No descriptor is held to the record: the process under the recorded ID is not the recorded child,
     /// or has ended (HELD-TO-THE-RECORD). It also stands for a process whose start tick or command line
-    /// could not be read.
+    /// could not be read, and for a recorded child that runs and whose command line no longer reads as
+    /// its `start` line holds it.
     Unheld,
     /// The signal was refused.
     Signal(io::Error),
@@ -183,8 +189,15 @@ impl std::error::Error for Unkilled {}
 ///
 /// Behind a signal that was sent it returns the note with the result of the kill file's write. `Ok` says
 /// that the kernel took the `SIGKILL` for the recorded child, whatever the second value holds, and no
-/// more: how the child ended is what its `end` line states. A second kill would reach the supervisor's
-/// next child.
+/// more: how the child ended is what its `end` line states. It says so for a caller in the PID namespace
+/// of the supervisor that wrote the record (HELD-TO-THE-RECORD). A second kill reaches the supervisor's
+/// next child once that child's `start` line stands in the record, and is refused until then.
+///
+/// The caller is another process than the record's newest child: behind a signal to itself no note is
+/// written and nothing returns. And the caller has the signals that answer a write ignored or handled
+/// ahead of the call, as the owner program's entry sets them: where the note's write meets a file size
+/// limit, such a signal at its default action ends the caller behind the sent `SIGKILL`. The function
+/// changes no signal's disposition.
 ///
 /// # Errors
 ///
@@ -264,16 +277,19 @@ fn command_line(proc: &Path, pid: u32) -> Option<Vec<u8>> {
     Some(line)
 }
 
-/// The note of the kill file in the state directory `state`, and `None` where no kill file stands. It takes
-/// no lock and follows no link at the file's name. The file is read whole or refused: one longer than
-/// [`READ_BYTES`] holds no note, whatever its first bytes read as.
+/// The note of the kill file in the state directory `state`, and `None` where no kill file stands. It
+/// holds the directory first, as [`kill`] does, takes no lock and follows no link at the file's name. The
+/// file is read whole or refused: one longer than [`READ_BYTES`] holds no note, whatever its first bytes
+/// read as.
 ///
 /// # Errors
 ///
-/// The error of the open, other than for a state directory with no kill file, and of the read;
-/// `InvalidData` for a file that holds no note as [`kill`] writes it.
+/// The error of the hold of the state directory, `NotFound` for a directory that does not stand among
+/// them; the error of the file's open, other than for a state directory with no kill file, and of the
+/// read; `InvalidData` for a file that holds no note as [`kill`] writes it.
 pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
-    let file = match HeldDirectory::regular_at(&state.join(KILL_NAME), false) {
+    let state = HeldDirectory::open(state)?;
+    let file = match state.regular(OsStr::new(KILL_NAME), false) {
         Ok(file) => file,
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
