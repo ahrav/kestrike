@@ -67,16 +67,19 @@ pub(crate) enum Files {
     Named,
 }
 
-/// For an unheld start, native initialization uses the resolved path that [`apart`](crate::bind::apart) checked.
+/// Every initialization uses `placed` to select its hugepage directory. For `held: None`, `placed` checks that `config.hugepage_dir` can form a C string, then returns the resolved path from [`apart`](crate::bind::apart). For `Some(held)`, `placed` uses `held.directory()`.
 pub(crate) fn placed(
     config: &EnvConfig<'_>,
     held: Option<&HeldStart>,
 ) -> Result<(PathBuf, Files), EnvError> {
     match held.map(HeldStart::directory) {
-        None => match crate::bind::apart(config.hugepage_dir) {
-            Ok(resolved) => Ok((resolved, Files::Unlinked)),
-            Err(refused) => Err(EnvError::Directory(refused.to_string())),
-        },
+        None => {
+            hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
+            match crate::bind::apart(config.hugepage_dir) {
+                Ok(resolved) => Ok((resolved, Files::Unlinked)),
+                Err(refused) => Err(EnvError::Directory(refused.to_string())),
+            }
+        }
         Some(Ok(made)) => Ok((made.path().to_owned(), Files::Named)),
         Some(Err(_)) => Err(EnvError::Config),
     }
@@ -414,7 +417,15 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 }
 
 /// Extra native arguments: the ENA driver logs its transmit placement policy and LLQ entry size at this level.
-const PROBE_LOG_LEVEL: &std::ffi::CStr = c"--log-level=pmd.net.ena.driver:info";
+const PROBE_LOG_LEVEL: &std::ffi::CStr =
+    c"--log-level=pmd.net.ena.driver:info --log-level=bus.pci:info";
+
+/// `probed` treats an empty log as inconclusive and returns `true`.
+pub(crate) fn probed(log: &str, bdf: &str) -> bool {
+    let device = format!("device: {bdf} ");
+    let called = |line: &str| line.contains("Probe PCI driver: ") && line.contains(&device);
+    log.is_empty() || log.lines().any(called)
+}
 
 unsafe extern "C" {
     static mut stderr: *mut libc::FILE;
@@ -833,7 +844,7 @@ impl Environment {
     ///
     /// [`EnvError`] naming the step that refused or failed:
     ///
-    /// - `Config` and `AlreadyInitialized` return before any native step.
+    /// - `Config`, `Directory` and `AlreadyInitialized` return before any native step.
     /// - `PreInit` returns before SPDK's environment init.
     /// - `Pin` returns before SPDK's environment init, and at
     ///   [`PinStep::Posture`] before the latch is set. At
@@ -932,7 +943,7 @@ impl Environment {
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let env = Self::initialize_files(config, steps, reserved, kept, Files::Unlinked)?;
+        let env = Self::initialize_files(config, None, steps, reserved, kept)?;
         // A caller of this road has no stop to prove ahead of a finalizer. An environment that a refused hold left unready stays live for the life of the process, with its ring and its pins, and the refusal counts as probed.
         match env.unheld {
             Some(refused) => Err(EnvError::Pin(refused)),
@@ -946,23 +957,20 @@ impl Environment {
         reservation: &mut Option<Reservation<'static>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let (dir, files) = placed(config, held)?;
-        let config = EnvConfig {
-            hugepage_dir: &dir,
-            ..config.clone()
-        };
-        Self::initialize_files(&config, &mut Native, Some(reservation), kept, files)
+        Self::initialize_files(config, held, &mut Native, Some(reservation), kept)
             .inspect_err(|_| super::log::written())
     }
 
+    /// `initialize_files` passes the directory from [`placed`] to the native steps. If `placed` returns an error, `initialize_files` propagates it before setting the latch or calling the first native step.
     fn initialize_files(
         config: &EnvConfig<'_>,
+        held: Option<&HeldStart>,
         steps: &mut impl EnvSteps,
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
-        files: Files,
     ) -> Result<Self, EnvError> {
-        let dir = hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
+        let (placed, files) = placed(config, held)?;
+        let dir = hugedir(&placed).ok_or(EnvError::Config)?;
         if config.core >= sys::RTE_MAX_LCORE {
             return Err(EnvError::Config);
         }
@@ -1133,6 +1141,21 @@ impl Environment {
     /// [`initialize`](Self::initialize) with a valid configuration returns
     /// `AlreadyInitialized`.
     ///
+    /// THE STOP OF A FUNCTION THAT LEASED NO REGISTRATION IS THE CALLER'S TO
+    /// PROVE: this call reads the count of live registrations and nothing of
+    /// a device. A registration's undo proves the stop of each device that
+    /// leased it. A function the environment was allowed that leased none,
+    /// as each allowed function of a caller that registered nothing, can
+    /// stand enabled by the initialization's probe, and the finalizers give
+    /// back the libraries' memory and end the pins of a ring this
+    /// environment made. So the caller shows each such function stopped
+    /// ahead of this call. The bring-up does at
+    /// [`ReleaseStage::PortStop`](super::bringup::ReleaseStage::PortStop),
+    /// by its stop of the functions the environment was allowed. The
+    /// acceptance mode of `kestrike-soak` states at its step
+    /// (`soak::acceptance::opened`) why its one allowed function stands
+    /// unopened wherever it finishes with nothing registered.
+    ///
     /// # Errors
     ///
     /// - [`Unfinished::Registered`] while a registration made through the
@@ -1142,7 +1165,7 @@ impl Environment {
     /// - [`Unfinished::Contained`] when the watchdog expired after the timer
     ///   finalizer: found before the environment finalizer, only the timer
     ///   finalizer ran; found once the environment finalizer returned, both
-    ///   ran.
+    ///   ran, and a ring this environment made stands with its pins.
     pub fn finish(self, watchdog: &Watchdog) -> Result<(), Unfinished> {
         self.finish_with(
             watchdog,
@@ -1179,8 +1202,13 @@ impl Environment {
             }));
         }
         finalize(Finalizer::Environment);
-        // WHO LAID THE RING ENDS IT: the ring this environment's initialization made ends here, behind the environment's finalizer, which the caller reached behind its devices' proven stop. A ring that stood at that initialization is its maker's to end.
+        // WHO LAID THE RING ENDS IT: the ring this environment's initialization made ends here, behind the environment's finalizer, which the caller reached behind its devices' proven stop. A ring that stood at that initialization is its maker's to end. The deadline is asked ahead of the ring as ahead of the environment: behind an expiry the supervisor was asked to contain, and the pins stand with the pages they hold.
         if self.ring {
+            if watchdog.due() {
+                return Err(Unfinished::Contained(Contained {
+                    _owner_thread: PhantomData,
+                }));
+            }
             finalize(Finalizer::Ring);
         }
         // `Ok` lets the caller go on to its later teardown steps, which an
@@ -1309,18 +1337,32 @@ mod tests {
 
     /// A watchdog that expires while the environment finalizer runs has
     /// expired after the timers were finalized, so the finish ends contained,
-    /// with both finalizers run.
+    /// with both finalizers run. A ring the environment's initialization made
+    /// then stands: the finish asks the deadline ahead of the ring's end, so
+    /// no pin is given back behind the word that the supervisor was asked to
+    /// contain. The same environment under a deadline with time left ends its
+    /// ring behind the environment's finalizer.
+    ///
+    /// The case rejects a finish that ends the ring behind the environment's
+    /// finalizer whatever the deadline reads.
     #[test]
     fn an_expiry_inside_the_environment_finalizer_ends_contained() {
-        let (outcome, calls) = finish(
-            Environment::detached(),
-            Expiry::During(Finalizer::Environment),
-        );
-        assert_eq!(calls, [Finalizer::Timers, Finalizer::Environment]);
-        assert!(
-            matches!(outcome, Err(Unfinished::Contained(_))),
-            "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
-        );
+        let made = || Environment {
+            ring: true,
+            ..Environment::detached()
+        };
+        let down = [Finalizer::Timers, Finalizer::Environment];
+        for env in [Environment::detached(), made()] {
+            let (outcome, calls) = finish(env, Expiry::During(Finalizer::Environment));
+            assert_eq!(calls, down);
+            assert!(
+                matches!(outcome, Err(Unfinished::Contained(_))),
+                "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
+            );
+        }
+        let (outcome, calls) = finish(made(), Expiry::Never);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(calls, [down[0], down[1], Finalizer::Ring]);
     }
 
     #[test]

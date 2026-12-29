@@ -62,7 +62,11 @@ fn model_gate(document: &str, source: &Path) -> bool {
     other.is_none()
 }
 
-static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| model_gate(RECORDED, &source()));
+static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
+    let same = model_gate(RECORDED, &source());
+    recorded_tests::stands("standbys", "standbys.qnt", same).unwrap();
+    same
+});
 
 fn passes_over(same: bool, case: &str, row: &Value) -> bool {
     if same {

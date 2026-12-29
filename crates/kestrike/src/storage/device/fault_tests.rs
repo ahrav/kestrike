@@ -708,6 +708,7 @@ fn every_fault_kind_reports_as_tagged() {
                 let form = match status {
                     DeviceStatus::Kernel(_) => StatusForm::Kernel,
                     DeviceStatus::Nvme(_) => StatusForm::Nvme,
+                    DeviceStatus::Unsent => unreachable!("a scripted status is a device's"),
                 };
                 status_tags.push((form, observed));
             }

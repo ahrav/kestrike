@@ -80,6 +80,10 @@ const PASS: Duration = Duration::from_millis(10);
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
 /// A doctest run (`--doc`) exits 0, so the first long command of a fuzz lane is its frame run.
+/// With `STUB_CONTROL_DIR`, a command that names a `negative_control_` case is one control's run: it
+/// has 11 words and prints that control's file, and any other form exits 97. With `STUB_RUN` as well, a
+/// command of more than 11 words is the run of the inventory's whole list, which can hold cases of that
+/// name too, and it reaches the last arm.
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 if [ -n "${STUB_WATCH:-}" ]; then
@@ -124,7 +128,7 @@ case " $* " in
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
   *"::negative_control_"*)
-    if [ -n "${STUB_CONTROL_DIR:-}" ]; then
+    if [ -n "${STUB_CONTROL_DIR:-}" ] && { [ "$#" -le 11 ] || [ -z "${STUB_RUN:-}" ]; }; then
         [ "$#" -eq 11 ] || exit 97
         case "${10}" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
         [ "$*" = "+$NIGHTLY miri test --locked -p kestrike --lib -- --exact ${10} --test-threads=1" ] || exit 97
@@ -189,8 +193,6 @@ fn ran(output: Output) -> Run {
     }
 }
 
-/// The programs of the shell, of its text tools and of Git that a lane, its launcher and the stand-ins start, with
-/// `rustup`, `cc` and its assembler, linker and archive readers, which each host that builds these tests has.
 const SHELL: &str = "ar as awk basename bash cat cc chmod cmp comm cp cut date diff dirname echo env expr \
     false find flock git grep head id install kill ld ln ls mkdir mkfifo mktemp mount \
     mountpoint mv nice nm nproc objdump od paste printf ps pwd readelf readlink realpath \
@@ -277,8 +279,6 @@ impl Lane {
         self.dir.join("bin")
     }
 
-    /// `led_by` is a `PATH` of `directory` and then the lane's `shell/`. A lane that starts another
-    /// program than a stand-in of the case or one of [`SHELL`] finds none, whatever the host holds.
     pub(crate) fn led_by(&self, directory: &Path) -> OsString {
         led_over(directory, self.path("shell").into())
     }
@@ -387,9 +387,6 @@ impl Lane {
         command
     }
 
-    /// `over_mount` returns `command` in a user and mount namespace of its own, where the scratch
-    /// directory `outside` is bound over the scratch directory `held`: a mount of the same file
-    /// system. The command does not start and the status is 77 where the host makes no such mount.
     pub(crate) fn over_mount(&self, command: &Command, held: &str) -> Command {
         for directory in ["outside", held] {
             fs::create_dir_all(self.path(directory))
@@ -398,7 +395,8 @@ impl Lane {
         fs::write(self.path("outside/kept"), "kept\n").expect("the entry beyond the mount");
         let mut mounted = self.command("unshare");
         mounted
-            .args(["--user", "--map-root-user", "--mount", "bash", "-c"])
+            .args(["--user", "--map-root-user", "--mount"])
+            .args(["--propagation", "unchanged", "bash", "-c"])
             .arg("mount --bind \"$OUTSIDE\" \"$HELD\" || exit 77; exec \"$@\"")
             .arg("bash")
             .arg(command.get_program())
@@ -416,9 +414,6 @@ impl Lane {
         mounted
     }
 
-    /// `mount_kept` checks a run of [`Lane::over_mount`] whose evidence directory is `evidence`: the
-    /// lane names the mount and `tree`, the directory it was to remove, and leaves the entry beyond
-    /// the mount. `false` is a run on a host that makes no such mount.
     pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {
         if step.code == Some(77) {
             assert!(

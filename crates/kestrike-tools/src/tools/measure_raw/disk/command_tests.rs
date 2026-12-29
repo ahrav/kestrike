@@ -1,4 +1,4 @@
-use super::super::drive::elf;
+use super::super::drive::{descriptors, elf};
 use super::*;
 use crate::measure::reader::{Value, parse};
 use crate::paths::tests::Scratch;
@@ -33,8 +33,8 @@ entries=()
 number=0
 side() {
   local bytes=$((${2} * unit)) count=$2
-  echo "\"$1\": {\"total_ios\": $count, \"io_bytes\": $bytes, \"runtime\": $span, \"short_ios\": 0," \
-    "\"drop_ios\": 0, \"lat_ns\": {\"N\": $count, \"bins\": {\"$((latency + $3))\": $((count - count / 2))," \
+  echo "\"$1\": {\"total_ios\": $count, \"io_bytes\": $bytes, \"runtime\": $((span + ${late[number]:-0})), \"short_ios\": 0," \
+    "\"drop_ios\": 0, \"lat_ns\": {\"N\": $count, \"max\": $((latency + $3 + 20)), \"bins\": {\"$((latency + $3))\": $((count - count / 2))," \
     "\"$((latency + $3 + 10))\": $((count / 2 - count / 20)), \"$((latency + $3 + 20))\": $((count / 20))}}}"
 }
 group() {
@@ -93,10 +93,9 @@ struct Cell {
 
 fn number(path: &Path) -> Result<u64, String> {
     let path = fs::canonicalize(path).map_err(|error| format!("{path:?}: {error}"))?;
-    let digit = path.to_str().and_then(|path| path.bytes().last());
-    let minor = digit
-        .filter(u8::is_ascii_digit)
-        .map(|digit| u32::from(digit - b'0'));
+    let name = path.to_str().unwrap_or_default();
+    let ahead = name.trim_end_matches(|last: char| last.is_ascii_digit());
+    let minor = name[ahead.len()..].parse::<u32>().ok();
     minor
         .map(|minor| libc::makedev(259, minor))
         .ok_or_else(|| format!("{path:?} is no made drive"))
@@ -120,6 +119,10 @@ impl Cell {
                     .map(|count| count.parse().unwrap_or(0));
                 Ok([own.next().unwrap_or(0), own.next().unwrap_or(0)])
             },
+            files: |root| {
+                let stated = fs::read_to_string(root.join("nofile"));
+                Ok(stated.map_or(1_024, |text| text.trim().parse().unwrap_or(0)))
+            },
             program: measure_judge::kernel_form,
             read: input::file,
             overwrites: Limits {
@@ -127,6 +130,7 @@ impl Cell {
                 most: Duration::from_secs(5_400),
             },
             clock: |begun, asked| begun.elapsed().max(asked).max(Duration::from_secs(1)),
+            file_size: || Ok(u64::MAX),
         };
         let cell = Cell { scratch, host };
         cell.write("sys/devices/virtual/dmi/id/product_name", "made.large\n");
@@ -144,30 +148,35 @@ impl Cell {
         cell.write("proc/self/exe", "the tools");
         crate::stand_in::executable(&cell.at("fio"), STAND_IN);
         for minor in 0..2 {
-            let drive = File::create_new(cell.at(&format!("drive{minor}"))).expect("a drive");
-            drive.set_len(DRIVE_BYTES).expect("the drive's length");
-            cell.fact(minor, "device/serial", &format!("SERIAL{minor}   \n"));
-            cell.fact(minor, "nsid", "1\n");
-            cell.fact(minor, &format!("device/nvme{minor}n1/nsid"), "1\n");
-            cell.write(
-                &format!("sys/class/nvme/nvme{minor}/serial"),
-                &format!("SERIAL{minor}\n"),
-            );
-            cell.fact(minor, "queue/write_cache", "write through\n");
-            cell.fact(minor, "queue/discard_max_bytes", "4096\n");
-            cell.fact(minor, "stat", STAT);
-            cell.fact(minor, "inflight", "       0        0\n");
-            cell.fact(minor, "queue/iostats", "1\n");
-            cell.fact(minor, "device/sqsize", "1\n");
-            cell.fact(minor, "queue/max_sectors_kb", "128\n");
-            for cpu in 0..4 {
-                cell.fact(minor, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
-            }
-            cell.fact(minor, "mq/0/cpu_list", "\n");
-            cell.fact(minor, "queue/logical_block_size", "512\n");
-            cell.fact(minor, "ro", "0\n");
+            cell.made(minor);
         }
         cell
+    }
+
+    fn made(&self, minor: u32) {
+        let drive = File::create_new(self.at(&format!("drive{minor}"))).expect("a drive");
+        drive.set_len(DRIVE_BYTES).expect("the drive's length");
+        self.fact(minor, "device/serial", &format!("SERIAL{minor}   \n"));
+        self.fact(minor, "nsid", "1\n");
+        self.fact(minor, &format!("device/nvme{minor}n1/nsid"), "1\n");
+        self.write(
+            &format!("sys/class/nvme/nvme{minor}/serial"),
+            &format!("SERIAL{minor}\n"),
+        );
+        self.fact(minor, "queue/write_cache", "write through\n");
+        self.fact(minor, "queue/discard_max_bytes", "4096\n");
+        self.fact(minor, "stat", STAT);
+        self.fact(minor, "inflight", "       0        0\n");
+        self.fact(minor, "queue/iostats", "1\n");
+        self.fact(minor, "device/sqsize", "1\n");
+        self.fact(minor, "queue/max_sectors_kb", "128\n");
+        for cpu in 0..4 {
+            self.fact(minor, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
+        }
+        self.fact(minor, "mq/0/cpu_list", "\n");
+        self.fact(minor, "queue/logical_block_size", "512\n");
+        self.fact(minor, "queue/zoned", "none\n");
+        self.fact(minor, "ro", "0\n");
     }
 
     fn at(&self, name: &str) -> std::path::PathBuf {
@@ -253,13 +262,20 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 27] = [
+    let cases: [(Edit, &str); 34] = [
         (
             |cell| {
                 cell.fact(0, "device/serial", "OTHER\n");
                 cell.write("sys/class/nvme/nvme0/serial", "OTHER\n");
             },
             "the drive of serial \"OTHER\"",
+        ),
+        (
+            |cell| {
+                cell.fact(0, "device/serial", "SERIAL0\t   \n");
+                cell.write("sys/class/nvme/nvme0/serial", "SERIAL0\t   \n");
+            },
+            "the drive of serial \"SERIAL0\\t\", and --drive names \"SERIAL0\"",
         ),
         (
             |cell| cell.fact(0, "device/serial", " \n"),
@@ -359,6 +375,30 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
         (
             |cell| cell.write("drive0", "a short drive"),
             "passes the 13 of",
+        ),
+        (
+            |cell| cell.write("proc/sys/fs/aio-max-nr", "3\n"),
+            "takes 4 events of the kernel's asynchronous I/O, and 3 are left",
+        ),
+        (
+            |cell| cell.write("proc/sys/fs/aio-nr", "many\n"),
+            "the kernel's aio-nr reads \"many\", which is no count",
+        ),
+        (
+            |cell| fs::remove_file(cell.at("proc/sys/fs/aio-max-nr")).expect("the bound"),
+            "aio-max-nr\" does not read",
+        ),
+        (
+            |cell| cell.fact(0, "queue/zoned", "host-managed\n"),
+            "its queue/zoned reads \"host-managed\" and not \"none\"",
+        ),
+        (
+            |cell| std::mem::forget(File::open(cell.at("drive0")).expect("a fourth descriptor")),
+            "4 descriptors of the command name the drive, and it holds 3",
+        ),
+        (
+            |cell| cell.fact(0, "inflight", "18446744073709551615 1\n"),
+            "has 18446744073709551615 requests in flight",
         ),
     ];
     for (edit, cause) in cases {
@@ -557,6 +597,49 @@ flock -sn \"$dir/drive1\" true; echo $? > \"$dir/lock\"
 }
 
 #[test]
+fn fio_starts_and_reads_each_drive_through_a_name_of_its_own_descriptors() {
+    let cell = Cell::new("measure-raw-name");
+    for minor in 0..2 {
+        let drive = OpenOptions::new()
+            .write(true)
+            .open(cell.at(&format!("drive{minor}")));
+        let mark = format!("the made drive {minor}\n");
+        drive
+            .expect("the drive")
+            .write_all(mark.as_bytes())
+            .expect("its mark");
+    }
+    let read = "echo \"$0\" >> \"$dir/names\"
+for word in \"$@\"; do
+  [[ $word = --filename=* ]] || continue
+  echo \"${word#*=}\" >> \"$dir/names\"
+  head -n 1 \"${word#*=}\" >> \"$dir/marks\"
+  held=0
+  for own in /proc/$$/fd/*; do
+    [ \"$own\" -ef \"${word#*=}\" ] && held=$((held + 1))
+  done
+  echo \"$held\" >> \"$dir/held\"
+done
+";
+    cell.write("behavior", read);
+    let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
+    cell.run(Word::Point, &line).expect("the point is taken");
+    assert_eq!(kept(&cell, "marks"), "the made drive 0\nthe made drive 1\n");
+    let held = kept(&cell, "held");
+    assert_eq!(held, "3\n3\n", "each drive's pin, claim and lock");
+    let names = kept(&cell, "names");
+    let numbers = names
+        .lines()
+        .map(|name| name.strip_prefix("/proc/self/fd/")?.parse::<u32>().ok());
+    let numbers: Vec<Option<u32>> = numbers.collect();
+    assert!(
+        matches!(numbers[..], [Some(fio), Some(first), Some(second)]
+            if fio != first && fio != second && first != second),
+        "{names}"
+    );
+}
+
+#[test]
 fn a_load_of_one_side_states_the_other_as_null_on_a_drive_that_takes_no_discard() {
     for (load, asked, other, condition, ran) in [
         (
@@ -635,6 +718,14 @@ echo 'no engine' >&2; exit 3"
             "fio ended with exit status: 3: no engine",
         ),
         ("error=5".to_owned(), "it ended with error 5"),
+        (
+            "printf 'Cpus_allowed_list:\\t0-2\\n' > \"$dir/proc/self/status\"".to_owned(),
+            "those that the command may run on changed during the command",
+        ),
+        (
+            "echo 0-4 > \"$dir/sys/devices/system/cpu/online\"".to_owned(),
+            "the processors online or those",
+        ),
         (
             "mv \"$dir/record\" \"$dir/moved\"; echo other > \"$dir/record\"".to_owned(),
             "the name holds another file than the one made",
@@ -837,23 +928,106 @@ chmod 755 \"$dir/fio\"\n";
     assert!(!cell.at("other").exists());
 }
 
+const LEFT: &str = r#"#!/bin/bash
+held=0
+for name in /proc/$$/fd/*; do
+  [ "$(readlink "$name")" = "$1" ] && held=$((held + 1))
+done
+echo "$held" > "$2.part"
+mv "$2.part" "$2"
+read -r _
+exit 0
+"#;
+
+#[test]
+fn a_child_that_outlives_the_command_keeps_the_drive_held_to_its_own_end() {
+    let cell = Cell::new("measure-raw-left-child");
+    let path = fs::canonicalize(cell.at("drive0")).expect("the drive");
+    let named = path.to_str().expect("a path of UTF-8");
+    let within = |millis: u64| Instant::now() + Duration::from_millis(millis);
+    let end = |millis: u64| (within(millis), "the command's limit");
+    let take = |millis: u64| Drive::marked(&cell.host, named, "SERIAL0", end(millis));
+    let own = take(60_000).expect("the command's take");
+    crate::stand_in::executable(&cell.at("left"), LEFT);
+    let mut left = std::process::Command::new(cell.at("left"));
+    left.args([&path, &cell.at("held")]).stdin(Stdio::piped());
+    Drive::handed(std::slice::from_ref(&own), &mut left);
+    let mut left = left.spawn().expect("the child");
+    let ready = within(60_000);
+    while !cell.at("held").exists() {
+        assert!(Instant::now() < ready, "the child counts its descriptors");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let held = fs::read_to_string(cell.at("held")).expect("the count");
+    assert_eq!(held, "3\n", "the pin, the claim and the lock");
+    drop(own);
+    let refusal = take(300).map(drop).expect_err("the child holds the lock");
+    assert!(
+        refusal.contains("stays locked by another program"),
+        "{refusal}"
+    );
+    drop(left.stdin.take());
+    assert!(left.wait().expect("the child's end").success());
+    take(60_000)
+        .map(drop)
+        .expect("a take behind the child's end");
+}
+
+#[test]
+fn a_descriptor_whose_lookup_fails_refuses_the_drive_and_one_that_is_gone_does_not() {
+    let cell = Cell::new("measure-raw-lookup");
+    let open = || File::open(cell.at("drive0")).expect("the drive");
+    let (pin, lock) = (open(), open());
+    let failed = descriptors("drive0", (&pin, &lock), |_| Err(io::Error::other("unread")));
+    assert_eq!(
+        failed.expect_err("a failed lookup"),
+        "\"drive0\": its descriptors do not read: unread"
+    );
+    let gone = descriptors("drive0", (&pin, &lock), |_| {
+        Err(io::ErrorKind::NotFound.into())
+    });
+    assert_eq!(
+        gone.expect_err("the pin and the lock alone"),
+        "\"drive0\": 2 descriptors of the command name the drive, and it holds 3"
+    );
+}
+
 #[test]
 fn a_drive_that_another_program_locks_ends_the_wait_at_the_command_s_limit() {
     let cell = Cell::new("measure-raw-locked");
     let other = File::open(cell.at("drive0")).expect("the drive");
     other.lock().expect("the other program's lock");
     let begun = Instant::now();
-    let line = format!("{} --cpus 0 --limit-s 1 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
     let refusal = cell.run(Word::Point, &line).expect_err("a locked drive");
     assert!(
         refusal.contains("locked by another program: the command's limit"),
         "{refusal}"
     );
     assert!(
-        begun.elapsed() < Duration::from_secs(8),
+        begun.elapsed() < Duration::from_secs(40),
         "the limit ends the wait"
     );
     assert!(cell.starts() == 0 && !cell.at("record").exists());
+}
+
+#[test]
+fn a_lock_that_another_program_releases_is_waited_for() {
+    let cell = Cell::new("measure-raw-released");
+    let other = File::open(cell.at("drive0")).expect("the drive");
+    other.lock().expect("the other program's lock");
+    let held = Duration::from_secs(2);
+    let begun = Instant::now();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(held);
+        drop(other);
+    });
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    cell.run(Word::Point, &line)
+        .expect("the drive is taken behind the release");
+    assert!(begun.elapsed() >= held, "the command waited for the lock");
+    holder.join().expect("the holder ends");
+    assert_eq!(cell.starts(), 1);
 }
 
 #[test]
@@ -897,6 +1071,37 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         "fio is reaped"
     );
     assert_eq!(*of(&cell.record(), "refusal"), text(&refusal));
+}
+
+fn number_that_outlasts_the_limit(path: &Path) -> Result<u64, String> {
+    let root = fs::canonicalize(path).map_err(|error| error.to_string())?;
+    let late = root.parent().expect("the cell").join("late");
+    if late.exists() {
+        fs::remove_file(late).expect("the mark goes");
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    number(path)
+}
+
+#[test]
+fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
+    let mut cell = Cell::new("measure-raw-finished");
+    cell.write("behavior", "touch \"$dir/late\"\n");
+    cell.host.number = number_that_outlasts_the_limit;
+    let line = format!("{} --cpus 0 --limit-s 5 {POINT}", cell.drive(0));
+    let refusal = cell
+        .run(Word::Point, &line)
+        .expect_err("the limit passed behind the point");
+    assert_eq!(refusal, "the command reached its 5 s");
+    assert_eq!(cell.starts(), 1);
+    let record = cell.record();
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
+    assert_eq!(items(of(&record, "rungs")).len(), 1);
+    assert_eq!(
+        *of(&record, "rungs.0.requests_per_s"),
+        Value::Integer(2_000)
+    );
 }
 
 #[test]
@@ -1052,6 +1257,7 @@ fn a_sweep_on_queues_of_one_half_goes_on_to_the_plateau_of_both() {
             ("rungs.5.queues", 4),
             ("rungs.5.asked_in_flight", 16),
             ("rungs.5.device_in_flight", 4 * 3),
+            ("rungs.5.device_commands", 4 * 3),
         ];
         for (member, count) in counts {
             assert_eq!(*of(climb, member), Value::Integer(count), "{member}");
@@ -1126,10 +1332,16 @@ fn a_climb_s_ceiling_and_least_in_flight_are_what_the_drive_holds_behind_its_bur
 #[test]
 fn leaner_rungs_run_again_the_fewest_in_flight_first_until_one_holds() {
     let burst = "gain=8 cap=$((count + 2)); [ \"$count\" -ge 6 ] && gain=1 cap=4";
-    for (second, least) in [("gain=1", 4), ("gain=2", 2)] {
+    let rows: [(u32, &str, u64, &[u64]); 4] = [
+        (10, "gain=1", 4, &[1, 2]),
+        (10, "gain=2", 2, &[1, 2]),
+        (9, "gain=4", 1, &[1]),
+        (10, "gain=8 cap=8", 4, &[1, 2]),
+    ];
+    for (at, read, least, again) in rows {
         let cell = Cell::new("measure-raw-leaner");
         let ends = "[ \"$count\" -gt 11 ] && error=5";
-        let behavior = format!("{burst}\n[ \"$count\" = 10 ] && {second}\n{ends}\n");
+        let behavior = format!("{burst}\n[ \"$count\" = {at} ] && {read}\n{ends}\n");
         cell.write("behavior", &behavior);
         let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
         cell.run(Word::Sweep, &line)
@@ -1139,13 +1351,15 @@ fn leaner_rungs_run_again_the_fewest_in_flight_first_until_one_holds() {
         assert_eq!(*of(climb, "bound"), text("drive"));
         assert_eq!(*of(climb, "held_rung"), Value::Integer(5));
         assert_eq!(*of(climb, "ceiling.requests_per_s"), Value::Integer(4_000));
-        assert_eq!(*of(climb, "least_in_flight"), Value::Integer(least));
-        let rungs = items(of(climb, "rungs"));
-        let again = rungs[6..].iter().map(|rung| of(rung, "depth"));
         assert_eq!(
-            again.collect::<Vec<_>>(),
-            [&Value::Integer(1), &Value::Integer(2)]
+            *of(climb, "least_in_flight"),
+            Value::Integer(least),
+            "{read}"
         );
+        let rungs = items(of(climb, "rungs"));
+        let depths = rungs[6..].iter().map(|rung| of(rung, "depth").clone());
+        let again: Vec<Value> = again.iter().copied().map(Value::Integer).collect();
+        assert_eq!(depths.collect::<Vec<_>>(), again, "{read}");
     }
 }
 
@@ -1193,9 +1407,12 @@ fn a_climb_at_or_behind_a_change_of_the_queue_map_holds_no_ceiling() {
         .position(|climb| *of(climb, "load") == text("random-read") && *of(climb, "size") == size);
     let at = at.expect("the climb at the change");
     assert!(at > 1, "a climb ahead of the change holds a ceiling");
+    assert_eq!(cell.starts(), 30, "the run at the change is the last");
+    assert_eq!(climbs.len(), at + 1, "the climb at the change is the last");
     assert_eq!(*of(&climbs[0], "bound"), text("unsettled"));
     for climb in &climbs[1..at] {
         assert_eq!(*of(climb, "bound"), text("drive"));
+        assert_eq!(*of(climb, "ceiling.requests_per_s"), Value::Integer(4_000));
     }
     for climb in &climbs[at..] {
         assert_eq!(*of(climb, "bound"), text("cut"));
@@ -1268,6 +1485,47 @@ fn the_span_divides_over_every_count_of_queues_that_shares_it() {
     let sustained = format!("{} --condition sustained --span {}", queues(3), 6 << 20);
     let refusal = run(&sustained).expect_err("four queues of overwrites");
     assert!(refusal.contains("no multiple of 12582912"), "{refusal}");
+}
+
+#[test]
+fn the_whole_drive_rounds_down_to_its_queues_and_gives_each_one_mebibyte_or_more() {
+    let run = |bytes: u64| {
+        let cell = Cell::new("measure-raw-floor");
+        let drive = OpenOptions::new().write(true).open(cell.at("drive0"));
+        drive
+            .expect("the drive")
+            .set_len(bytes)
+            .expect("its length");
+        let shape = "--load random-read --size 4096 --depth 1 --queues 4";
+        let line = format!("{} --cpus 0-3 --limit-s 600 {shape}", cell.drive(0));
+        let ended = cell.run(Word::Point, &line);
+        (cell, ended)
+    };
+    let (cell, ended) = run((5 << 20) - 4_096);
+    ended.expect("four queues of 1 MiB each");
+    let record = cell.record();
+    assert_eq!(*of(&record, "drives.0.span_bytes"), Value::Integer(4 << 20));
+    assert_eq!(
+        *of(&record, "rungs.0.region_bytes"),
+        Value::Integer(1 << 20)
+    );
+    let (cell, ended) = run((4 << 20) - 4_096);
+    let refusal = ended.expect_err("a drive of no whole 4 MiB");
+    assert!(
+        refusal.contains("gives one of 4 queues 0 bytes")
+            && refusal.contains("its requests take 1048576 or more"),
+        "{refusal}"
+    );
+    assert!(cell.starts() == 0 && !cell.at("record").exists());
+}
+
+#[test]
+fn a_drive_whose_blocks_are_the_least_request_is_admitted() {
+    let cell = Cell::new("measure-raw-blocks");
+    cell.fact(0, "queue/logical_block_size", "4096\n");
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    cell.run(Word::Point, &line).expect("blocks of 4,096 bytes");
+    assert_eq!(*of(&cell.record(), "exit"), Value::Integer(0));
 }
 
 #[test]
@@ -1354,7 +1612,28 @@ fn processors_that_get_other_queues_under_the_command_refuse_it() {
         refusal.contains("gave the processors other queues"),
         "{refusal}"
     );
-    assert_eq!(*of(&cell.record(), "exit"), Value::Integer(1));
+    let record = cell.record();
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+    assert!(items(of(&record, "rungs")).is_empty());
+}
+
+#[test]
+fn a_queue_map_that_is_lost_during_the_discard_leaves_no_finished_step() {
+    let cell = Cell::new("measure-raw-lost-map");
+    let lost = "[ \"$count\" = 1 ] && rm \"$dir/sys/dev/block/259:1/mq/1/cpu1\"\n";
+    cell.write("behavior", lost);
+    let drives = format!("{} {}", cell.drive(0), cell.drive(1));
+    let line = format!("{drives} --condition fresh {COMMON}");
+    let refusal = cell
+        .run(Word::Condition, &line)
+        .expect_err("the second drive's map");
+    assert!(refusal.contains("has no queue for one of [1]"), "{refusal}");
+    assert_eq!(cell.starts(), 1);
+    let record = cell.record();
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
+    assert!(items(of(&record, "condition.steps")).is_empty());
+    assert!(items(of(&record, "rungs")).is_empty());
 }
 
 #[test]
@@ -1367,6 +1646,109 @@ fn a_request_of_several_commands_counts_as_many_against_a_queue() {
     let record = cell.record();
     assert_eq!(*of(&record, "rungs.0.asked_in_flight"), Value::Integer(4));
     assert_eq!(*of(&record, "rungs.0.device_in_flight"), Value::Integer(2));
+    assert_eq!(*of(&record, "rungs.0.device_commands"), Value::Integer(17));
+    let made = Cell::new("measure-raw-one-command");
+    let line = format!("{} {COMMON} {shape}", made.drive(0));
+    made.run(Word::Point, &line).expect("the point is taken");
+    let record = made.record();
+    assert_eq!(*of(&record, "drives.0.queue_entries"), Value::Integer(2));
+    assert_eq!(*of(&record, "rungs.0.device_commands"), Value::Integer(1));
+    assert_eq!(*of(&record, "rungs.0.device_in_flight"), Value::Integer(0));
+}
+
+#[test]
+fn processors_on_one_device_queue_share_its_entries() {
+    for (cpus, queues, held) in [("0,2", [0, 0], 3), ("0-1", [0, 1], 6)] {
+        let cell = Cell::new("measure-raw-shared-queue");
+        cell.fact(0, "device/sqsize", "3\n");
+        let shape = "--load random-read --size 4096 --depth 4 --queues 2";
+        let line = format!("{} --cpus {cpus} --limit-s 600 {shape}", cell.drive(0));
+        cell.run(Word::Point, &line).expect("the point is taken");
+        let record = cell.record();
+        let map = items(of(&record, "drives.0.processor_queues")).iter();
+        let map = map.map(|pair| items(pair)[1].clone());
+        assert_eq!(map.collect::<Vec<_>>(), queues.map(Value::Integer));
+        assert_eq!(*of(&record, "rungs.0.asked_in_flight"), Value::Integer(8));
+        for member in ["device_in_flight", "device_commands"] {
+            let counted = of(&record, &format!("rungs.0.{member}"));
+            assert_eq!(*counted, Value::Integer(held), "{member} on {cpus}");
+        }
+    }
+}
+
+#[test]
+fn a_limit_under_the_least_seconds_of_sustained_s_overwrites_writes_no_drive() {
+    let run = |word: Word, runs_least: usize, limit: u64| {
+        let mut cell = Cell::new("measure-raw-least");
+        cell.host.overwrites.runs_least = runs_least;
+        let drive = cell.drive(0);
+        let line = format!("{drive} --condition sustained --cpus 0-1 --limit-s {limit}");
+        let made = cell.run(word, &line);
+        assert_eq!(made.is_err(), cell.starts() == 0, "{made:?}");
+        assert_eq!(made.is_err(), !cell.at("asked").exists(), "{made:?}");
+        assert_eq!(made.is_err(), !cell.at("record").exists(), "{made:?}");
+        made
+    };
+    run(Word::Condition, 6, 460).expect("six runs of 75 s, and 10 s for the admission");
+    assert_eq!(
+        run(Word::Condition, 6, 449).expect_err("a second short of six runs"),
+        "--limit-s 449 ends the command ahead of the 450 s that the overwrites of sustained run \
+         at the least"
+    );
+    assert_eq!(
+        run(Word::Sweep, 24, 2_549).expect_err("a second short of 24 runs and twice five more"),
+        "--limit-s 2549 ends the command ahead of the 2550 s that the overwrites of sustained run \
+         at the least"
+    );
+}
+
+#[test]
+fn a_sustained_run_is_held_to_the_time_that_is_left_behind_the_drives_locks() {
+    let mut cell = Cell::new("measure-raw-left");
+    cell.host.overwrites.runs_least = 24;
+    let line = format!(
+        "{} --condition sustained --cpus 0-1 --limit-s 1820",
+        cell.drive(0)
+    );
+    let gone = Instant::now().checked_sub(Duration::from_secs(45));
+    let refusal = cell
+        .run_from(
+            Word::Condition,
+            &line,
+            gone.expect("a clock of 45 s or more"),
+        )
+        .expect_err("1,775 s are left of the 1,800 that the overwrites take");
+    let (left, rest) = refusal.split_once(' ').expect("a count of seconds");
+    let left: u64 = left.parse().expect("the seconds that are left");
+    assert!((1_700..=1_775).contains(&left), "{refusal}");
+    assert_eq!(
+        rest,
+        "s are left of --limit-s 1820 behind the drives' locks, and the overwrites of sustained \
+         run 1800 s at the least"
+    );
+    assert!(cell.starts() == 0 && !cell.at("asked").exists() && !cell.at("record").exists());
+}
+
+#[test]
+fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
+    let mut cell = Cell::new("measure-raw-settled-end");
+    cell.host.overwrites = Limits {
+        runs_least: 5,
+        most: Duration::from_secs(10),
+    };
+    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 11\n");
+    let line = format!(
+        "{} --condition sustained --span 4194304 {COMMON} {POINT}",
+        cell.drive(0)
+    );
+    cell.run(Word::Point, &line)
+        .expect("the point runs 11 s, past the 10 s of the overwrites");
+    let record = cell.record();
+    let step = of(&record, "condition.steps.2");
+    assert_eq!(*of(step, "step"), text("overwrite"));
+    assert_eq!(*of(step, "settled"), Value::Bool(true));
+    assert_eq!(cell.starts(), 8);
+    assert_eq!(items(of(&record, "rungs")).len(), 1);
 }
 
 #[test]
@@ -1386,12 +1768,13 @@ fn a_sweep_s_deepest_rung_fits_the_memory_that_is_available() {
 
 #[test]
 fn each_step_of_a_condition_fits_the_events_that_the_kernel_has_left() {
-    let run = |condition: &str, left: u64| {
+    let run = |drives: u32, condition: &str, left: u64| {
         let cell = Cell::new("measure-raw-events");
         cell.write("proc/sys/fs/aio-nr", &format!("{}\n", 65_536 - left));
+        let drives: Vec<String> = (0..drives).map(|minor| cell.drive(minor)).collect();
         let line = format!(
             "{} --condition {condition} --cpus 0-3 --limit-s 600",
-            cell.drive(0)
+            drives.join(" ")
         );
         let made = cell.run(Word::Condition, &line);
         assert_eq!(made.is_err(), cell.starts() == 0, "{made:?}");
@@ -1402,12 +1785,64 @@ fn each_step_of_a_condition_fits_the_events_that_the_kernel_has_left() {
         let left = asked - 1;
         format!("takes {asked} events of the kernel's asynchronous I/O, and {left} are left")
     };
-    run("sustained", 128).expect("overwrites on four queues of depth 32");
-    let refusal = run("sustained", 127).expect_err("overwrites of 128 events");
+    run(1, "sustained", 128).expect("overwrites on four queues of depth 32");
+    let refusal = run(1, "sustained", 127).expect_err("overwrites of 128 events");
     assert!(refusal.contains(&short(128)), "{refusal}");
-    run("preconditioned", 32).expect("a pass on one queue of depth 32");
-    let refusal = run("preconditioned", 31).expect_err("a pass of depth 32");
+    run(1, "preconditioned", 32).expect("a pass on one queue of depth 32");
+    let refusal = run(1, "preconditioned", 31).expect_err("a pass of depth 32");
     assert!(refusal.contains(&short(32)), "{refusal}");
+    run(2, "fresh", 64).expect("a fill of depth 32 on each of two drives");
+    let refusal = run(2, "fresh", 63).expect_err("two fills of depth 32");
+    assert!(refusal.contains(&short(64)), "{refusal}");
+    run(2, "sustained", 128).expect("overwrites on two queues of depth 32 of each drive");
+    let refusal = run(2, "sustained", 127).expect_err("overwrites of 128 events");
+    assert!(refusal.contains(&short(128)), "{refusal}");
+}
+
+#[test]
+fn a_point_fits_the_open_files_that_fio_inherits() {
+    let run = |limit: u64| {
+        let cell = Cell::new("measure-raw-files");
+        cell.write("nofile", &format!("{limit}\n"));
+        let shape = "--load random-read --size 4096 --depth 1 --queues 2";
+        let line = format!("{} {COMMON} {shape}", cell.drive(0));
+        let ended = cell.run(Word::Point, &line);
+        assert_eq!(ended.is_err(), cell.starts() == 0, "{ended:?}");
+        assert_eq!(ended.is_err(), !cell.at("record").exists(), "{ended:?}");
+        ended
+    };
+    run(41).expect("two jobs, the seven that fio inherits and 32 descriptors more");
+    let refusal = run(40).expect_err("one descriptor short");
+    assert!(
+        refusal.contains("each of its 2 jobs and inherits 7 descriptors, and with 32 more")
+            && refusal.contains("the limit of 40 open files: a higher `ulimit -n` helps"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn the_descriptors_that_fio_inherits_count_against_the_open_files() {
+    let cell = Cell::new("measure-raw-inherited");
+    (2..32).for_each(|minor| cell.made(minor));
+    cell.write("proc/self/status", "Cpus_allowed_list:\t0-127\n");
+    cell.write("sys/devices/system/cpu/online", "0-127\n");
+    cell.write("nofile", "160\n");
+    let drives: Vec<String> = (0..32).map(|minor| cell.drive(minor)).collect();
+    let line = format!(
+        "{} --condition preconditioned --cpus 0-127 --limit-s 600 --load random-read \
+         --size 4096 --depth 1 --queues 4",
+        drives.join(" ")
+    );
+    let refusal = cell
+        .run(Word::Point, &line)
+        .expect_err("128 jobs, 100 inherited descriptors and 32 more under a limit of 160");
+    assert_eq!(
+        refusal,
+        "fio opens a drive once for each of its 128 jobs and inherits 100 descriptors, and with \
+         32 more for what it opens by itself they pass the limit of 160 open files: a higher \
+         `ulimit -n` helps"
+    );
+    assert!(cell.starts() == 0 && !cell.at("record").exists());
 }
 
 #[test]
@@ -1418,6 +1853,81 @@ fn a_point_of_more_jobs_than_fio_holds_is_refused() {
         refusal,
         "the point takes 4089 jobs, and fio runs 4088 at most"
     );
+}
+
+#[test]
+fn a_paced_point_of_four_sizes_on_two_drives_of_512_queues_is_more_jobs_than_fio_holds() {
+    let cell = Cell::new("measure-raw-jobs");
+    cell.write("proc/self/status", "Cpus_allowed_list:\t0-1023\n");
+    cell.write("sys/devices/system/cpu/online", "0-1023\n");
+    let kept = fs::read_to_string(workload()).expect("the workload");
+    assert_eq!(kept.matches("   8076\n").count(), 1);
+    cell.write("four.json", &kept.replace("   8076\n", "   4000\n"));
+    let line = format!(
+        "{} {} --cpus 0-1023 --limit-s 600 --workload {} --load random-read --depth 1 \
+         --queues 512 --rate 1000000",
+        cell.drive(0),
+        cell.drive(1),
+        cell.at("four.json").display()
+    );
+    let refusal = cell
+        .run(Word::Point, &line)
+        .expect_err("four sizes on 512 queues of each of two drives");
+    assert_eq!(
+        refusal,
+        "the point takes 4096 jobs, and fio runs 4088 at most"
+    );
+    assert!(cell.starts() == 0 && !cell.at("record").exists());
+}
+
+#[test]
+fn a_further_queue_that_no_doubled_count_reaches_leaves_the_climb_its_end() {
+    let cell = Cell::new("measure-raw-five");
+    cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
+    cell.mapped([0, 0, 0, 0, 2, 2, 2, 2]);
+    cell.write("behavior", "[ \"$count\" -gt 9 ] && error=5\n");
+    let line = format!(
+        "{} --condition fresh --cpus 0-4 --limit-s 600",
+        cell.drive(0)
+    );
+    cell.run(Word::Sweep, &line)
+        .expect_err("the first climb's end");
+    let record = cell.record();
+    let climb = of(&record, "climbs.0");
+    assert_eq!(*of(climb, "bound"), text("drive"));
+    let rungs = items(of(climb, "rungs")).iter();
+    let shapes: Vec<_> = rungs
+        .map(|rung| (of(rung, "depth").clone(), of(rung, "queues").clone()))
+        .collect();
+    let walked = [(1, 1), (2, 1), (4, 1), (8, 1), (4, 2), (4, 4), (4, 1)];
+    let walked = walked.map(|(depth, queues)| (Value::Integer(depth), Value::Integer(queues)));
+    assert_eq!(shapes, walked);
+}
+
+#[test]
+fn a_half_that_no_doubled_count_reaches_leaves_the_climb_unsettled() {
+    let cell = Cell::new("measure-raw-other-half");
+    cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
+    cell.mapped([0, 0, 0, 0, 1, 1, 1, 1]);
+    cell.write("behavior", "[ \"$count\" -gt 9 ] && error=5\n");
+    let line = format!(
+        "{} --condition fresh --cpus 0-4 --limit-s 600",
+        cell.drive(0)
+    );
+    cell.run(Word::Sweep, &line)
+        .expect_err("the second climb's end");
+    let record = cell.record();
+    let climb = of(&record, "climbs.0");
+    assert_eq!(*of(climb, "bound"), text("unsettled"));
+    assert_eq!(*of(climb, "ran_out"), text("processors"));
+    assert_eq!(*of(climb, "ceiling"), Value::Null);
+    let rungs = items(of(climb, "rungs")).iter();
+    let shapes: Vec<_> = rungs
+        .map(|rung| (of(rung, "depth").clone(), of(rung, "queues").clone()))
+        .collect();
+    let walked = [(1, 1), (2, 1), (4, 1), (8, 1), (4, 2), (4, 4)];
+    let walked = walked.map(|(depth, queues)| (Value::Integer(depth), Value::Integer(queues)));
+    assert_eq!(shapes, walked);
 }
 
 #[test]
@@ -1483,7 +1993,7 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
     let mut cell = Cell::new("measure-raw-sustained");
     cell.write("behavior", "echo \"$*\" >> \"$dir/words\"\n");
     let line = format!(
-        "{} --condition sustained --span 4194304 {COMMON}",
+        "{} --condition sustained --span 4194304 --cpus 0-1 --limit-s 3600",
         cell.drive(0)
     );
     cell.run(Word::Sweep, &line).expect("the sweep ends");
@@ -1562,14 +2072,27 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
 
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
-    cell.write("behavior", "[ \"$count\" = 4 ] && exec sleep 60\n");
-    cell.host.overwrites.most = Duration::from_secs(5);
+    let stalls = "[ \"$count\" = 3 ] && sleep 6\n[ \"$count\" = 4 ] && exec sleep 60\n";
+    cell.write("behavior", stalls);
+    cell.host.overwrites.most = Duration::from_secs(10);
     let refusal = cell
         .run(Word::Sweep, &line)
         .expect_err("a run past the phase");
-    assert!(refusal.contains("and was killed"), "{refusal}");
+    assert_eq!(
+        refusal,
+        "a drive has not settled in the 10 s that its overwrites may take: fio ran past them and \
+         was killed"
+    );
     let record = cell.record();
     assert_eq!(*of(&record, "condition.steps.2.runs"), Value::Integer(1));
+    let took = match of(&record, "condition.steps.2.seconds") {
+        Value::Decimal(seconds) => seconds.parse::<f64>().expect("seconds"),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        (10.0..16.0).contains(&took),
+        "the 10 s end 10 s behind the first run's start, not behind the second's: {took}"
+    );
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");
     cell.host.overwrites.most = Duration::from_secs(60);
@@ -1692,4 +2215,45 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
         .expect_err("a queue under one a second");
     assert!(refusal.contains("under one request a second"), "{refusal}");
     assert_eq!(cell.starts(), 1);
+    let late = Cell::new("measure-raw-paced-late");
+    late.write("behavior", "late=([1]=2000)\n");
+    let line = format!(
+        "{} {COMMON} --workload {workload} {shape} --rate 20010",
+        late.drive(0)
+    );
+    late.run(Word::Point, &line)
+        .expect("a size whose queues ran 12 s");
+    let record = late.record();
+    let rung = of(&record, "rungs.0");
+    assert_eq!(
+        *of(rung, "bytes_per_s"),
+        Value::Integer(887_466_666),
+        "40,000 requests of each of 8,192, 16,384 and 241,664 bytes in the 12 s of the second size"
+    );
+    assert_eq!(*of(rung, "requests_per_s"), Value::Integer(10_000));
+    assert_eq!(
+        *of(rung, "payload_bytes_per_s"),
+        Value::Integer(882_959_998),
+        "27,306,666 x 8,134 / 8,192 + 54,613,333 x 15,743 / 16,384 + 805,546,666 x 241,011 / 241,664"
+    );
 }
+
+#[test]
+fn sizes_of_one_drive_whose_bytes_pass_64_bits_together_are_refused_in_the_record() {
+    let mut cell = Cell::new("measure-raw-wide-bytes");
+    cell.host.clock = |_, _| Duration::from_millis(1 << 40);
+    let wide = "cap=$((1 << 62))\n\
+                gain='0 + (span = 1 << 40) * 0 + ((1 << 62) / unit + 1) * held[numjobs] / span + 1'\n";
+    cell.write("behavior", wide);
+    let (drive, workload) = (cell.drive(0), workload());
+    let shape = "--load random-read --depth 1 --queues 2 --rate 1000000000";
+    let line = format!("{drive} {COMMON} --workload {workload} {shape}");
+    let refusal = cell.run(Word::Point, &line).expect_err("bytes of no drive");
+    assert!(refusal.contains("whose sum passes 64 bits"), "{refusal}");
+    let record = cell.record();
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+}
+
+#[path = "command_spdk_tests.rs"]
+mod spdk;

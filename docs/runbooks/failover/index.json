@@ -95,6 +95,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/acts.rs",
+     "symbol": "pub fn retire",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "pub struct OperatorRelease",
      "sha256": null
@@ -302,6 +307,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn assess",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
      "sha256": null
     },
     {
@@ -566,6 +576,16 @@
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
      "sha256": null
     },
     {
@@ -1001,7 +1021,8 @@
    "alarms": [
     "enumeration-unlisted",
     "status-absent",
-    "status-late"
+    "status-late",
+    "surveys-late"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -1397,6 +1418,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -1626,6 +1657,16 @@
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
      "sha256": null
     },
     {
@@ -2209,6 +2250,11 @@
      "path": "crates/kestrike/src/host/config.rs",
      "symbol": "pub enum ConfigError",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "pub fn starting",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2499,16 +2545,25 @@
      "path": "crates/kestrike/src/host/serve.rs",
      "symbol": "pub fn ended",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/reserve.rs",
+     "symbol": "fn try_hold",
+     "sha256": null
     }
    ],
    "alarms": [
     "block-disputed",
+    "holds-refused",
     "owner-report-stale",
     "read-defect",
     "read-failed",
+    "read-failed-byte",
     "unit-disputed",
     "volume-lost",
-    "write-failed"
+    "volume-slot-bound",
+    "write-failed",
+    "write-failed-byte"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -3231,6 +3286,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3460,6 +3525,16 @@
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
      "sha256": null
     },
     {
@@ -3695,6 +3770,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3925,6 +4010,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/report/recovery.rs",
      "symbol": "pub struct RecoveryRefusal",
      "sha256": null
@@ -4034,6 +4124,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "pub(crate) fn pending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/poll.rs",
+     "symbol": "fn judge",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn stepped",
      "sha256": null
     }
    ],

@@ -294,6 +294,7 @@ fn named(done: &Done) -> &'static str {
         Done::Listing { .. } => "listing",
         Done::Page { .. } => "page",
         Done::Step { .. } => "step",
+        Done::PageStep { .. } => "page-step",
         Done::Publish { .. } => "publish",
         Done::Certify { .. } => "certify",
         Done::Drop { .. } => "drop",
@@ -989,6 +990,8 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
             Monitors {
                 outcomes: client.outcomes(),
                 alarm: client.alarm(),
+                silent: client.silent(),
+                calls: client.call_times(),
             },
             "the copy is the client's state after the job"
         );

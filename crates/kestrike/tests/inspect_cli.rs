@@ -1366,6 +1366,51 @@ mod volume {
         );
     }
 
+    /// The header records the 20,480-byte unit, the trailer occupies the final eight bytes, and the checksum field
+    /// holds the crc32c of the whole block with that field read as zero.
+    fn root_a_of_20480_bytes() -> Vec<u8> {
+        const LEN: usize = 20_480;
+        let mut block = ROOT_A.to_vec();
+        block.resize(LEN, 0);
+        block.copy_within(UNIT - 8..UNIT, LEN - 8);
+        block[UNIT - 8..UNIT].fill(0);
+        block[12..16].copy_from_slice(&20_480u32.to_le_bytes());
+        block[64..68].fill(0);
+        let crc = Crc32c::detect().checksum(&block);
+        block[64..68].copy_from_slice(&crc.to_le_bytes());
+        block
+    }
+
+    #[test]
+    fn a_whole_slot_a_of_20480_bytes_exits_0_with_its_unit_and_one_changed_byte_exits_1_with_its_length()
+     {
+        const NO_SLOT_B: &str =
+            "no slot B: no block from 4096 to 16384 records its offset as its unit";
+        let summary = "scanned [0, 36864) read-only: 9 units, 1 records found, 1 valid, 0 failed";
+        let mut image = root_a_of_20480_bytes();
+        image.resize(ROOTS, 0);
+        image.extend_from_slice(&golden());
+        let (status, stdout) = scanned("longer-root", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!(
+                "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 \
+                 sequence 3 unit 20480; {NO_SLOT_B}"
+            ),
+        );
+        assert_eq!(status, Some(0), "{stdout}");
+
+        image[20_479] ^= 1;
+        let (status, stdout) = scanned("longer-root-changed", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!("roots: slot A at 0 not whole (invalid) over 20480 bytes; {NO_SLOT_B}"),
+        );
+        assert_eq!(status, Some(1), "{stdout}");
+    }
+
     #[test]
     fn image_v_exits_0_and_each_line_prints_its_own_chunk_length() {
         let (dir, image) = written("v", &image_v());
@@ -3298,7 +3343,7 @@ mod plan_word {
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
-             layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099\n\
+             layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
              rest objects=1024 placed_bytes=253952\n",
@@ -3311,7 +3356,7 @@ mod plan_word {
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().last(),
-            Some("rest objects=3853 placed_bytes=253952")
+            Some("rest objects=3826 placed_bytes=253952")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3319,7 +3364,7 @@ mod plan_word {
             (ended, lines[1], lines[4]),
             (
                 Some(0),
-                "layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099",
+                "layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099",
                 "rest objects=1024 placed_bytes=64"
             )
         );
@@ -3348,7 +3393,7 @@ mod plan_word {
             the values of object_bytes are refused: the largest object of 18446744073709551615 bytes passes its \
             limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
             object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a \
-            larger value laid out set keys_max to the volume record's entries less 64\n";
+            larger value laid out set keys_max to the count the start then names for the volume's record\n";
         assert_eq!(
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
@@ -3396,7 +3441,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1719714470 headroom_bytes=1073741824 sum_bytes=3330327206"
+            "budgets start_bytes=1722326945 headroom_bytes=1073741824 sum_bytes=3332939681"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");

@@ -59,13 +59,27 @@ pub(crate) struct Values {
     /// A zero `write_join` preserves the six-member JSON form.
     #[serde(skip_serializing_if = "is_zero")]
     pub(crate) write_join: u32,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) best_fit: bool,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) hold_full: bool,
     /// The buffers of the read and the write pool, where the host's plan states them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) write_buffers: Option<u32>,
+    /// The read pool uses the host plan's `read_buffer_bytes` value when present and `buffer_bytes` otherwise.
+    #[serde(skip)]
+    pub(crate) read_buffer_bytes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
+    /// `kept_tails` reports whether the host's plan configures kept tails for the volume's kind, regardless of the place count.
+    #[serde(skip)]
+    pub(crate) kept_tails: bool,
+}
+
+fn is_unset(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -82,9 +96,13 @@ impl Values {
             table_depth: TABLE_DEPTH,
             metadata_commands: METADATA_COMMANDS,
             write_join: 0,
+            best_fit: false,
+            hold_full: false,
             read_buffers: None,
             write_buffers: None,
+            read_buffer_bytes: None,
             fills: None,
+            kept_tails: false,
         }
     }
 
@@ -137,8 +155,9 @@ impl Values {
             count,
             buffer_len,
         };
+        let read_len = self.read_buffer_bytes.unwrap_or(self.buffer_bytes);
         let pools = [
-            pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
+            pool(PoolKind::ReadResponse, slots, read_len),
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
             pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
@@ -205,7 +224,7 @@ impl Record {
                     table_depth,
                     metadata_commands,
                 ],
-                [write_join],
+                [write_join, best_fit, hold_full],
             ) = Field::root(&root).members_with(
                 [
                     "read_ops",
@@ -215,7 +234,7 @@ impl Record {
                     "table_depth",
                     "metadata_commands",
                 ],
-                ["write_join"],
+                ["write_join", "best_fit", "hold_full"],
             )?;
             Ok(Values {
                 read_ops: whole(&read_ops, u32::MAX)?,
@@ -225,9 +244,13 @@ impl Record {
                 table_depth: whole(&table_depth, u16::MAX)?,
                 metadata_commands: whole(&metadata_commands, u32::MAX)?,
                 write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
+                best_fit: best_fit.map_or(Ok(false), |field| field.boolean())?,
+                hold_full: hold_full.map_or(Ok(false), |field| field.boolean())?,
                 read_buffers: None,
                 write_buffers: None,
+                read_buffer_bytes: None,
                 fills: None,
+                kept_tails: false,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -248,12 +271,19 @@ impl Record {
         let read = |members: Value| Self::parse(members.to_string().as_bytes());
         let record = members.map(read).transpose()?;
         let (read_buffers, write_buffers) = super::binding::buffers(kind, rated)?.unzip();
+        let read_buffer_bytes = super::binding::read_buffer(kind, rated)?;
         let tick = super::binding::tick(kind, rated)?;
+        let kept_tails = super::binding::keeps(kind, rated)?;
+        let row = crate::storage::AttachShape::named(kind);
         Ok(record.map(|record| Self {
             tick,
             values: Values {
                 read_buffers,
                 write_buffers,
+                read_buffer_bytes,
+                kept_tails,
+                best_fit: row.is_some_and(|row| row.best_fit),
+                hold_full: row.is_some_and(|row| row.hold_full),
                 ..record.values
             },
             ..record
@@ -425,6 +455,10 @@ unsafe impl Disk for Dry {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.facts.as_ref()
+    }
+
+    fn ring(&mut self) -> u32 {
+        0
     }
 }
 

@@ -717,7 +717,9 @@ its order with its declaration's fields, the input texts the dispatch gives and 
 registry and to each other. A family's recording holds the fields, argv and input texts of the cases
 it records. The family `starting`, which `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
 lists, has no recording: `crates/kestrike-tools/src/quint_check/starting_tests.rs` and
-`crates/kestrike-tools/tests/quint_starting_cli.rs` hold its cases. A case of `added_cases.json` stands
+`crates/kestrike-tools/tests/quint_starting_cli.rs` hold its cases. The family `displaced` stands in
+that list as well, and `crates/kestrike-tools/src/quint_check/displaced_tests.rs` and
+`crates/kestrike-tools/tests/quint_displaced_cli.rs` hold its cases. A case of `added_cases.json` stands
 in no recording either, and its family's test file holds it. The family CLI tests replay recorded
 outputs and refusals. The loss writer's recording test in
 `crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row
@@ -760,11 +762,15 @@ fields, argv and input texts. The mint family's case
 cases whose search and whose mutation the added case shares. Each other added mint case takes the
 argv of a recorded case of its form under its own invariant, and holds its `case.qnt` to a digest
 of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
-holds the mutated `mint.qnt` to a second digest; where the blob differs, it skips both.
-The join family's case takes its
+holds the mutated `mint.qnt` to a second digest; where the blob differs and `BEHIND` names the family,
+it skips both.
+The join family's mutant
+`join-coverage-preserve-mutant-acknowledged-entry-stays-live` takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
-recorded `joins.qnt`.
+recorded `joins.qnt`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
+from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
+invariants and replacements, and hold each `case.qnt` to a digest of its own.
 The preserve family's case takes its
 fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
 copy it shares and of the run whose recipe it follows, with each text of its replacement behind the
@@ -795,6 +801,15 @@ as `<case>: the dispatch gives inputs the recording has none of`; elsewhere the 
 refusal `<case>: the <family> replay requires committed traces`. The
 recordings of join, prefix and preserve keep their pinned models and are read by
 `recorded` of `crates/kestrike-tools/src/quint_check/coverage_tests.rs`.
+
+Where a change gives a model another text, the recordings taken over the earlier one no longer hold the
+digests of its copies, and the cases of each such family fail as `<family>: the recording was taken over
+another text of <model>: take its rows again, or name it in BEHIND`. Take the rows again from the
+family's frozen Python program, whose blob the header names, over the changed model, and record the act
+under `again`; first run the program over the earlier model and see that it gives the standing rows.
+Or add the family and the model to `BEHIND` in
+`crates/kestrike-tools/src/quint_check/recorded_tests.rs`: the cases then pass over those digests, and
+fail once the rows are taken again until the name leaves the table.
 
 A recording whose header holds `over` was taken from the tree of the header's `commit` with the paths
 `over.paths` lists taken from the commit `over.commit`. Most such headers list eight paths, the check
@@ -840,31 +855,23 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 `the-join-family-runs-a-case` of `tests/quint_check_command_recorded.json`. Each row took the SHA-256
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
-The suffix model whose load reads a suffix that a later one follows below its certified end alone was
-laid this way under four recordings, with the `quint/joins.qnt` that carries its three further
-variables: the 120 input rows of `suffix_recorded.json`, its refusal rows that render the model and the
-fields of eight of its case rows, whose two runs, their reach twins and one mutant take other recipes and
-whose three further mutants replace other text;
-each digest of the model's copy in `suffix_run_recorded.json`, with the probes and results of the five
-cases of other recipes in its roster; and the two pins, the typecheck rows and the rows of the join of capture with
-suffix in `join_recorded.json` and `join_cli_recorded.json`.
-The same rows took their digests once more at the commit that gives the model the steps of a tenure
-whose ring turns, with the `quint/joins.qnt` that carries its eight further variables: each digest of the model's copy, of `joins.qnt` and of the nine
-cases' `case.qnt`, the `case.qnt` of the three refusal rows of the join's stray case, and the two rows of
-`suffix_recorded.json` whose replacement no declared case makes, `pure val J = 4` by `pure val J = 3`
-and by `pure val J = 5`, which took the SHA-256 of the model's first module behind it. `blobs` of the
-two suffix heads names the blob of that module, and `PROVENANCE` of `tests/quint_suffix.rs` holds the
-second head whole. The tool `suffix_fixtures` wrote the 36 replay traces again at that commit. The
-family's 25 cases of the ring stand in `added_cases.json` and take no row of these recordings.
-The rows took their digests a third time at the commit that `again` of each recording names now. It
-gives each block of the model the name of its journal command, with the `quint/joins.qnt` that
-carries two variables more, and the tool `suffix_fixtures` wrote the 36 replay traces again there.
-With the digests, `suffix_recorded.json` took the outcome of
-`suffix-run-frontierBehindHole` and of its reach twin and the recipe, the bound and the trace length of
-`suffix-mutant-frontier-before-hole`, and the roster of
-`suffix_run_recorded.json` took that mutant's bound and trace length with the probe and the log digest of
-a recorded violation of the same length. The sixteen cases of the journal command stand in
-`added_cases.json`.
+The suffix model that holds the closed end, the three roads of a planned transfer, the steps of a tenure
+whose ring turns and a journal command of up to two blocks whose blocks name it was laid this way under
+four recordings, with the `quint/joins.qnt` that carries its fifteen further variables and also holds the
+module `coverageReplacement`. In `suffix_recorded.json`: the 119 input rows and the refusal rows that
+render the model; the fields of twelve case rows, of which three runs with their reach twins and two mutants
+take other recipes or outcomes, three further mutants replace other text and `suffix-safety` takes another bound; the whole row of one mutant
+that takes another recipe, replacement and property; and the row of
+`suffix-mutant-transfer-on-earlier-publish` taken out. In `suffix_run_recorded.json`: each digest of the
+model's copy, with the probes and results of the seven cases of other recipes in its roster and the bound of
+`suffix-safety`. In
+`join_recorded.json` and `join_cli_recorded.json`: the two pins, the typecheck rows and the rows of the
+join of capture with suffix. The two rows of `suffix_recorded.json` whose replacement no declared case
+makes, `pure val J = 4` by `pure val J = 3` and by `pure val J = 5`, took the SHA-256 of the model's first
+module behind it. `blobs` of the two suffix heads names the blob of that module, and `PROVENANCE` of
+`tests/quint_suffix.rs` holds the second head whole. The tool `suffix_fixtures` wrote the 40 replay traces
+at that commit. The cases that the family adds, those of the ring and of the journal command among them,
+stand in `added_cases.json` and take no row of these recordings.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
@@ -878,6 +885,16 @@ laid over the same tree, as the note states them: `quint/loss.qnt` and the trace
 them, and a copy of the first commit's loss check program with the declarations of
 `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The note names the model's blob,
 the copy's blob where a row depends on the copy, and the rows that hold that family's change.
+
+`crates/kestrike-tools/src/quint_check/window_recorded.json` holds every case of the window family
+as `crates/kestrike-tools/src/quint_check/window.rs` declares it: the model's exchange holds no START
+and no COMPLETE frame, and the check program of the first record declares the cases of the model
+with both. Each case row is the case's fields from `quint-check cases --case NAME`, with a null trace
+in the row of a run's reached twin, and each input row holds the SHA-256 of each input text of the
+same listing. The head's `again` names the commit that holds the model and the count of rows that
+equal the first record, and the refusal rows stand as recorded. The family's cases stand in no row of
+`added_cases.json`. Its command-level replay is the row `the-window-family-runs-a-case` of
+`tests/quint_check_command_recorded.json`, which `NAMED` of `tests/quint_starts/mod.rs` gives it.
 
 `quint_replay_report/watermark_run_recorded.json` holds the program that recorded its rows, and the
 program prints a head without `over`. The header states its invocation over the overlay in
@@ -947,7 +964,9 @@ builder. Where a root's prefix length plus its turns overflows `usize`, `handoff
 The Quint replays and histories of the `kestrike` crate read these models and traces. Quint regenerates each
 trace that the `creation_fixtures` tool declares for `generated_creation_traces_replay` of
 `crates/kestrike/src/failover/creation_replay_tests.rs`, each trace that the `prefix_fixtures` tool declares
-for `generated_prefix_traces_replay` of `crates/kestrike/src/storage/prefix_replay_tests.rs`, and each trace
+for `generated_prefix_traces_replay` of `crates/kestrike/src/storage/prefix_replay_tests.rs`, each trace that
+the `displaced_fixtures` tool declares for `generated_displaced_traces_replay` of
+`crates/kestrike/src/storage/displaced_replay_tests.rs`, and each trace
 that the `detect_witness_fixtures`
 tool declares for `generated_detect_witness_traces_replay` of
 `crates/kestrike/src/failover/detect_route_replay_tests/witness.rs`; the committed fixture must equal the
@@ -971,11 +990,7 @@ CHALLENGE for it is delayed, and the older boot's HELLO reaches the owner in tha
 pending handshake. The replacement's CONFIRM and each of its `CONFIRM_REPEATS` repeats then name a
 handshake the owner no longer holds, and the client restarts with a fresh HELLO. No frame is delayed or
 sent by the older boot after that HELLO, so the environment is stable from there on. The sibling runs the
-same steps without the older boot's HELLO, so the delayed CHALLENGE's CONFIRM activates. I24 in
-descending order, in `incidents/descending.rs`, realizes one schedule of `quint/settle.qnt`, its directed
-run `settle-run-refused-order` of the settle family: a higher and then a lower generation are answered
-under a held binding, the lower is ignored, and both are stale once the binding frees. The simulator runs
-that one schedule against the owner; it does not check the model.
+same steps without the older boot's HELLO, so the delayed CHALLENGE's CONFIRM activates.
 
 Pooled fixture writers stop claiming traces when a worker reports a failure. They start
 publication after all traces pass and their state sequences are distinct. In existing-output mode
@@ -1078,6 +1093,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/hardware_lane/defects.rs` | `crates/kestrike/src/bind/group_hardware_tests.rs` | The names of the two events by which a hardware release case shows the record it released: `RELEASED_RECORDS` of the Rust module, `mappings-selected` and `mappings-released`, and the two lines of `a_device_only_holder_refuses_release` in the case's file that print `observe: mappings-selected <digest>` and `observe: mappings-released <digest>`, each with the SHA-256 of a mappings record's bytes. The hardware lane relays such a line as an event of kind `observed` whose `name` is the word behind `observe: ` and whose `detail` is the rest of the line, and the lane's judge takes a release case's null end digest only with one event of each name of the list and of the recorded digest, among the receipt's own events and in the observer's log. `the_release_case_prints_one_line_for_each_name_the_judge_reads` of `crates/kestrike-tools/src/hardware_lane/defects_tests.rs` reads the case's file as source text and requires, for each name of the list, exactly one line outside the comments that prints `observe: `, that name and one value. The case holds the names alone: that the value is the digest of the record, and that the first line stands ahead of the release and the second behind it, is the editor's to keep. |
 | `crates/kestrike-tools/src/hardware_lane/judge/run_files.rs` | `crates/kestrike-tools/src/hardware_run/lane.rs` | The reading of an observation from a line of a case's transcripts: `observation` and `told` of the judge's reads, and `relay` of the lane, which relays each such line into the observer's log as an event of kind `observed`. Both read the standard output transcript and the standard error transcript, each apart and up to its last line feed, replace each invalid UTF-8 sequence, split the text by `Text::splitlines`, take a line that starts with `observe: ` and split the rest at its first space into the event's `name` and `detail`, a rest without a space being the whole `name` with an empty `detail`. The judge holds a release case's two lines in its transcripts by that reading and calls nothing of the lane, whose module is built on Linux alone. `an_observation_is_read_from_a_line_as_the_relay_reads_it` of `crates/kestrike-tools/src/hardware_lane/judge_tests.rs` holds the judge's reading of one line, and the release cases of `crates/kestrike-tools/tests/hardware_run/run_files.rs` run the lane's relay and the judge over the same transcripts. That the two read the same streams and cut them into the same lines is the editor's to keep. |
 | `crates/kestrike-tools/src/hardware_run/case.rs` | `crates/kestrike/src/bind/group_hardware_tests.rs` | The variable under which the hardware lane hands a case the SHA-256 it recorded of the case's mappings file ahead of the case, `KESTRIKE_RECORD_SHA256`: `RECORD_SHA256` of the Rust module, which `case_body` sets for each case whose entry records a mappings file, and the line of `a_device_only_holder_refuses_release` in the case's file that reads it with `std::env::var`. The hardware case requires the variable, holds the digest of its own selection read to it ahead of any use of the device, and gives it to both of its releases as the digest they expect. `the_release_case_reads_the_record_s_digest_under_the_name_the_lane_sets` of `crates/kestrike-tools/src/hardware_run/case_tests.rs` reads the case's file as source text and requires exactly one line outside the comments that reads the variable under the module's name. That case holds the name alone: that the comparison stands ahead of the VFIO open and that both releases get the value is the editor's to keep, since no case on a worker runs the hardware case. The manifest check holds the same name as the text `KESTRIKE_RECORD_SHA256` in `LANE_SET` of `crates/kestrike-tools/src/hardware_lane/manifest.rs` and refuses a case or a role's `env` that names it; `a_case_that_names_the_record_digest_the_lane_sets_is_refused` of `crates/kestrike-tools/src/hardware_lane/manifest_tests.rs` holds the check to that text, and `the_manifest_check_refuses_the_name_under_which_the_lane_sets_the_record_s_digest` of `crates/kestrike-tools/src/hardware_run/case_tests.rs` compares the list with the module's constant: it hands the check the committed manifest with `RECORD_SHA256` among the inputs of the release case and requires the refusal that names it. |
+| `crates/kestrike-tools/src/hardware_run/supervise.rs` | `crates/kestrike/src/storage/device/spdk/connect.rs` | The words that end the line of a custody notice, `custody stays held until the host is contained`: `NOTICE_END` of the Rust module, and the format text of `noticed` in the cache crate's file, `"kestrike: {why}; custody stays held until the host is contained\n{ENDS}"`, which each attempt of a park through `hold` or `hold_once` of that file writes, whatever the park's cause. On the turn a role's kill point falls due, `watched` of the Rust module reads, through `withheld`, the case's standard output and its standard error, the lines of each apart, for a line that ends with those words. It reads them once, ahead of the kill marker's write. Where such a line stands at that read, the hardware lane withholds the kill: the entry's `stop` reads `kill withheld: the case's output holds a custody notice`, the role fails with that sentence behind the case's id, and the case takes the lane's close, which sends SIGKILL only behind a containment that the controller acknowledged. Where a stream gave no text at that read and the other holds no such line, the lane withholds the kill as well, under `kill withheld: the case's output cannot be read`. A notice written behind that read does not withhold the kill, and the lane reads no other sign, so an owner that has met a fault and has not yet written its notice is killed. The lane reads no cause: the three notices of the hardware runner (`stopped_or_held` of `crates/kestrike/src/net/ena_hardware_tests.rs`) and the notices of the cache crate's file end alike, and a notice of two lines of cause carries the words at the end of its second line. `the_park_ends_its_notice_s_line_with_the_words_the_kill_point_reads` of `crates/kestrike-tools/src/hardware_run/supervise_tests.rs` reads the cache crate's file as source text and requires exactly one line outside the comments that holds that format text with the module's words. That case holds the words alone: that a park which keeps a device goes through `hold` or `hold_once`, and that its stream is one of the two files the lane gave the case, is the editor's to keep, since no case on a worker runs a park of the cache crate under the lane. Two parks of the cache crate behind a stop that is not shown go through neither and write no such line, so the lane does not read them: the lost channel of `crates/kestrike/src/native/containment.rs`, which parks its callers with no line printed, and the stop-fault case of `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`, which prints an `observe: ` line and parks. The one role of the committed manifest that holds `kill` runs a case that parks through neither of the two. Of the lines that step 4 of `docs/runbooks/failover/RB-bind-volume.md` counts as a custody notice the lane reads this ending alone: it reads neither the second line of a park's notice, nor a refused attach's line that a failed write cut short, nor the line of a lab build of `kestrike-owner`, nor the soak's line of its park's act. |
 | `crates/kestrike-tools/src/hook/table.rs` | `crates/kestrike-tools/src/verify_receipts/admit.rs` | `selection_input` lists the changed-path triggers for `select-tests check` and `verify-receipts admit`; the [pre-push guide](ci.md#pre-push-checks) lists these paths and the separate ignore-change rule. The hook groups paths in `SELECTION_INPUTS`, `SELECTION_PATTERN`, `ADMISSION_MODULES`, `CENSUS_DIRS`, `CENSUS_READS` and its prefixes. Under `tla/`, the entire subtree selects; under `quint/`, direct `.qnt` children select. Admission also reads regression and history sources selected by the inventory and intake register. The tests `each_admission_input_runs_its_checks`, `each_module_the_admission_reads_in_its_own_process_runs_the_admission` and `the_quint_runner_s_library_and_models_select_the_admission` verify selection. When admission gains a fixed input or in-process module, check its selection rule and update the selection cases and guide; the cases exercise the hook rather than tracing the verifier’s reads. The admission's pointer rule (`crates/kestrike-tools/src/verify_receipts/pointer.rs`) has one fixed input, the list of ledgers `verification/ledgers.txt`, and reads each ledger that the list or a `--ledger` argument names with the files that ledger's entries name. The hook's table, a frozen path, and the workflow name neither the list nor a ledger: no change to the list or to a ledger alone starts the admission in the hook, and the hosted admission step reads the listed ledgers at every pull request and every push to `main`. The rule opens a working-tree file through `open_beneath` of `crates/kestrike-tools/src/readiness/`, in its own process, and reads the Quint runner's listing of its cases and the lane's blocked cases, both of which the admission reads already. The comparison of standing credit uses one in-process module, the chaos contract's list reader `yaml_list` of `crates/kestrike-tools/src/chaos_contract/`, with which the rule reads a project file's `frozen_paths`; the rule calls the reader as it stands, and a change to it starts no admission in the hook. The same holds of `blob_id` of `crates/kestrike-tools/src/red_green/tree.rs`, by which the frozen comparison holds a file to its entry's id. |
 | `crates/kestrike-tools/src/judge_quint/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The two words of the tool `judge-quint` the receipt verifier starts for the job `quint`, each from its own image through `bounded-start` under the limit its caller holds, crediting exit 0 with an empty standard error alone: `derive --evidence=<directory>`, with `--revision=<revision>` for a given revision, in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt`, for an aggregate run, the join's run handed to the tool as `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` with `QUINT_HOST_RUN` removed; direct credit uses the caller's run environment; and `model-files` in `checker_inputs`, one repository path a line, each line ended by a line feed, which `model_files` of the tool's module writes and `repository_paths` of the verifier's module reads. The verifier refuses, with `judge-quint model-files printed <text>, which is no list of repository paths`, an output with no final line feed, a line that stands twice, and a line that is blank, absolute or holds an empty, `.` or `..` component, and joins each path to the checkout's top. `the_quint_lane_binds_each_path_the_built_judge_lists` of `crates/kestrike-tools/tests/verify_receipts_starts.rs` holds the pair for `model-files` on the built binary. Every other end of a start is the verifier's `Crash`. |
 | `crates/kestrike-tools/src/judge_tlc/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The words of the tool `judge-tlc` the receipt verifier starts for the job `tlc`, each from its own image through `bounded-start --seconds 60 --bytes 67108864` (`TLC` of the verifier's module), crediting exit 0 with an empty standard error and one JSON document alone: `derive --evidence=<directory> --revision=<revision> --profile=<module>` in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt` (the tool writes it with sorted keys and one line feed, exit 0 whatever the report's code, the judgment away from the lane's host), with the text `None` for a revision the caller does not give, since the word needs the option; and `profile-cases --profile=<module>` in `CheckerJudges::names`, one JSON array of the case names in name order. For the files a TLC receipt binds the verifier calls `judge_tlc::model_files`, the function behind the word `model-files`, in its own process. Every other end of a start is the verifier's `Crash`. |
@@ -1116,7 +1132,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_host/figure.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/timed.rs` | How a phase closes, `as_the_cell_ends` in the first file and `counted` of the cell's loop, with the spans that `cell/phases.rs` hands it: no row of `saturation` starts `saturation_s` or later behind the phase's begin and none of `restart` `restart_span_s` or later behind its command, answer fills among them; a phase ends at its last row, or `saturation` at the later of that and its cutoff; a `refill` that reaches `refill_cap_s` behind its command is cut; the load is cut at a fill that is not acknowledged; and `load` and `refill` start each row of the tape's load section once, so no key has two fills there, where the tape check takes one or more in `refill`. A change of the loop makes the tool refuse the runs of that build. `a_samples_file_that_the_cell_wrote_closes_as_the_judge_asks` of the tool's `figure_tests.rs` holds the rules to `samples.jsonl` of the cell's composed fixtures, which the cell's own case writes byte for byte; there `steady` and `restart` can end at a row of the second file of that run, so the case ends the two at their last row. No test holds a cutoff or the cap to the cell's loop. |
 | `crates/kestrike-tools/src/tools/measure_host/unit.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs` | What a unit's files must state and what two units of one host may not share. The keys: the eighteen of `COMPARED` in the cell's file, which the tool holds to the call (`run`, `cycle`, `commit` and `executable_sha256`, refused as `stale`), to its own form and the workload file (`form`, `workload_sha256` and `kind`) or between the units (`class`, `seed`, `tools_sha256`, `volume_rates`, `clock`, `compare`, `pool_bytes`, `concurrency`, `fills_in_flight`, `journal` and the members of `shape` without its `sha256`). The phases, `phases` of the record, by a rule beside the keys in both: the merge takes the five of a whole run alone, and the tool also takes `load`, `steady` and `saturation`, and units of which none states them, and holds the units to one list. `bytes` of the identity, which the tool holds to the workload file's `volume_gib` and the merge holds between the units. One directory: one device and inode. One drive: a serial or a namespace in common, where a volume ID reads alike with and without its hyphen for the kinds `ebs` and `hdd` alone (`one_drive` and `distinct`), by the grammar of `serial_of` in `crates/kestrike/src/bind/host.rs`. One owner processor: `cpus.owner` in common. An `exit` of 0 beside a failure: `cut`, `teardown`, `unstopped`, `release`, `judge` or `limit` that is stated, an `unsynced` that stands at all, a null `kernel_read`, or a hit of a phase under `gets_reported_from_draining`. The form of `shape`: a `sha256` of 64 hexadecimal digits, the six members of `SHAPE_MEMBERS`, `read_ops`, `read_commands` and `metadata_commands` above 0, and a `write_join`, where it stands, that is a multiple of 4096 above 0 and below 2^32. The words of `compare`, `whole` and `edges`, the second beside the class `characterization` alone, and of `journal`, `closed` and `open`. The form of `volume_rates` where a record holds it: the two rates `operations` and `bytes_per_s`, each above 0, and no other member; a unit that states the pair beside one that holds no such member is refused in both. A `fills_in_flight` above 0. An absent `pool_bytes` or `concurrency` reads as null in the tool, where it compares the units, and the merge refuses a record that lacks one; the tool holds a stated `concurrency` to the workload file's and a `pool_bytes` to a whole number or null. A generator: the share that its other members give, `compared_bytes` at or above `hit_bytes` and 0 beside no hit bytes, or under `edges` at least 128 a hit and at most 2^30 a get that ended `hit` or `error` (`edges_read` of the cell's file, whose count also holds the gets that ended `mismatched`, which the tool refuses ahead of it), its `span_us` and `hit_bytes` held to the samples' whole saturation (`judged` of the tool's `figure.rs`), and the bound on the share, `BOUND_PPM` of the cell's file and `GENERATOR_PPM` of `crates/kestrike-tools/src/tools/measure_host/command.rs`, 250,000, refused at the bound. The load: the merge compares the units' rows and filled bytes with each other, and the tool holds each owner's rows to its tape by key, size and acknowledgment (`figure.rs`). The executable is held ahead of the record's `exit` in both. `every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_value` of `crates/kestrike-tools/tests/measure_host.rs` reads the keys and the bound from the cell's source, and gives the tool a unit with another value under each key, and `each_word_that_the_cell_writes_for_compare_and_journal_passes` there takes the words of `compare` from the cell's `ops.rs` and those of `journal` from its `merge.rs`. No test holds the rest of the pair. These differences stand, among others that no list here holds. The tool holds `executable_sha256` to the call's `--executable`, and the merge to the executable that runs it. The tool takes the three phases beside the class `characterization` alone, a rule of the cell's input check. It alone refuses a record of the kind `ebs` that lacks `serving`, and the merge alone holds the `answer_us` of that member and refuses a member of it that the merge does not know. The tool alone screens for files of another boot, by the kernel's `btime` and its own `CLOCK_MONOTONIC`, and leaves the namespace of an identity older than `btime` out. It alone holds a `read_ops` to the workload file's `concurrency` and a `fills_in_flight` to 1024 or less, rules of the cell's input check, and a `verdict` beside judged lines, or another than `none` for a run of three phases. The merge alone refuses a member that it does not know at the top of a record or of an identity, a shape past the bounds of its build, a count of recovery processors past its bounds, hugepages that are set in one unit and not in another or whose shares differ or pass the free pages, a phase that one unit begins ahead of another's end of the phase before, a `clock` other than `scripted`, `segment` or `segment-untrusted`, the last beside another class than `characterization`, a `clock_cause` beside another clock than `segment-untrusted` or none beside it, a `pool_bytes` beside `whole` or none beside `edges`, a `volume_rates` beside no `shape_scope` or a `shape_scope` beside no `volume_rates`, a record that lacks `phases`, `clock`, `compare`, `journal`, `pool_bytes`, `concurrency`, `fills_in_flight`, `clock_cause`, `shape_selected`, `shape_run` or `shape_product`, and an owner processor at or above `RTE_MAX_LCORE`, where the tool takes one of 32 bits. The tool holds each owner's load to its tape, and `load`, `steady` and `saturation` to their shared windows; it holds `restart` and `refill` to no rule between the owners, and each owner's own judge and tape check read them. |
 | `crates/kestrike-tools/src/tools/measure_host/unit.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/exercise.rs` | Whether a process reads the host's clocks, `in_host_time` in both: its `ns/time` file has the inode number of the first time namespace, 0xEFFFFFFA, or its kernel lists no `time`. For a kernel that lists none, the tool asks for the entry `mnt`, which every kernel lists, and the cell for `uts`, which a kernel can be built without: there the tool judges and the cell's function returns an error. Its callers, the exercise commands of the cell and of the gated tree, read an error as another namespace than the host's. The measure command calls it nowhere, so no file of a unit states the outcome. An entry that is not read, and a `time` link that names no file, are errors in both. The tool's own case and the cell's hold the two apart, and no test holds the pair. |
-| `crates/kestrike-tools/src/tools/measure_host/unit.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The files of a unit and their members. The names `cell-record` and `cell-identity`, and `cell-samples` of `crates/kestrike-tools/src/tools/measure_host/figure.rs`; form 1; the members that `identity` and `ended_with` of the cell's file write and `Unit::read` reads by name, those of `GENERATOR` and `cpus.owner`, the six members of `shape` with its `sha256` and an optional `write_join`, and the `hit` of each phase under `gets_reported_from_draining` among them; for the kind `ebs` alone the member `serving`, which `serving_member` of the cell's `binding/bounded.rs` makes, its `clock` of `boottime`, its `period_us`, `deadline_us` and `start_gap_us_max`, and `sent`, `ended` and `given_up` of its `reports`; and the four classes, `CLASSES` of `inputs.rs` beside the cell's file. The tool refuses a record that lacks such a member as `missing` and names the member, except `serving`, whose absence reads `serving` for the kind `ebs` and nothing for another kind, and `unsynced`, `clock`, `compare`, `pool_bytes`, `concurrency`, `fills_in_flight`, `journal`, `phases` and `shape_selected`, which a record can lack. `the_made_serving_states_the_members_that_the_cell_writes` of `crates/kestrike-tools/tests/measure_host.rs` holds the cases' `serving` to the member names in `serving_member`, and `a_unit_that_lacks_a_member_that_every_record_states_is_refused_as_missing_by_that_member` there takes each such member of the cases' own files away from one unit. No test holds the rest of the pair. |
+| `crates/kestrike-tools/src/tools/measure_host/unit.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The files of a unit and their members. The names `cell-record` and `cell-identity`, and `cell-samples` of `crates/kestrike-tools/src/tools/measure_host/figure.rs`; form 1; the members that `identity` and `ended_with` of the cell's file write and `Unit::read` reads by name, those of `GENERATOR` and `cpus.owner`, the six members of `shape` with its `sha256` and an optional `write_join`, `best_fit` and `hold_full`, and the `hit` of each phase under `gets_reported_from_draining` among them; for the kind `ebs` alone the member `serving`, which `serving_member` of the cell's `binding/bounded.rs` makes, its `clock` of `boottime`, its `period_us`, `deadline_us` and `start_gap_us_max`, and `sent`, `ended` and `given_up` of its `reports`; and the four classes, `CLASSES` of `inputs.rs` beside the cell's file. The tool refuses a record that lacks such a member as `missing` and names the member, except `serving`, whose absence reads `serving` for the kind `ebs` and nothing for another kind, and `unsynced`, `clock`, `compare`, `pool_bytes`, `concurrency`, `fills_in_flight`, `journal`, `phases` and `shape_selected`, which a record can lack. `the_made_serving_states_the_members_that_the_cell_writes` of `crates/kestrike-tools/tests/measure_host.rs` holds the cases' `serving` to the member names in `serving_member`, and `a_unit_that_lacks_a_member_that_every_record_states_is_refused_as_missing_by_that_member` there takes each such member of the cases' own files away from one unit. No test holds the rest of the pair. |
 | `crates/kestrike-tools/src/tools/measure_judge.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs` | Four refusals that `fio-run` makes before it starts fio, which the characterization of the kind `io2` makes ahead of its state directory's creation, since it reads each exit of `fio-run` other than 0 as a writer whose end is not proven and keeps its mark of an unproven stop. The three of fio's path and of the mount list, which `fio_named` of the second file makes, it makes once more through `fio_of`, behind that directory's making and ahead of its read of fio's program. A `--fio` whose resolution meets an entry on a mount of type proc of `/proc/self/mountinfo`: `guarded` of the Rust module refuses it by `walked` over the devices of `mount_devices`, and `fio_named` of the second file refuses `KESTRIKE_CELL_FIO` by `through_procfs` over the devices of `procfs_devices`. A mount list that cannot be read: `mounted_procfs` of the Rust module refuses where it cannot open the list, and `fio_listed` of the second file, which `fio_named` hands its read of the list, refuses `KESTRIKE_CELL_FIO` for a read that fails. A mount list of more than 1 MiB: `listed` of the Rust module reads the list through `input::bounded` at `MOUNTS_MAX_BYTES` and refuses a longer one, and `fio_named_by` of the second file reads the list through the cell's `regular`, a reader of regular files with no link followed at the name and the same bound of 1 MiB, by the length the file states at its open and by the bytes the read returns, so `fio_listed` refuses `KESTRIKE_CELL_FIO` for a longer list. The second file alone checks whether the mount list is a regular file: `regular` refuses an entry of another type, so `fio_listed` refuses `KESTRIKE_CELL_FIO` for it, while the Rust module's reader of the list asks nothing of the file's type: beside the bound of `listed`, `mounted_procfs` opens the list twice and compares the device of each open with the device of `/proc`. Where either differs, the Rust module refuses the list ahead of any read of it; it also refuses a list whose two reads differ (`read_twice`), a list that fails a check of `mount_devices` (a last line with no newline, a row that `mount_row` refuses, a repeated mount id, or no `proc` row on the device of `/proc`) and an entry on a device that no row names, and the second file, whose `fio_named_by` reads the list once, reads on at all four. A workload whose `rates.miss_share` is 0: `fit` of `crates/kestrike-tools/src/measure/fio.rs`, which `fitted` of the Rust module reaches through `job_file`, refuses a share whose numerator is 0, and `misses_admitted` of the second file refuses a share whose digits are all zeros. No test holds the pair: the cases of `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize_tests.rs` hold the second file's side alone. |
 | `crates/kestrike-tools/src/tools/measure_pair/` | `crates/kestrike-tools/src/tools/measure_drive/` | The driver's samples file, form 2, and the loops that write it, which `read` of `driven.rs` and `held` of `schedule.rs` hold a file to. The layout: `Samples` of `samples.rs` writes the header with `form` 2 (`FORM` in both), each phase's opening and closing line and the read-back's two, each with `counters`, `handle_counters` and, where the driver has a count for that bound, `poll_turns`, each row as `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner,order,in_flight,engine_us]` by `Samples::row`, and the last line by `closed` or `failed`; `read` and `entry` take those lines and words, and `read` takes beside them the earlier form of a driver's file, whose phase lines state no counters and which holds no line of the read-back. A line that holds the client's names, the header and each opening and closing line, holds at most `NAMED_LINE_MAX_BYTES` of `samples.rs` ahead of its line feed: the writer writes no longer one, and the reader's `HEADER_MAX_BYTES` is that constant. A row's `order` is its call's token, which `Run::spent` of `driver.rs` counts from 0 over the calls of the run that the client admitted, the read-backs among them, and its `in_flight` is the count of requests its loop held in flight directly behind its admission; `admitted` of `schedule.rs` holds both to the file's stamps and to the closing line's count of read-backs, and `held` holds the rows of a closed loop to an `order` that does not fall (`OUT_OF_TURN`). The open loop: each pass of `Run::steady` of `steady.rs` takes every request whose time has come into its waiting calls ahead of its offers, the pass that admits a call answered `busy` among them, and once more behind those offers, for the requests that came due while it made them; offers the waiting calls in the tape's order, each call once between two turns and each behind a reading of the clock that the call keeps as its first attempt through every `busy` answer; and queues the fill of each miss that `Run::turn` of `driver.rs` returns at the place directly behind its miss, ahead of every later GET. `Run::turn` polls the client once and gives every request that poll decided one end. `held` holds the steady rows to these by its refusals `REVERSED`, `PASSED_OVER`, `LEFT_OUT` and `TURNED`, the last through `turned` of `run.rs`. The closed loop walks the saturation section in order: `phases` of `driver.rs` gives `Run::closed` of `closed.rs` row `at % len` of the tape's saturation section until the phase's span has passed, and none where the phase has admitted its row budget with its span still open, which stops the run with no closing line; `closed` starts request `at + 1` only behind the admission of request `at`; `held` holds saturation row `at` to that tape row, each start at or behind the start before it (`BACKWARD`) and ahead of `begin_us` plus `saturation_s` in microseconds (`LATE`). The case `a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0` of `crates/kestrike-tools/src/tools/measure_pair/driver_file_tests.rs` runs the driver on its stand-in client and reads the file it wrote with `measure-pair lines` at exit 0, so an edit of the header, a phase line, a row or the last line in `samples.rs` that `read` does not take fails that case. Four more cases of that file run the driver on a client of their own around the stand-in: one holds what the client answers at each bound to the record and the notes, two hold a line of the client's names at the reader's bound and a byte past it, and one holds the forms of a run that did not go clean, a refused steady fill and a miss in the saturation, which the reader counts as the rows state them, and the `failed` line of a run that stopped at a hit, which the reader refuses by the line's four members. The cases hold the layout: the stand-in admits every request and decides it at its next turn, so no rule of the loops' order is strained there, and no test holds those to the pair. |
 | `crates/kestrike-tools/src/tools/measure_pair/` | `crates/kestrike/src/net/host_pair_tests/hit_gate.rs`, with `retire` of `crates/kestrike/src/net/client.rs` | The passes and turns of the hit gate's client cell, which `read` of `gate.rs` holds a samples file's stamps to. A run starts with no request in flight: `the_client_drives_the_open_loop_hit_gate` gives `open_loop` a client whose session has just opened, so the pass that first tries the first GET admits it, both stamps being that pass's one clock reading, and `read` refuses a line 0 admitted behind its first attempt. A pass runs one turn, which gives one end to every GET it decides: each pass of `open_loop` stamps the first attempt of every GET whose intended send has come, admits the stamped GETs in order as far as the client takes them and calls `turn`, which runs one client turn and stamps every GET that turn decided with one reading taken behind it; `turned` of `run.rs` finds two ends of earlier lines that differ, at or behind a line's intended send and ahead of its first attempt, and `read` refuses that line. The pass that retires a GET that ended in an error can run further turns, each at or behind that GET's end: `open_loop` calls `turn` again until `retire` returns true, and `retire` returns false until the GET's CANCEL, where it holds one, was sent; so where earlier lines ended in an error ahead of the later of the two earliest such ends, `read` holds the two only where the earlier stands at or behind the instant that `second_pass` of `gate.rs` gives, the second of the two earliest instants behind the greatest end of those errors at which an earlier line is first tried or admitted. Two cases hold the pair on one kept file, `crates/kestrike/src/net/host_pair_tests/fixtures/hit-gate-samples.jsonl`: `a_simulated_run_writes_the_kept_samples_file_byte_for_byte` of the cache crate's file holds the text that a simulated run's `open_loop` and `write_samples` make to that file byte for byte, and `a_samples_file_the_cell_s_simulated_run_wrote_is_read_at_exit_0` of `crates/kestrike-tools/src/tools/measure_pair/gate_tests.rs` hands the file to `measure-pair lines` at exit 0, so an edit of the cell's loop or layout fails the first until the kept file follows it, and the second where `read` does not take the file that follows. The kept run is a clean simulated run of 24 hits over two request slots, which strains no rule of a pass that retires an error. |
@@ -1128,6 +1144,12 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs` | The time a supervisor takes beside its limit: `OVERHEAD_S` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` is the sum of `PROBE_S`, `LAUNCH`, `GRACE` and `REAP`. The tool imports `PROBE`, `LAUNCH`, `GRACE` and `REAP` from the supervisor. `PROBE_S` is twice `PROBE`, for the two waits of `PROBE` in `probed` of the supervisor; no test holds that count of two. The tool holds each child to a bound of its own, so a supervisor that takes longer is stopped and the command's limit holds. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/measure_judge.rs` | The members of a run receipt of form 1: `RECEIPT_KEYS`, `DEVICE_KEYS` and the form number stand in both, and `bound` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` reads a receipt by the rules of the judge's `RunReceipt::read`, which is private to the judge's file. `bound` also forms the six words of fio's command (the program, `--filename=` with the device's word, `--size=` with the span, `--output-format=json`, `--output=` with the samples' name, and the job's name) as `invocation` of the judge's file does, and holds the receipt's `arguments` to them; like the judge's `output_bound`, the tool compares the samples' global file name with the device's word. `stated` of the tool's `record.rs` reads that name and the fio version from one parse of the samples, from their first `{`, where the judge's `fio::global_name` strips the notice lines the workload predicts; samples whose name does not read bind no receipt in the tool. `a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines` of `crates/kestrike-tools/tests/measure_raw.rs` runs the tool over the receipt that `measure-judge fio-run` itself published, so a word the two form differently refuses that run. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
+| `crates/kestrike-tools/src/tools/measure_raw/disk/spdk.rs` | `crates/kestrike/src/bind/`, with `crates/kestrike/src/bin/kestrike-bind.rs` | What `measure-raw` takes of a `kestrike-bind` that it started. The name of the bind's record in the state directory (`MAPPINGS` and `MAPPINGS_NAME` of `mappings.rs`) and its keys `nvme.bdf`, `nvme.nsid`, `nvme.serial` and `nvme.capacity`, which `Seat::holds` compares with the marked drive. The model by which an EBS volume is known (`EBS_MODEL` in both). The first words of a line on standard error: the refusals of a drive (`REFUSALS`), the two answers of a drive in use (`IN_USE`), the lines that can stand ahead of the answer (`NOTICES`) and the value `unreadable`, by which `kind-model` and `kind-pci` are no refusal. `the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources` of `crates/kestrike-tools/src/tools/measure_raw/disk/command_spdk_tests.rs` finds each of these words in the binder's sources as text, and the keys and the format that the cases' stand-in for the binder writes. It starts no `kestrike-bind`, so no test holds the exit status of an answer or the order of its lines. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/command.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The suffix of a samples file's second name: `PENDING` in the Rust module, in the case's file and in `crates/kestrike/src/net/host_pair_tests/raw_wire.rs`. `samples` of the module and `placed_below` of each case refuse a path under it. `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` requires the declaration once in each case file, with the module's text. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/plan.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The names and the order of the plan's eight lines and the form of a line, a name and its values separated by single spaces: `NAMES` and `text` in the Rust module, `PLAN` and `Plan::read` in the case's file, and the same two in `crates/kestrike/src/net/host_pair_tests/raw_wire.rs`. Equal literals hold the pair: the `expected` text of `the_plan_is_one_line_for_each_figure_in_the_plan_s_order` in `plan_tests.rs` is `PLAN_TEXT` of `raw_volume_tests.rs` and of `raw_wire_tests.rs`, byte for byte. `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads both case files as source text and requires `PLAN` once in each, outside comments, with the names of `NAMES` in their order. The plan's digest: each case writes the SHA-256 of the plan file's bytes into the header's `facts` as `plan_sha256`, and `facts` of `raw.rs` holds it to the SHA-256 of `text`'s output. Equal literals hold the pair: `PLAN_SHA256` of both companions and the digests of `the_reader_opens_the_headers_the_raw_cases_fixtures_hold`. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` | `crates/kestrike/src/net/host_pair_tests/raw_wire.rs` | The form of the wire's raw samples file, which the pinger's `run` and `part` write and `Opened::open` and `Opened::read` hold a file to: the header's members and its `facts`, the parts `open`, `hit-1`, `hit`, `fill-1` and `fill` with their depths and order, the member `counters` behind the stamp of each of a rate part's two lines, and a row's six members with the operations `hit` and `fill` and the outcomes `ok` and `lost`. The DATA datagrams of an object stand on both sides, `ceil((body + metadata) / 8192)`: `datagrams` over `DATA_LEN` in the case's file, `DATA_BYTES` in the Rust module. No test holds the pair but for a rate part's two lines: `the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes` of `raw_tests.rs` reads the companion as source text and requires that the reader takes the opening line and the closing line the companion holds `part` to, and refuses each without its `counters`. The tool's other cases read files that `samples` of `raw_tests.rs` makes, and the case's cases compare what it writes with their own literals. The loss second, 1,000,000 microseconds from the send: `LOST_US` in both files. The rows of a part, 33,554,432: `PART_ROWS` in the case's file, `bounds::COUNT_MAX` in `Opened::read` and in `open_rows` of `schedule.rs`. The DATA datagrams of one object, 64 at most: `STRIPE` in the case's file, `STRIPE_DATAGRAMS` in the Rust module. Equal edges hold the pair: the companion takes 524,288 bytes and refuses 524,289, and `a_file_of_an_object_longer_than_its_raw_case_takes_is_refused` takes 64 datagrams and refuses 65. A row's longest span, `u32::MAX` microseconds: the `u32` of `Stamp::span_us` in the case's file, `SPAN_MAX_US` in the Rust module, which refuses a longer row. The exchanges in flight, 1,024 at the most: `SLOTS` in both files, which the Rust module holds the wire's open part to. The span of a rate: the cases start a row of a rate part only on a turn that begins inside `saturation_s` (`closed`, `duration_us`), and `saturation_us` of the Rust module with `rate` of `derive.rs` count a row that ends inside that span from the part's begin. No test holds the pair. The declared limits: `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads the case's file and `crates/kestrike/src/net/geometry.rs` as source text and requires each of these declarations once, as a whole line outside comments and literals, stating the number of the Rust module's side: `SLOTS` (`SLOTS`), `LOST_US` (`LOST_US`), `STRIPE` (`STRIPE_DATAGRAMS`), `COUNTERS` (`COUNTERS`), `PART_ROWS` (`bounds::COUNT_MAX`), `ROWS_PER_SECOND` (`ROWS_PER_SECOND`), `DATA_LEN` as `FRAGMENT_LEN`, which the file takes by its `use` of the geometry's constant, with the geometry's `FRAGMENT_LEN` of 8,192 (`DATA_BYTES`), and the field line `span_us: u32,` (`SPAN_MAX_US`). The rows a case stores of a part, which bound a rate part: `part_rows`, `room` and the refusal of a filled part in `run` in the case's file, `storage` and `rows` in the Rust module; the same case requires each line of the case's rule once. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The form of the volume's raw samples file, as the row above states it for the wire but for the member `counters`, with the parts `open`, `read-1`, `read`, `write-1` and `write`, of which the file of a run that wrote nothing holds the first three, the operations `read` and `write`, the outcomes `ok` and `error`, the page lines of the two readings of the volume's statistics page at each part with the look ahead of a later part, and the line of the held reads behind the open part of a run that held one. Three figures stand on both sides: the 4,096-byte unit (`UNIT`, `UNIT_BYTES`), the driver's largest command of 256 KiB (`BUFFER`, `COMMAND_MAX_BYTES`) and the rounding of an object's bytes to the device's block (`length`, the `facts` check). No test holds the rounding; the declared limits below hold the other two. A row's longest span, `u32::MAX` microseconds: `poll` ends the case above it, `SPAN_MAX_US` refuses it. The rows of a part: `PART_ROWS_MAX`, `bounds::COUNT_MAX`. A plan whose `raw_flush` is true: `Shape::of` and `facts` refuse it. The commands of one object, 255 at most: the `u8` of `Stamp::left`, which `Shape::of` refuses above, and `COMMANDS_MAX` in the Rust module. Equal edges hold the pair: the companion takes `255 * 4096` bytes at a transfer of 4,096 and refuses a byte more, and the tool's case refuses 256 commands by the count and 255 by the queue. The span of the volume, 95 GiB at most: `SPAN_GIB_MAX` in both files, which `Shape::of` and `facts` refuse above. Equal edges hold the pair: both companions take 95 GiB and refuse 96. The queue the case asks its driver for, four commands an object of the concurrency and 64 at least: `QUEUE`, `QUEUE_PER_OBJECT` and `queue` in both files. `Shape::of` refuses a plan whose `concurrency` objects of the longest class take more commands than the granted queue, which is the asked one or a shorter one; `facts` refuses a header whose objects take more than the asked queue, and `rows` an open row whose class's commands, with one command for each row in flight at its start, pass that queue. Equal values hold the pair: `queue` of 1, 16, 17 and 1,024 gives 64, 64, 68 and 4,096 in both companions. The fit of the span in the device and the granted queue stand in the case's file alone. The span of a rate: the cases start a row of a rate part only on a turn that begins inside `saturation_s` (`closed`, `duration_us`), and `saturation_us` of the Rust module with `rate` of `derive.rs` count a row that ends inside that span from the part's begin. No test holds the pair. The declared limits: `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads the case's file as source text and requires each of these declarations once, as a whole line outside comments and literals, stating the number of the Rust module's side: `UNIT` (`UNIT_BYTES`), `SPAN_GIB_MAX` (`SPAN_GIB_MAX`), `BUFFER` (`COMMAND_MAX_BYTES`), `QUEUE` (`QUEUE`), `QUEUE_PER_OBJECT` (`QUEUE_PER_OBJECT`), `PART_ROWS_MAX` (`bounds::COUNT_MAX`), `ROWS_PER_SECOND` (`ROWS_PER_SECOND`), `PAGE_BOUND_US` (`PAGE_BOUND_US`), and the field lines `left: u8,` (`COMMANDS_MAX`) and `span_us: u32,` (`SPAN_MAX_US`). The rows a case stores of a part, which bound a rate part: `part_rows`, `Rig::full` and the refusal of a filled part in `run` in the case's file, `storage` and `rows` in the Rust module; the same case requires each line of the case's rule once. The first turn of a rate part: `closed` in the case's file starts rows until the part's depth is in flight, ahead of that turn's one pick of completions, and `poll` reads the clock for a row's end only behind a pick. `Batch` in the Rust module states it again for a volume's file: it refuses a rate part at its depth-th row where that row starts behind the end of a row before it, and at its closing line where the part holds a row and fewer rows than its depth; a row that ends in the microsecond of the depth-th start is read, a part with no row is read, and a wire's part has no floor. Equal edges hold the pair: `a_rate_part_keeps_its_depth_in_flight_behind_every_completion` of `raw_volume_tests.rs` holds that row `n` below the depth starts with `n` rows in flight, and the tool's cases refuse the part `read` and the part `write` with their rows one behind another at the fourth row and a part of three rows at its closing line. That a part kept its depth in flight between its first rows and its last stands in the case's file alone. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/schedule.rs` | `crates/kestrike/src/net/host_pair_tests/raw_wire.rs` | Which tape rows a part follows: the open section's rows with an offset below `steady_s` seconds, a key at or above the population as a fill (`Tape::read` and `open` in the case's file, `Schedule::of` in the Rust module), and a rate part's classes in a cycle over its section, each row intended at its start, in start order and at most the depth in flight, for `saturation_s` or longer, with at most the depth of rows that end at or behind `saturation_s` and no row started behind the first such end (`closed` and `part` in the case's file, `expected`, `sample`, `Flight`, `Drain` and `part` of `raw.rs`). The same rules stand in `raw_volume.rs`, where a run that wrote nothing follows the open section's rows of a key of the population alone and no write part (`Tape::without_writes` in the case's file, `Opened::open_rows` of `raw.rs`), and whose turn that starts a row leaves the depth in flight ahead of its pick (`Rig::closed`): `Drain::closes` holds a volume's rate part whose last row starts at or behind `saturation_s` to exactly the depth of rows that end there. No test holds the pair. The tape's digest: each case writes the SHA-256 of the tape file's bytes into `facts` as `tape_sha256`, and `Opened::read` holds it to `Schedule::tape_sha256`. Equal literals hold the pair: the digest of the small workload's tape of seed 1 in both companions and in `the_reader_opens_the_headers_the_raw_cases_fixtures_hold`. |
 | `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the three before them, and `build` of the script exports those three, gives `configure` and `make` its `CC` with the build tree's prefix map behind it, and writes the three as its shell holds them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's six names, and `built_as` of that file holds the `CC` each stand-in starts under and the `CXX` word of `make` to one map. |
 | `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. `digest_words` of `select.rs` reads a prefix that is no UTF-8 as none, and the build refuses an include root that is no UTF-8 ahead of the rule, so over bytes that are no UTF-8 the two differ on no input the build reaches. |
 | `crates/kestrike-tools/src/tools/native_install/outputs.rs` | `crates/spdk-sys/native/select.rs` | The output an install record names. `recorded` of the build's module takes the text behind `Output: ` on the first line that opens with it, where a line ends at a line feed and a carriage return directly ahead of that line feed is dropped, and refuses a value of another form than 16 lowercase hexadecimal digits, so the build joins no other text to the path of `outputs`. `named` of the tool's module takes a record only where every reader reads it alike: one line that opens with `Output: `, 16 lowercase hexadecimal digits behind it, and a carriage return only directly ahead of a line feed. It reads the record as bytes and decodes the digits of that one line alone, so bytes outside UTF-8 on another line pass it. The word `unnamed-outputs`, whose answer the sweep of `crates/spdk-sys/regenerate.sh` removes, and the word `named-output`, to which `record` of `crates/spdk-sys/native/install.sh` gives its copy and the record it assembled, hold a record to that parse alone, so where `recorded` reads a record a writer took, it reads the output that record names. A record with bytes outside UTF-8 on another line passes both words, and `recorded`, which reads a record as UTF-8 text, ends with an error at it. `OUTPUT` of the envelope reader also ends a line at a lone carriage return and takes the first `Output: ` line with text of no white space, and `native_identity` takes every such line. `the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record` and `the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_apart` of `crates/spdk-sys/src/select_tests.rs` give `recorded` and the sweep the same records, and the second states for each record what `recorded` answers. |
@@ -3415,8 +3437,8 @@ bash scripts/tool.sh peak-rss own RECORD NAME BOUND_MIB TREE_BOUND_MIB
 bash scripts/tool.sh peak-rss holds DIRECTORY
 ```
 
-`run` starts BINARY with ARGS and the caller's environment less `PEAK_RSS_RECORD`, `PEAK_RSS_HOLD` and
-`PEAK_RSS_OUTCOMES`,
+`run` starts BINARY with ARGS and the caller's environment less `PEAK_RSS_RECORD`, `PEAK_RSS_HOLD`,
+`PEAK_RSS_OUTCOMES` and `PEAK_RSS_THREADS`,
 in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and appends
 `<basename>\t<exit N | signal N>\t<peak KiB>` to the file `PEAK_RSS_RECORD` names. That peak is the
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
@@ -3492,7 +3514,10 @@ each leave no record, and `run` then says
 `peak-rss: no outcome record of <basename> in PEAK_RSS_OUTCOMES=<directory>: <cause>` on standard
 error. A temporary directory that takes no file and a basename outside UTF-8 leave no record without
 that line. Each of the five leaves the tool's end as stated above. A manifest that cannot be read or parsed ends
-`run` with exit 1 ahead of the start. The cases stand in
+`run` with exit 1 ahead of the start. Where `PEAK_RSS_THREADS` holds `<target>=<count>` and such a BINARY
+is that target's, `run` gives it the words `--test-threads` and the count behind the log's, and libtest
+refuses a count that is no positive number. Every other BINARY keeps the thread count of its environment
+and ARGS. The cases stand in
 `crates/kestrike-tools/tests/peak_rss/outcomes.rs` and in
 `crates/kestrike-tools/src/peak_rss/peak_rss_tests.rs`.
 
@@ -3704,7 +3729,7 @@ flags, the rule the Kani judge holds the tracked names to, it prints one line th
 its escapes and exits 1; it exits 3 where a directory cannot be listed. The Kani lane starts it ahead
 of its listing.
 The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
-`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists forty-seven
+`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists fifty-two
 tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for
 every listed case and no further line of a case, in any outcome, or line that starts with `body ran `.
 It holds a listed name to the form of a test's path, two or more words of ASCII
@@ -3798,7 +3823,7 @@ status and leaves `EVIDENCE` as it stands.
 | 1 | `lane-read check-record`: the same | `cargo check reported N kestrike library artifacts` on standard error |
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
-| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not forty-seven`, or `MOUNT_CASE lists 1 case that mounts, not forty-seven` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
+| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not fifty-two`, or `MOUNT_CASE lists 1 case that mounts, not fifty-two` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
 | 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, a relative `PATH`, a `NAME` that is no single entry's name, or a system other than Linux, is one line on standard error behind `lane-read: ` and nothing on standard output |
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |
@@ -4820,7 +4845,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | 6 | `measure-trace` | a checkout, the binary `kestrike-measure` and a bound in seconds | a new evidence directory of one run of `kestrike-measure measure` under trace |
 | 7 | `measure-judge` | a workload file and a samples file; `fio` and `fio-shape` read an fio output and its receipt | the `MEASURE` lines of a judged run; `fio-run` writes the fio output and its receipt |
 | 8 | `measure-raw` | the cell's `KESTRIKE_CELL_` variables; it runs `measure-judge fio-run` and `measure-judge fio`; `sweep`, `point` and `condition` read a drive named by its serial | the record and the `MEASURE` lines of one raw measure of a cell; `sweep`, `point` and `condition` write the record of a raw drive |
-| 9 | `measure-raw-pair` | a workload file and the raw samples files of the volume and of the wire | the `MEASURE` lines of the kind's raw pair; `--record` writes its record |
+| 9 | `measure-raw-pair` | a workload file and the raw samples files of the volume and of the wire; `lines` also reads the reference file | the `MEASURE` lines of the kind's raw pair; `--record` writes its record |
 | 10 | `measure-drive` | `plan` reads a workload file; `dry` reads a plan and a tape | the measuring driver's plan; `dry` writes the samples file of a run on the stand-in |
 | 11 | `measure-pair` | a workload file and the samples file of the measuring driver or of the hit gate | the `MEASURE` lines of a judged pair; `--record` writes its record |
 
@@ -4876,8 +4901,9 @@ difference inside the limit as well.
 ## The raw drive words
 
 `measure-raw` without a word is sized by a workload file and stays the raw side of the sealed rows.
-Three words of the same tool are sized by the drive. Each destroys the data of the drive it names, and
-`bash scripts/tool.sh measure-raw WORD --help` states its flags, refusals and exit codes.
+Three words of the same tool are sized by the drive. A sweep, a condition and a point that writes
+destroy the data of the drive they name; a point of random reads without `--condition` writes
+nothing. `bash scripts/tool.sh measure-raw WORD --help` states its flags, refusals and exit codes.
 
 | Word | What it does |
 | --- | --- |
@@ -4893,10 +4919,20 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
-  one namespace. It serves drives of one path. It needs read and write access to the drive's node,
-  and to read the record's directory.
+  one namespace. It serves drives of one path, and it refuses a zoned drive, whose `queue/zoned`
+  reads another word than `none`. On the kernel's road it needs read and write access to the
+  drive's node, and to read the record's directory, and no other right. Its `flock` lies on the
+  node that `--drive` named, so a program that takes its lock on another node of the same drive
+  does not see it. On that road fio inherits the command's exclusive open of each drive and its
+  lock, so a fio that a killed command left keeps the drive held to its own end: a mount and a
+  second command are refused until then.
 - `--fio` names fio itself. A stop ends the one process that the command started, and no program
-  that a launcher started behind it.
+  that a launcher started behind it. The command holds that program open and starts it by the
+  descriptor; a rewrite of the file in place is not covered. fio counts the processors online by
+  its own C library, and the command by the kernel's list.
+- A signal that was ignored when the command started stays ignored, as SIGHUP is under `nohup`.
+  `--limit-s` bounds the waits and the runs of fio; the making of the record, its first sync and
+  its write stand outside it.
 - Read a climb's `ceiling` alone. It is the rate of the rung that a climb ended on, run once more
   behind the doublings that raised nothing. `best_rung` can stand above it, since a drive can serve
   a burst to the first load that asks for more than it holds. A burst that outlasts the repeat still
@@ -4911,40 +4947,164 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   the two that name processors give the sweep more of them, on device queues of both parities.
   `drive` says that more depth and more queues raised nothing; a limit that the host sets on the
   drive reads the same.
+- A climb ends behind one flat doubling of the depth and one of the queues where the doubled count
+  stands on device queues of both parities and on a queue more. Else the count doubles again, and
+  the climb ends behind two flat doublings one after the other, once a further queue of the list
+  was tried or where the list has none. A list whose queues all have one parity can leave a further
+  queue untried. A doubling of the queues is flat where it reads under 2 percent above the doubling
+  ahead of it, and the first under 2 percent above the rung that it doubles.
 - With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws
   the sizes of that workload; `split` of the record lists them with their percents.
-  `payload_bytes_per_s` is then an estimate by the mix asked. A point at `--rate` runs each size as
-  a job of its own on the same processors: `parts` holds the rates and the percentiles of each, and
-  the payload follows from what each moved.
+  `payload_bytes_per_s` is then an estimate by the mix asked. On the kernel's road a point at `--rate`
+  runs each size as a job of its own on the same processors: `parts` holds the rates and the
+  percentiles of each, and the payload follows from what each moved. Figures by size stand where
+  the point is split so; one job that draws the sizes has one entry in `parts`. `region_bytes` is
+  the least region of the point's jobs where each size has a job of its own. The rates of a rung
+  rest on one time, the milliseconds of its longest queue.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
   record of a point reads `as-found`, and no ceiling and no share is read from such a record.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
-  blocks.
-- The command refuses a drive that another program used while fio ran or between two of its runs.
-  The check sees the kernel's counts of completed requests and flushes, and the requests in flight
-  at its end. fio's own count holds what it read and wrote on every disk, so foreign reads up to
-  that many can pass in any run, and foreign writes in a run that writes. An NVMe command handed to
-  the drive past the kernel's queue is in no count.
+  blocks. Under `sustained` the starts of the last five runs of overwrites span five minutes or
+  more, and `window_s` states how many seconds. Those overwrites run 1,800 s at the least for a
+  point or a condition and 2,550 s for a sweep, which overwrites again for five runs ahead of each
+  of its two loads that write. A `--limit-s` under that is refused ahead of the first write, and
+  so is a command that has fewer seconds left once it holds its drives' locks.
+- On the kernel's road the command refuses a drive that another program used while fio ran or
+  between two of its runs. The check sees the kernel's counts of completed requests and flushes, and
+  the requests in flight at its end. fio's own count holds what it read and wrote on every disk, so
+  foreign reads up to that many can pass in any run, and foreign writes in a run that writes. An
+  NVMe command handed to the drive past the kernel's queue is in no count.
+- Behind each run of fio on the kernel's road the command reads again the map of processors to
+  device queues, the processors online and its own list of processors, and refuses a run behind
+  which one of them differs. A map that changes and returns between two of these reads is not seen.
 - A local disk can serve a burst above the rate it holds to the first load behind a pause. A point
   that is to read the held rate runs behind a load that spent the burst.
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
   `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the
-  condition asked. `steps` holds each step of the condition that was taken; one that was refused or
-  cut can have changed the drive too and is not there, but for a step of overwrites, which holds its
-  finished runs. A rung or a point holds its rates, the count of requests and the milliseconds
-  behind them, the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a
-  queue's mean share of its processor, which can read up to 105; `parts` holds the rates, the counts
-  and the percentiles of each size with fio's own depth levels. A rung of N queues ran on the first
-  N of its drive's `processor_queues`, which pairs each processor with its device queue, each over
-  `region_bytes`. `device_in_flight` is a bound worked out from the queue's entries and no reading.
+  condition asked. A line of another form leaves no record, and no more does a refusal ahead of the
+  record's making: of the drive, the shape, fio's file or the record's place. A later refusal, as
+  of fio's release, leaves a record with exit 1. `steps` holds each step of the condition that was
+  taken; one that was refused or cut can have changed the drive too and is not there, but for a
+  step of overwrites, which holds its finished runs. A rung or a point holds its rates, the count
+  of requests and the milliseconds behind them, the p50, p90 and p99 of the reads and of the writes
+  from ahead of the submit, and a queue's mean share of its processor as fio states it: 105 is a
+  bound that the command asks of fio's figure, and the record states the figure. `parts` holds the
+  rates, the counts and the percentiles of each size with depth levels: fio states the levels of
+  each queue, and their mean over the queues, weighted by the requests that each issued, is this
+  command's. On the kernel's road a rung of N queues ran on the first N of its drive's
+  `processor_queues`, which pairs each processor with its device queue. Each queue ran over
+  `region_bytes`; where each size has a job of its own, a job ran over its queue's part in whole
+  requests of its size, and `region_bytes` is the least of these regions. `queue_entries` of a
+  drive are the entries of one device queue. `device_commands` is the commands that the device
+  queues of the rung hold together, one fewer than its entries for each. `device_in_flight` is a
+  bound worked out from these and no reading. It counts whole requests: commands of one request
+  more can be at the device, and it can be 0 while one request works, where that request takes
+  more commands than a queue holds. Both read null on the road through SPDK.
   `exit` is 1 and `refusal` holds the cause where the command ended early or a climb is unsettled.
+
+### The road through SPDK
+
+`point` reaches the drive through the kernel's block device by default, which adds its own time to a
+p99. `point --road spdk` runs the same fio on SPDK's NVMe driver, the one that the cache uses.
+
+The repository's installed SPDK is configured without fio and stays as it is. Build the engine in a
+directory of its own, from the top of this checkout. Install libaio's development package first:
+fio's `configure` passes without it and leaves the kernel's engine out.
+
+```sh
+work=$(mktemp -d) &&
+pin=$(sed -n 's/^SPDK_COMMIT=//p' crates/spdk-sys/native/install.sh) && [ -n "$pin" ] &&
+git clone --branch fio-3.32 --depth 1 https://github.com/axboe/fio "$work/fio" &&
+(cd "$work/fio" && ./configure && grep -Fqx CONFIG_LIBAIO=y config-host.mak && make -j"$(nproc)") &&
+git clone https://github.com/spdk/spdk "$work/spdk" &&
+git -C "$work/spdk" checkout "$pin" &&
+git -C "$work/spdk" submodule update --init dpdk isa-l isa-l-crypto &&
+bash scripts/tool.sh native-install apply crates/spdk-sys/native "$work/patches" "$work/spdk" &&
+(cd "$work/spdk" && ./configure --with-fio="$work/fio" --disable-tests --disable-unit-tests \
+  --disable-apps --without-nvme-cuse --without-vhost --without-virtio \
+  && make -j"$(nproc)" && make -C app/fio/nvme) &&
+echo "built in $work"
+```
+
+The last line prints only where every step passed. On a Neoverse V3 host, whose part number the pinned
+DPDK does not list, give the first `make` in `$work/spdk` the argument
+`DPDKBUILD_FLAGS=-Dplatform=v2`, as `install.sh` does.
+
+`$work/fio/fio` is the program for `--fio` and `$work/spdk/build/fio/spdk_nvme` the object for
+`--plugin`. The engine loads into the fio that it was built against. The record holds its digest. fio
+loads the open file from which the command took that digest, so an object that looks for a library
+beside its own path (`$ORIGIN`) does not find it; this build needs none. An object that does not hold
+the version text of the pinned SPDK is refused.
+
+```sh
+bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme1n1=SERIAL \
+  --condition fresh --span 68719476736 --load random-read --size 4096 --depth 32 --queues 4 \
+  --cpus 0-3 --limit-s 900 --fio "$work/fio/fio" \
+  --plugin "$work/spdk/build/fio/spdk_nvme" --bind /usr/local/bin/kestrike-bind \
+  --wc-manifest /etc/kestrike/wc-manifest --allow-no-iommu --record point.json
+```
+
+- The command runs as root, as `kestrike-bind` does. The host meets that program's requirements, which
+  `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the point's buffers, which
+  are its queues times its depth times its request size over every drive. With `--allow-no-iommu` it
+  holds no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
+  ahead of the bind and again behind it. The command reserves 1,048,577 bytes for the standard error
+  of fio and of each `kestrike-bind` ahead of their start, and refuses, ahead of its first write, a
+  soft limit on a file's size below that figure.
+- A point of many drives and queues at depth 256 can ask for more than those 512 MiB, since SPDK keeps
+  memory of its own for each request in flight. fio then ends with an error and the record holds no
+  figure. The drives are released where fio's standard error reads and holds none of the lines that
+  leave its stop unproven; else they stay bound and `refusal` asks for a reboot.
+- A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
+  them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
+- Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
+  none it ends with `identity: unverifiable`. The command then exits 1, since that is no answer on the
+  drive. It does so too where another program holds the drive open for 180 s. The command asks the bind
+  again for that long: udev keeps an event for each writer that closed the drive under the command's
+  lock, and holds the drive for about 90 ms for each once the lock is gone. `bind_asks` in the record
+  counts the asks. `kestrike-bind --help` lets no caller start it again on its status 1; this command
+  does so for its two answers of a drive in use alone, which come ahead of every driver write.
+- A refusal of the drive itself, by its kind or by more than one namespace on its controller, stands in
+  `drives[].spdk.refused`, and the command exits 1. `Group` and `Posture` are no such refusal, since
+  `kestrike-bind` also gives them for a read that failed.
+- A point at `--rate` runs each size on processors of its own, so `--cpus` gives each drive `--queues`
+  times the number of sizes.
+- A request above the drive's largest transfer is split. `lat_ns` holds the time that its parts wait for
+  room in the queue. It leaves out another wait: SPDK gives a queue 512 request objects, a split request
+  takes one for each part and one more, and a request that finds too few goes back to fio, whose clock
+  then starts again. With parts of 128 KiB that begins at depth 57 for 1 MiB, so read the p99 of large
+  requests from a lower depth.
+- A rung on this road names its queues in `queue_ids`, which count from 1. `processor_queues` is the
+  kernel's map, which counts from 0, as it stood behind the last release. The counters that refuse
+  another program's use of the drive are not read around such a rung.
+- Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
+  no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
+  that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the line
+  of fio's standard error by which its exit does not show that the drive stopped. A `fio_unstopped` of
+  null is no proof of a stop: it says that none of the known lines stood there. It is null also where
+  `overstayed_fio` or `fio_killed_by` was recorded first.
+- `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the command does
+  not hold the drive again and that directory may still hold the bind's record, whatever driver the
+  drive is on. Where no reboot is asked, release it with `kestrike-bind --release --state-dir DIR`, with
+  the directory that the record names. It reads `unknown` where the end of a `kestrike-bind` was not
+  seen, in its 600 s or at all. Wait for the end of the process in `running_bind`, then make the same
+  release: it returns a drive whose bind ended late, and it prints `nothing to release` where the
+  directory holds no bind. Look then with `lsblk` whether the drive is back, since that line does not
+  say so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
+  drive again: there is nothing to release.
+- A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
+  `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
+  with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard
+  error is gone with the command. Release the drive by hand only once both are gone and fio is known
+  never to have started; else reboot the host in place of the release.
 
 ## The busy time of the measuring owner
 
-Beside exit 0 `kestrike-measure` prints two lines that no `measure-` tool reads: `BUSY`, the
+Beside exit 0 the words `measure` and `kinds-measure` of `kestrike-measure`, and those two
+alone, print two lines that no `measure-` tool reads: `BUSY`, the
 saturation's busy turns with its hits, and `FILL-BUSY`, the load's busy turns with its
 acknowledged fills and `made_ns`, the harness's own preparation of those fills. The usage text of
 its word `measure` states the rule of a busy turn and each member.
@@ -5051,7 +5211,8 @@ who owns the state directories. It starts no owner, and no program of the reposi
 - `volume_rates` is the pair of rates that a unit's run stated of its volume, and a run that stated none writes
   no such member. Units that differ in it, a unit that states the pair beside one that states none among them,
   are refused as `unlike`. A member of another form than the two rates `operations` and `bytes_per_s` above 0,
-  a null among them, is refused as `missing`. The record does not state the rates.
+  a null among them, is refused as `missing`. The record does not state the rates. A merge whose units state
+  no `volume_rates` passes this rule and shows nothing of the rates that their volumes ran at.
 - `clock` is the cell's word for the clock that its volume attaches: `scripted`, `segment` or
   `segment-untrusted`. It is not the clock of the stamps, and equal words show no common time namespace,
   host or boot.
@@ -5104,6 +5265,224 @@ who owns the state directories. It starts no owner, and no program of the reposi
   `fills_in_flight` and `journal` agree and `instance_type` is not null. `edges` and `whole` do different work on the owner's thread.
   `unstated` agrees with no word, itself among them: read the build's source for what it did. The record states
   no condition of the drives, so the caller holds it alike.
+
+## The tool measure-raw-pair
+
+```sh
+bash scripts/tool.sh measure-raw-pair plan --workload FILE
+bash scripts/tool.sh measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE \
+  [--record FILE] --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME
+```
+
+The tool serves a device kind's ceiling run: three ignored cases of the cache crate's test build time the
+workload's objects on the host pair with no cache code between, and the tool turns their two files into
+the kind's seven `MEASURE` lines.
+`storage::device::spdk::hardware_tests::raw_volume::the_raw_volume_is_timed` reads and writes the objects
+on the bound volume through the SPDK driver;
+`net::host_pair_tests::raw_wire::the_owner_answers_prepared_datagrams` and
+`net::host_pair_tests::raw_wire::the_client_times_prepared_datagrams` send each object's datagrams
+between the pair's dataplane ports from prepared buffers. Each module's text states its inputs and its
+rules. The measurement cell starts the cases by their exact names from a release test build.
+
+`plan` prints the figures of the workload file that the cases run by, which the raw volume case and the
+wire's pinger read from the file `KESTRIKE_RAW_PLAN` names: one line each for `object_bytes`,
+`metadata_bytes`, `population_objects`, `volume_gib`, `concurrency`, `steady_s`, `saturation_s` and
+`raw_flush`, the name and its values separated by single spaces. The word exits 0 once the plan is
+written whole, 1 for a workload file that is unread or refused, with standard output empty, 2 for a usage
+fault, a target other than 64-bit Linux on x86-64 or aarch64 or a SIGXFSZ that cannot be caught, and 3
+where the duplication of standard output or a write returns an error, where the two standard streams are
+not compared, or where an offset of one regular file that both streams share is not read or not moved.
+`plan` and `lines` refuse, with exit 1, a workload file above one of the two ceilings that
+[The measurement road](#the-measurement-road) states. A workload whose open part, `requests_per_second` times
+`steady_s`, holds more than 33,554,432 rows is refused with exit 1: a part of a raw samples file holds no
+more. A workload whose tape holds more than 33,554,432 rows in a section is refused as well:
+`requests_per_second` times the longer of `steady_s` and `restart_span_s` in its open section, or
+`population_objects` in each of its two others. The tool holds the tape's text whole where it builds the
+tape again, and at that count the text of the rows is under 3 GB.
+
+`lines` reads the raw samples file of the volume and of the wire. It builds the tape of their seed again
+from the workload file, in memory, with the tape writer `measure-tape tape` prints by, and refuses a file
+unless:
+
+- each line is one JSON value with no white space around it, and an object's members stand in the form's
+  order;
+- its header names the workload's kind, its digest, one of its seeds and a commit of 40 lowercase
+  hexadecimal digits, both headers name one seed and one commit and state one patch set, the pair names
+  the commit and states the patch set of the one line of `--reference FILE`, and its `facts` follow the
+  derivation: the device's block is a power of two from 512 to 4,096 bytes, the longest command is a
+  multiple of 4,096 bytes of at most 256 KiB, and the commands of the longest object or the DATA
+  datagrams of each class are what the sizes give; its `facts` end with `plan_sha256` and `tape_sha256`,
+  the SHA-256 of the plan file's and of the tape file's bytes as the case read them, which equal the
+  SHA-256 of the plan `plan` prints for the workload and of the tape `measure-tape tape` prints for the
+  workload and the header's seed; ahead of those two its `facts` state `install_patches` and
+  `commit_patches`, each 64 lowercase hexadecimal digits, and the two are one digest; no wire's file is
+  one of a workload with an object of more than 64 DATA datagrams, and no volume's file one whose longest
+  object takes more than 255 commands at the stated block and transfer; no volume's file is one of a
+  workload whose `raw_flush` is true or whose span is above 95 GiB; and no volume's file is one whose
+  `concurrency` objects of the longest class take, at the stated block and transfer, more commands than
+  the queue the raw volume case asks its driver for, 4 for each object of the concurrency and 64 at
+  least;
+- its `open` part holds the open section's first `rate * steady_s` rows, or of them the rows of a key of
+  the population alone in a volume's file whose header states `reads_only`, with their offsets,
+  operations and classes, a key of the population as a read or a hit and a key at or above the
+  population as a write or a fill, and no more rows in flight than 1,024 on the wire, a pinger's slots,
+  and than the commands of that queue on the volume, where a row takes a command or more: a row of the
+  volume's open part starts only where the commands of its class at the stated block and transfer, and
+  one command for each row in flight, are no more than the commands of that queue;
+- its rate parts hold the depths 1 and `concurrency`, span `saturation_s` or longer, and hold their
+  section's classes in order, the saturation section's for reads and hits and the load section's for
+  writes and fills, and each row of a rate part is intended at its own start;
+- the rows of a part stand in the order they started, and a rate part holds at most its depth of rows in
+  flight, a row from its start up to its end, and at most its depth of rows that end at or behind
+  `saturation_s`, with no row started behind the first such end, since a raw case starts a row only on a
+  turn that begins inside `saturation_s`; a rate part of the volume whose last row starts at or behind
+  `saturation_s` holds exactly its depth of rows that end there, since the raw volume case's turn that
+  starts a row leaves the depth in flight ahead of its one pick of completions; a rate part of the volume
+  that holds a row holds its depth of rows or more, none of them ended ahead of the start of the
+  depth-th, since the raw volume case starts the depth's rows ahead of the part's first pick of
+  completions, and the wire's parts are held from above alone;
+- a rate part holds fewer rows than the storage its raw case reserves for a part, since a case ends a
+  rate part that filled it: 300,000 rows for each second of `saturation_s` and 33,554,432 at the most, or
+  the open part's rows where those are more, or, on the volume, the commands of the queue where those are
+  more;
+- a row of the wire is `ok` where it ends less than a second behind its start and `lost` from a second
+  on, and a row of either file ends at most 4,294,967,295 microseconds behind its start;
+- a volume's file holds the lines of the arm that its `facts` name between `large_commands` and the two
+  patch sets, and of no other: under `held_read_offset_bytes`, the byte at the end of the workload's
+  span, one line of the held reads by outcome, one or more, behind the open part; under `reads_only` the
+  parts `open`, `read-1` and `read` alone; and under neither member, the default run's, no such line and
+  all five parts;
+- a volume's file holds the raw volume case's two readings of the volume's statistics page at every part,
+  the open reading's lines ahead of the part's opening line and the close reading's behind its closing
+  line, or a page line at none; each such line stands in its form, its stamps in the case's order and its
+  readings and looks in an order the case can write, no reading holds the state `lost`, and a returned
+  page's sequence number rises above that of the returned page before it by more than the count of the
+  failed readings between the two; a wire's file holds no page line;
+- each of the two lines of a rate part of the wire's file, its opening line and its closing line, holds
+  behind its stamp the member `counters`, an object of `client` and `owner`, each port's five allowance
+  counts or `null`, and no line of the open part or of the volume's file holds it;
+- it meets each further rule of its form: this list names by subject what `lines` holds a file to and is
+  not whole. The module text of `raw.rs` states what an accepted file holds, and `Opened::open` and
+  `Opened::read` refuse a file at the first line that differs from it, an empty file, an open part of
+  another depth than 0 and a line behind the last part among them; `samples` of `command.rs` refuses a
+  path that names no regular file.
+
+A refusal inside a samples file names its path and its line and gives one sentence; a word it quotes from
+the file is printed escaped. That the span fits the device, and that the queue the driver granted, which
+can be shorter than the one the case asks for, holds the objects, stays the raw volume case's rule: the
+header names neither. That a rate part kept its depth of rows in flight over its first `saturation_s`
+stays its raw case's rule as well: of the volume's the reader holds the first rows and the last alone. A
+file that is not opened names its path and the error. Two headers of two seeds, of two commits or of two
+patch sets name both paths and both values, and a pair that names another commit or states another patch
+set than the reference names both paths, what they state and the reference's commit and digest. A
+workload refused for its open part's rows names the workload file. A line holds at most 4,096 bytes ahead
+of its line feed and a part at most 33,554,432 rows, the count both raw cases hold a part to; a file
+above either is refused. The reader holds the tape's text whole while it reads it, about 30 bytes a row,
+since the tape's digest is taken of all of it. `lines` then prints one line for each of the seven rows
+that has a value:
+
+- `hit-latency-p50`, `-p90`, `-p99`: the nearest-rank quantile, over the volume's counting reads of the
+  `open` part, of each read's latency plus the wire's median of the counting hits of the same class.
+  `hit-latency-large-p99`: the same over the large object's reads, with one median over the hits of every
+  class of its body size. `fill-latency-p99`: the same over the writes, with the fills' median by class.
+  `low` and `high` are the sums at the ranks of the 95 percent interval. A latency runs from a row's
+  intended send to its end. A latency row whose figure takes a class's median transport prints no line
+  where a class with a counting raw read or write has no counting raw transport of that operation. The
+  bound on a latency line holds in every `characterization` run: a raw read, a raw write or a raw
+  transport exchange that did not end well counts for no figure, and a latency row prints no line where
+  more than one in a thousand of the operations it expects, of the device or of the transport, ended
+  otherwise. One sentence on standard error names the line with the class and both counts, or with each
+  side's count that ended otherwise and its count read.
+- `hit-throughput` and `fill-throughput`: the smaller of the volume's and the wire's body bytes a second
+  in the rate part at depth `concurrency`, with `low` and `high` the least and greatest of ten equal
+  parts. All three figures come from the file whose part counts fewer bytes, and from the volume's where
+  both count the same. Each of the three prints as the smaller of that figure and the row's cap, the body
+  bytes a second that the client class's sustained rate, `--sustained-bits-per-s`, carries in the row's
+  direction, and one sentence on standard error names a row with a figure above it. A rate and its ten
+  parts are taken over a rate part's first `saturation_s`, the span in which the turns begin on which the
+  raw cases start the part's rows: a row that ends at or behind that span's end counts for no rate. The
+  volume's case holds the part at its depth there; on the wire the depth is a target and an upper bound
+  that the pinger refills toward. The bound on a throughput line holds by record size for each raw rate
+  part a throughput row reads, the volume's and the wire's at depth `concurrency`: where a record size of
+  positive weight has no row that started inside that span, or more than one in a thousand of the rows of
+  one record size that started inside it ended otherwise, the row prints no line, and one sentence on
+  standard error names the file and the part with, for each record size, the count that ended otherwise
+  and the count that started there. A record size is a body size: the classes that hold one body size are
+  taken together. Above a `saturation_s` of 111 the 33,554,432 rows of a part, and not the raw cases'
+  reserve of 300,000 rows a second, bound the rate a part can hold: 33,554,432 rows divided by
+  `saturation_s`.
+
+A row whose outcome is not `ok` counts for no line, and one sentence for each file on standard error
+counts such rows by part. A line has no value, and one sentence on standard error names the cause in its
+place, where a class the line counts on the volume has no counting row on the wire, where more than one
+in a thousand of its operations on a side ended otherwise, where the volume's counting rows of the line
+are too few for a value with both ranks of the interval, where a rate part at depth `concurrency` does
+not hold the bound by record size, where the lost exchanges of the wire's part `hit` or `fill` held more
+than 0.05 of its slot time, its depth times its `saturation_s`, a lost row holding 1,000,000 microseconds
+from its start, cut at the span's end, where the line is `fill-throughput` and the volume's file is of a
+run that wrote nothing, or where a part at depth `concurrency` holds no counting row that ends inside its
+`saturation_s`. Exit 0 says that each line with a value is written whole, and not that seven lines are.
+`--record FILE` creates, with the mode 0644 at the most, one JSON object with both headers and, for each
+part and each operation of the part, the counts by outcome, the median, p90 and p99 and the rate of a
+rate part, `null` where no row counts; for the open part's reads and hits the large object's counts,
+median and p99; for each operation of either file's open part each class's counts, median, p90 and p99,
+of the device and of the transport; for either file's open part, under `lag_us`, the largest start of a
+row behind its intended send in microseconds, the device's and the transport's apart; for the open part
+of a volume's run that held a read, under `held_read`, the held reads by outcome; for each rate part of
+the wire, under `lost_share`, the share of its slot time that its lost exchanges held, and under
+`counters`, `tenths_bytes_per_s`, `cap_bytes_per_s`, `regime` and `reasons` the two snapshots of both
+ports' allowance counters as `begin` and `end` with, beside them inside `counters`, each count's rise
+between the two as `differences`, the ten tenth rates of the part's first `saturation_s`, the cap of the
+part's direction, the part's word, `baseline` or `peak`, or `null`, and each reason for which it names
+none; for each part of the volume, under `page_open` and
+`page_close`, its two readings of the statistics page and, under `page_look`, the case's look where the
+part holds one, with `page_lines` beside the header of a volume's file whose failed page lines hold no
+state; under `allowance` the four values as given and, for hits and for fills, the cap, the peak's term
+and the threshold in body bytes a second; under `paired`, for each of the five latency rows, the
+nearest-rank figure at the row's quantile over the sums of the volume's and the wire's latency at one
+tape position, with the count of the positions paired and of those left out, beside `by`, the word
+`tape-position` for the pairing's rule, and `unpaired`, which is `null` where the volume's open part
+holds as many rows as its run holds positions and names both counts otherwise; and as its last member,
+under `reference`, the reference's commit and patch set. It holds the terms of the lines and no line's
+`low` and `high` as such: the least and the greatest of a wire part's ten tenths are the `low` and the
+`high`, ahead of the cap, of a throughput line that the wire's part gives. It holds none of the counts by
+record size that the bound on a throughput line reads.
+
+The tool exits 0 once its output is written whole, 1 for an input that is unread or refused, for a
+reservation that finds no memory and for a record that is not created, a path that holds an entry among
+the causes, with standard output empty, 2 for a usage fault, a target other than 64-bit Linux on x86-64
+or aarch64 or a SIGXFSZ that cannot be caught, and 3 where the duplication of standard output, a write of
+the plan, of the lines or of the record, or the record's sync returns an error, where the two standard
+streams are not compared, or where an offset of one regular file that both streams share is not read or
+not moved. The record is made only with `--record` and is written and synced ahead of the lines, so at
+exit 3 FILE can stand, whole or in part, and a second run takes another path.
+
+The lines show that the two files follow the workload's tape and what the derivation gives for their
+rows. The tool reads no device and no clock: that the cases ran on the pair, from the commit both headers
+name, is the cell's record. `lines` reads no verdict of a raw case either, and a samples file holds no
+mark of whether its case passed. A raw case writes its samples file under the path it is given with the
+suffix `.pending` and gives the file that path as its last act, behind every check of its verdict, by a
+link that replaces no entry. So a file appears at the path a case was given only behind a verdict that
+passed, on the wire the pinger's, and a file under the suffix is the file of a run that failed or has not
+ended: `lines` refuses a `--volume` or `--wire` path whose file name ends in `.pending`, with exit 1, by
+the path's file name alone. A file at the path a case was given is no proof that its case passed: the
+case's exit status is the verdict, since a case that fails or is stopped while it settles the name can
+leave the file there, and `lines` is given the files of cases that exited 0. That the wire's responder
+passed as well is read from the responder's own status. The measure rests on `raw_volume.rs`,
+`raw_wire.rs`, each file of `crates/kestrike-tools/src/tools/measure_raw_pair/` whose name does not end
+in `_tests.rs` and the files of the tools crate that those files name, files of the measurement library
+`crates/kestrike-tools/src/measure/` among them; a workload file that lists them under `inputs` seals
+them, and a change to one of them behind that seal breaks it.
+
+The cases of `cargo test -p kestrike-tools --lib -- tools::measure_raw_pair::` make both files from the
+tape of a small workload whose p99 rows each count 368 rows or more, compare each of the seven lines with
+the figure computed by hand from the fixture's layout, and refuse a file that differs from the tape in
+one offset, one operation, one class or one count, or that lacks a part. `cargo test -p kestrike-tools
+--test tools -- measure_raw_pair::` starts the built tool and holds the exit statuses 0, 1, 2 and 3 of
+`plan` with what a run writes, and of `lines` a usage fault, a samples file and a reference that are
+unread or refused, the seven lines of an accepted pair where a file size limit stops the sentences on
+standard error and where one file stands under both streams, and exit 3 with no line where that limit
+stops the record; the library's cases hold what `lines` writes for accepted files.
 
 ## The tool measure-drive
 

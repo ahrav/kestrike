@@ -81,7 +81,7 @@ struct Answers {
     /// The lane runs a copy of its script whose step `doctests` starts no command. A lane takes one
     /// such campaign: the copy stands in a directory that the campaign makes.
     without_doctests: bool,
-    /// The directory of the scratch directory that [`Lane::over_mount`] mounts over.
+    /// [`Lane::over_mount`] bind-mounts `outside` over `held`.
     held: Option<&'static str>,
 }
 
@@ -468,9 +468,11 @@ fn a_fuzz_package_whose_tracked_lock_does_not_hold_ends_the_lane_ahead_of_its_ru
     assert!(!frame.exists() && recorded.is_empty(), "{step:?}");
 }
 
-/// `rm --one-file-system` passes a bind mount of the evidence's own file system.
+/// `rm --one-file-system` enters a bind mount of the evidence's own file system.
 #[test]
 fn a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount() {
+    const ID: &str =
+        "rust_lane_fuzz::a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount";
     for (held, tree) in [
         ("evidence/seeds/held", "evidence/seeds"),
         ("evidence/campaign-control", "evidence/campaign-control"),
@@ -495,6 +497,7 @@ fn a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount() {
             return;
         }
     }
+    println!("body ran {ID}");
 }
 
 #[test]

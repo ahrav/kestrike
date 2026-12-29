@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-handoff-cut-model-the-three-roads-of-a-planned-transfer",
+  "kind": "contract-change",
+  "changed": "The invariant of the record suffix-handoff-cut-model in verification/obligations.json. It asked every planned transfer for a checkpoint that the exit published after fills stopped, with REMOVE records alone from its cut on (TransferFollowsPublish). The code also transfers over the publish of a pass under way at the stop of fills and over a checkpoint that its tenure published before, with INSERTs above the cut. TransferFollowsPublish now holds that bound where the exit published behind its stop of fills, and TransferNamesOwnCheckpoint holds at every transfer that the record names a checkpoint cut at the tenure's start or above, with no pass under way. The mutant transfer-on-earlier-publish, whose history the code takes, leaves the controls, and transfer-before-publish breaks the new property. HandoffCutIsExact and TransferAtCertifiedHead keep their words over the exit's checkpoint on each road.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-handoff-cut-model",
+    "reason": "The record gains TransferNamesOwnCheckpoint, two searches that start on the two further roads, a directed run for each of them and four controls over a checkpoint that stands."
+  }
+}

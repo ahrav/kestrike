@@ -56,7 +56,8 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
-    Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
+    Alarm, CallTimes, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred,
+    WatermarkLog,
 };
 use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
@@ -102,6 +103,13 @@ pub enum Job {
     Page { requests: Vec<PageRequest> },
     /// Runs one store step of the tenure's open suffix over `read`, which shows `own`, under `bounds`.
     Step {
+        possible: PossiblyNamed,
+        read: Read<ShardRecord>,
+        own: Target,
+        bounds: SuffixBounds,
+    },
+    PageStep {
+        requests: Vec<PageRequest>,
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
@@ -210,6 +218,13 @@ pub enum Done {
     /// mutex, the storage or opened log belongs to a different pair than the set, or the set does not hold the read
     /// under `own`. `lost` holds the step's tries of the capture mutex that found it held.
     Step {
+        possible: PossiblyNamed,
+        stepped: Result<Read<ShardRecord>, WriteRefused>,
+        due: Option<SuffixDue>,
+        lost: LostTries,
+    },
+    PageStep {
+        replies: Vec<PageReply>,
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
@@ -339,6 +354,32 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 &mut lost,
             );
             Done::Step {
+                possible,
+                stepped,
+                due,
+                lost,
+            }
+        }
+        Job::PageStep {
+            requests,
+            mut possible,
+            read,
+            own,
+            bounds,
+        } => {
+            let mut lost = LostTries::default();
+            let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
+                checkpoint::suffix_step(
+                    client,
+                    &mut possible,
+                    (read, own),
+                    storage,
+                    bounds,
+                    &mut lost,
+                )
+            });
+            Done::PageStep {
+                replies,
                 possible,
                 stepped,
                 due,
@@ -494,11 +535,14 @@ impl std::fmt::Debug for Plane {
     }
 }
 
-/// The store client's tally since `Client::open` and its alarm, copied on the lane thread after a job.
+/// After a job, the lane thread snapshots the store client's monitors. `outcomes` covers the period since
+/// `Client::open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitors {
     pub outcomes: Tally,
     pub alarm: Alarm,
+    pub silent: u64,
+    pub calls: Option<CallTimes>,
 }
 
 impl Monitors {
@@ -506,6 +550,8 @@ impl Monitors {
         Self {
             outcomes: client.outcomes(),
             alarm: client.alarm(),
+            silent: client.silent(),
+            calls: client.call_times(),
         }
     }
 }
@@ -931,7 +977,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
     /// A deferred `Job::Step` uses the `(head, durable)` pair captured at submission when `with_suffix` succeeds.
     fn queue(&mut self, job: Job) {
         let sample = match &job {
-            Job::Step { .. } => {
+            Job::Step { .. } | Job::PageStep { .. } => {
                 let sampled = self.storage.with_suffix(|log| (log.head(), log.durable()));
                 sampled.ok()
             }
