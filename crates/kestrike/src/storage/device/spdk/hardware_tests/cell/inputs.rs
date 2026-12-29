@@ -1692,7 +1692,7 @@ impl Workload {
         }
     }
 
-    /// `sized` budgets one key per population object plus one per new key of the tape's open section.
+    /// `sized` budgets one key per population object. When `plan.full` is false, `sized` also budgets one key per new key in the tape's open section and returns an error if the combined charge exceeds the payload capacity.
     pub(crate) fn sized(&self, plan: &Plan, tape: &Tape) -> Result<Plan, String> {
         let population = self.population_objects;
         let classes = plan.shape.classes.len();
@@ -1745,7 +1745,7 @@ impl Workload {
             ));
         }
         let shape = Shape {
-            keys,
+            keys: if plan.full { population } else { keys },
             ..plan.shape.clone()
         };
         let (offered, charges) = room(&shape)?;
@@ -1756,7 +1756,7 @@ impl Workload {
             .map(|(&keys, &charge)| u128::from(keys) * u128::from(charge))
             .sum();
         let need = load + missed;
-        if need > u128::from(offered) {
+        if need > u128::from(offered) && !plan.full {
             return Err(format!(
                 "the tape: its load rows charge {load} units and the new keys of its open rows {missed}, and a tenure's payload offers {offered}"
             ));
