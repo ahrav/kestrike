@@ -34,7 +34,8 @@ const NO_ROW: &str = "the alarm catalog holds no row";
 
 const VERIFIED: [&str; 2] = ["VERIFIED", "VERIFIED WITH LIMITATIONS"];
 
-const UNNAMED_ACT: &str = "- **Action:** `TBD - BLOCKS EXECUTION`";
+const ACTION: &str = "- **Action:**";
+const UNNAMED: &str = "`TBD - BLOCKS EXECUTION`";
 
 fn listed(row: &Value) -> Option<&Text> {
     let Value::Object(row) = row else {
@@ -493,12 +494,12 @@ fn reasons(
         if *word(entry, "status")? != "VERIFIED" || why.is_some() || !rungs.iter().any(live) {
             continue;
         }
-        let unnamed = |line: &str| line.starts_with(UNNAMED_ACT);
+        let unnamed = |line: &str| line.starts_with(ACTION) && line.contains(UNNAMED);
         if by_file[word(entry, "file")?].lines().any(unnamed) {
             reasons.push(text!(
                 "runbook ",
                 word(entry, "id")?,
-                " reads VERIFIED at a live rung over a step whose Action opens with TBD - BLOCKS EXECUTION"
+                " reads VERIFIED at a live rung over a step whose Action holds TBD - BLOCKS EXECUTION in its first line"
             ));
         }
     }

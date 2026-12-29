@@ -1508,11 +1508,12 @@ fn a_game_day_rung_counts_only_beside_a_free_package_that_injects_a_fault_and_li
 #[test]
 fn a_live_rung_over_a_step_that_names_no_command_keeps_the_gate_open() {
     let unnamed = "### Step 1: x\n\n- **Action:** `TBD - BLOCKS EXECUTION`. The act is `retire`.\n";
-    let named =
-        "### Step 1: x\n\n- **Action:** run `true`; the reply `TBD - BLOCKS EXECUTION` stops.\n";
+    let behind = "### Step 1: x\n\n- **Action:** stop it: `TBD - BLOCKS EXECUTION` (no unit).\n";
+    let named = "### Step 1: x\n\n- **Action:** run `true`. Its log's read is\n  `TBD - BLOCKS EXECUTION`.\n";
     let live = r#"["tabletop", "isolated-live"]"#;
     let cases = [
         ("VERIFIED", live, unnamed, 1),
+        ("VERIFIED", live, behind, 1),
         ("VERIFIED", r#"["tabletop", "game-day"]"#, unnamed, 1),
         ("VERIFIED", r#"["tabletop"]"#, unnamed, 0),
         ("VERIFIED", live, named, 0),

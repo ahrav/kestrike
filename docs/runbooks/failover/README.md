@@ -243,7 +243,9 @@ they cite, and each action's source. The other files of the comparison stand
 outside them: a later change of a script, a unit file, a data file or a
 delegated runbook moves no digest of the entry that delegates to it, and that
 entry reads no `STALE` for the change, so a new rehearsal of it follows such a
-change by the recorder's word alone. A delegated runbook is the file of its own entry, and a
+change by the recorder's word alone. The meaning of a `{parameter}` stands in
+the section "Parameters", which a digest covers only where the runbook links
+that section. A delegated runbook is the file of its own entry, and a
 change of it reads that entry `STALE` where the entry holds a recorded digest.
 The entry of a recorded rehearsal then takes these members:
 
@@ -327,8 +329,14 @@ no rehearsal record. It holds the word to two facts of the tree, and each keeps
 the `runbooks` gate open. A `game-day` rung stands only where a package of the
 game-day catalog lists the runbook, injects a fault (its `mode` is no
 `tabletop`) and is not blocked. A plain `VERIFIED` at a live rung stands only
-where no Action of the page opens with `TBD - BLOCKS EXECUTION`. Nobody checks
-an `isolated-live` rung of another page, nor the members of `rehearsal`.
+where no Action of the page carries the mark of a step without a command in its
+first line.
+The rest is the recorder's word. No member names the package a rehearsal ran
+in, so a `game-day` rung that a free package allows may still come from
+another one. Nobody checks an `isolated-live` rung of a page whose Actions
+name their commands. Of `verified_revision`, `date` and `record_sha256`
+`check` holds the form alone: it looks up no commit, compares no day with a
+clock and reads no rehearsal record.
 
 `bash scripts/tool.sh readiness pin` then writes `runbooks_sha256` from the
 changed index. `check` refuses the first member it cannot take and names it.
