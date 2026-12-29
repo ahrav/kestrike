@@ -48,8 +48,7 @@
 //! the restored key, by a cut record that carries the tenure behind its
 //! activation ([`marks_first_restore`]). The mark tells an early eviction
 //! from a late one as the restore does in the whole history. It captures
-//! and restores no entry, and it records no cut that a cold start behind a
-//! drop could replace ([`behind_drop`]).
+//! and restores no entry.
 //! After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record, even when every later lookup misses. Whole-volume damage recorded at or below the activation's tenure, after the latest capture before the activation and before the first lookup the activation's tenure answers, admits either case. For an activation that names no cut, [`behind_drop`] can also admit the cold start.
 //! Each judged
 //! required entry activates the restart obligation. A row whose outcome
@@ -221,13 +220,17 @@
 //!   key. A cover that the first lands and the second refuses lets both
 //!   pass, and a label whose ends are all excused joins no other label in
 //!   one legal order.
+//! - A mark is a cut record to the rule that admits a cold start behind a
+//!   drop ([`behind_drop`]). One that lies between another tenure's drop and
+//!   a cold start ends the admission in a group's history, where the whole
+//!   history, which holds the restore in its place, passes.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut or the mark in its first restore's place, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
 //! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
-//! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal, unless the cut record marks a first restore ([`marks_first_restore`]).
+//! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
 //! [`judge_retention`] fails an activation with "host loss activated a cut no capture recorded" when the activation names a cut that [`dropped_by`] counts as dropped for an earlier activation.
 //!
 //! A `LoadRefused` row records that a tenure's load of the cut refused whole on a damaged journal history, and names
@@ -1359,9 +1362,7 @@ pub(crate) fn used_drops(history: &History) -> Vec<bool> {
 /// names a cut when its tenure dropped that cut ([`dropped_by`]). A recorded
 /// capture or cut record ends drop-based cold-start admission when its
 /// response ordinal falls strictly between the drop ordinal and
-/// `activation.at`. A cut record that marks the first restore of an
-/// activation in `log` ([`marks_first_restore`]) stands in a restore's place
-/// and ends no admission.
+/// `activation.at`.
 fn behind_drop<'l>(
     rows: &[&Row],
     log: &'l ActivationLog,
@@ -1372,14 +1373,11 @@ fn behind_drop<'l>(
         .filter(|earlier| earlier.at < activation.at && earlier.cut.is_some())
         .max_by_key(|earlier| earlier.at)?;
     let &(_, dropped) = drops.iter().find(|(dropper, _)| dropper.at == named.at)?;
-    let marks =
-        |row: &Row| (log.activations().iter()).any(|marked| marks_first_restore(row, marked));
     let ended = rows.iter().any(|row| {
         matches!(row.kind, ActionKind::Captured | ActionKind::CutRecorded)
             && row.records_event()
             && row.responded > Some(dropped)
             && row.responded < Some(activation.at)
-            && !marks(row)
     });
     (!ended).then_some(named)
 }

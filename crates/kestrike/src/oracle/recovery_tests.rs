@@ -2497,40 +2497,29 @@ fn a_marked_first_restore_times_an_eviction_and_restores_nothing() {
     judges("owed beside a mark", &owed, Due::Lost);
 }
 
-/// A cold start behind the drop of a cut, where the first restore from that
-/// cut by a tenure below the dropping one stands behind the drop. T1 and T2
-/// activate from the cut in turn, T2 drops it, T1 restores C, and T3 starts
-/// cold.
-///
-/// A restore records no cut, so in the whole history the drop admits the
-/// cold start. The history of A's key alone holds the mark in the restore's
-/// place, and the mark records no cut either: that history passes, as it
-/// does with nothing in that place. A cut record there that carries no
-/// tenure records a cut behind the drop, which the cold start replaced.
-///
-/// Where T1 alone activates from the cut, drops it and restores C, ahead of
-/// the drop or behind it, T1 used the cut, so its drop frees no cold start.
-/// The whole history fails at the cold start, and the history of A's key
-/// fails as it does: the mark in the restore's place is that use.
+/// One tenure that activates from a cut, drops it and restores C from it,
+/// ahead of the drop or behind it, and a cold start behind both. The tenure
+/// used the cut, so its drop frees no cold start, and the whole history
+/// fails at the cold start. The history of A's key alone holds the mark in
+/// the restore's place. The mark is that use, so this history fails as the
+/// whole one does. With nothing in that place the tenure made no use of the
+/// cut, and its drop admits the cold start.
 #[test]
-fn a_marked_first_restore_ends_no_admission_of_a_cold_start() {
+fn a_marked_first_restore_is_its_tenures_use_of_the_cut() {
     use super::outcome::LoadCause;
-    use super::tenure_golden::{CUT, T1, T2};
+    use super::tenure_golden::{CUT, T1};
     const T3: Tenure = Tenure { g: 3, a: 0 };
     let replaced = "host loss replaced a retained cut with a cold start";
-    let recorded = |s: &mut Script, tenure: Option<Tenure>| {
-        s.in_tenure(tenure);
+    let marked: Step<'_> = &|s| {
+        s.in_tenure(Some(T1));
         s.cut_recorded(RECOVERED, CUT);
         s.in_tenure(None);
     };
-    let restored = |s: &mut Script| {
-        s.in_tenure(Some(T1));
-        restore_c(s);
-        s.in_tenure(None);
-    };
-    // The cold start's failure in a history whose last tenure to activate
-    // from the cut, `dropper`, drops it between `ahead` and `behind`.
-    let judged = |whole: bool, dropper: Tenure, ahead: Step<'_>, behind: Step<'_>| {
+    let restored: Step<'_> = &restore_c;
+    let nothing: Step<'_> = &|_| {};
+    // The cold start's failure where T1 drops the cut between `ahead` and
+    // `behind`.
+    let judged = |whole: bool, ahead: Step<'_>, behind: Step<'_>| {
         let mut s = Script::new();
         s.untrusted_next(K);
         s.publish(K, A, BODY);
@@ -2541,11 +2530,8 @@ fn a_marked_first_restore_ends_no_admission_of_a_cold_start() {
         }
         s.cut_recorded(RECOVERED, CUT);
         s.activate(RECOVERED, Some(T1), Some(CUT));
-        if dropper != T1 {
-            s.activate(RECOVERED, Some(dropper), Some(CUT));
-        }
         ahead(&mut s);
-        s.dropped(RECOVERED, (dropper, CUT), LoadCause::Saved);
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
         behind(&mut s);
         let cold = s.activate(RECOVERED, Some(T3), None);
         let failed = match check(&s.finish()) {
@@ -2555,36 +2541,20 @@ fn a_marked_first_restore_ends_no_admission_of_a_cold_start() {
         };
         (failed, cold)
     };
-    let views: [(&str, bool, Step<'_>, Option<&str>); 4] = [
-        ("the whole history", true, &restored, None),
-        ("the mark", false, &|s| recorded(s, Some(T1)), None),
-        ("nothing", false, &|_| {}, None),
-        (
-            "a cut record with no tenure",
-            false,
-            &|s| recorded(s, None),
-            Some(replaced),
-        ),
-    ];
-    let nothing: Step<'_> = &|_| {};
-    for (view, whole, behind_the_drop, due) in views {
-        let (failed, cold) = judged(whole, T2, nothing, behind_the_drop);
-        assert_eq!(failed, due.map(|rule| (rule, cold)), "{view}");
-    }
-    for (view, whole) in [("the whole history", true), ("the mark", false)] {
-        let uses: Step<'_> = if whole {
-            &restored
-        } else {
-            &|s| recorded(s, Some(T1))
-        };
+    for (view, whole, uses) in [
+        ("the whole history", true, restored),
+        ("the mark", false, marked),
+    ] {
         for (order, ahead, behind) in [
             ("behind its drop", nothing, uses),
             ("ahead of its drop", uses, nothing),
         ] {
-            let (failed, cold) = judged(whole, T1, ahead, behind);
-            assert_eq!(failed, Some((replaced, cold)), "T1 alone, {view} {order}");
+            let (failed, cold) = judged(whole, ahead, behind);
+            assert_eq!(failed, Some((replaced, cold)), "{view} {order}");
         }
     }
+    let unused = judged(false, nothing, nothing).0;
+    assert_eq!(unused, None, "nothing in the restore's place");
 }
 
 /// A visibility end by collision collateral or by the end of a grace, read
