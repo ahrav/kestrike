@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 96 |
+| Revision | 99 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -64,7 +64,7 @@
   A request that the ended gate sent stays in transit to its owner, and a restart recalls none.
   On this tree the service opens no deploy phase and passes the gate no command, so `gate` reads `null` in every document and a restart ends no wave.
   Under a deploy controller, which this tree does not ship ([the deploy controller](../../agents/deploy-controller.md)), the controller opens the new process's phase by the start order of [RB-wave](RB-wave.md) step 3: a gate opened with the gate before it named unread reads `Halted` with `halted`, `wave-halted` pages, RB-wave step 5 reads that halt. While the gate's record has no stored form, a controller in a new process holds no `ZoneLoop::handover` reading, so that step's stop stands and no `Resume` goes out ahead of the escalation's answer. The new gate then holds no wave, and a restart that the lost gate had not sent waits for a `Start` of its release (RB-wave step 2).
-  The hold of a pair of a restarted host ([RB-wave](RB-wave.md#the-code-at-step-4)) stands in the rows of the gate that holds the wave, so it ends with that gate. The new gate reads `owner-not-serving` or `stale` for such a pair only once it holds the release and its restarts again, by the controller's record at its rebuild and a `Start` of the release; a gate that holds the release with none of its earlier restarts holds for none of their pairs.
+  The hold of a pair of a restarted host ([RB-wave](RB-wave.md#the-code-at-step-4)) stands in the rows of the gate that holds the wave, so it ends with that gate. The new gate reads `owner-not-serving`, `stale` or `enrolling` for such a pair only once it holds the release and its restarts again, by the controller's record at its rebuild and a `Start` of the release; a gate that holds the release with none of its earlier restarts holds for none of their pairs.
 - The executable holds the native layer, whose CPU check runs ahead of the service's own first instruction
   ([the reconciler guide](../../agents/reconciler.md#exit-codes) names its source). On a host whose CPU lacks a feature that the check
   compares for the executable's native install, the check prints one line on standard error and the process exits 126:
@@ -298,7 +298,10 @@
     any other day, and from that start, in a zone whose status the evaluator accepted before, `status-late` and `status-absent` are the
     two rows of the status that fire, 20 s and
     60 s behind the last status that reader accepted
-    ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). An evaluator that holds both
+    ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). A reader of the running schema
+    refuses a status as well, as `Flag`, where the status carries a label that the reader's own contract lacks, such as
+    a gate reason appended at an unchanged schema: the same two rows then fire behind the tick that first sealed the
+    label, inside a run and with no start ahead of them. An evaluator that holds both
     readers raises the same two rows from the earlier reader's catalog behind every change of the schema, a return among
     them, while the reader of the running schema accepts each status: the ticket alone tells no missing reader from a
     kept earlier one. The record of the status reader entry that covers the running file
@@ -475,15 +478,15 @@
   ([the reconciler guide](../../agents/reconciler.md#verdict-output)). The lines name every volume
   `DescribeVolumes` lists for the account in the zone, the cache's and any other; a status row for a volume that
   listing does not hold adds no line. The command has two limits. First, one run is one observation: the loop
-  reads a volume lost only behind at least two consecutive complete observations of state `error` with a status
-  value (`loss_run` of the first line, from the `loss_ticks` of `{config}` at the run, `zone_loop/evidence.rs`)
-  and the command keeps no count between runs, so a volume in state `error` prints `Impaired`, or `none` under
-  `InsufficientData`, and no run prints `Lost`. Whether the loop judged a volume lost stands in no run of this
+  reads a volume lost only behind at least two consecutive complete observations of state `error`, whatever
+  its status reads (`loss_run` of the first line, from the `loss_ticks` of `{config}` at the run, `zone_loop/evidence.rs`)
+  and the command keeps no count between runs, so a volume in state `error` prints `Impaired` under every
+  status, and no run prints `Lost`. Whether the loop judged a volume lost stands in no run of this
   command. The shard's row of the unit's `status.json` shows the plan the loop made, which can stand ahead of
   a loss: read it as [RB-route-device](RB-route-device.md#decision-table) reads it, beside that guide's joined
   volume listings and the shard's record.
   Second, `InsufficientData` covers two cases, a status the provider reports so and a listed volume its status
-  listing left out, and the verdict is `none` for both. The command reads no instance, no host report and no
+  listing left out, and the verdict is the same for both: `none` in every state but `Error`. The command reads no instance, no host report and no
   store record: it shows nothing of the instance listing and judges no shard.
 - **Expected invariant:** no shard row changes `target` on control-plane evidence; a shard whose plan needs that
   evidence reads `StandbyUnknown` or `OwnerUnknown`, or carries the blocker `ControlPlaneUnavailable`; a shard

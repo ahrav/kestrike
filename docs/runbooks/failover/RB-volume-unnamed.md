@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's, whatever reach that record states): the displaced volume of a flip that committed and whose retirement did not finish, the displaced volume of a completed generation change of a single-reach shard that its own record names, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -154,9 +154,10 @@ the record again (`stepped` in `host/duties.rs`).
 - **Target proof:** the zone `{zone_name}`.
 - **Action:** list the zone's cache volumes that read impaired or lost, as the loop classes a listed volume
   ([RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) states the
-  rule). Status checks `insufficient-data`, or a volume the status listing leaves out, read no value whatever the
-  state, and such a volume is no candidate. Among the volumes with a value, state `error`, `creating`, `deleting`
-  or `deleted`, or status checks `warning` or `impaired`, read impaired or lost. A candidate can therefore list
+  rule). A volume in state `error` reads impaired or lost whatever its status checks read. In every other
+  state, status checks `insufficient-data`, or a volume the status listing leaves out, read no value,
+  and such a volume is no candidate. Among the volumes with a value, state `creating`, `deleting`
+  or `deleted`, or status checks `warning` or `impaired`, read impaired. A candidate can therefore list
   `in-use` or `available` under `warning`, or `creating`, `deleting` or `deleted` under `ok`: state `error` and
   status `impaired` are two of the listings that count and not the whole class. Make the two listings:
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}` and

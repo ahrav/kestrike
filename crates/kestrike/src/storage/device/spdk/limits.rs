@@ -12,6 +12,10 @@ pub(crate) fn completion_cap(entries: u32) -> u32 {
     (entries / 4).clamp(1, 128)
 }
 
+pub(crate) fn entries_for(commands: u32) -> u32 {
+    commands.saturating_add(commands.div_ceil(3).clamp(1, 128))
+}
+
 /// Whether `sector_size` divides [`IO_UNIT`]; `divides_unit(0)` returns `false`.
 pub(crate) fn divides_unit(sector_size: u32) -> bool {
     (IO_UNIT as u32).is_multiple_of(sector_size)
