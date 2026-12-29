@@ -8217,7 +8217,7 @@
         "storage::volume::format_clear_tests::a_format_and_an_adoption_under_an_authority_that_binds_no_layout_read_no_unit_past_the_root_area_and_write_their_two_roots_alone",
         "storage::volume::format_clear_tests::a_first_format_that_the_guard_holds_back_leaves_every_byte_of_the_delta_region_unwritten",
         "storage::volume::format_clear_tests::a_guarded_first_format_reads_both_slots_twice_and_then_each_signature_place_ahead_of_its_first_write",
-        "storage::volume::format_clear_tests::as_many_survey_reads_are_outstanding_at_once_as_the_metadata_share_holds_and_each_marks_its_own_units",
+        "storage::volume::format_clear_tests::as_many_survey_reads_are_outstanding_at_once_as_the_read_and_metadata_shares_and_the_maintenance_buffers_hold_and_each_marks_its_own_units",
         "storage::volume::format_clear_tests::a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach_clears_and_opens",
         "storage::volume::format_clear_tests::a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_the_next_start_writes_its_roots_alone",
         "storage::volume::format_clear_tests::a_start_whose_zeroed_unit_reads_back_as_a_block_or_fails_its_second_read_ends_metadata_failed_and_writes_no_root",
