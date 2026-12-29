@@ -251,9 +251,9 @@ impl fmt::Display for Refused {
                 let parts: Vec<String> = unkept.iter().map(ToString::to_string).collect();
                 write!(
                     f,
-                    "refused: under `--uncompared` a candidate keeps every host that directory file {} lists, with \
-                     its row and its keys, and changes only the host that the file's error names; {}; the error \
-                     reads: {fails}",
+                    "refused: under `--uncompared` a candidate keeps every host and every shard that directory file \
+                     {} lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and \
+                     changes only what the file's error names; {}; the error reads: {fails}",
                     compared.display(),
                     parts.join("; ")
                 )

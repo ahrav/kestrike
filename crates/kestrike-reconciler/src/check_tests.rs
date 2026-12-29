@@ -6,6 +6,7 @@ use std::process::Command;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
+use kestrike::net::ownership::Shard;
 use serde_json::{Value, json};
 
 use super::{Change, Checked, Prior, Refused, Unlost, Words};
@@ -885,9 +886,9 @@ fn under_uncompared_each_host_the_error_does_not_name_keeps_its_row_and_no_host_
     assert_eq!(
         swapped.to_string(),
         format!(
-            "refused: under `--uncompared` a candidate keeps every host that directory file {} lists, with its \
-             row and its keys, and changes only the host that the file's error names; it changes the instance of \
-             host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a \
+            "refused: under `--uncompared` a candidate keeps every host and every shard that directory file {} \
+             lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only \
+             what the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a \
              lower-numbered host",
             failing.display()
         )
@@ -948,6 +949,100 @@ fn under_uncompared_each_host_the_error_does_not_name_keeps_its_row_and_no_host_
     );
     let neither = fix(&|d| without(d, 13)).unwrap_err();
     assert_eq!(unkept(&neither), [Unkept::Left(host(13))]);
+}
+
+#[test]
+fn under_uncompared_a_candidate_keeps_each_shard_and_the_zone_s_two_values() {
+    let scratch = Scratch::new("check-uncompared-shards");
+    let config = scratch.config(|_| {});
+    let shard = |number| Shard::new(number).unwrap();
+    let fix = |edit: &dyn Fn(&mut Value)| {
+        let next = candidate(&scratch, |d| {
+            d["version"] = json!(7);
+            edit(d);
+        });
+        super::check(&config, &next, &UNCOMPARED)
+    };
+    let leave = |d: &mut Value, number: u32| {
+        let shards = d["shards"].as_array_mut().unwrap();
+        shards.retain(|row| row["shard"] != json!(number));
+    };
+    let failing = scratch.directory(|d| {
+        d["version"] = json!(6);
+        let twice = d["shards"][1].clone();
+        d["shards"].as_array_mut().unwrap().push(twice);
+    });
+    let once = fix(&|_| {}).unwrap();
+    assert!(
+        matches!(&once.change, Change::Uncompared { fails, .. } if fails.contains("DuplicateShard(Shard(2))")),
+        "{once}"
+    );
+    let neither = fix(&|d| leave(d, 2)).unwrap_err();
+    assert_eq!(unkept(&neither), [Unkept::ShardLeft(shard(2))]);
+    assert_eq!(
+        neither.to_string(),
+        format!(
+            "refused: under `--uncompared` a candidate keeps every host and every shard that directory file {} \
+             lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only \
+             what the file's error names; it leaves out shard 2; the error reads: refused: \
+             DuplicateShard(Shard(2)): shard 2 is listed more than once",
+            failing.display()
+        )
+    );
+    fix(&|d| d["shards"][1]["layout"]["units"] = json!(128))
+        .expect("a repair writes the row of the shard that the error names");
+    let beside: [(Edit<'_>, &str, Unkept); 5] = [
+        (
+            &|d| leave(d, 1),
+            "it leaves out shard 1",
+            Unkept::ShardLeft(shard(1)),
+        ),
+        (
+            &|d| {
+                let mut third = d["shards"][0].clone();
+                third["shard"] = json!(3);
+                d["shards"].as_array_mut().unwrap().push(third);
+            },
+            "it adds shard 3",
+            Unkept::ShardAdded(shard(3)),
+        ),
+        (
+            &|d| d["shards"][0]["layout"]["units"] = json!(128),
+            "it changes the units of shard 1",
+            Unkept::ShardChanged(shard(1), vec!["units"]),
+        ),
+        (
+            &|d| d["zone_hold"] = json!(true),
+            "it changes zone_hold",
+            Unkept::Value("zone_hold"),
+        ),
+        (
+            &|d| d["host_roles_max"] = json!(1),
+            "it changes host_roles_max",
+            Unkept::Value("host_roles_max"),
+        ),
+    ];
+    for (edit, words, expected) in beside {
+        let refused = fix(edit).unwrap_err();
+        assert_eq!(unkept(&refused), [expected]);
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("names; {words}; the error")),
+            "{refused}"
+        );
+    }
+    scratch.directory(|d| {
+        d["version"] = json!(6);
+        d["host_roles_max"] = json!(0);
+    });
+    fix(&|_| {}).expect("a repair writes the value that the error names");
+    let further = fix(&|d| {
+        leave(d, 1);
+        leave(d, 2);
+    });
+    let both = [1, 2].map(|number| Unkept::ShardLeft(shard(number)));
+    assert_eq!(unkept(&further.unwrap_err()), both);
 }
 
 #[test]
