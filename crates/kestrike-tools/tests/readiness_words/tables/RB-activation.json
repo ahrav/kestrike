@@ -357,7 +357,7 @@
                           "- ACTIVE-NOT-RETIRED: the reconciler writes a volume's retired state only while every shard record names //! another volume active.": 1,
                           "- NAME-UNDER-NAMED-SHARD: no step names a volume spare, activates it or displaces it for another shard than the //! one its record names.": 1,
                           "The caller runs it under the shard-provisioning principal;": 1,
-                          "The caller names a newly provisioned volume active, whose record the provisioning principal cannot read.": 1,
+                          "`first` identifies the newly provisioned active volume, whose record the provisioning principal cannot read.": 1,
                           "[`Reconciler::create_shard`] //! requires `FirstProvisioned` to match `record.shard`, `record.active`, and `record.reach`.": 1}}}},
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "hand": "uses",
