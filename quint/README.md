@@ -14818,10 +14818,11 @@ the place ended in a success that the device posted.
   [payload-ahead model](#payload-ahead-model) holds it. A second command beside an open one serves no wrong byte, since the late chunk ends in
   a miss, so `SecondUseIsGated` alone holds the last gate: no place has two
   commands without a terminal. A unit whose write ended badly stays out of the
-  pool until the attach ends. The pool takes it back at once where one of four
-  checks fails: the count of held runs, the held units, the floor of free units
-  and the floor of placeable units. So a full volume can use such a unit again
-  (`HOLDS_GRANTED`). A late landing then ends in a refused hit: a GET compares
+  pool until the attach ends. The model also searches a pool that takes such
+  a unit back at once (`HOLDS_GRANTED` false). The code goes less far: where the
+  hold set refuses a unit, `try_hold` of `crates/kestrike/src/storage/reserve.rs`
+  keeps it taken and stops the fills of the attach. In the model's wider history a
+  late landing ends in a refused hit: a GET compares
   the header's key, version, allocation word and session with the entry ahead of
   any byte, and each chunk with the checksum in that header. The word alone comes
   again behind a restart. The word and the session together do not.
