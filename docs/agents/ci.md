@@ -2373,14 +2373,14 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,592 cases comes to 37,777 case-seconds in shard 0, with
-  1,789 cases, and to 33,456 in shard 1, with 1,803, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,605 of the cases ran there. The
+  The registry of 3,597 cases comes to 37,908 case-seconds in shard 0, with
+  1,790 cases, and to 33,506 in shard 1, with 1,807, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,610 of the cases ran there. The
   other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
   seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 525 and 465 minutes on it. The longer one ends at 87.5
+  shards come to about 527 and 466 minutes on it. The longer one ends at 88
   percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
@@ -2541,14 +2541,13 @@ when the step's test selection or the nightly pin changes.
   and 719 seconds for 5,531,324 distinct states each, the two that share
   `closedSafety` 753 and 746 for 21,132,893 each, `suffix-attempt-safety` 473 for
   8,605,150 and the two searches behind a lost tenure 652 and 480,
-  the 94 cases of the family `displaced`, which took 3,763 case-seconds at eight
-  workers one case at a time on eight CPUs of that host under the same
-  versions, beside other searches there, `displaced-cleared-no-end` 2,019
-  seconds for 54,914,131 distinct states and `displaced-bad-end` 179 for
-  3,980,354 on shard 0, `displaced-bad-end-no-end` 325 for 10,935,008 and
-  `displaced-attempts-no-end` 225 for 5,177,059 on shard 1,
-  the five cases of that family's replay, which took 112 seconds at eight workers,
-  one case at a time, on such a host after the build,
+  the 103 cases of the family `displaced` beside its replay, which took 3,973
+  case-seconds at eight workers one case at a time on eight CPUs of that host
+  under the same versions, beside other searches there,
+  `displaced-cleared-no-end` 2,109 seconds for 57,392,069 distinct states and
+  `displaced-bad-end` 181 for 4,117,772 on shard 0, `displaced-bad-end-no-end`
+  322 for 11,405,686 and `displaced-attempts-no-end` 247 for 5,358,687 on
+  shard 1,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,

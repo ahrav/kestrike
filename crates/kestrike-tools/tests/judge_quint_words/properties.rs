@@ -129,6 +129,7 @@ const MODELS: [(&str, &[&str]); 56] = [
             "LoadKeepsRecords",
             "LoadTakesItsOwn",
             "LossIsTold",
+            "NamedSlotIsNotWritten",
             "NamedSlotStands",
             "PayloadStands",
             "PlaceHasNoEarlierWrite",
