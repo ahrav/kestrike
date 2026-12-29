@@ -36,9 +36,17 @@
 //! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
 //!
 //! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, `24..32` the parts it states
-//!   (bit 0 the writer's index key pair, bit 1 the eviction hand), `32..48` the pair, `48..52` the hand's slot,
-//!   `52..56` zero, `56..64` the hand's session. A clear bit in `24..32` requires every byte of its part to be
-//!   zero, and every byte from 64 on is zero.
+//!   (bit 0 the writer's index key pair, bit 1 the eviction hand, bit 2 the slot's index units), `32..48` the pair,
+//!   `48..52` the hand's slot, `52..56` zero, `56..64` the hand's session, `64..68` the count of index units. A
+//!   clear bit in `24..32` requires every byte of its part to be zero, and every byte from 68 on is zero.
+//! - An index unit, in a slot of form 0 whose unit 0 states index units: unit `1 + g * 3849` for `g` from 0, ahead
+//!   of the up to 3,848 data units it covers. `0..4` the count of its ages, `4..8` the word 2, then one byte for
+//!   each data unit it covers: the captures of the slot's session between the capture the slot is named for and the
+//!   capture whose pass wrote the unit. A unit 0 and an index unit are of the named capture, and the decode checks
+//!   a data unit against the identity of the capture its age names (AGE-PINS-WRITER), so a unit that an earlier
+//!   pass of the session left in the slot loads only where the named pass stated it. A data unit whose index unit no
+//!   read gave whole is checked against the named capture, which an older unit fails. The rows of such a slot are
+//!   those of [`Standing`]: one a member, dense, in the order the standing keeps.
 //! - A later unit: `0..4` its row count, `4` its form, `5` its mask, `6..8` zero, then from byte 8 its stated
 //!   fields and rows, followed by zero padding. Form 0 uses a zero mask and starts its rows at byte 8.
 //! - A row of form 0: `0..32` entry key, `32..40` allocation, `40..48` session, `48..56` cache version, `56..64`
@@ -94,6 +102,7 @@ use super::load_guard::{
     fingerprint, key_high, last_fits, shared_key,
 };
 use super::sector::{self, WriteId};
+use super::standing::Standing;
 
 /// The bytes of one checkpoint unit.
 pub const UNIT_LEN: usize = IO_UNIT;
@@ -254,11 +263,53 @@ const HAND_AT: usize = PAIR_END;
 
 const HAND_END: usize = HAND_AT + 16;
 
+/// Unit 0 states the count of its slot's index units here, in four bytes and four zero bytes behind them.
+const INDEX_AT: usize = HAND_END;
+
+const INDEX_END: usize = INDEX_AT + 8;
+
 /// Bit 0 of unit 0's word at [`KEYED_AT`] states the writer's index key pair.
 const STATES_PAIR: u64 = 1;
 
 /// Bit 1 of unit 0's word at [`KEYED_AT`] states the eviction hand.
 const STATES_HAND: u64 = 2;
+
+/// Bit 2 of unit 0's word at [`KEYED_AT`] states that index units follow unit 0 and that a data unit may be of an
+/// earlier capture of the session, which its age there names.
+const STATES_AGES: u64 = 4;
+
+/// The parts of unit 0's word at [`KEYED_AT`] that this build reads.
+const STATES: u64 = STATES_PAIR | STATES_HAND | STATES_AGES;
+
+/// The form of an index unit. Its payload holds the count of its ages in `0..4`, the form in `4..8`, then one byte for
+/// each data unit it covers, the units behind it up to the next index unit: the captures between the one that names
+/// the unit and the one that wrote it.
+const INDEX_FORM: u32 = 2;
+
+const AGES_AT: usize = 8;
+
+/// The data units one index unit covers, under either block-write encoding.
+const PER_INDEX: usize = room(BlockWrite::Sealed) - AGES_AT;
+
+/// The units from one index unit to the next: unit `1 + g * GROUP` is index unit `g`.
+const GROUP: usize = PER_INDEX + 1;
+
+const _: () = assert!(PER_INDEX == 3_848 && GROUP == 3_849);
+
+/// The index units of a slot that holds `data` data units.
+const fn index_units(data: usize) -> usize {
+    data.div_ceil(PER_INDEX)
+}
+
+/// Where unit `unit` of a slot with index units stands: `Err(g)` for index unit `g`, and `Ok((g, at))` for the data
+/// unit at place `at` of those that index unit `g` covers. `None` for unit 0.
+fn indexed_place(unit: u32) -> Option<Result<(usize, usize), usize>> {
+    let behind = (unit as usize).checked_sub(1)?;
+    Some(match behind % GROUP {
+        0 => Err(behind / GROUP),
+        at => Ok((behind / GROUP, at - 1)),
+    })
+}
 
 /// Bit 16 of a row's word at byte 72 is bit 0 of byte 74, the entry's read mark.
 const ROW_MARK: u64 = 1 << 16;
@@ -457,6 +508,9 @@ thread_local! {
 /// row bytes hold little-endian, so a row is these words, the extent's index above the tail, the extent count, the
 /// extent and a zero word.
 const FIELDS: usize = 9;
+
+/// The word of [`FIELDS`] that holds the member's allocation.
+const ALLOCATION_FIELD: usize = 4;
 
 /// One member as the encode reads it: its rows' leading words and its extent words.
 #[derive(Clone, Copy)]
@@ -722,6 +776,9 @@ pub struct Cut {
     chunked: usize,
     pair: Option<KeyPair>,
     marks: bool,
+    /// The rows of the tenure's members, which its passes keep from one to the next; `None` where each pass writes
+    /// its whole cut. An encode takes it through the cut it reads.
+    standing: std::sync::Mutex<Option<Box<Standing>>>,
 }
 
 impl Cut {
@@ -850,6 +907,34 @@ impl Cut {
         self.marks = true;
     }
 
+    /// The tenure's passes keep their members' rows from here on.
+    pub(crate) fn stand(&mut self) {
+        self.standing().get_or_insert_default();
+    }
+
+    /// The tenure's standing, which outlasts a panic of its holder as that holder left it.
+    pub(crate) fn standing(&self) -> std::sync::MutexGuard<'_, Option<Box<Standing>>> {
+        (self.standing.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The cut's members by their place, or `None` where one holds another count of extents than one, or a chunk
+    /// before the last holds fewer members than the first.
+    fn singles(&self) -> Option<Singles<'_>> {
+        let chunks = &self.chunks[..self.used];
+        let per = chunks.first().map_or(0, |first| first.len() / MEMBER);
+        let full = chunks.len().saturating_sub(1);
+        let even = (chunks[..full].iter()).all(|chunk| chunk.len() == per * MEMBER);
+        let words: usize = chunks.iter().map(Vec::len).sum();
+        let ones = self.counted.rows == self.members as u64
+            && words + self.saved.words.len() == self.members * MEMBER;
+        (even && ones).then_some(Singles {
+            chunks,
+            per,
+            walked: words / MEMBER,
+            saved: &self.saved.words,
+        })
+    }
+
     /// The most bytes one walk turn reserves when each member it copies takes fewer words than a chunk and the turn's
     /// members together take fewer than a chunk: none while a kept chunk follows the chunk in use, and otherwise one
     /// chunk and the chunk list's growth for it.
@@ -904,6 +989,48 @@ impl Members for Cut {
     }
 }
 
+/// A cut whose every member holds one extent, read by a member's place in the cut's order.
+pub(super) struct Singles<'a> {
+    /// The walked members, `per` in each chunk but the last.
+    chunks: &'a [Vec<u64>],
+    per: usize,
+    walked: usize,
+    /// The side list's members, which follow the walked ones.
+    saved: &'a [u64],
+}
+
+impl Singles<'_> {
+    fn len(&self) -> usize {
+        self.walked + self.saved.len() / MEMBER
+    }
+
+    fn at(&self, at: u32) -> Member<'_> {
+        let at = at as usize;
+        let words = match at.checked_sub(self.walked) {
+            Some(at) => &self.saved[at * MEMBER..],
+            None => &self.chunks[at / self.per][at % self.per * MEMBER..],
+        };
+        let (fields, rest) = (words.split_first_chunk()).expect("the cut packs a member here");
+        Member {
+            fields,
+            extents: &rest[1..2],
+            visited: rest[0] & CUT_MARK != 0,
+        }
+    }
+
+    pub(super) fn allocation(&self, at: u32) -> u64 {
+        self.at(at).fields[ALLOCATION_FIELD]
+    }
+
+    /// Each member's allocation, in the cut's order.
+    pub(super) fn allocations(&self) -> impl Iterator<Item = u64> {
+        let members = (self.chunks.iter().map(Vec::as_slice)).chain([self.saved]);
+        members.flat_map(|words| {
+            (words.as_chunks::<MEMBER>().0.iter()).map(|member| member[ALLOCATION_FIELD])
+        })
+    }
+}
+
 /// The unit buffers of an encode: unit 0 first, each [`UNIT_LEN`] bytes.
 pub type Units = Vec<Box<[u8; UNIT_LEN]>>;
 
@@ -929,26 +1056,14 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     let room = u64::from(data_units) * UNIT_ENTRIES;
     let (_, layout) = layout();
     let start = layout.header_bytes();
-    // Zeroes unit `at`'s payload from byte `written` on, past what the fill wrote, and seals the unit.
     let seal = |at: usize, unit: &mut [u8; UNIT_LEN], written: usize| {
-        #[cfg(test)]
-        let written = match STALE_TAIL.with(std::cell::Cell::get) {
-            true => UNIT_LEN - start,
-            false => written,
-        };
-        unit[start + written..].fill(0);
-        if write == BlockWrite::Sealed {
-            sector::spread(unit);
-            sector::stamp(unit, checkpoint.write(at as u32));
-        }
-        encode_header(
-            crc,
+        seal_unit(
+            (crc, write),
             &layout,
-            &checkpoint.identity_under(write, at as u32),
-            ExtentPosition::FIRST,
-            &mut unit[..],
-        )
-        .expect("a unit holds its record");
+            (checkpoint, at as u32),
+            unit,
+            written,
+        );
     };
     // The payload bytes a data unit of `filled` rows holds: its count, four zero bytes, then its rows.
     let stride = row_stride(write);
@@ -1004,30 +1119,156 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     })?;
     kept.extend(out.drain(used..));
     let count = out.len() as u32;
-    let first = &mut out[0];
-    first[start..start + 8].copy_from_slice(&rows.to_le_bytes());
-    first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
-    first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
-    let mut written = FORM_AT;
-    if pair.is_some() || marks {
-        let stated = pair.map_or(0, |_| STATES_PAIR) | if marks { STATES_HAND } else { 0 };
-        let [k0, k1] = pair.map_or([0, 0], KeyPair::words);
-        first[start + FORM_AT..start + KEYED_AT].fill(0);
-        first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&stated.to_le_bytes());
-        first[start + PAIR_AT..start + PAIR_AT + 8].copy_from_slice(&k0.to_le_bytes());
-        first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
-        written = PAIR_END;
-    }
-    if marks {
-        first[start + HAND_AT..start + HAND_END].fill(0);
-        written = HAND_END;
-    }
+    let written = state_counts(
+        &mut out[0][start..],
+        (rows, entries, count),
+        (pair, marks, 0),
+    );
     seal(0, &mut out[0], written);
     let last = out.len() - 1;
     if last > 0 {
         seal(last, &mut out[last], rows_end(filled));
     }
     Ok(out)
+}
+
+/// Zeroes unit `at`'s payload from byte `written` on, past what the fill wrote, and seals the unit under `checkpoint`.
+fn seal_unit(
+    (crc, write): (Crc32c, BlockWrite),
+    layout: &RecordLayout,
+    (checkpoint, at): (Checkpoint, u32),
+    unit: &mut [u8; UNIT_LEN],
+    written: usize,
+) {
+    let start = layout.header_bytes();
+    #[cfg(test)]
+    let written = match STALE_TAIL.with(std::cell::Cell::get) {
+        true => UNIT_LEN - start,
+        false => written,
+    };
+    unit[start + written..].fill(0);
+    if write == BlockWrite::Sealed {
+        sector::spread(unit);
+        sector::stamp(unit, checkpoint.write(at));
+    }
+    encode_header(
+        crc,
+        layout,
+        &checkpoint.identity_under(write, at),
+        ExtentPosition::FIRST,
+        &mut unit[..],
+    )
+    .expect("a unit holds its record");
+}
+
+/// Writes unit 0's `payload`: the row, entry and unit counts, then the parts it states, the index key pair, the read
+/// marks' hand and the count of index units where it is not zero. Returns the bytes written.
+fn state_counts(
+    payload: &mut [u8],
+    (rows, entries, count): (u64, u64, u32),
+    (pair, marks, index): (Option<KeyPair>, bool, u32),
+) -> usize {
+    payload[..8].copy_from_slice(&rows.to_le_bytes());
+    payload[8..16].copy_from_slice(&entries.to_le_bytes());
+    payload[16..20].copy_from_slice(&count.to_le_bytes());
+    let part = |stated: bool, bit: u64| if stated { bit } else { 0 };
+    let stated =
+        part(pair.is_some(), STATES_PAIR) | part(marks, STATES_HAND) | part(index > 0, STATES_AGES);
+    if stated == 0 {
+        return FORM_AT;
+    }
+    let [k0, k1] = pair.map_or([0, 0], KeyPair::words);
+    payload[FORM_AT..INDEX_END].fill(0);
+    payload[KEYED_AT..PAIR_AT].copy_from_slice(&stated.to_le_bytes());
+    payload[PAIR_AT..PAIR_AT + 8].copy_from_slice(&k0.to_le_bytes());
+    payload[PAIR_AT + 8..PAIR_END].copy_from_slice(&k1.to_le_bytes());
+    payload[INDEX_AT..INDEX_AT + 4].copy_from_slice(&index.to_le_bytes());
+    INDEX_END
+}
+
+/// The units of `cut` as checkpoint `checkpoint` in checkpoint slot `slot`, and whether the pass writes each: unit 0,
+/// then the data units of `standing`'s rows, each [`PER_INDEX`] of them behind their index unit. A data unit that is
+/// not due keeps the bytes that its slot holds, and its buffer here holds no unit. `None` where a member holds
+/// another count of extents than one, or the slot has no room for the index units beside the rows; the slot then
+/// holds no capture whole, and its units are for [`encode_counted`].
+///
+/// # Errors
+///
+/// `Memory` when the allocator refuses a unit.
+pub(crate) fn encode_standing(
+    (crc, write): (Crc32c, BlockWrite),
+    (checkpoint, slot): (Checkpoint, u32),
+    (cut, standing): (&Cut, &mut Standing),
+    slot_units: u32,
+    kept: &mut Units,
+) -> Result<Option<(Units, Vec<bool>)>, EncodeRefusal> {
+    let (session, capture) = (checkpoint.session, checkpoint.capture);
+    let whole = standing.take(session, slot);
+    let Some(singles) = cut.singles() else {
+        return Ok(None);
+    };
+    let data = singles.len().div_ceil(ROWS);
+    let (index, count) = (index_units(data), 1 + data + index_units(data));
+    if count > slot_units as usize {
+        return Ok(None);
+    }
+    let mut out = std::mem::take(kept);
+    kept.extend(out.drain(count.min(out.len())..));
+    out.try_reserve_exact(count - out.len())
+        .map_err(|_| EncodeRefusal::Memory)?;
+    while out.len() < count {
+        out.push(zeroed()?);
+    }
+    let rows = standing.place(&singles, capture);
+    let mut due = vec![true; count];
+    let data_at = |unit: usize| 2 + unit + unit / PER_INDEX;
+    let stood = standing.due((slot, capture), whole, 1 + index);
+    for (unit, owed) in stood.into_iter().enumerate() {
+        due[data_at(unit)] = owed;
+    }
+    let (_, layout) = layout();
+    let (start, stride) = (layout.header_bytes(), row_stride(write));
+    let seal = |at: usize, unit: &mut [u8; UNIT_LEN], written: usize| {
+        seal_unit(
+            (crc, write),
+            &layout,
+            (checkpoint, at as u32),
+            unit,
+            written,
+        );
+    };
+    for (members, at) in (rows.chunks(ROWS).zip((0..).map(data_at))).filter(|(_, at)| due[*at]) {
+        let unit = &mut out[at];
+        let payload = &mut unit[start..];
+        payload[..4].copy_from_slice(&(members.len() as u32).to_le_bytes());
+        payload[4..ROWS_AT].fill(0);
+        let places = payload[ROWS_AT..].chunks_exact_mut(stride);
+        for (place, &member) in places.zip(members) {
+            let (member, mut row) = (singles.at(member), [0; ROW_LEN]);
+            let marked = member.visited && cut.marks;
+            put_row(&mut row, &member, (0, marked), member.extents[0]);
+            place.copy_from_slice(&row[..stride]);
+        }
+        seal(at, unit, ROWS_AT + members.len() * stride);
+    }
+    let ages: Vec<u8> = standing.ages(slot, capture).collect();
+    for (group, ages) in ages.chunks(PER_INDEX).enumerate() {
+        let at = 1 + group * GROUP;
+        let unit = &mut out[at];
+        let payload = &mut unit[start..];
+        payload[..4].copy_from_slice(&(ages.len() as u32).to_le_bytes());
+        payload[4..AGES_AT].copy_from_slice(&INDEX_FORM.to_le_bytes());
+        payload[AGES_AT..AGES_AT + ages.len()].copy_from_slice(ages);
+        seal(at, unit, AGES_AT + ages.len());
+    }
+    let members = singles.len() as u64;
+    let written = state_counts(
+        &mut out[0][start..],
+        (members, members, count as u32),
+        (cut.pair, cut.marks, index as u32),
+    );
+    seal(0, &mut out[0], written);
+    Ok(Some((out, due)))
 }
 
 /// Makes the buffer behind the first `used` of `out` the encode's next unit: the kept buffer there, or a fresh zeroed
@@ -1210,11 +1451,19 @@ fn row(bytes: &[u8; ROW_LEN], marks: bool) -> Option<Row> {
     })
 }
 
+/// The ages that an index unit's `payload` holds.
+fn index_of(payload: &[u8]) -> Option<&[u8]> {
+    let u32_at = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().unwrap());
+    let (ages, unused) = payload[AGES_AT..].split_at_checked(u32_at(0) as usize)?;
+    let whole = u32_at(4) == INDEX_FORM && (1..=PER_INDEX).contains(&ages.len());
+    (whole && !nonzero(unused)).then_some(ages)
+}
+
 /// The values of the [`STATED`] fields, in mask-bit order.
 type Shared = [u64; STATED.len()];
 
-/// The index key pair and the hand that a unit 0 states.
-type Stated = (Option<KeyPair>, Option<Hand>);
+/// The index key pair, the hand and the count of index units that a unit 0 states.
+type Stated = (Option<KeyPair>, Option<Hand>, u32);
 
 /// Reads each field `mask` names from the front of `bytes` into `fields`, little-endian, and returns the bytes after
 /// them.
@@ -2130,8 +2379,7 @@ struct Context {
     checked: Result<(RecordPricer, u64), LoadRefusal>,
     hasher: KeyHasher,
     routing: std::sync::OnceLock<Option<KeyHasher>>,
-    /// `marks` records whether a row of the slot may carry a read mark.
-    marks: std::sync::OnceLock<bool>,
+    settled: Box<Settled>,
     destinations: usize,
     slots: u64,
     units: u64,
@@ -2139,6 +2387,35 @@ struct Context {
     charged_rows: u64,
     /// When `past_charge` is true, the named unit count guarantees that a compact slot loads cold.
     past_charge: bool,
+}
+
+/// What the slot's first units give the decode of the others. It stands apart from [`Context`], whose size the
+/// decode's estimate counts.
+#[derive(Debug, Default)]
+struct Settled {
+    /// Whether a row of the slot may carry a read mark.
+    marks: std::sync::OnceLock<bool>,
+    /// Whether index units stand in the slot, once unit 0 settled.
+    indexed: std::sync::OnceLock<bool>,
+    /// By index unit: the ages it states, once a read of it passed its checks, and whether its window landed.
+    ages: Vec<(
+        std::sync::RwLock<Option<Vec<u8>>>,
+        std::sync::atomic::AtomicBool,
+    )>,
+}
+
+impl Settled {
+    /// The age that index unit `group` states for the data unit at place `at` of those it covers, where a read of
+    /// the index unit passed its checks.
+    fn age(&self, group: usize, at: usize) -> Option<u8> {
+        let (ages, _) = self.ages.get(group)?;
+        ages.read().ok()?.as_ref()?.get(at).copied()
+    }
+
+    /// Whether a read of index unit `group` passed its checks.
+    fn learned(&self, group: usize) -> bool {
+        self.age(group, 0).is_some()
+    }
 }
 
 /// What decoded units add to a decode: unit 0's counts and whether it contradicts them or the named count, the data
@@ -2149,7 +2426,7 @@ struct Tally {
     counts: Option<(u64, u64)>,
     unit_0: bool,
     /// Unit 0 passed its identity and crc checks, and its form word exceeds [`READ_FORM`] or its word at
-    /// [`KEYED_AT`] holds a bit outside `STATES_PAIR | STATES_HAND`.
+    /// [`KEYED_AT`] holds a bit outside [`STATES`].
     later: bool,
     rows: u64,
     short: Option<usize>,
@@ -2628,7 +2905,9 @@ impl Window {
                 _ => Err(None),
             };
             if rest.is_none() {
-                units.push(decoded.as_ref().ok().map(|_| from..rows.len()));
+                // An index unit holds no row, decoded or not.
+                let read = decoded.is_ok() || context.indexes(unit);
+                units.push(read.then_some(from..rows.len()));
             }
             match decoded {
                 Ok(filled) if rest.is_none() && filled > keep.end => rest = Some((unit, keep.end)),
@@ -2894,7 +3173,12 @@ impl SlotDecode {
             checked: checked(limits),
             hasher,
             routing: std::sync::OnceLock::new(),
-            marks: std::sync::OnceLock::new(),
+            settled: Box::new(Settled {
+                ages: (0..index_units(units as usize))
+                    .map(|_| Default::default())
+                    .collect(),
+                ..Settled::default()
+            }),
             destinations,
             slots,
             units: payload,
@@ -3121,7 +3405,34 @@ impl SlotDecode {
     }
 
     pub(in crate::storage) fn waits(&self) -> bool {
-        self.settled && !self.helper_failed && !self.waiting.is_empty()
+        let ready = |window: &Waiting| !self.awaits_index(window.first);
+        self.settled && !self.helper_failed && self.waiting.iter().any(ready)
+    }
+
+    /// Whether the window from unit `first` waits for an earlier window: the one with the index unit of its first
+    /// unit, a data unit of a slot with index units. The reader issues its windows in the slot's order and holds a
+    /// bounded count of them, so that window is out or has landed.
+    fn awaits_index(&self, first: u32) -> bool {
+        let settled = &self.context.settled;
+        let indexed = settled.indexed.get().is_some_and(|indexed| *indexed);
+        let landed = |group: usize| {
+            let seen = settled.ages.get(group);
+            seen.is_none_or(|(_, seen)| seen.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        matches!(indexed_place(first), Some(Ok((group, _))) if indexed && !landed(group))
+    }
+
+    /// Takes the ages of the index units in the window of `bytes` from unit `first`, and counts each index unit of
+    /// its `count` units as landed, read or not.
+    fn arrive(&self, (first, count): (u32, u32), bytes: &[u8]) {
+        self.context.learn(first, bytes);
+        for unit in first..first.saturating_add(count) {
+            if let Some(Err(group)) = indexed_place(unit)
+                && let Some((_, seen)) = self.context.settled.ages.get(group)
+            {
+                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 
     /// When `helper_failed` is `true`, `resume` discards all waiting windows. Otherwise, once `settled` is `true`,
@@ -3135,7 +3446,10 @@ impl SlotDecode {
         if !self.settled {
             return None;
         }
-        let at = (0..self.waiting.len()).min_by_key(|&at| self.waiting[at].first)?;
+        let ready = |at: &usize| !self.awaits_index(self.waiting[*at].first);
+        let at = (0..self.waiting.len())
+            .filter(ready)
+            .min_by_key(|&at| self.waiting[at].first)?;
         let Waiting {
             first,
             count,
@@ -3146,21 +3460,25 @@ impl SlotDecode {
     }
 
     pub(crate) fn stated(&self, unit: &[u8]) -> Option<KeyPair> {
-        let pair = (self.context.stated(unit).ok()).and_then(|(pair, _)| pair);
+        let pair = (self.context.stated(unit).ok()).and_then(|(pair, ..)| pair);
         #[cfg(test)]
         let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
         pair
     }
 
-    /// `stated` is `None` for a unit 0 that failed its checks or went unread; its slot's rows may carry read marks.
+    /// `stated` is `None` for a unit 0 that failed its checks or went unread; its slot's rows may carry read marks,
+    /// and it holds index units where a window that landed gave unit 1 as one.
     fn settle(&mut self, stated: Option<Stated>) {
-        let marks = stated.is_none_or(|(_, hand)| hand.is_some());
-        let (pair, _) = stated.unwrap_or_default();
+        let marks = stated.is_none_or(|(_, hand, _)| hand.is_some());
+        let learned = || self.context.settled.learned(0);
+        let indexed = stated.map_or_else(learned, |(.., index)| index > 0);
+        let (pair, ..) = stated.unwrap_or_default();
         #[cfg(test)]
         let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
         let stated = pair.map(KeyHasher::keyed);
         let _ = self.context.routing.set(stated);
-        let _ = self.context.marks.set(marks);
+        let _ = self.context.settled.marks.set(marks);
+        let _ = self.context.settled.indexed.set(indexed);
         (self.settled, self.pair) = (true, pair);
     }
 
@@ -3182,7 +3500,9 @@ impl SlotDecode {
         bytes: Vec<u8>,
         (lost, unread): Classes,
     ) -> Option<Work> {
-        if first != 0 && !self.settled && !self.helper_failed {
+        self.arrive((first, count), &bytes);
+        let unsettled = first != 0 && !self.settled;
+        if (unsettled || self.awaits_index(first)) && !self.helper_failed {
             self.waiting.push(Waiting {
                 first,
                 count,
@@ -3602,69 +3922,50 @@ impl Context {
     ) -> Result<usize, UnitDamage> {
         let content = UnitDamage::Content { unit };
         let named = self.named;
-        let expected = ExpectedHeader {
-            identity: self.checkpoint.identity_under(write, unit),
-            reader: self.reader,
-            position: ExtentPosition::FIRST,
-            len_units: 1,
-            lengths: Some((0, self.layout.body_len())),
-        };
-        let verified = verify_header(self.crc, &self.config, bytes, &expected)
-            .map_err(|mismatch| UnitDamage::Header { unit, mismatch })?;
-        let start = self.layout.header_bytes();
-        if self.crc.checksum(&bytes[start..]) != verified.chunk_crc(0) {
-            return Err(UnitDamage::Chunk { unit });
-        }
-        let gathered: [u8; UNIT_LEN];
-        let payload = match write {
-            BlockWrite::Atomic => &bytes[start..],
-            BlockWrite::Sealed => {
-                if !sector::stamped(bytes, self.checkpoint.write(unit)) {
-                    return Err(UnitDamage::Chunk { unit });
-                }
-                let Ok(mut whole) = <[u8; UNIT_LEN]>::try_from(bytes) else {
-                    return Err(UnitDamage::Chunk { unit });
-                };
-                sector::gather(&mut whole);
-                gathered = whole;
-                &gathered[start..]
-            }
-        };
+        let mut gathered = None;
+        let payload = self.payload(write, (self.writer(unit), unit), bytes, &mut gathered)?;
         let stride = row_stride(write);
         let u64_at = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
         if unit == 0 {
             let recorded = u32::from_le_bytes(payload[16..20].try_into().unwrap());
             let (rows, entries) = (u64_at(0), u64_at(8));
             let named_units = u64::from(named);
+            let word = u64_at(KEYED_AT);
+            let index = u32::from_le_bytes(payload[INDEX_AT..INDEX_AT + 4].try_into().unwrap());
+            let data = rows.div_ceil(UNIT_ENTRIES);
+            let indexes = index == 0 || u64::from(index) == data.div_ceil(PER_INDEX as u64);
             let spans = |form: &Form| match form {
-                Form::Rows => units(rows) == named_units,
+                Form::Rows => indexes && units(rows) + u64::from(index) == named_units,
                 Form::Compact => {
                     let fewest = rows.div_ceil(most(write) as u64) + 1;
-                    rows <= self.charged_rows && (fewest..=units(rows)).contains(&named_units)
+                    index == 0
+                        && rows <= self.charged_rows
+                        && (fewest..=units(rows)).contains(&named_units)
                 }
             };
-            let word = u64_at(KEYED_AT);
             let pair = match word & STATES_PAIR {
                 0 => (!nonzero(&payload[PAIR_AT..PAIR_END])).then_some(None),
                 _ => Some(Some(KeyPair::new(u64_at(PAIR_AT), u64_at(PAIR_AT + 8)))),
             };
             let hand = match word & STATES_HAND {
-                0 => (!nonzero(&payload[HAND_AT..])).then_some(None),
-                _ => (u64_at(HAND_AT) >> 32 == 0 && !nonzero(&payload[HAND_END..])).then(|| {
+                0 => (!nonzero(&payload[HAND_AT..HAND_END])).then_some(None),
+                _ => (u64_at(HAND_AT) >> 32 == 0).then(|| {
                     Some(Hand {
                         slot: u64_at(HAND_AT) as u32,
                         session: u64_at(HAND_AT + 8),
                     })
                 }),
             };
-            let stated = (pair.zip(hand)).filter(|_| word & !(STATES_PAIR | STATES_HAND) == 0);
+            let indexed =
+                (index > 0) == (word & STATES_AGES != 0) && !nonzero(&payload[INDEX_AT + 4..]);
+            let stated = (pair.zip(hand)).filter(|_| word & !STATES == 0 && indexed);
             let counted = recorded == named && entries <= rows && stated.is_some();
             let form_word = u32::from_le_bytes(payload[FORM_AT..KEYED_AT].try_into().unwrap());
             let form = Form::of(form_word).filter(|form| counted && spans(form));
             let Some(form) = form else {
                 // Unit 0 passed its identity and crc checks, so a count it contradicts marks another encoding.
                 tally.unit_0 = true;
-                tally.later |= form_word > READ_FORM || word & !(STATES_PAIR | STATES_HAND) != 0;
+                tally.later |= form_word > READ_FORM || word & !STATES != 0;
                 return Err(match recorded == named {
                     true => content,
                     false => UnitDamage::Units { recorded, named },
@@ -3674,8 +3975,10 @@ impl Context {
             (tally.pair, tally.hand) = stated.unwrap_or_default();
             tally.form(form, 0);
             Ok(0)
+        } else if self.indexes(unit) {
+            index_of(payload).map(|_| 0).ok_or(content)
         } else {
-            let marks = self.marks.get().is_none_or(|marks| *marks);
+            let marks = self.settled.marks.get().is_none_or(|marks| *marks);
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
             let mask = payload[5];
             let Some(form) = Form::of(u32::from(payload[4])) else {
@@ -3733,6 +4036,88 @@ impl Context {
         }
     }
 
+    /// The payload of unit `unit`, whose bytes pass the identity, crc and stamp checks of a unit that the pass of
+    /// `writer` wrote; `gathered` holds it where the encoding spreads it.
+    #[inline]
+    fn payload<'b>(
+        &self,
+        write: BlockWrite,
+        (writer, unit): (Checkpoint, u32),
+        bytes: &'b [u8],
+        gathered: &'b mut Option<[u8; UNIT_LEN]>,
+    ) -> Result<&'b [u8], UnitDamage> {
+        let expected = ExpectedHeader {
+            identity: writer.identity_under(write, unit),
+            reader: self.reader,
+            position: ExtentPosition::FIRST,
+            len_units: 1,
+            lengths: Some((0, self.layout.body_len())),
+        };
+        let verified = verify_header(self.crc, &self.config, bytes, &expected)
+            .map_err(|mismatch| UnitDamage::Header { unit, mismatch })?;
+        let start = self.layout.header_bytes();
+        if self.crc.checksum(&bytes[start..]) != verified.chunk_crc(0) {
+            return Err(UnitDamage::Chunk { unit });
+        }
+        match write {
+            BlockWrite::Atomic => Ok(&bytes[start..]),
+            BlockWrite::Sealed => {
+                if !sector::stamped(bytes, writer.write(unit)) {
+                    return Err(UnitDamage::Chunk { unit });
+                }
+                let Ok(mut whole) = <[u8; UNIT_LEN]>::try_from(bytes) else {
+                    return Err(UnitDamage::Chunk { unit });
+                };
+                sector::gather(&mut whole);
+                Ok(&gathered.insert(whole)[start..])
+            }
+        }
+    }
+
+    /// Whether unit `unit` is one of the slot's index units. Ahead of unit 0's settlement it is one where a read of
+    /// it passed an index unit's checks.
+    fn indexes(&self, unit: u32) -> bool {
+        let Some(Err(group)) = indexed_place(unit) else {
+            return false;
+        };
+        let learned = || self.settled.learned(group);
+        self.settled.indexed.get().copied().unwrap_or_else(learned)
+    }
+
+    /// The capture whose pass wrote unit `unit`, as the unit's index unit states it: the named capture, less the unit's
+    /// age. A slot without index units holds units of the named capture alone. A unit whose index unit no read gave
+    /// whole reads as one of the named capture, so an older one fails its identity.
+    fn writer(&self, unit: u32) -> Checkpoint {
+        // Only a unit that passed an index unit's checks under the named capture gave ages, so a slot whose unit 0
+        // has not settled reads them as well.
+        let indexed = self.settled.indexed.get() != Some(&false);
+        let age = match indexed_place(unit) {
+            Some(Ok((group, at))) if indexed => self.settled.age(group, at),
+            _ => None,
+        };
+        Checkpoint {
+            capture: (self.checkpoint.capture).wrapping_sub(u32::from(age.unwrap_or(0))),
+            ..self.checkpoint
+        }
+    }
+
+    /// Takes the ages of each index unit among the units from `first` that `bytes` hold whole.
+    fn learn(&self, first: u32, bytes: &[u8]) {
+        for (unit, bytes) in (first..).zip(bytes.as_chunks::<UNIT_LEN>().0) {
+            let Some(Err(group)) = indexed_place(unit) else {
+                continue;
+            };
+            let mut gathered = None;
+            let payload = self.payload(self.write, (self.checkpoint, unit), bytes, &mut gathered);
+            let ages = payload.ok().and_then(index_of);
+            if let (Some(ages), Some((held, _))) = (ages, self.settled.ages.get(group))
+                && let Ok(mut held) = held.write()
+            {
+                *held = Some(ages.to_vec());
+            }
+        }
+    }
+
     fn router(&self) -> Option<&KeyHasher> {
         let stated = self.routing.get()?;
         Some(stated.as_ref().unwrap_or(&self.hasher))
@@ -3757,7 +4142,10 @@ impl Context {
     fn stated(&self, unit: &[u8]) -> Result<Stated, UnitDamage> {
         let mut tally = Tally::default();
         self.unit(self.write, 0, unit, &mut tally, (&mut Vec::new(), 0..0))?;
-        Ok((tally.pair, tally.hand))
+        let mut gathered = None;
+        let payload = self.payload(self.write, (self.checkpoint, 0), unit, &mut gathered)?;
+        let index = u32::from_le_bytes(payload[INDEX_AT..INDEX_AT + 4].try_into().unwrap());
+        Ok((tally.pair, tally.hand, index))
     }
 
     /// Adds `row`'s checks that need no other row to `tally`, routes an opening row's key into `row.print` and
@@ -3862,7 +4250,8 @@ impl SlotDecode {
         let (fewest, most) = form.rows(self.context.write);
         // An undecoded data unit before the last holds `fewest` to `most` rows of the slot's form, and an undecoded last
         // unit 1 to `most`, so the slot's total row count lies between `low` and `high`.
-        let undecoded = (failed.iter().chain(&unread).chain(&lost)).filter(|&&unit| unit > 0);
+        let undecoded = (failed.iter().chain(&unread).chain(&lost))
+            .filter(|&&unit| unit > 0 && !self.context.indexes(unit));
         let (low, high) = undecoded.fold((rows, rows), |(low, high), &unit| {
             let least = if unit as usize == last { 1 } else { fewest };
             (

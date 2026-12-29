@@ -228,8 +228,13 @@ fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_t
     use super::{LoadCause, LoadRefusal};
     type Change = fn(&mut [u8]);
     let (later, saved) = (Some(LoadCause::Later), Some(LoadCause::Saved));
-    let cases: [(&str, Change, Option<LoadCause>); 6] = [
-        ("bit 2 of the parts word", |unit| unit[24] |= 4, later),
+    let cases: [(&str, Change, Option<LoadCause>); 7] = [
+        ("bit 3 of the parts word", |unit| unit[24] |= 8, later),
+        (
+            "the index units' bit over a slot that states none",
+            |unit| unit[24] |= 4,
+            saved,
+        ),
         ("bit 63 of the parts word", |unit| unit[31] |= 0x80, later),
         ("form 2", |unit| unit[20] = 2, later),
         (

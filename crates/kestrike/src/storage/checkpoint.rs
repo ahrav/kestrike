@@ -63,7 +63,7 @@ use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::LoadLimits;
-use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted};
+use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted, encode_standing};
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, ReadEnd, Reread,
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
@@ -508,6 +508,8 @@ impl StagedCheckpoint {
     /// Builds the stage `reservation` holds a slot for from `cut`, the cut the reservation was taken over: checks
     /// the units against `budget` and encodes every row into the buffers of `kept` first, so a tenure's pass reuses
     /// the unit buffers its last pass kept, and into fresh buffers after them. The call reads no possibly-named set.
+    /// Over a cut that holds a standing ([`Cut::stand`]), the stage writes the units that [`encode_standing`] names
+    /// due and counts each other unit of the slot as read back, since an earlier pass of the tenure read it back.
     ///
     /// The units the stage needs and the kept buffers past them are checked together against `budget`. The kept
     /// buffers past the units the stage needs are freed first when they number more than twice those units, and when
@@ -539,7 +541,20 @@ impl StagedCheckpoint {
             slot_units,
             ..
         } = reservation;
-        match Self::encoded(seal, checkpoint, (cut, counted), (slot_units, budget), kept) {
+        let stood = match cut.standing().as_deref_mut() {
+            None => Ok(None),
+            Some(standing) => Self::fitted(kept, slot_units as usize, budget).and_then(|()| {
+                let named = (checkpoint, slot);
+                encode_standing(seal, named, (cut, standing), slot_units, kept)
+                    .map_err(|_| StageRefusal::Memory)
+            }),
+        };
+        let encoded = match stood {
+            Ok(Some((units, due))) => Ok((units, due.into_iter().map(|due| !due).collect())),
+            Ok(None) => Self::encoded(seal, checkpoint, (cut, counted), (slot_units, budget), kept),
+            Err(refusal) => Err(refusal),
+        };
+        match encoded {
             Ok((units, verified)) => Ok(Self {
                 checkpoint,
                 slot,
@@ -564,6 +579,27 @@ impl StagedCheckpoint {
         kept: &mut Units,
     ) -> Result<(Units, Vec<bool>), StageRefusal> {
         let needed = usize::try_from(units(counted.rows)).map_err(|_| StageRefusal::Memory)?;
+        Self::fitted(kept, needed, budget)?;
+        let units = encode_counted(seal, checkpoint, (members, counted), slot_units, kept)
+            .map_err(|refusal| match refusal {
+                EncodeRefusal::Memory => StageRefusal::Memory,
+                refusal => StageRefusal::Encode(refusal),
+            })?;
+        let mut verified = Vec::new();
+        verified
+            .try_reserve_exact(units.len())
+            .map_err(|_| StageRefusal::Memory)?;
+        verified.resize(units.len(), false);
+        Ok((units, verified))
+    }
+
+    /// Frees the kept buffers past the `needed` units of a stage where they number more than twice those units, and
+    /// where `budget` cannot hold them with the stage.
+    ///
+    /// # Errors
+    ///
+    /// `Memory` when `budget` cannot hold the stage's units alone.
+    fn fitted(kept: &mut Units, needed: usize, budget: &EngineBudget) -> Result<(), StageRefusal> {
         if kept.len() > needed.saturating_mul(2) {
             kept.truncate(needed);
         }
@@ -578,17 +614,7 @@ impl StagedCheckpoint {
                 return Err(StageRefusal::Memory);
             }
         }
-        let units = encode_counted(seal, checkpoint, (members, counted), slot_units, kept)
-            .map_err(|refusal| match refusal {
-                EncodeRefusal::Memory => StageRefusal::Memory,
-                refusal => StageRefusal::Encode(refusal),
-            })?;
-        let mut verified = Vec::new();
-        verified
-            .try_reserve_exact(units.len())
-            .map_err(|_| StageRefusal::Memory)?;
-        verified.resize(units.len(), false);
-        Ok((units, verified))
+        Ok(())
     }
 
     fn stage<M: Members + ?Sized>(
@@ -715,6 +741,24 @@ impl StagedCheckpoint {
     /// Whether unit `unit` read back equal since its last write; `false` for a unit the stage does not hold.
     pub fn unit_verified(&self, unit: u32) -> bool {
         self.verified.get(unit as usize).copied().unwrap_or(false)
+    }
+
+    /// The lowest unit at or behind `from` that has not read back equal since its last write.
+    pub(crate) fn unread_from(&self, from: u32) -> Option<u32> {
+        let later = self.verified.get(from as usize..)?;
+        let at = later.iter().position(|&verified| !verified)?;
+        Some(from + at as u32)
+    }
+
+    /// The units from `at` on, at most `most`, before the first that has read back equal since its last write.
+    pub(crate) fn unread_run(&self, at: u32, most: u32) -> u32 {
+        let later = self.verified.iter().skip(at as usize).take(most as usize);
+        later.take_while(|&&verified| !verified).count() as u32
+    }
+
+    /// The units that have not read back equal since their last write.
+    pub(crate) fn unread(&self) -> u32 {
+        self.verified.iter().filter(|&&verified| !verified).count() as u32
     }
 
     /// Takes the stage's units, which leaves it none to write, so the caller keeps their buffers for a later encode

@@ -80,6 +80,19 @@ const UNIT_RETRIES: u32 = 3;
 /// `SideListCoversSnapshot` rests on.
 const _: () = assert!(INVALIDATIONS >= WALK_SLOTS_MOST as usize);
 
+/// Whether a tenure's passes keep their members' rows from one to the next ([`Cut::stand`]), so that a pass writes
+/// the units whose rows changed and leaves the others as its slot holds them. This build reads such a slot and
+/// writes none.
+#[cfg(not(test))]
+const fn stands() -> bool {
+    false
+}
+
+#[cfg(test)]
+fn stands() -> bool {
+    STANDS.get()
+}
+
 /// A tenure's capture policy and pass, the budget the walk's copy of a cut and each encode's input and units are
 /// checked against, and the counts [`Duties::captures`] reports.
 pub(super) struct Capture {
@@ -147,6 +160,11 @@ pub(super) struct Capture {
     /// `dropped` requests abandonment of the running pass (`StandingServesExit`).
     pub(super) dropped: bool,
     began: u64,
+    /// The units the last stage writes.
+    pub(super) stage_units: u32,
+    /// The most units that the next pass is expected to write, where the last pass landed over a standing
+    /// ([`Cut::stand`]) that expects fewer than all.
+    expected: Option<u64>,
     units_from: Option<u64>,
     proved: Option<(u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
@@ -246,6 +264,8 @@ thread_local! {
     pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
         const { std::cell::Cell::new((0, 0, 0)) };
     pub(crate) static KEYED_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The tenures of this thread keep their members' rows from pass to pass ([`stands`]).
+    pub(crate) static STANDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
@@ -420,6 +440,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             yielding: false,
             dropped: false,
             began: 0,
+            stage_units: 0,
+            expected: None,
             units_from: None,
             proved: None,
             measured: None,
@@ -697,6 +719,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 if stated {
                     cut.state_marks();
                 }
+                if stands() {
+                    cut.stand();
+                }
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {
                     counter: started.counter,
@@ -787,6 +812,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             seen: sampled.seen,
             moving: sampled.moving,
             members: storage.members() as u64,
+            due: capture.expected,
             run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
             unit_ns: capture.policy.paced_unit_ns(),
             pass: match capture.measured {
@@ -1053,6 +1079,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let capture = self.counts();
         (capture.spare, capture.kept) = (encoded.cut, encoded.kept);
+        capture.stage_units = encoded.staged.as_ref().map_or(0, StagedCheckpoint::unread);
         match encoded.staged {
             Ok(staged) => Pass::Writing {
                 counter,
@@ -1110,7 +1137,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             | UnitRefused::Tenure
             | UnitRefused::Layout => None,
         };
-        let units = staged.units().len() as u32;
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
         let unstaged = matches!(unit, Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..));
         if unstaged && self.halted(owner) {
@@ -1126,7 +1152,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     _ => {
                         let run = self.counts().policy.run_units();
                         let run = run.min(owner.pass_run());
-                        (run.min(units.saturating_sub(at)), Unit::Written(at))
+                        (staged.unread_run(at, run), Unit::Written(at))
                     }
                 };
                 // The walk took the side list, and no removal saves into it after that.
@@ -1200,13 +1226,28 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     }
                     match unequal {
                         Some(unit) => again(&mut retries, Unit::Rewrite(unit, end)),
-                        None if end >= units => {
-                            let run = self.counts().policy.run_units().min(owner.pass_run());
-                            let runs = u64::from(units.div_ceil(run.max(1)));
-                            self.counts().proved = Some((now, runs));
-                            return Pass::Proving { counter, staged };
-                        }
-                        None => Some(Unit::Write(end)),
+                        None => match staged.unread_from(end) {
+                            Some(next) => Some(Unit::Write(next)),
+                            None => {
+                                let run = self.counts().policy.run_units().min(owner.pass_run());
+                                let capture = self.counts();
+                                let named = (staged.slot(), counter);
+                                let mut standing = capture.spare.standing();
+                                let landed = (standing.as_deref_mut())
+                                    .is_some_and(|standing| standing.landed(named.0, named.1));
+                                let expected = (standing.as_deref().filter(|_| landed))
+                                    .and_then(|standing| standing.expected());
+                                drop(standing);
+                                capture.expected = expected;
+                                let written = match landed {
+                                    true => capture.stage_units,
+                                    false => staged.units().len() as u32,
+                                };
+                                let runs = u64::from(written.div_ceil(run.max(1)));
+                                capture.proved = Some((now, runs));
+                                return Pass::Proving { counter, staged };
+                            }
+                        },
                     }
                 }
             },
@@ -1412,6 +1453,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(_) => capture.policy.finished(),
         }
         let spent = std::mem::take(&mut capture.spent);
+        if capture.proved.is_none() {
+            // The next pass may write each unit of a slot that this pass left ahead of its proof.
+            capture.expected = None;
+        }
         if let (Some(from), Some((proved, runs))) = (capture.units_from, capture.proved.take()) {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
@@ -1693,6 +1738,8 @@ struct Asked {
     seen: [(u64, u64); 3],
     moving: bool,
     members: u64,
+    /// The most units that the next pass is expected to write, where fewer than all.
+    due: Option<u64>,
     run: u64,
     unit_ns: u64,
     pass: PassTime,
@@ -1714,6 +1761,7 @@ impl Asked {
             seen,
             moving,
             members,
+            due,
             run,
             unit_ns,
             pass,
@@ -1766,11 +1814,15 @@ impl Asked {
         if named() {
             last.pass = pass;
         }
+        if named() {
+            last.due = due;
+        }
         last
     }
 
     fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64) {
         let units = self.members.div_ceil(UNIT_ENTRIES).saturating_add(1);
+        let units = self.due.map_or(units, |due| units.min(due));
         let runs = units.div_ceil(self.run);
         let fastest = (self.seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
             let faster = u128::from(window.0) * u128::from(fastest.1)

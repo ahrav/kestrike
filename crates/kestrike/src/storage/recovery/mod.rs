@@ -158,6 +158,9 @@ mod session_tests;
 mod slot_counts_tests;
 #[cfg(test)]
 mod stale_root_tests;
+mod standing;
+#[cfg(test)]
+mod standing_tests;
 #[cfg(test)]
 mod stored_generation_tests;
 pub(crate) mod suffix;
