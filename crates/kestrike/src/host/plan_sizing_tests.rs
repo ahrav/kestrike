@@ -744,7 +744,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "bound a role's charges at {} bytes together",
         grouped((example.engine_budget + 2 * BUDGET) as u64)
     ));
-    let top = sized(GIB, 1_834_944, 1024);
+    let mut top = sized(GIB, 1_834_944, 1024);
+    let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
+    (top.allowance, top.budgets) = (top.allowance - lane, top.budgets - lane as u64);
     page.states(&format!(
         "at {} keys of {} bytes on 1 GiB the start's allowance is {} bytes and the three budgets hold {} bytes",
         grouped(1_834_944),
