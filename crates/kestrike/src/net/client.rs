@@ -791,6 +791,16 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.upload.outcome(&self.requests, id)
     }
 
+    /// Whether the client keeps the wire identity that PUT `id` left when its spent resends ended it `Unknown`, the identity the client's PUT CANCEL names: true until the client takes a PUT RESULT or a PUT ERROR of the owner that names it, or the session ends, and false for every other request. While it reads true and `id` has not retired, the owner's answer to that PUT CANCEL still settles the upload.
+    pub fn keeps_put(&self, id: RequestId) -> bool {
+        self.requests.keeps_left(id)
+    }
+
+    /// The upload retry interval of the client's configuration, in microseconds: the wait of a sent PUT CANCEL for its reply.
+    pub fn put_interval_us(&self) -> u64 {
+        self.config.upload.retry_us
+    }
+
     /// Upload `id`'s fill serial, cumulative receipt base and grant.
     #[cfg(test)]
     pub(super) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {

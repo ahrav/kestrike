@@ -183,6 +183,13 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.leave(left);
     }
 
+    /// Whether the namespace keeps the wire identity that PUT `id` left when its spent resends ended it: the client has taken no answer of the owner that names that identity and no session's end has dropped it, so a PUT CANCEL can still name it. False for every other request, and for an upload that left none, as one that drew no PUT AUTHORITY on a wire slot where an earlier upload's identity stands.
+    pub(super) fn keeps_left(&self, id: RequestId) -> bool {
+        self.table.get(id).is_some_and(|record| {
+            record.operation() == Operation::Put && self.wires.keeps(record.peer(), record.wire())
+        })
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn answer(&mut self, session: Admitted, header: &Header) {
@@ -521,6 +528,14 @@ impl Wires {
             // The owner may still hold the ended upload on this wire slot, so the next request passes over the slot while another is free and unmarked.
             self.refused[word] |= bit;
         }
+    }
+
+    /// Whether the PUT identity kept on the wire slot of `wire`, a wire ID of `peer`, is that of `wire` itself.
+    fn keeps(&self, peer: PeerId, wire: u64) -> bool {
+        let place = self.place(peer, RequestId::from_wire(wire).slot());
+        place.is_some_and(|(at, ..)| {
+            self.left[at][of(Operation::Put)].is_some_and(|left| left.wire == wire)
+        })
     }
 
     fn answer(&mut self, session: Admitted, header: &Header, operation: Operation) -> bool {

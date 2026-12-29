@@ -289,7 +289,8 @@ fn each_end_s_first_answer_comes_at_the_ladder_s_end_with_the_question_off_and_i
             (6937, 336, 2),
             (7030, 430, 2),
             (1506, 587, 2),
-            (7568, 727, 1),
+            // The answered put heard its owner, so behind its spent resends it waits one upload retry interval, 30 rounds, for the owner's answer to its PUT CANCEL, and the get behind it starts that much later. A put whose BEGIN drew no reply, in the rows above, waits for none.
+            (7598, 757, 1),
         ],
         "rounds to the first answer with the question off and with it, and the questions sent, for a get, a reader's get and a put's BEGIN out at a roll and at a power cut and for an answered put out at a power cut"
     );
