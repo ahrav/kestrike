@@ -18,21 +18,25 @@
 //! stopped at a read-back that was no hit; 1 for every other stop of the driver, for a line
 //! that is not written whole and for a run's sentence that the error stream does not take
 //! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input
-//! or of the start. A fault of the plan, of the tape or of the samples file is named by its
-//! setting and the system's word, and never by its path: a path is a value of the settings
-//! file, which holds the credential.
+//! or of a start that was refused and not contained. A fault of the plan, of the tape or of the
+//! samples file is named by its setting and the system's word, and never by its path: a path is
+//! a value of the settings file, which holds the credential.
 //!
 //! The program stops the client it started, in ordinary code and inside one guard. Behind the
-//! run it writes the run's lines and its sentence, then calls the runtime's stop and reads no
-//! member of the stop's report: the exit status is the run's. The stop does not return where
-//! the runtime contains, as where the port's stop stays unproven, and the process then stays
-//! with every line of the run written. The guard is one catch of an unwinding panic around the
-//! whole of the program, from the read of its words to the stop. A panic that unwinds to it,
-//! the polling thread's own among them, which the stop hands on, has dropped the runtime on its
-//! way where one was started, and the drop takes the stop's path. The program then parks for
-//! good and gives no exit status: the process stays, with its memory, until it is ended from
-//! outside. The guard takes a panic of a build whose panics unwind, as the workspace's profiles
-//! build; a build whose panics abort unwinds no frame and runs no stop.
+//! run it writes the run's lines and its sentence, then calls the runtime's stop and reads
+//! whether the stop's report holds a release. Where it holds one, the exit status is the run's.
+//! Where it holds none, the stop returned on a containment's notice, as where the port's stop
+//! stays unproven: no release is known to have run, and the program says so on the error
+//! stream and parks for good, so the process stays, with every line of the run written, until
+//! the host or the device is confirmed contained from outside. A start that the runtime returns
+//! as contained parks the program the same way, with no run and no exit status. The guard is
+//! one catch of an unwinding panic around the whole of the program, from the read of its words
+//! to the stop. A panic that unwinds to it, the polling thread's own among them, which the stop
+//! hands on, has dropped the runtime on its way where one was started, and the drop takes the
+//! stop's path. The program then parks for good and gives no exit status: the process stays,
+//! with its memory, until it is ended from outside. The guard takes a panic of a build whose
+//! panics unwind, as the workspace's profiles build; a build whose panics abort unwinds no
+//! frame and runs no stop.
 //!
 //! Three limits of the program:
 //!
@@ -40,7 +44,8 @@
 //!   signal whose action ends the process ends it with no stop: the release does not run, the
 //!   port's stop is not proven and the host is left as a death by signal leaves it. A thread
 //!   of the runtime that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole
-//!   process.
+//!   process, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to ignore for it ahead
+//!   of its sentence of a containment, and at no other place.
 //! - THE THREE FILES ARE READ WHOLE: the settings file, the plan and the tape are each read
 //!   into memory to their end, with no check of the file's owner, mode or kind and no bound on
 //!   its size.
@@ -57,8 +62,15 @@
 //!   only behind a read of the handle's counters in which a peer row shows an active session
 //!   and behind which the clock still reads less than `start_wait_us` past the wait's begin.
 //!   Where no read does both, one that shows a session at or behind that bound among them, or
-//!   the client does not start, the run ends at status 2 with no samples file created and no
-//!   request submitted. A wait of zero admits no read.
+//!   the client's start is refused and not contained, the run ends at status 2 with no samples
+//!   file created and no request submitted. A wait of zero admits no read.
+//! - A CONTAINED CLIENT KEEPS ITS PROCESS: behind a start that the runtime returns as contained
+//!   and behind a stop whose report holds no release, the device is not shown stopped and no
+//!   release is known to have run, so the program gives no exit status: [`behind`] decides it
+//!   from the start's refusal or the stop's report, and the program then parks its thread for
+//!   good behind one attempt at its sentence on the error stream. It sets the three signals of
+//!   a refused write ignored ahead of that attempt, through the library's own call, and makes
+//!   no attempt where that call is refused: the sentence's write does not end the process.
 //! - NO KEY IN A CORE FILE: ahead of its first read of the settings file, which holds the
 //!   credential, the program sets both limits of the process's core file to one byte through
 //!   the library's `soak::core_bounded`. A hard limit of zero that the process may not raise
@@ -73,7 +85,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-use kestrike::native::hosted::start;
+use kestrike::native::hosted::{StartError, StopReport, start};
 use sha2::{Digest as _, Sha256};
 
 use super::adapter::{Adapter, Hosted, Statuses};
@@ -301,6 +313,61 @@ pub(super) fn closed((status, said): Ended, err: &mut dyn Write) -> u8 {
     }
 }
 
+/// What the program does behind the end of its client's start or of its client's stop.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Behind {
+    /// The process ends at this status.
+    Ends(u8),
+    /// The process stays for good, behind this sentence on the error stream.
+    Stays(&'static str),
+}
+
+/// The sentence of a start that the runtime returned as contained.
+const CONTAINED_START: &str = "the hosted client's start was contained: no release is known to \
+                               have run, and the process stays until the host or the device is \
+                               confirmed contained from outside";
+
+/// The sentence of a stop whose report holds no release.
+const CONTAINED_STOP: &str = "the hosted client's stop returned on a containment's notice: no \
+                              release is known to have run, and the process stays until the host \
+                              or the device is confirmed contained from outside";
+
+/// A CONTAINED CLIENT KEEPS ITS PROCESS: what the program does behind `client`, the refusal of
+/// its client's start, or the report of its client's stop beside the status the run left. A
+/// start that was contained and a stop's report that holds no release keep the process, each
+/// behind its sentence; every other refusal of a start ends at status 2, and a report that
+/// holds a release, whole or held at a stage, ends at the run's status, whatever outcome it
+/// states. Each refusal of a start is named, with no arm for the rest, so a new one does not
+/// compile until it is classed here.
+pub(super) fn behind(client: Result<(&StopReport, u8), &StartError>) -> Behind {
+    match client {
+        Err(StartError::Contained { .. }) => Behind::Stays(CONTAINED_START),
+        Err(StartError::Config(_) | StartError::Started | StartError::Stage(_)) => Behind::Ends(2),
+        Ok((StopReport { release: None, .. }, _)) => Behind::Stays(CONTAINED_STOP),
+        Ok((
+            StopReport {
+                release: Some(_), ..
+            },
+            status,
+        )) => Behind::Ends(status),
+    }
+}
+
+/// Keeps the process for good behind one attempt at `why` on `err`: it parks the calling
+/// thread as the guard's arm does. The sentence is a constant, so nothing is formed between
+/// the runtime's notice and the park.
+fn stay(why: &str, err: &mut dyn Write) -> ! {
+    // A write that starts at or past the file size limit raises a signal whose action ends
+    // the process, and the hold with it. The library's call sets the signals of a refused
+    // write ignored first; where the kernel refuses that call, the sentence is not attempted.
+    if kestrike::native::ignore_write_signals().is_ok() {
+        let _ = writeln!(err, "{NAME}: {why}").and_then(|()| err.flush());
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
 /// The program: sets its core limit, reads its words, starts the hosted client, runs the order
 /// over its handle and stops the client, inside the one guard the module's text states.
 pub(crate) fn main() -> ExitCode {
@@ -314,16 +381,21 @@ pub(crate) fn main() -> ExitCode {
         };
         let runtime = match start(order.settings.config.clone()) {
             Ok(runtime) => runtime,
-            Err(refused) => {
-                let reason = format!("the hosted client did not start: {refused:?}");
-                return closed((2, Some(reason)), &mut err);
-            }
+            Err(refused) => match behind(Err(&refused)) {
+                Behind::Stays(why) => stay(why, &mut err),
+                Behind::Ends(status) => {
+                    let reason = format!("the hosted client did not start: {refused:?}");
+                    return closed((status, Some(reason)), &mut err);
+                }
+            },
         };
-        // The run's sentence is written ahead of the stop, which a containment does not
-        // return from.
+        // The run's lines and its sentence are written ahead of the stop: behind a stop that
+        // returns no release the program writes its one sentence more and stays.
         let status = closed(ran(runtime.handle(), &order, &mut io::stdout()), &mut err);
-        drop(runtime.stop());
-        status
+        match behind(Ok((&runtime.stop(), status))) {
+            Behind::Ends(status) => status,
+            Behind::Stays(why) => stay(why, &mut err),
+        }
     };
     match std::panic::catch_unwind(program) {
         Ok(status) => ExitCode::from(status),

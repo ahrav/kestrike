@@ -1,9 +1,11 @@
 //! The program's cases over the double: the first activation, the run of a small tape through
 //! the driver and the adapter, the lines the program prints and its exit status; and with no
-//! double, the entry ahead of the client's start, the words and a sentence's delivery. The tape
-//! is the fixture's: `fixture/workload.json` with the plan and the tape that the tools crate's
-//! `measure-drive plan` and `measure-tape tape` give for it at seed 1. Its steady section holds
-//! 40 GETs, 35 of them of the eight keys of the load and one of each of five new keys.
+//! double, the entry ahead of the client's start, the words, a sentence's delivery and what the
+//! program does behind its client's start and stop, by the decision alone: no case starts a
+//! runtime. The tape is the fixture's: `fixture/workload.json` with the plan and the tape that
+//! the tools crate's `measure-drive plan` and `measure-tape tape` give for it at seed 1. Its
+//! steady section holds 40 GETs, 35 of them of the eight keys of the load and one of each of
+//! five new keys.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -12,7 +14,10 @@ use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use kestrike::native::hosted::Outcome;
+use kestrike::native::hosted::{
+    ConfigError, Failure, Outcome, Stage, StageRefusal, StartError, StopReport,
+};
+use kestrike::native::{Cause, Held, ReleaseReport, ReleaseStage};
 use sha2::{Digest as _, Sha256};
 
 use super::adapter::Adapter;
@@ -20,7 +25,7 @@ use super::client::{Admission, Bound, Client, Counters, Decided, Decision};
 use super::double_tests::{Call, Double, Step};
 use super::driver::drive;
 use super::plan::Plan;
-use super::program::{Order, closed, entered, order, ran};
+use super::program::{Behind, Order, behind, closed, entered, order, ran};
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
 use super::settings_tests::{LINES, text};
@@ -558,6 +563,106 @@ fn a_sentence_the_error_stream_does_not_take_leaves_no_status_0() {
     let shut = [0, 1, 2].map(|status| closed((status, said()), &mut Shut));
     assert_eq!(shut, [1, 1, 2]);
     assert_eq!(closed((0, None), &mut Shut), 0);
+}
+
+/// A CONTAINED CLIENT KEEPS ITS PROCESS, by rows written out here. Of a start's refusals, a
+/// refused configuration, a second start and a refused stage each end at status 2, and a
+/// contained start keeps the process, whether it names a held stage or none. Of a stop's
+/// reports, one that holds a release ends at the status the run left, 0 or 1: a release that
+/// ran to its end, one held behind the registration's undo, where the port's stop is proven,
+/// and one held at the undo itself, which shows no such stop and reads `Contained`. A report
+/// that holds no release keeps the process at either status. Each stay carries its sentence,
+/// which gives the reason in the runtime's words: no release is known to have run, and the
+/// process stays until the host or the device is confirmed contained from outside.
+///
+/// The plant is the program as it stood ahead of the runtime's notice: it reads no member of a
+/// report and no kind of a refusal, so the run's status follows every stop and status 2 every
+/// refused start. It differs from the rows at the four that stay and at no other, so a program
+/// that dropped the stop's report unread, or took a contained start for a refused one, fails.
+#[test]
+fn a_contained_start_and_a_stop_that_returns_no_release_keep_the_process() {
+    use Behind::{Ends, Stays};
+    const START: &str = "the hosted client's start was contained: no release is known to have \
+                         run, and the process stays until the host or the device is confirmed \
+                         contained from outside";
+    const STOP: &str = "the hosted client's stop returned on a containment's notice: no release \
+                        is known to have run, and the process stays until the host or the device \
+                        is confirmed contained from outside";
+    let ran = [
+        ReleaseStage::PortBack,
+        ReleaseStage::CallerStop,
+        ReleaseStage::PortStop,
+        ReleaseStage::ReceivePool,
+        ReleaseStage::HeaderPool,
+        ReleaseStage::PayloadPool,
+        ReleaseStage::Undo,
+        ReleaseStage::PortClose,
+        ReleaseStage::CallerDetach,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ViewDrop,
+        ReleaseStage::ArenaRelease,
+    ];
+    let whole = ReleaseReport {
+        stages: ran.to_vec(),
+    };
+    // The environment refused to finish: the undo ran behind the port's stop.
+    let behind_the_undo = Held {
+        stage: ReleaseStage::EnvironmentFinish,
+        cause: Cause::Registered(1),
+        ran: ran[..9].to_vec(),
+    };
+    // The teardown watchdog did not start: the release is held at the undo itself.
+    let at_the_undo = Held {
+        stage: ReleaseStage::Undo,
+        cause: Cause::Watchdog(io::ErrorKind::WouldBlock),
+        ran: ran[..6].to_vec(),
+    };
+    let stage = StageRefusal {
+        stage: Stage::Thread,
+        cause: Failure::Spawn(io::ErrorKind::WouldBlock),
+        release: Ok(ReleaseReport::default()),
+        times: Vec::new(),
+    };
+    let refusals = [
+        (StartError::Config(ConfigError::Recovery), Ends(2)),
+        (StartError::Started, Ends(2)),
+        (StartError::Stage(Box::new(stage)), Ends(2)),
+        (StartError::Contained { held: Vec::new() }, Stays(START)),
+        (
+            StartError::Contained {
+                held: vec![kestrike::native::Stage::Arena],
+            },
+            Stays(START),
+        ),
+    ];
+    let stops = [
+        (Outcome::Stopped, Some(Ok(whole.clone())), 0, Ends(0)),
+        (Outcome::Stopped, Some(Ok(whole)), 1, Ends(1)),
+        (Outcome::Stopped, Some(Err(behind_the_undo)), 0, Ends(0)),
+        (Outcome::Contained, Some(Err(at_the_undo)), 1, Ends(1)),
+        (Outcome::Contained, None, 0, Stays(STOP)),
+        (Outcome::Contained, None, 1, Stays(STOP)),
+    ];
+    let stops = stops
+        .map(|(outcome, release, status, then)| (StopReport { outcome, release }, status, then));
+    // The decision `decide` gives for each row, the refusals' ahead of the reports'.
+    let decided = |decide: fn(Result<(&StopReport, u8), &StartError>) -> Behind| {
+        let refused = refusals.iter().map(|(refused, _)| decide(Err(refused)));
+        let stopped = stops
+            .iter()
+            .map(|(report, status, _)| decide(Ok((report, *status))));
+        refused.chain(stopped).collect::<Vec<Behind>>()
+    };
+    let rows = (refusals.iter().map(|(_, then)| then)).chain(stops.iter().map(|(.., then)| then));
+    let rows: Vec<&Behind> = rows.collect();
+    assert_eq!(decided(behind).iter().collect::<Vec<_>>(), rows);
+    let unread = |client: Result<(&StopReport, u8), &StartError>| match client {
+        Ok((_, status)) => Ends(status),
+        Err(_) => Ends(2),
+    };
+    let planted = decided(unread);
+    let differs = (0..rows.len()).filter(|&row| planted[row] != *rows[row]);
+    assert_eq!(differs.collect::<Vec<usize>>(), [3, 4, 9, 10]);
 }
 
 /// NO KEY IN A CORE FILE: the program's entry sets the core limit ahead of its read of the
