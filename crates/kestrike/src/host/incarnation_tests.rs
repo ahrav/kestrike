@@ -14,7 +14,6 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
 use crate::failover::evidence::Pair;
-use crate::failover::fresh::resume::Resuming;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
@@ -5540,7 +5539,7 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
 }
 
 /// A request to retire reaches its reader by one road, also where a restart role ends on an attempt of kind
-/// `fresh`. In a test build that resumes a first start (`Resuming`), a restart that refuses `Unheld` over a volume
+/// `fresh`. A restart that refuses `Unheld` over a volume
 /// whose first start ended behind its bump goes on as that start's fresh acquisition; here the resumed attempt's
 /// activation write fails behind its own bump, so the sequence ends with a request to retire whose recovery part
 /// reads kind `fresh`. The role read is the restart's and the acquisition is a fresh one, so the request parks as a
@@ -5584,7 +5583,6 @@ fn a_restart_whose_resumed_fresh_attempt_asks_to_retire_parks_on_the_status_of_i
         park: &mut park,
         ..Drive::plain()
     };
-    let _resuming = Resuming::set();
     let ran = incarnation(&world, link, drive);
     let ending = ran.ending.expect("a restart role runs its sequence");
     let target = Target {
@@ -5674,7 +5672,6 @@ fn a_request_that_is_its_park_s_reaches_nobody_behind_a_stop_that_is_not_proven(
             unproven: true,
             ..drive
         };
-        let _resuming = (role == Role::Restart).then(Resuming::set);
         let ran = incarnation(&world, &link, drive);
         let ending = ran.ending.expect("the role runs its sequence");
         let target = Target { attempts, ..read };
