@@ -26,7 +26,7 @@ const ONCE_NS: u64 = 1_000_000_000;
 const TTL_MS: u32 = 3_600_000;
 /// A piece of work ahead of its need begins only while the next send is at least this far away.
 const CLEAR_NS: u64 = 2_500;
-/// Posted buffers that laying ahead leaves for the frames of gets and of control.
+/// Posted buffers that laying and sealing ahead leave for the frames of gets and of control and for the fills under way.
 const KEPT: usize = 48;
 const LAID: usize = 24;
 /// A seal made ahead is used while fewer frames than this were sealed behind it: the owner drops a sequence that lies
@@ -909,8 +909,18 @@ impl<'e> Ahead<'e> {
         Ok(())
     }
 
+    /// Whether work ahead of its need may take a posted buffer. A body laid ahead keeps its buffers until its turn, and a fill whose
+    /// grant stands takes its own from the same ones.
+    fn roomy(&mut self) -> bool {
+        let posted = self.port.enter().map_or(0, |inside| inside.posted());
+        posted + self.spare.len() > KEPT
+    }
+
     /// Seals fragments of the oldest fill whose serial is known, ahead of the grant that lets them go.
     pub(super) fn seal_ahead(&mut self) -> Result<bool, String> {
+        if !self.roomy() {
+            return Ok(false);
+        }
         while let Some(&slot) = self.sealing.front() {
             if self.seal_parts(slot, self.window)? {
                 return Ok(true);
@@ -1009,8 +1019,7 @@ impl<'e> Ahead<'e> {
             let count = FragmentGeometry::cut_fragments(laid.cut, u64::from(planned.body.1));
             laid.parts.len() as u64 >= count
         };
-        let posted = self.port.enter().map_or(0, |inside| inside.posted());
-        if posted + self.spare.len() <= KEPT {
+        if !self.roomy() {
             return false;
         }
         let open = (self.laid.back()).is_some_and(|laid| !whole(laid, &phase.send(laid.send)));
