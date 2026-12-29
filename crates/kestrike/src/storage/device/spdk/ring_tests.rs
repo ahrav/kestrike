@@ -14,7 +14,7 @@ struct Turn {
     waiting: usize,
 }
 
-fn unrung(from: usize) -> (usize, usize) {
+fn unrung(from: usize, each: bool) -> (usize, usize) {
     let made = calls();
     SCRIPT.with_borrow(|script| {
         let log: Vec<(Call, usize)> = (made.iter().copied())
@@ -26,7 +26,8 @@ fn unrung(from: usize) -> (usize, usize) {
             let later = |&(call, pair): &(Call, usize)| call == Call::Poll && pair == log[at].1;
             log[at + 1..].iter().any(later)
         };
-        let open = (0..log.len()).filter(|&at| log[at].0 == Call::Submit && !rung(at));
+        let waits = |at: usize| log[at].0 == Call::Submit && !each && !rung(at);
+        let open = (0..log.len()).filter(|&at| waits(at));
         (log.iter().filter(submits).count(), open.count())
     })
 }
@@ -35,7 +36,7 @@ fn turn(
     disk: &mut SpdkDisk<'_, Scripted>,
     pages: &mut [u8],
     offers: &[(Kind, u64, u64)],
-    rings: bool,
+    (rings, each): (bool, bool),
 ) -> Turn {
     let began = calls().len();
     let _ = pick(disk, 8);
@@ -48,7 +49,7 @@ fn turn(
         true => disk.ring(),
         false => 0,
     };
-    let (submitted, open) = unrung(began);
+    let (submitted, open) = unrung(began, each);
     Turn {
         picked,
         rung: named_from(Call::Poll, offered),
@@ -66,31 +67,34 @@ fn stalled(case: &str, kind: DeviceKind, pages: &mut [u8]) -> SpdkDisk<'static, 
 fn turns(rings: bool) {
     use Kind::{Read, Write};
     for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
+        // On `DeviceKind::Nvme`, each submit rings the doorbell. On `DeviceKind::Ebs`, `ring()` polls each pair that received a command in the turn.
+        let each = kind == DeviceKind::Nvme;
+        let polls = |pairs: &'static [usize]| if each { &[][..] } else { pairs };
         let mut pages = vec![0u8; 8 * PAGE];
         let case = format!("scripted:ring-turns-{kind}-{rings}");
         let mut disk = stalled(&case, kind, &mut pages);
         let offers = [(Write, 0, 30), (Read, 1, 0), (Read, 2, 8)];
-        let first = turn(&mut disk, &mut pages, &offers, rings);
+        let first = turn(&mut disk, &mut pages, &offers, (rings, each));
         assert_eq!(
             first.waiting, 0,
             "{kind}: a staged command waits for the next turn's pick"
         );
         assert_eq!(
             (first.picked.len(), &first.rung[..], first.sent),
-            (0, &[0, 1][..], 3),
-            "{kind}: one poll of each pair behind the turn's last offer, for its three commands"
+            (0, polls(&[0, 1]), 3),
+            "{kind}: the polls behind the turn's last offer, for its three commands"
         );
-        let empty = turn(&mut disk, &mut pages, &[], rings);
+        let empty = turn(&mut disk, &mut pages, &[], (rings, each));
         assert_eq!(
             (empty.picked.len(), empty.rung.len(), empty.sent),
             (2, 0, 0),
             "{kind}: a turn that offers nothing rings no pair, with three commands still out"
         );
-        let third = turn(&mut disk, &mut pages, &[(Write, 3, 31)], rings);
+        let third = turn(&mut disk, &mut pages, &[(Write, 3, 31)], (rings, each));
         assert_eq!(third.waiting, 0, "{kind}");
         assert_eq!(
             (&third.rung[..], third.sent),
-            (&[0][..], 1),
+            (polls(&[0]), 1),
             "{kind}: the pair that took the write is rung for that write alone"
         );
         let mark = calls().len();
@@ -111,7 +115,8 @@ fn turns(rings: bool) {
 }
 
 #[test]
-fn a_turn_s_commands_are_rung_once_a_pair_behind_its_last_offer_and_an_empty_turn_rings_none() {
+fn a_turn_s_commands_are_rung_once_behind_its_last_offer_by_a_poll_on_ebs_and_by_their_submits_on_nvme()
+ {
     turns(true);
 }
 
@@ -122,27 +127,42 @@ fn negative_control_a_turn_that_ends_with_no_ring_leaves_its_commands_to_the_nex
 }
 
 #[test]
-fn a_pick_reports_what_the_ring_s_poll_reaped_with_no_poll_of_its_own() {
-    let mut pages = vec![0u8; 4 * PAGE];
-    let disk = driver("scripted:ring-reaped", limits_of(8, 10, 2), 2, &mut pages);
-    let mut disk = of_kind(disk, DeviceKind::Nvme);
-    assert_eq!(
-        submit_at(&mut disk, Kind::Write, (0, 30), &mut pages),
-        Ok(())
-    );
-    assert_eq!(submit_at(&mut disk, Kind::Read, (1, 0), &mut pages), Ok(()));
-    assert_eq!(disk.ring(), 2);
-    let mark = calls().len();
-    let mut reported = pick(&mut disk, 8);
-    reported.sort_unstable();
-    assert_eq!(reported, [0, 1]);
-    assert_eq!(calls().len(), mark, "the pick makes no native call");
+fn a_pick_reports_what_an_ebs_ring_s_poll_reaped_with_no_poll_of_its_own_and_polls_behind_an_nvme_ring()
+ {
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let case = format!("scripted:ring-reaped-{kind}");
+        let disk = driver(&case, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, kind);
+        assert_eq!(
+            submit_at(&mut disk, Kind::Write, (0, 30), &mut pages),
+            Ok(())
+        );
+        assert_eq!(submit_at(&mut disk, Kind::Read, (1, 0), &mut pages), Ok(()));
+        let began = calls().len();
+        assert_eq!(disk.ring(), 2, "{kind}");
+        let mark = calls().len();
+        let rung = named_from(Call::Poll, began).len();
+        let mut reported = pick(&mut disk, 8);
+        reported.sort_unstable();
+        assert_eq!(reported, [0, 1], "{kind}");
+        let picked = named_from(Call::Poll, mark).len();
+        let polls = match kind {
+            DeviceKind::Nvme => (0, 2),
+            _ => (2, 0),
+        };
+        assert_eq!(
+            (rung, picked),
+            polls,
+            "{kind}: the polls of the ring and of the pick behind it"
+        );
+    }
 }
 
 #[test]
 fn a_ring_whose_poll_fails_turns_the_driver_gone_and_a_stopping_driver_rings_nothing() {
     let mut pages = vec![0u8; 4 * PAGE];
-    let mut disk = stalled("scripted:ring-failed", DeviceKind::Nvme, &mut pages);
+    let mut disk = stalled("scripted:ring-failed", DeviceKind::Ebs, &mut pages);
     assert_eq!(
         submit_at(&mut disk, Kind::Write, (0, 30), &mut pages),
         Ok(())

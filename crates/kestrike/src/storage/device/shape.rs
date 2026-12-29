@@ -204,6 +204,8 @@ pub(crate) struct KindFacts {
     pub(crate) best_fit: bool,
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
+    /// When `ring_each` is true, each submit of the kind's driver rings the submission doorbell.
+    pub(crate) ring_each: bool,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
     pub(crate) classes: bool,
@@ -613,6 +615,7 @@ impl AttachShape {
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
+                ring_each: false,
                 whole_unit: false,
                 classes: true,
                 one_copy: false,
@@ -629,6 +632,7 @@ impl AttachShape {
                 best_fit: false,
                 hold_full: false,
                 write_join: 0,
+                ring_each: true,
                 whole_unit: true,
                 classes: false,
                 one_copy: true,
@@ -645,6 +649,7 @@ impl AttachShape {
                 best_fit: false,
                 hold_full: false,
                 write_join: 262_144,
+                ring_each: false,
                 whole_unit: false,
                 classes: true,
                 one_copy: true,
