@@ -517,6 +517,12 @@ impl Inside<'_> {
         self.port.filled += 1;
     }
 
+    /// The datagrams the owner has sent that this port has not read.
+    pub(crate) fn waiting(&self) -> usize {
+        let sent = self.lane().sent.0.load(Ordering::Acquire);
+        usize::try_from(sent - self.port.read).unwrap_or(usize::MAX)
+    }
+
     pub(crate) fn take<R>(&mut self, read: impl FnOnce([&[u8]; 3]) -> R) -> Option<R> {
         let lane = self.lane();
         if self.port.read == lane.sent.0.load(Ordering::Acquire) {

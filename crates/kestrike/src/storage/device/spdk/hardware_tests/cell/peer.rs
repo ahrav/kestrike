@@ -73,7 +73,10 @@ impl<'m> Datagrams<'m> for Link {
             return Ok(0);
         }
         let mut inside = self.port.enter()?;
+        // The count is read before the clock, so each datagram this call takes stood in the ring at `took`.
+        let waiting = inside.waiting();
         self.took.set((self.clock)().unwrap_or(0));
+        let want = want.min(waiting);
         let mut count = 0;
         while count < want {
             let Ok(posted) = pool.post() else {
