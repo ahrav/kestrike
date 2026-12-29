@@ -3421,6 +3421,8 @@ starts no Python interpreter: it refuses a cited source whose path ends in `.py`
 toolchain. The module documentation of
 `crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
+### The failover readiness record
+
 `verification/readiness/failover.json` is the failover readiness record. It
 names the 19 gates that keep failover closed, each with an owner, its lifting
 condition and `lifted: false`, and pins the acceptance record and the hardware

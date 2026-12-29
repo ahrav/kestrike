@@ -4,7 +4,10 @@ This directory holds the operator procedures and investigation guides of the
 EBS kestrike failover system. `index.json` lists one entry per runbook
 slug, and `bash scripts/tool.sh readiness check` checks the entries against the
 alarm catalog `crates/kestrike/src/failover/report/alarms.json`, as
-[the readiness section of the CI guide](../../agents/ci.md) states. An alarm
+[the CI guide](../../agents/ci.md#the-failover-readiness-record) states under
+the failover readiness record. The command starts through
+[the launcher](../../agents/tools.md#the-launcher), which builds the tools at
+its first start in a checkout and prints nothing while it builds. An alarm
 row's `runbook` is the `id` of an index entry. A paging alarm is a row with
 `severity: "page"`.
 
