@@ -23,6 +23,7 @@ use crate::failover::bounds::Bounds;
 use crate::native::{
     ArenaRegistration, Capacity, Environment, Memlock, RegistrationStep, registration_tests,
 };
+use crate::net::serving::Serving;
 use crate::storage::Phase;
 use crate::storage::device::connect::HELD;
 use crate::storage::device::sim::{
@@ -206,7 +207,7 @@ fn a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_th
         || {
             terminal_defaults();
             let (saved, reader, mut writer) = piped_standard_error();
-            let serving = super::bound::announced(Duration::from_secs(600));
+            let serving = super::bound::announced(Serving::installed(), Duration::from_secs(600));
             filled(&mut writer, BANNER.len());
             // SAFETY: `raise` targets the calling thread after `announced` installs the process's SIGTERM handler.
             assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
@@ -280,7 +281,8 @@ fn the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobo
             let (release, held) = std::sync::mpsc::channel::<()>();
             let owner = std::thread::spawn(move || {
                 let began = std::time::Instant::now();
-                let serving = super::bound::announced(Duration::from_secs(600));
+                let serving =
+                    super::bound::announced(Serving::installed(), Duration::from_secs(600));
                 let _ = done.send(began.elapsed());
                 let _ = held.recv();
                 drop(serving);
@@ -882,7 +884,7 @@ fn refused_arena(reservations: Option<ReservationLimits>, shape: &AttachShape) -
         code: OsCode(libc::ENOMEM),
         region: None,
     }));
-    let error = arena_with(platform, reservations, shape)
+    let error = arena_with(platform, reservations, shape, None)
         .expect_err("the platform refuses the arena's map");
     assert_eq!(
         arena_log
@@ -935,7 +937,7 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
         region: None,
     }));
     platform.fail_at(REFUSED_UNMAP);
-    let error = arena_with(platform, Some(reservation_limits()), &EBS)
+    let error = arena_with(platform, Some(reservation_limits()), &EBS, None)
         .expect_err("the platform refuses the arena's populate");
     let [(base, len)] = arena_log.mapped()[..] else {
         panic!("premise: the arena made one mapping: {:?}", arena_log.all());
@@ -1252,8 +1254,13 @@ fn st1_device() -> (SimDisk, SimControl) {
 }
 
 fn sim_arena() -> BufferArena<TestPlatform> {
-    arena_with(TestPlatform::heap(4096), Some(gate_fixture::limits()), &EBS)
-        .expect("the soak's arena")
+    arena_with(
+        TestPlatform::heap(4096),
+        Some(gate_fixture::limits()),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena")
 }
 
 fn reserved_soak<'s, 'a>(
@@ -1952,8 +1959,8 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
             report,
             "{registrants}: premise: the Report's bytes"
         );
-        let arena =
-            arena_with(TestPlatform::heap(4096), Some(limits), &EBS).expect("the soak's arena");
+        let arena = arena_with(TestPlatform::heap(4096), Some(limits), &EBS, None)
+            .expect("the soak's arena");
         let pools = arena.config();
         assert_eq!(
             (
@@ -1974,7 +1981,8 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
 fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_memlock_limit_the_soak_run_s_arena_is_refused_at()
  {
     let limits = super::acceptance::limits().expect("the mode's reservation limits");
-    let arena = inspection_arena(TestPlatform::heap(4096), limits).expect("the inspection arena");
+    let arena =
+        inspection_arena(TestPlatform::heap(4096), limits, None).expect("the inspection arena");
     let pools = arena.config();
     assert_eq!(pools.backing_len(), 2_097_152);
     let counts = PoolKind::ALL.map(|kind| (kind, pools.pool(kind).count));
@@ -2638,8 +2646,13 @@ fn a_verify_failure_unmaps_the_storage_only_after_the_controller_proved_its_stop
 }
 
 fn serving_arena() -> BufferArena<TestPlatform> {
-    arena_with(TestPlatform::heap(4096), Some(reservation_limits()), &EBS)
-        .expect("the soak's arena")
+    arena_with(
+        TestPlatform::heap(4096),
+        Some(reservation_limits()),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena")
 }
 
 pub(super) fn smoke_storage() -> Storage<TestPlatform> {
@@ -4730,7 +4743,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
                 begun: true,
             };
             let outcome = guarded(receipt, PATIENT.patience, |guard, _| {
-                *guard = Some(announced(Duration::from_secs(600)));
+                *guard = Some(announced(Serving::installed(), Duration::from_secs(600)));
                 Ok(None)
             });
             assert_eq!(outcome, Ok(None), "the run's outcome stands");
@@ -4757,11 +4770,13 @@ fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_st
     let source = include_str!("bound.rs");
     let text = &source[source.find("\npub(super) fn bound_run<").unwrap()..];
     let body = crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
-    let parts: Vec<&str> = body.split("*guard=Some(announced(bound.run));").collect();
+    let parts: Vec<&str> = body
+        .split("*guard=Some(announced(standing,bound.run));")
+        .collect();
     let [ahead, behind] = parts[..] else {
         panic!("the run's body installs its guard once: {body}");
     };
-    let started = "Environment::initialize_reserved(&config,&mutreservation,Some(log))});letenv=matchinitialized{";
+    let started = "Environment::initialize_reserved(&config,files,&mutreservation,Some(log))});letenv=matchinitialized{";
     assert!(
         ahead.contains(started),
         "the guard stands behind the statement that binds the started environment: {ahead}"
@@ -4804,6 +4819,47 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
         let (ahead, behind) = asked_once(source, head, asked);
         assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
         assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
+    }
+    for (source, head, handed) in [
+        (
+            include_str!("bound.rs"),
+            "\npub(super) fn bound_run<",
+            [
+                "files,native:",
+                "Environment::initialize_reserved(&config,files,",
+            ],
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            [
+                "inspection_arena(LinuxPlatform,limits,files)",
+                "Environment::initialize_held(&config,files,",
+            ],
+        ),
+    ] {
+        for handed in handed {
+            asked_once(source, head, handed);
+        }
+    }
+    for (source, head, behind) in [
+        (
+            include_str!("bound.rs"),
+            "\npub fn soak_bound(",
+            "receipted(&Host::system(),&mutlock,receipt)?;",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub fn device_acceptance(",
+            "Ok::<_,String>(lock)",
+        ),
+    ] {
+        let (_, locked) = asked_once(source, head, "lock=owner_lock(mappings)?;");
+        let (looked, _) = locked.split_once(behind).expect("the start's next step");
+        assert!(
+            looked.contains("unmarked(&") && looked.contains(",observed)?;"),
+            "{head}: the look at the mark between the lock and {behind}: {looked}"
+        );
     }
     // The check asks FRAME-HELD of its one reading, ahead of the rule of the address modes.
     let (ahead, behind) = asked_once(
@@ -5294,7 +5350,12 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         )?;
         let storage = storage_indexed(&validated, &QUICK_BOUND, platform)?;
         set_clock(&storage, &[Some(1)]);
-        let arena = arena_with(TestPlatform::heap(4096), Some(reservation_limits()), shape)?;
+        let arena = arena_with(
+            TestPlatform::heap(4096),
+            Some(reservation_limits()),
+            shape,
+            None,
+        )?;
         self.builds.push((*shape, log));
         Ok((storage, arena))
     }
@@ -5782,7 +5843,8 @@ fn cleanup_refused_between_the_attaches(
     let (platform, log) = logged_platform(storage);
     let storage = soak_storage(&SMALL_BODIES, platform);
     let (platform, _) = logged_platform(arena);
-    let arena = arena_with(platform, Some(reservation_limits()), &EBS).expect("the soak's arena");
+    let arena =
+        arena_with(platform, Some(reservation_limits()), &EBS, None).expect("the soak's arena");
     let grant = (QUEUE_ENTRIES, 131_072);
     let mut steps = Steps::new(address, &[grant, grant], &log);
     let error = attached_from(&mut steps, (EBS, storage, arena))
@@ -5856,6 +5918,7 @@ fn shipped_under<'l, 'r>(
             allow_no_iommu: true,
         },
         built: (&SMOKE, &QUICK_BOUND, crate::storage::test_recovery()),
+        files: None,
         native: std::marker::PhantomData,
     }
 }
@@ -5973,6 +6036,15 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 Ok(()),
                 "premise: the run's admission passes a volume of no bytes"
             );
+            let iommu = DmaObserved {
+                guest_iommu: Some(true),
+                vfio_no_iommu: Some(false),
+                movable: None,
+            };
+            let listed = BoundConfig {
+                allow_no_iommu: true,
+                ..quick
+            };
             let rows = [
                 (
                     BoundConfig {
@@ -6037,7 +6109,12 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     1,
                 ),
             ];
-            for (bound, shown, line, read) in rows {
+            let rows = rows.map(|row| (row, false)).into_iter().chain([
+                ((listed, physical, marked_tests::MARKED, 1), true),
+                ((listed, iommu, "metadata units: past the volume", 1), true),
+            ]);
+            for ((bound, shown, line, read), marked) in rows {
+                let laid = marked.then(|| setup.lock.lay_boot_mark(&recorded.boot).unwrap());
                 let prepared = store_prepared(&host, &mut setup.lock, nvme.clone()).unwrap();
                 assert!(
                     prepared.3.is_some(),
@@ -6067,6 +6144,17 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     "the run ends with the row's line"
                 );
                 assert_eq!(reads.get(), read, "{line}: the run's reads of the posture");
+                let taken = bound.allow_no_iommu && shown == physical;
+                assert_eq!(
+                    guard.is_some(),
+                    taken,
+                    "{line}: the stop guard stands ahead of the mark alone"
+                );
+                let mark = setup.state.join(crate::bind::BOOT_MARK_NAME);
+                assert_eq!(mark.exists(), marked, "{line}: the mark behind the end");
+                if let Some(laid) = laid {
+                    setup.lock.lift_boot_mark(laid).unwrap();
+                }
                 assert_eq!(
                     String::from_utf8_lossy(&receipt),
                     "",
@@ -6178,7 +6266,7 @@ fn the_starts_check_passes_a_posture_for_which_the_policy_admits_an_address_mode
         };
         assert_eq!(
             posture_admitted(observed, DmaPolicy { allow_no_iommu }),
-            Ok(()),
+            Ok(shown),
             "{shown:?} under allow_no_iommu={allow_no_iommu}"
         );
         assert_eq!(reads.get(), 1, "{shown:?}: one read of the posture");
@@ -6348,6 +6436,26 @@ fn the_shipped_steps_build_on_a_thread_pinned_to_the_owner_s_core() {
         error.contains("body cap"),
         "the build reached the storage's configuration: {error}"
     );
+}
+
+#[test]
+fn the_shipped_steps_build_their_arena_in_the_start_s_files() {
+    use super::bound::Shipped;
+    let setup = crate::storage::device::recorded_serving_attach("0000:5c:1e.1");
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let scratch = crate::bind::ScratchStart::new("soak-shipped-files");
+    let files = scratch.lock.held_start(scratch.pool()).unwrap();
+    let mut steps = Shipped {
+        files: Some(&files),
+        ..shipped(&setup, &nvme)
+    };
+    let refused = steps.build(&selected(131_072)).map(|_| ());
+    let ordinary = format!(
+        "the hugepage pool {} stands on a file system other than hugetlbfs, and the arena takes 2097152-byte \
+         hugepages",
+        scratch.pool().display()
+    );
+    assert_eq!(refused, Err(ordinary));
 }
 
 /// Setting the flag models expiration of the instance metadata session token.
@@ -7102,7 +7210,7 @@ fn closed_by(signal: libc::c_int, name: &str, at: Option<Duration>) {
     let mut storage = heap_storage_on(512 << 10, 64 << 10);
     let mut receipt = Vec::new();
     let ran = crate::exact_child::on_standard_error(file.as_fd(), || {
-        let serving = super::bound::announced(RUN);
+        let serving = super::bound::announced(Serving::installed(), RUN);
         let began = std::time::Instant::now();
         let sender = at.map(|at| {
             std::thread::spawn(move || {
@@ -7205,7 +7313,7 @@ fn a_parked_run_keeps_its_controller_through_sigint_sighup_and_sigquit_and_throu
         Duration::from_secs(120),
         || {
             terminal_defaults();
-            let serving = super::bound::announced(Duration::from_secs(600));
+            let serving = super::bound::announced(Serving::installed(), Duration::from_secs(600));
             let (parked, park) = std::sync::mpsc::channel();
             let run = std::thread::spawn(move || {
                 HELD.set(Some(Box::new(move |why: &str| {
@@ -7320,7 +7428,7 @@ fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_n
             terminal_defaults();
             let grant = (QUEUE_ENTRIES, 131_072);
 
-            let serving = super::bound::announced(Duration::from_secs(600));
+            let serving = super::bound::announced(Serving::installed(), Duration::from_secs(600));
             let (storage, mut steps) = first_steps(FIRST, &[grant, grant]);
             // SAFETY: the guard installed the process-wide SIGINT handler and unblocked SIGINT on the calling
             // thread, which `raise` targets.
@@ -7333,7 +7441,7 @@ fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_n
             assert!(!scripted_attached(FIRST), "no controller attached");
             drop(serving);
 
-            let serving = super::bound::announced(Duration::from_secs(600));
+            let serving = super::bound::announced(Serving::installed(), Duration::from_secs(600));
             let (storage, mut steps) = first_steps(SECOND, &[grant, grant]);
             steps.asks = Some(libc::SIGHUP);
             assert_eq!(
@@ -7371,3 +7479,6 @@ fn a_soak_run_under_no_iommu_is_refused_ahead_of_its_environment_where_the_kerne
     };
     assert_eq!(super::bound::frames_held(held, true), Ok(()));
 }
+
+#[path = "marked_tests.rs"]
+pub(super) mod marked_tests;

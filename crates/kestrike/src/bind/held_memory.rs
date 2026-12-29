@@ -339,6 +339,16 @@ impl HeldStart {
         }
     }
 
+    pub(crate) fn retire(&self, name: &str) -> io::Result<()> {
+        let Some(made) = self.made.get() else {
+            return Ok(());
+        };
+        match made.0.held.unlink(OsStr::new(name)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            ended => ended,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn paged(mut self, page: u64) -> Self {
         self.page = Some(page);

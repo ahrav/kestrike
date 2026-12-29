@@ -877,10 +877,12 @@ impl Environment {
     /// slot, so the latch stays set until the caller drops it.
     pub(crate) fn initialize_reserved(
         config: &EnvConfig<'_>,
+        files: Option<&HeldStart>,
         reservation: &mut Option<Reservation<'static>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        Self::initialize_with(config, &mut Native, Some(reservation), kept)
+        Self::initialize_files(config, files, &mut Native, Some(reservation), kept)
+            .and_then(Self::ready)
             .inspect_err(|_| super::log::written())
     }
 
@@ -891,11 +893,12 @@ impl Environment {
     /// As for [`initialize`](Self::initialize), and [`EnvError::Capture`].
     pub(crate) fn initialize_held(
         config: &EnvConfig<'_>,
+        files: Option<&HeldStart>,
         kept: &mut String,
     ) -> Result<Self, EnvError> {
         let reservation = Self::reserve().ok_or(EnvError::AlreadyInitialized)?;
         // SAFETY: `reservation` sets the process's latch, so `initialize` and `reserve` refuse every other start while the hold installs the callback.
-        unsafe { Self::held_with(config, Native, reservation, kept) }
+        unsafe { Self::held_with(config, files, Native, reservation, kept) }
     }
 
     /// The caller supplies the native steps and their latch reservation for [`initialize_held`](Self::initialize_held).
@@ -905,6 +908,7 @@ impl Environment {
     /// The caller must meet the contract of [`Hold::begin`].
     unsafe fn held_with(
         config: &EnvConfig<'_>,
+        files: Option<&HeldStart>,
         steps: impl EnvSteps,
         reservation: Reservation<'_>,
         kept: &mut String,
@@ -912,8 +916,9 @@ impl Environment {
         // SAFETY: The caller maintains `Hold::begin`'s installation preconditions until the hold begins.
         let hold = unsafe { Hold::begin() };
         let mut reserved = Some(reservation);
-        let initialized =
-            Self::initialize_with(config, &mut Held(steps), Some(&mut reserved), Some(kept));
+        let (steps, reserved) = (&mut Held(steps), Some(&mut reserved));
+        let initialized = Self::initialize_files(config, files, steps, reserved, Some(kept))
+            .and_then(Self::ready);
         drop(hold);
         held(kept);
         initialized
@@ -943,11 +948,14 @@ impl Environment {
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let env = Self::initialize_files(config, None, steps, reserved, kept)?;
+        Self::initialize_files(config, None, steps, reserved, kept).and_then(Self::ready)
+    }
+
+    fn ready(self) -> Result<Self, EnvError> {
         // A caller of this road has no stop to prove ahead of a finalizer. An environment that a refused hold left unready stays live for the life of the process, with its ring and its pins, and the refusal counts as probed.
-        match env.unheld {
+        match self.unheld {
             Some(refused) => Err(EnvError::Pin(refused)),
-            None => Ok(env),
+            None => Ok(self),
         }
     }
 

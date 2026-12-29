@@ -301,7 +301,9 @@ record of another format ends the run at exit status 2 with
 remedy line that names step 9 of RB-wave.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
-until`; ahead of that line it can end the process where it stands. SIGINT
+until`; ahead of that line it can end the process where it stands. A run
+that lays the mark of the boot takes the signals from ahead of the mark on,
+and a request ahead of that line ends it ahead of its attach. SIGINT
 and SIGHUP ask the same from that line on, each where the run was not
 started with it ignored, as under `nohup`. The line names each of the two
 that the run took, as `owner serving until 60s or SIGTERM, SIGINT, SIGHUP`,
@@ -707,7 +709,8 @@ Exit status, each with what stands behind it:
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
-     owner lock, a mappings file of another owner or one that another user
+     owner lock, a mark of the running boot under
+     KESTRIKE_ALLOW_NO_IOMMU=1, a mappings file of another owner or one that another user
      can write, and a mapping whose kind is not ruled supported on its reach
      come ahead of the receipt's
      open: the run makes no receipt, and a receipt that stands keeps its
@@ -821,12 +824,20 @@ custody of commands the device still owns.
 
 A run that SIGKILL or another fatal signal ends with commands open, at
 work or parked, leaves the volume's controller enabled, and nothing stops
-those commands until a later start's connect disables it. On a host
-without an IOMMU they go on over the memory that the run held, which the
-kernel gives to other processes: an open read overwrites that memory, and
-an open write puts its bytes on the volume. Run the soak on a host that
-serves nothing else, and restart the host behind such an end ahead of any
-other use of it.
+those commands until a later start's connect disables it. On a host without a
+guest IOMMU they go on over the memory that the run held: an open read
+overwrites that memory, and an open write puts its bytes on the volume.
+Under `KESTRIKE_ALLOW_NO_IOMMU=1` both modes take that memory from files
+under `/dev/hugepages/kestrike-held-<device>-<inode>`, named by the
+numbers of the state directory, and lay the mark of the boot, the entry
+`cell-unstopped` of the state directory, ahead of it. The kernel gives the
+pages of a standing file to no other process. An end that showed the
+controller stopped, or gave it no memory, removes the files and lifts the
+mark. A kill and a park leave both, and the mark then refuses the next run
+over the directory in that boot, ahead of its receipt, with exit status 2
+and a line that opens `kestrike-soak: cell-unstopped holds this boot's id`.
+Remove neither. Run the soak on a host that serves nothing else, and
+restart the host behind such an end ahead of any other use of it.
 
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and
