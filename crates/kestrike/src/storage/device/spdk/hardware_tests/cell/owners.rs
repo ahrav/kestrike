@@ -1024,6 +1024,7 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
             "checks": checks,
             "peers": seats.peers,
             "watcher": watcher,
+            "laid_lines": seats.lines.word(),
             "node": seats.node,
         }));
     }

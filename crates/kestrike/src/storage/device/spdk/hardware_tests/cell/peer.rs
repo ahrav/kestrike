@@ -240,6 +240,36 @@ pub(crate) struct Setup<'e> {
     pub(crate) cpus: Vec<usize>,
     pub(crate) form: Form,
     pub(crate) watch: Watch,
+    pub(crate) lines: LaidLines,
+}
+
+/// Where the cache lines of a fragment's body stand once a session of `ahead` has written them into a posted buffer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LaidLines {
+    /// In the caches of the peer's processor, as its copy left them.
+    #[default]
+    Cache,
+    /// In memory: the session cleans and invalidates each line behind its copy.
+    Memory,
+}
+
+impl LaidLines {
+    pub(crate) const RULE: &str = "cache or memory";
+
+    pub(crate) fn worded(word: &str) -> Option<Self> {
+        match word {
+            "cache" => Some(Self::Cache),
+            "memory" => Some(Self::Memory),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Cache => "cache",
+            Self::Memory => "memory",
+        }
+    }
 }
 
 /// Who hands a session's finished datagrams over, each at its instant.
@@ -382,6 +412,7 @@ impl<'s> Peer<'s> {
             mut cpus,
             form,
             watch,
+            lines,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
@@ -419,7 +450,7 @@ impl<'s> Peer<'s> {
                     let load = (bodies, classes);
                     let ran = match form {
                         Form::Client => run(theirs, &wire, load, cpu, &state),
-                        _ => super::ahead::run(theirs, &wire, load, (cpu, form), &state),
+                        _ => super::ahead::run(theirs, &wire, load, (cpu, form, lines), &state),
                     };
                     if let Err(failed) = ran {
                         state.mail().failed.get_or_insert(failed);

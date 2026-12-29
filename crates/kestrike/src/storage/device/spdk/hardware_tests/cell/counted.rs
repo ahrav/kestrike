@@ -15,7 +15,7 @@ use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, sample
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
-use super::peer::{Form, Peer, Setup, Watch, Wire};
+use super::peer::{Form, LaidLines, Peer, Setup, Watch, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
 use super::record::{SHIPPED, Shipped};
 use super::samples::Samples;
@@ -56,6 +56,7 @@ pub(crate) struct Turned {
     ahead: bool,
     compare: Compare,
     watch: Watch,
+    lines: LaidLines,
     turn_cpu: Option<u32>,
     commit: Option<String>,
     pub(super) several: Option<Several>,
@@ -183,6 +184,7 @@ const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
 const WATCH: &str = "WATCH";
+const LAID: &str = "LAID";
 
 /// The words of `var` send the run to the product's owner over the workload's tape.
 pub(super) fn plays(var: Var<'_>) -> bool {
@@ -273,6 +275,7 @@ impl Seated {
             peers: self.peers.clone(),
             form: form_of(turned.ahead, kind),
             watch: self.watcher.map_or(turned.watch, Watch::At),
+            lines: turned.lines,
         })
     }
 }
@@ -391,6 +394,10 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             None => Watch::None,
             Some(said) => Watch::worded(said).ok_or_else(|| refused(WATCH, Watch::RULE))?,
         },
+        lines: match word(LAID).as_deref() {
+            None => LaidLines::Cache,
+            Some(said) => LaidLines::worded(said).ok_or_else(|| refused(LAID, LaidLines::RULE))?,
+        },
         turn_cpu: turn_cpu(var)?,
         commit: word("COMMIT"),
         several: Several::asked(var)?,
@@ -461,6 +468,7 @@ pub(super) struct Dialed<'s, 'e> {
     cpus: Vec<usize>,
     form: Form,
     watch: Watch,
+    lines: LaidLines,
     peer: Option<Peer<'s>>,
 }
 
@@ -481,6 +489,7 @@ impl<'s, 'e> Dialed<'s, 'e> {
             cpus: seats.peers.clone(),
             form: seats.form,
             watch: seats.watch,
+            lines: seats.lines,
             peer: None,
         }
     }
@@ -517,6 +526,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 cpus: std::mem::take(&mut self.cpus),
                 form: self.form,
                 watch: self.watch,
+                lines: self.lines,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -711,6 +721,7 @@ pub(super) fn seated(
         peers,
         form: Form::Laid,
         watch: Watch::None,
+        lines: LaidLines::Cache,
     })
 }
 
@@ -759,6 +770,7 @@ fn turn(
     let seats = Seats {
         form: form_of(turned.ahead, mapped.kind),
         watch: turned.watch,
+        lines: turned.lines,
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
     let largest = phases.shape.classes.iter().map(|class| class.body).max();

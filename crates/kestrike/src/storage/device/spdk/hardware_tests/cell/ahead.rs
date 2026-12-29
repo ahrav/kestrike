@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Form, GETS, LARGE, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
+use super::peer::{Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
 use crate::net::{
     Bootstrap, Caps, Direction, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN, Header,
     KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status, encode,
@@ -137,6 +137,7 @@ pub(super) struct Ahead<'e> {
     spare: Vec<Posted>,
     laid: VecDeque<Laid>,
     laying: usize,
+    lines: LaidLines,
     greeted: u64,
     /// The owner's datagrams counted at the last look, and for each look that found new ones its count and its clock.
     seen: u64,
@@ -165,6 +166,7 @@ impl<'e> Ahead<'e> {
         (lane, port): (usize, Port),
         wire: &'e Wire,
         (bodies, classes): (&'e [u8], &'e [Class]),
+        lines: LaidLines,
     ) -> Result<Self, String> {
         let (principal, key) = &wire.peers[lane];
         let entry = [KeyEntry {
@@ -204,6 +206,7 @@ impl<'e> Ahead<'e> {
             spare: Vec::new(),
             laid: VecDeque::new(),
             laying: 0,
+            lines,
             greeted: 0,
             seen: 0,
             stood: VecDeque::new(),
@@ -844,6 +847,9 @@ impl<'e> Ahead<'e> {
         let at = HEADER_LEN + HEADER_TAG_LEN;
         inside.write(&mut to, at, &ZEROS[..pad]);
         inside.write(&mut to, at + pad, bytes);
+        if self.lines == LaidLines::Memory {
+            inside.push_out(&to, at, pad + bytes.len());
+        }
         drop(inside);
         let endpoint = self.wire.endpoint;
         let digest = (self.ring).data_digest(OWNER, endpoint, nonces, [bytes, &[]])?;
@@ -1158,13 +1164,13 @@ pub(super) fn run(
     lanes: Vec<(usize, Port)>,
     wire: &Wire,
     (bodies, classes): (&[u8], &[Class]),
-    (cpu, form): (Option<usize>, Form),
+    (cpu, form, lines): (Option<usize>, Form, LaidLines),
     shared: &Shared,
 ) -> Result<(), String> {
     seat(cpu)?;
     let clock = || loads::clock().ok_or("the load's clock gave no reading");
     let mut sessions = (lanes.into_iter())
-        .map(|lane| Ahead::new(lane, wire, (bodies, classes)))
+        .map(|lane| Ahead::new(lane, wire, (bodies, classes), lines))
         .collect::<Result<Vec<_>, _>>()?;
     let count = sessions.len();
     let made_ns = (sessions.iter().map(Ahead::near).min()).unwrap_or(NEAR_NS);

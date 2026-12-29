@@ -24,7 +24,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::{Form, Watch, Wire};
+use super::peer::{Form, LaidLines, Watch, Wire};
 use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -202,6 +202,7 @@ pub(super) struct Seats {
     pub peers: Vec<usize>,
     pub form: Form,
     pub watch: Watch,
+    pub lines: LaidLines,
 }
 
 impl Seats {
@@ -214,6 +215,7 @@ impl Seats {
             peers: Vec::new(),
             form: Form::Laid,
             watch: Watch::None,
+            lines: LaidLines::Cache,
         }
     }
 }
@@ -1563,6 +1565,7 @@ where
             "peers": seats.peers,
             "peers_run": seats.form.word(),
             "watcher": seats.watch.seat(seats.form, &seats.peers),
+            "laid_lines": seats.lines.word(),
             "node": seats.node,
         }),
         work,

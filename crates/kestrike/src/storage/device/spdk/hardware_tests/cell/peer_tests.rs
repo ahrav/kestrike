@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Form, GETS, LARGE as LARGE_PUTS, Peer, Phase, Setup, Watch, Wire};
+use super::peer::{Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Setup, Watch, Wire};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
@@ -150,6 +150,7 @@ struct Asked {
     form: Form,
     watched: bool,
     split: bool,
+    lines: LaidLines,
 }
 
 const PLAIN: Asked = Asked {
@@ -159,6 +160,7 @@ const PLAIN: Asked = Asked {
     form: Form::Client,
     watched: false,
     split: false,
+    lines: LaidLines::Cache,
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -242,6 +244,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
                 true => Watch::At(processor),
                 false => Watch::None,
             },
+            lines: asked.lines,
         };
         body(Scene {
             owner,
@@ -806,5 +809,41 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                 assert_eq!(stated.json(told())["frames_written_ahead"], frames);
             });
         }
+    }
+}
+
+/// The closed fills tell each session how the owner cuts a body, so the paced ones are sent from their laid buffers.
+/// Under the word `memory` the session cleans and invalidates the lines of each fragment's body behind its copy. The gets
+/// compare every byte, so a hit shows that the owner read the bytes that the copy wrote. A push that dropped a line's
+/// bytes fails the hit.
+#[test]
+fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_it() {
+    for lines in [LaidLines::Cache, LaidLines::Memory] {
+        let asked = Asked {
+            rings: (160, 64),
+            form: Form::Laid,
+            lines,
+            ..PLAIN
+        };
+        scene(asked, |mut scene| {
+            ready(&mut scene);
+            for class in [0, 1] {
+                let fills = |at: u64| {
+                    [1, 2].map(|key| Planned {
+                        at,
+                        ..send(Op::Fill, key + 2 * class, class)
+                    })
+                };
+                scene.answered(&fills(0));
+                for fill in scene.answered(&fills(5_000_000)) {
+                    let ended = (fill.end_kind, fill.copied);
+                    assert_eq!(ended, (End::Stored, false), "{lines:?}");
+                }
+                let gets = [1, 2].map(|key| send(Op::Get, key + 2 * class, class));
+                for hit in scene.answered(&gets) {
+                    assert_eq!(hit.end_kind, End::Hit, "{lines:?}");
+                }
+            }
+        });
     }
 }

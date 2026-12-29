@@ -13,7 +13,7 @@ use super::owner_tests::Scratch;
 use super::owners::{
     Laid, Lease, Member, Offered, Ranges, Served, judged, lived, phase, record, run, seated,
 };
-use super::peer::{Form, Watch};
+use super::peer::{Form, LaidLines, Watch};
 use super::shipped::{Behind, Device, KILLED, Plan, Report, Seats, Sizes};
 use super::sim::Sim;
 use super::timed::Row;
@@ -908,6 +908,7 @@ fn seated_as(
         peers: threads.1.to_vec(),
         form: Form::Laid,
         watch,
+        lines: LaidLines::Cache,
     };
     let at = (setup.state.as_path(), instance);
     Plan::of_owner(&SIZES, &drive.drive, at, seats, 0, of).unwrap()
@@ -922,7 +923,7 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
         placed(&ground, 2, 1, 13, (&[14, 15, 16, 17, 18, 19], &[20, 21])),
     ];
     let stated = seated(&two.iter().collect::<Vec<_>>(), 22).unwrap();
-    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "watcher": null, "node": 0});
+    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "watcher": null, "laid_lines": "cache", "node": 0});
     let nine = serde_json::json!({
         "custody": 22,
         "processors": 19,
