@@ -929,6 +929,7 @@
                        ["duties_capture.rs", "self.roll_due |= bound;"],
                        ["duties_roll.rs", "self.roll_due |= now >= at;"],
                        ["duties_roll.rs", "self.roll_due && (self.rolling.as_ref()).is_some_and(|roll| roll.roll_deadline.is_some())"],
+                       ["duties_roll.rs", "let bound = self.roll_due && roll.roll_deadline.is_some();"],
                        ["duties_roll.rs", "let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {"],
                        ["duties_roll.rs", "self.roll_due |= writes == Writes::Strayed && transfers(&planned);"],
                        ["duties_roll.rs", "self.roll_due |="],

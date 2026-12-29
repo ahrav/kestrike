@@ -1945,7 +1945,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   `entries.exit.status` read `resumed-deadline` at both tries, and `entries.checkpoint` of its reports names a
   capture of the owner's tenure whose number rose behind the first try, with `entries.captures.abandoned` as it
   was. That pass ran on behind the resume and published, and a further request takes its checkpoint with no pass
-  while the tenure's log stands within the request's reach of that checkpoint's cut, which RB-handoff's Timeout states (`stands_apart` in
+  while the tenure's log stands within the request's reach of that checkpoint's cut (RB-handoff's Timeout; `stands_apart` in
   `host/duties_roll.rs`): abandon the retry by step 7 under its `resumed-twice` proof, roll nothing back, and hold
   the next request to the floor that [RB-handoff](RB-handoff.md#step-2-request-the-handoff) states for
   `{handoff_deadline}`.
