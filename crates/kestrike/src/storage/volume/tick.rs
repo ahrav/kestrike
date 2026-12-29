@@ -864,7 +864,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 if let Some(id) = record.right {
                     self.storage.pool().prefetch_record(id.slot().0);
                 }
-                // A whole read that holds its object's right and that the volume picks takes the buffer its refresh copies into once the command verified.
+                // A whole read that holds its object's right and that the volume picks takes a buffer for its refresh and copies the command's bytes into it.
                 if record.whole()
                     && record.command.len <= self.write_max
                     && let Some(id) = record.right
