@@ -13,8 +13,10 @@ use super::binder::{BindError, Binder, Unruled, mappings_path};
 use super::binder_tests::{
     bind_beside, bind_eni, kernel_logs, new_binder, observed, stale_gateway, without_effects,
 };
-use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, euid, owner_dir, record_at};
-use super::lock::{DeviceLock, OwnerLock};
+use super::fixture::{
+    ENI_BDF, FakeKernel, FakeMetadata, Fixture, acquired_once_free, device_acquired_once_free,
+    euid, owner_dir, record_at,
+};
 use super::mappings::MappingsError;
 use super::mappings_tests::sample;
 use super::replay_control;
@@ -108,10 +110,12 @@ fn undecoded<T>(result: &Result<T, BindError>) -> bool {
     matches!(result, Err(BindError::Mappings(fault)) if !matches!(fault, MappingsError::Io(_)))
 }
 
-/// Whether both locks of a refused bind or release are free again.
+/// Whether both locks of a refused bind or release are free again. A child that another case of the
+/// process forks holds a copy of a lock's open file from its fork to its `exec`, so each lock is asked
+/// until no such copy holds it.
 fn locks_free(fixture: &Fixture) -> bool {
-    DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok()
-        && OwnerLock::acquire(&fixture.state_dir()).is_ok()
+    device_acquired_once_free(&fixture.device_locks(), ENI_BDF).is_ok()
+        && acquired_once_free(&fixture.state_dir()).is_ok()
 }
 
 /// A bind of the ENI by `binder`, which has bound nothing, beside `others`: the bind's answer, with
