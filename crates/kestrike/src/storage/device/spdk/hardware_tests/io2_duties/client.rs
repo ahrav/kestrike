@@ -12,12 +12,14 @@
 //!   the last byte, the object that the request names, under that object's split into metadata and body. A get that ended
 //!   complete with anything else ends `Mismatched` over this tree's cell, and so does one that ended incomplete behind a
 //!   byte that is not the object's.
-//! - DECIDED: each flight ends once, at the latest in the first turn that starts [`WAIT_US`] behind the flight's own
-//!   start, but in a client whose link or whose session's opening failed, where each turn is a cut, and beside a later
-//!   request that the client refuses for good, as it does each one behind a lost session: up to that request's own
-//!   deadline each turn is a cut, ahead of its reads. A flight that ends in a turn past its deadline is no success. The
-//!   product's client expires a get by the turn's opening reading. A fill ends as an error where the reading that ends its
-//!   sample stands at its deadline or behind it, though the owner can have published it. So does a request that the client
+//! - DECIDED: each flight ends once, at the latest in the first turn that opens [`WAIT_US`] behind the flight's own start
+//!   or later and that no cut ends ahead of it. Each turn of a client whose link or whose session's opening failed is a
+//!   cut. So is each turn up to the deadline of a later request that the client refuses for good, as it does each one
+//!   behind a lost session. A turn that a cut of its caller's or an unread clock ends leaves the ends that it had not
+//!   handed out to the next one. The product's client expires a get that is undecided at the reading that opens a turn, so
+//!   a get that it read whole in a turn opened ahead of the deadline is a hit, also where that turn's poll returned behind
+//!   the deadline or a later turn hands the get out. A fill is held to the reading that ends its sample: at its deadline
+//!   or behind it the fill ends as an error, though the owner can have published it. So does a request that the client
 //!   took no slot for until then.
 //! - ONE-CLOCK: each reading that a turn and its caller take of the clock stands at or behind the one before it, over the
 //!   client's life. A clock that goes back or does not read is a cut.

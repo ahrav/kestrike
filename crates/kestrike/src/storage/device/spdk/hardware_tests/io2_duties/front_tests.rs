@@ -58,7 +58,9 @@ impl Ticking {
     }
 }
 
-/// Whether `frame` ends its request. A get that hits ends on the last of its frames of the kind that the form names.
+/// Whether `frame` ends its request. A get that hits ends on the last of its frames of the kind that the form names. The
+/// link of these cases carries no reordering, so the last fragment by its index is the last to come. The product's client
+/// asks for the whole object instead, and the module takes its outcome and picks no fragment.
 fn ends(frame: &Header) -> bool {
     match frame.kind {
         Kind::Error | Kind::PutResult | Kind::PutError => true,
