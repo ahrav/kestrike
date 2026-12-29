@@ -16,6 +16,12 @@ mod local_fs;
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
+#[path = "support/format_set_word.rs"]
+mod format_set_word;
+
+#[path = "support/format_set_refusal.rs"]
+mod format_set_refusal;
+
 #[path = "support/written.rs"]
 mod written;
 
@@ -561,6 +567,44 @@ fn a_failed_write_of_the_fields_exits_2_with_the_usage() {
     assert!(text(&output.stderr).contains("writing standard output: "));
 }
 
+/// `format-set` through the binary. The case stands in a module of its own, so the test inventory names it as
+/// a case the target must hold.
+mod format_set {
+    use super::*;
+
+    /// `kestrike-record format-set` prints the set the decoder's build declares, under the SHA-256 of the
+    /// decoder's own file as the host's `sha256sum` gives it, and exits 0 with an empty environment and no
+    /// standard input: it reads no key and no value, and the inspector's `format-compare` reads the set. A
+    /// copy that may not read its own file prints no set and ends 2. A word behind `format-set` other than
+    /// `--version` and `-V`, which answer the version, is a usage fault: status 2, no set, the line that
+    /// says so and the usage, and status 2 also where that line cannot be written, on a device that takes
+    /// no byte and at the process's file size limit. The word `build` is neither a word nor a key: status
+    /// 2, the usage and no set, where a decoder that answered it with its set would print one.
+    #[test]
+    fn format_set_prints_the_decoder_s_own_digest_and_declared_set_and_takes_no_word_behind_it() {
+        let record: &Path = env!("CARGO_BIN_EXE_kestrike-record").as_ref();
+        let set = format_set_word::printed_set(record, "kestrike-record");
+        format_set_word::read_by_format_compare(
+            env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
+            &set,
+        );
+        format_set_word::an_unread_executable_prints_no_set(record, "kestrike-record");
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(record);
+        let behind = command(&["format-set", "shard#7"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_usage("a word behind format-set", &behind);
+        let refusal = text(&behind.stderr);
+        assert!(
+            refusal.starts_with("kestrike-record: format-set takes no argument\n"),
+            "{refusal}"
+        );
+        let unknown = command(&["build"]).stdin(Stdio::null()).output().unwrap();
+        assert_usage("the word build", &unknown);
+    }
+}
+
 #[test]
 fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     let volume = |format: u16, next: u32, pairs: &str, events: &str| {
@@ -724,6 +768,8 @@ fn version_answers_with_the_build_s_revision_and_the_record_formats_ahead_of_the
         &["-V", "shard#7"],
         &["--help", "--version"],
         &["bogus#7", "shard#7", "-V"],
+        &["format-set", "--version"],
+        &["format-set", "-V"],
     ] {
         let output = decode(words, &record);
         version::assert_answer("kestrike-record", &formats, &output, &words);
