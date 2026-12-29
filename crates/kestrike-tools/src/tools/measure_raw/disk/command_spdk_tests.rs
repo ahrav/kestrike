@@ -543,6 +543,19 @@ fn a_drive_with_no_block_device_is_refused_as_absent_ahead_of_any_act() {
     assert!(lines(&cell, "order").is_empty() && !cell.at("record").exists());
 }
 
+#[test]
+fn a_drive_whose_serial_opens_with_a_space_is_refused_under_a_mark_without_it() {
+    let cell = seated("measure-raw-led-serial");
+    cell.fact(0, "device/serial", " SERIAL0\n");
+    cell.write("sys/class/nvme/nvme0/serial", " SERIAL0\n");
+    let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("another serial");
+    let named = "is the drive of serial \" SERIAL0\", and --drive names \"SERIAL0\"";
+    assert!(refusal.ends_with(named), "{refusal}");
+    assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+    assert!(!cell.at("record").exists());
+}
+
 const DEAF: &str = "trap 'echo INT >> \"$dir/signals\"' INT\n\
                     trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
                     sleep 20 & for turn in 1 2 3; do wait; done\n";

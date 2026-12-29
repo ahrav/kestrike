@@ -63,7 +63,7 @@ fn line(path: &Path) -> Result<String, String> {
     File::open(path)
         .and_then(|file| file.take(TEXT_MAX_BYTES).read_to_string(&mut text))
         .map_err(|error| format!("{path:?} does not read: {error}"))?;
-    match text.trim() {
+    match text.trim_end() {
         "" => Err(format!("{path:?} states nothing")),
         _ if text.len() as u64 == TEXT_MAX_BYTES => Err(format!("{path:?} states too much")),
         stated => Ok(stated.to_owned()),
@@ -179,7 +179,7 @@ impl Facts {
             let stated = entry.join("serial");
             let read = fs::read_to_string(&stated);
             let read = read.map_err(|error| format!("{stated:?} does not read: {error}"))?;
-            Ok(read.trim() == serial)
+            Ok(read.trim_end() == serial)
         })?;
         let namespaces = entries(&own, &|entry| {
             let nsid = entry.join("nsid");
