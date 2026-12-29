@@ -130,7 +130,7 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
          event: seq 2 ended host 12 era 2 instance i-0a1b2c3d\n"
     );
     assert_prints("volume#vol-0a", &volume_record().encode(), &volume_lines);
-    let page_lines = "key: page#7#1\nformat: 1\nfence: 9\nsaturated: false\nentries: 40 bytes\n\
+    let page_lines = "key: page#7#1\nformat: 1\nfence: 9 generation 0 epoch 9\nsaturated: false\nentries: 40 bytes\n\
          bytes: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n\
          bytes: 2021222324252627\n";
     assert_prints("page#7#1", &page().encode(), page_lines);
@@ -172,9 +172,9 @@ fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
     );
     let three = shard_lines(
         3,
-        "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
-        "ancestry: 2\nsuffix: session 12884901894 start 100 certified 150 end 200\n\
-         suffix: session 12884901896 start 200 certified 250 end 300\nstandby: 13\n\
+        "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 generation 3 epoch 6 capture 2 units 5\ncut: 100\n",
+        "ancestry: 2\nsuffix: session 12884901894 generation 3 epoch 6 start 100 certified 150 end 200\n\
+         suffix: session 12884901896 generation 3 epoch 8 start 200 certified 250 end 300\nstandby: 13\n\
          reach: shared\nlabel: none\nbinding: none\n",
     );
     assert_prints("shard#7", &standby_record().encode(), &three);
@@ -205,8 +205,8 @@ fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_6_and_the_who
     let lines = |format: u16| {
         shard_lines(
             format,
-            "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
-            "ancestry: 1\nsuffix: session 12884901894 start 100 certified 150 end 4294967296\nstandby: 13\n\
+            "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 generation 3 epoch 6 capture 2 units 5\ncut: 100\n",
+            "ancestry: 1\nsuffix: session 12884901894 generation 3 epoch 6 start 100 certified 150 end 4294967296\nstandby: 13\n\
              reach: shared\nlabel: none\nbinding: none\n",
         )
     };
@@ -568,7 +568,7 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
             "key: volume#vol-0b\nformat: {format}\nvolume: vol-0b\nstate: active\nsource: provisioned\n\
              lineage: none\nmodification: none\n\
              layout: units 2455207 slots 3 slot_units 818402 entries 33554432\nnext: {next}\nforced: true\n\
-             fence: 12884901898\nshard: none\n{pairs}{events}"
+             fence: 12884901898 generation 3 epoch 10\nshard: none\n{pairs}{events}"
         )
     };
     let first =
@@ -621,6 +621,35 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     }
     let census_lines = "key: standbys#3\nformat: 1\nzone: 3\nslots: 0\n";
     assert_prints("standbys#3", &census, census_lines);
+}
+
+/// A page's fence prints its number and, behind it, the quotient and the remainder of the number by 2^32, the
+/// generation and the epoch that a reader of the line otherwise divides out by hand; a fence of zero prints alone.
+/// Each expected line is worked by hand: 4 * 4294967296 is 17179869184, and 2^64 - 1 is 4294967295 * 4294967296
+/// + 4294967295. A split at another bit than the thirty-second, or one that drops a remainder of zero, fails here.
+#[test]
+fn a_page_s_fence_prints_its_generation_and_its_epoch_behind_its_number() {
+    for (fence, shown) in [
+        (0, "0"),
+        (4_294_967_295, "4294967295 generation 0 epoch 4294967295"),
+        (4_294_967_296, "4294967296 generation 1 epoch 0"),
+        (12_884_901_896, "12884901896 generation 3 epoch 8"),
+        (17_179_869_184, "17179869184 generation 4 epoch 0"),
+        (
+            u64::MAX,
+            "18446744073709551615 generation 4294967295 epoch 4294967295",
+        ),
+    ] {
+        let page = CoveragePage {
+            fence,
+            saturated: false,
+            entries: Vec::new(),
+        };
+        let lines = format!(
+            "key: page#7#0\nformat: 1\nfence: {shown}\nsaturated: false\nentries: 0 bytes\n"
+        );
+        assert_prints("page#7#0", &page.encode(), &lines);
+    }
 }
 
 #[path = "support/version.rs"]
