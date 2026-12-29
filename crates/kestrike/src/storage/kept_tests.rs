@@ -554,13 +554,13 @@ fn a_hit_in_flight_copies_its_own_bytes_behind_an_invalidation_and_a_replacement
 }
 
 #[test]
-fn a_read_asks_for_its_place_s_lines_where_its_record_ends_in_the_first_sector_of_its_last_unit() {
-    for (len, looks) in [
-        (4_096usize, true),
-        (8_192, true),
-        (4_109, true),
-        (1_000, false),
-        (4_493, false),
+fn every_hint_of_a_read_lies_outside_its_place_and_its_first_submit_copies_the_kept_bytes() {
+    for (len, kept) in [
+        (4_096usize, 1),
+        (8_192, 1),
+        (4_109, 0),
+        (1_000, 0),
+        (4_493, 0),
     ] {
         let storage = storage_keeping(8);
         let buffers = arena();
@@ -568,17 +568,24 @@ fn a_read_asks_for_its_place_s_lines_where_its_record_ends_in_the_first_sector_o
         let lease = published(&storage, &mut dev, &key(1), 0, &bytes(len, len as u64));
         let place = place_lines(&storage, lease.id().slot_index());
         assert_eq!(place.len(), 3, "premise: the slot has a place");
+        let bytes = place[0].0..place[0].0 + 136;
         let (op, hinted) = logged(|| dev.volume.read(lease.duplicate(), u64::MAX));
         assert!(op.is_ok(), "{len}: the read begins");
-        let asked: Vec<_> = (hinted.iter().copied())
-            .filter(|line| place.contains(line))
-            .collect();
-        let expected = if looks { place } else { Vec::new() };
         assert_eq!(
-            asked, expected,
-            "{len}: a read asks for the three lines of its place once, where its plan looks at the place: a \
-             record of two units or more that ends within a sector of its last unit's start; the wrong form \
-             asks from the lookahead for every slot, or for none"
+            dev.volume.report().reads_kept,
+            kept,
+            "premise, {len}: the first submit copies the kept bytes of a record whose last unit holds 128 \
+             bytes or fewer, and of no other"
+        );
+        let asked: Vec<_> = (hinted.iter().copied())
+            .filter(|(line, _)| bytes.contains(line))
+            .collect();
+        assert_eq!(
+            asked,
+            Vec::new(),
+            "{len}: every hint a read logs lies outside its place: the first submit's look loads the tag and copies \
+             the bytes in one pass, three lines at the most; the wrong form requests the \
+             place's lines where the read takes its record's locator, or from the lookahead for every slot"
         );
     }
 }

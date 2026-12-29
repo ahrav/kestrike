@@ -1491,13 +1491,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn request(pool: &Pool, id: AllocationId, key: &Key) -> RawRead {
         // The columns' stores precede the publication's `Release` install, or the restored install's `Release` exchange, in one gate hold. A lookup's right comes from an `Acquire` load of the slot word that reads that write or its release sequence; a follower's comes after `fill::observe`'s `Acquire` load of the departed fill record, which pairs with the `Release` store `depart_held` makes after `bind`; the publisher's own lease follows `bind` on its thread. The held right keeps the return from clearing the columns, so relaxed loads see the slot's record generation and cache version.
         let slot = id.slot().0;
-        let locator = pool.records()[slot].locator();
-        // The locator is first read here, ahead of the first submit, which looks at the place of a record that may keep a tail.
-        if may_keep_tail(locator) {
-            pool.kept().hint(slot);
-        }
         RawRead {
-            locator,
+            locator: pool.records()[slot].locator(),
             key: *key,
             allocation: id.record_tag(),
             session: pool.generations()[slot].load(Ordering::Relaxed),
