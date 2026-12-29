@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `f2e0699fad4eaf858fb21fc251db2f452c008bb5`, for the device kind `ebs`.
+The cited places were read at commit `de8caeae1f3608fbf8a6cced590884acb1f0d075`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text. The words of
 `QuarantineUntilBarrier` of `crates/kestrike/src/storage/checkpoint.rs` on the start of the
@@ -693,11 +693,12 @@ The places differ on three more points.
   "roll.volume_read && *view > views", "Step::StopFills if !self.capture_runs()" and
   "Step::StopFills if transfers(&planned) && !roll.standby_enrolled"; `capture_runs`:
   "(self.capture.as_ref()).is_some_and(|capture| capture.start_at != u64::MAX)" "&& self.open != Open::Stopped"
-  (before using the first view, `roll_start` performs `Step::Resume(Resume::Deadline)` if the turn has reached
-  the capped deadline from receipt: "if now >= received_us.saturating_add(deadline_us)"; for the running
+  (before using the first view, `roll_start` performs `Step::Resume(Resume::Deadline)` if the clock, read at
+  that step, has reached the capped deadline from receipt:
+  "if clock() >= received_us.saturating_add(deadline_us)"; for the running
   drain's deadline see `crates/kestrike/src/failover/planned/machine.rs`, `Planned::draining`:
   "self.now_us >= self.deadline_at_us"); `crates/kestrike/src/host/duties_roll.rs`, `roll_turn`:
-  "0 => Some(Input::Clock(now)),"; `perform`:
+  "0 => Some(Input::Clock(read)),"; `perform`:
   "Step::StopFills => owner.drain(DrainStage::Fills, now)," "Step::Capture =>").
   The fills stage refuses a fresh PUT BEGIN at fill admission; when the drain leaves open admission after the
   volume-loss check, it ends each live upload not already draining and leaves an already queued PUT RESULT in
