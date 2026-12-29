@@ -25,10 +25,11 @@ use std::mem;
 use std::ops::Range;
 
 use super::super::device::{
-    Admission, CommandTable, CommandToken, ControllerEvent, Disk, Failure, Operation, PoolKind,
-    Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
+    Admission, CommandTable, CommandToken, ControllerEvent, Disk, Failure, IO_UNIT, Operation,
+    PoolKind, Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
 };
 use super::super::geometry::extent_count;
+use super::super::image::PoolDescriptor;
 use super::super::kept::{Kept, kept_len};
 use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
@@ -36,9 +37,10 @@ use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_head
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
-    Carried, ChunkFold, ChunkTables, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
+    Carried, ChunkFold, ChunkTables, Command, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
     ReadStatus, Stage, Tail, VerifiedReadInfo, Verifying,
 };
+use super::touches::Touches;
 use super::write::Ending;
 
 const ARRIVAL_HINTS: usize = 2;
@@ -814,6 +816,20 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         {
             let authority = record.authority;
             let ended = matches!(record.stage, Stage::Ended) && !record.outstanding();
+            if let Some((_, _, span)) = noted.reading {
+                let command = Command {
+                    start_unit: span.start_unit(),
+                    len: span.len_units().saturating_mul(IO_UNIT as u32),
+                    ..Command::default()
+                };
+                counted(
+                    &mut self.touches,
+                    self.descriptor,
+                    self.session,
+                    record,
+                    &command,
+                );
+            }
             debug_assert!(
                 self.read_free < self.read_commands,
                 "a read terminal applies to a command the share counts"
@@ -841,7 +857,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             return;
         }
-        if record.ahead.tokens().any(|ahead| ahead == token) {
+        if let Some(command) = record.ahead.command_of(token) {
+            counted(
+                &mut self.touches,
+                self.descriptor,
+                self.session,
+                record,
+                &command,
+            );
             debug_assert!(
                 self.read_free < self.read_commands,
                 "a read terminal applies to a command the share counts"
@@ -893,6 +916,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         record.token = None;
+        counted(
+            &mut self.touches,
+            self.descriptor,
+            self.session,
+            record,
+            &record.command,
+        );
         debug_assert!(
             self.read_free < self.read_commands,
             "a read terminal applies to a command the share counts"
@@ -1367,4 +1397,26 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
         Stage::Verifying(verifying) => Some(verifying),
         _ => None,
     }
+}
+
+fn counted(
+    touches: &mut Option<Touches>,
+    descriptor: &PoolDescriptor,
+    session: u64,
+    record: &ReadRecord<'_>,
+    command: &Command,
+) -> bool {
+    let Some(touches) = touches.as_mut() else {
+        return false;
+    };
+    let Some(range) = descriptor.device_range(command.start_unit, command.offset, command.len)
+    else {
+        return false;
+    };
+    let units = match record.sequence {
+        Some(_) => u32::MAX,
+        None => record.expected.len_units,
+    };
+    let object = record.right.map(|id| (id.slot().0, units));
+    touches.read(object, session, range.start(), range.byte_len())
 }

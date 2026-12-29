@@ -1420,10 +1420,10 @@ pub use volume::{
     Fenced, FillHold, GateRefusal, GateStep, GeometryRefusal, Grant, HeldCause, HitChunk, HitFold,
     HitNote, HitResult, HitTaker, KeyReadError, LoadedEnds, MAX_CPUS, MAX_READ_AHEAD, MemberCount,
     NOTE_WORDS, NextStart, OpenReason, PhaseReport, PlanMember, PlanShort, RECOVERY_PHASES,
-    RECOVERY_TRANSITIONS, RESULT_WORDS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus,
-    RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport, StartRefusal, TickConfig,
-    TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry,
-    VolumeReport, VolumeWatermarks, WriteProgress,
+    RECOVERY_TRANSITIONS, RESULT_WORDS, ReadCount, ReadEvent, ReadOp, ReadRefusal, ReadRefused,
+    ReadStatus, RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport, StartRefusal,
+    TickConfig, TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig,
+    VolumeGeometry, VolumeReport, VolumeWatermarks, WriteProgress,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};

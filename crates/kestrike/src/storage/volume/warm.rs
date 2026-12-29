@@ -2525,6 +2525,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         warm.stage = Stage::Done;
         self.recovery.warm_installed(warm.installed);
+        if let Some(touches) = self.touches.as_mut().filter(|_| warm.installed > 0) {
+            touches.loaded();
+        }
         // No job is live at the commit and the attach keeps the helpers at or below the job limit, so each of the
         // helpers' free jobs reserves; the pieces and pairs a refused reservation leaves are freed here on the owner.
         if let Some(helpers) = self.metadata.helpers.as_mut() {

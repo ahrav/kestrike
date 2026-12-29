@@ -122,6 +122,7 @@ pub(super) struct Plan {
     read_share: ReadShare,
     whole_unit: bool,
     one_copy: bool,
+    counts: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
     /// `Lending::bytes` and `Lending::new` use the same pair: total fill records across all index shards, then piece count.
@@ -407,6 +408,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_share: ReadShare,
     pub(super) whole_unit: bool,
     pub(super) one_copy: bool,
+    pub(super) touches: Option<super::touches::Touches>,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
@@ -615,6 +617,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 read_share,
                 whole_unit,
                 one_copy,
+                counts,
                 order,
                 following,
                 lending,
@@ -741,6 +744,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             whole_unit,
             one_copy,
+            touches: counts.then(|| {
+                let bytes = composed.geometry.volume_units() * IO_UNIT as u64;
+                super::touches::Touches::new(composed.slot_count, bytes)
+            }),
             order,
             write_held: 0,
             open_writes: u32::MAX,
@@ -1062,6 +1069,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ]
         .into_iter()
         .fold(0usize, usize::saturating_add);
+        let counts = AttachShape::facts(facts.kind).read_count;
+        let arrays = arrays.saturating_add(match counts {
+            true => super::touches::Touches::bytes(composed.slot_count, raw_bytes),
+            false => 0,
+        });
         let command = size_of::<Option<super::metadata::Command<'a>>>();
         let table = CommandTable::<D>::metadata_bytes(depth)
             .saturating_add(reservation_slot_bytes(driven.reservation));
@@ -1126,6 +1138,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share: facts.read_share,
             whole_unit: AttachShape::facts(facts.kind).whole_unit,
             one_copy: AttachShape::facts(facts.kind).one_copy,
+            counts,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
             lending,
@@ -2296,6 +2309,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             clock: self.clock.report,
             ..self.report
         }
+    }
+
+    pub fn read_count(&self) -> Option<super::touches::ReadCount> {
+        self.touches.as_ref().map(super::touches::Touches::report)
     }
 
     /// The volume's counters where they lie: [`Self::report`] without the clock report, which reads its default
