@@ -4082,6 +4082,98 @@ fn file_log_raises_held_marks_in_place_and_records_new_marks_whole() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// A client returns to its earlier alarm only behind a log write that made its marks durable under the log's
+/// name, so every admitted client's watermark is one the log holds (WATERMARK). The client reads two pages it
+/// holds no mark for, and a raise that brings two new marks records the log whole. Another log's file is
+/// renamed over the name during that record, at the record's directory open, behind the writer's own look at
+/// the name: the record refuses, both reads answer the log's error, the client stays withdrawn under the log
+/// alarm, and the path holds the other log's file, by inode and bytes. The control renames nothing: both reads
+/// return their pages, the alarm stays clear, and the path loads the client's watermark.
+#[test]
+fn a_whole_record_whose_file_lost_the_log_s_name_fails_the_reads_it_raised_for_and_withdraws_the_client()
+ {
+    use std::cell::Cell;
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+
+    use super::store::{Alarm, FileLog};
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = fresh_directory("watermark-lost-name");
+    let (path, other) = (directory.join("mark"), directory.join("other"));
+    let store = Shared::new();
+    let keys = paged(&store, 2);
+    let seeded = |at: &PathBuf| {
+        let mut log = FileLog::new(at.clone()).unwrap();
+        log.record(&Watermark::default()).unwrap();
+        log
+    };
+    let mut seen = Vec::new();
+    for renames in [true, false] {
+        let mut their = Client::open(store.clone(), seeded(&other)).unwrap();
+        their.read::<CoveragePage>(keys[0]).unwrap();
+        drop(their);
+        let held = (
+            std::fs::metadata(&other).unwrap().ino(),
+            std::fs::read(&other).unwrap(),
+        );
+        // The open's reload opens the directory as well, so the rename is scripted behind the open.
+        let mut owner = Client::open(store.clone(), seeded(&path)).unwrap();
+        let renamed = Rc::new(Cell::new(false));
+        let (flag, from, to) = (Rc::clone(&renamed), other.clone(), path.clone());
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if renames && step == RecordStep::DirectoryOpen && !flag.replace(true) {
+                    std::fs::rename(&from, &to).unwrap();
+                }
+            }),
+        }));
+        let reads = owner.read_all::<CoveragePage>(&keys);
+        SCRIPT.set(None);
+        assert_eq!(renamed.get(), renames, "the rename point was reached");
+        let reads: Vec<_> = reads.into_iter().map(|read| read.map(|_| ())).collect();
+        let alarm = owner.alarm();
+        let next = owner.read::<CoveragePage>(keys[0]).map(|_| ());
+        let named = (
+            std::fs::metadata(&path).unwrap().ino(),
+            std::fs::read(&path).unwrap(),
+        );
+        let loaded = FileLog::new(path.clone()).unwrap().load().unwrap();
+        seen.push((
+            renames,
+            reads,
+            alarm,
+            next,
+            named == held,
+            &loaded == owner.watermark(),
+        ));
+        for name in [&path, &other] {
+            std::fs::remove_file(name).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let (log, withdrawn) = (Err(StoreError::Log), Err(StoreError::Withdrawn));
+    assert_eq!(
+        seen,
+        [
+            (true, vec![log, log], Alarm::Log, withdrawn, true, false),
+            (
+                false,
+                vec![Ok(()), Ok(())],
+                Alarm::Clear,
+                Ok(()),
+                false,
+                true
+            ),
+        ],
+        "each row: whether another log's file is renamed over the name during the record, the two reads, the \
+         alarm behind them, the next read, whether the path holds the other log's file, and whether the path \
+         loads the client's watermark"
+    );
+}
+
 /// A batch that reads one key twice and then fails its log write fails both results: the second read observed the
 /// mark the first raised, and the log holds neither.
 #[test]

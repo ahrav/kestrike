@@ -4,11 +4,12 @@ use super::watermark::Watermark;
 use super::{FileLog, Key, Version, WatermarkLog};
 use crate::bind::fixture::temp_base;
 use crate::net::ownership::Shard;
-/// A record keeps the handle of the file it wrote for in-place raises, so a raise writes that file whatever file
-/// the path names afterwards, and refuses `NotFound` once the path names another: a later load of the path reads
-/// none of the raise. Here another writer renames its file over the path during the record, at the record's
-/// directory open, after the record's own rename. The sibling renames after the record returns. Each raise refuses
-/// `NotFound` with the other file intact; the control renames nothing, and the raise is loaded.
+/// A record keeps the handle of the file it wrote for in-place raises only where the path names that file when
+/// the record returns, and a raise writes that file and refuses `NotFound` once the path names another: a later
+/// load of the path reads none of the raise. Here another writer renames its file over the path during the
+/// record, at the record's directory open, after the record's own rename: the record refuses `NotFound`, the
+/// path holds the other file, and the case makes no raise. The sibling renames after the record returns, and
+/// its raise refuses `NotFound` with the other file intact; the control renames nothing, and the raise is loaded.
 #[test]
 fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_file() {
     use std::cell::Cell;
@@ -59,7 +60,6 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
         let mut log = FileLog::new(path.clone()).unwrap();
         let recorded = log.record(&ours).map_err(|error| error.kind());
         SCRIPT.set(None);
-        assert_eq!(recorded, Ok(()), "{case}: the record");
         assert_eq!(
             renamed.get(),
             during,
@@ -68,29 +68,125 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
         if case == "after record" {
             std::fs::rename(&other, &path).unwrap();
         }
-        let raise = log
-            .raise(&raised, &[ours_key])
-            .map_err(|error| error.kind());
-        seen.push((case, raise, load()));
+        let raise = match during {
+            true => None,
+            false => Some(
+                log.raise(&raised, &[ours_key])
+                    .map_err(|error| error.kind()),
+            ),
+        };
+        seen.push((case, recorded, raise, load()));
         std::fs::remove_file(&other).ok();
     }
     std::fs::remove_dir_all(&directory).unwrap();
+    let lost = Err(std::io::ErrorKind::NotFound);
     assert_eq!(
         seen,
         [
-            (
-                "during record",
-                Err(std::io::ErrorKind::NotFound),
-                Ok(theirs.clone())
-            ),
-            (
-                "after record",
-                Err(std::io::ErrorKind::NotFound),
-                Ok(theirs)
-            ),
-            ("control", Ok(()), Ok(raised)),
+            ("during record", lost, None, Ok(theirs.clone())),
+            ("after record", Ok(()), Some(lost), Ok(theirs)),
+            ("control", Ok(()), Some(Ok(())), Ok(raised)),
         ],
-        "each case: the raise and a later load of the path"
+        "each case: the record, the raise where the case makes one, and a later load of the path"
+    );
+}
+
+/// A whole record and a seed return success, and keep the file they wrote for in-place raises, only where the
+/// log's name links that file behind the directory's sync: a file the name does not link holds marks that no
+/// load of the name reads. Each row changes the name once, at the write's directory open, behind the writer's
+/// own look at the name: another log's file is renamed over it, it is unlinked, or the written file is renamed
+/// aside, which leaves that file one link. Each of the three writes refuses `NotFound`, and the path then holds
+/// the other log's file, by inode and bytes, or names nothing. The log keeps no open file behind the refusal,
+/// so the raise that follows records whole and a load of the path reads its marks. The control changes
+/// nothing: its write returns, and the path holds the written file.
+#[test]
+fn a_record_and_a_seed_refuse_a_file_that_lost_the_log_s_name_ahead_of_the_directory_s_sync_and_keep_no_open_file()
+ {
+    use std::cell::Cell;
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-lost-name", 0o700);
+    let [path, other, aside] = ["mark", "other", "aside"].map(|name| directory.join(name));
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    let theirs = marked(Key::Page(Shard::new(2).unwrap(), 0), 5);
+    let (first, raised) = (marked(key, 1), marked(key, 2));
+    let mut seen = Vec::new();
+    for write in ["record", "seed"] {
+        for change in ["renamed over", "unlinked", "renamed aside", "control"] {
+            for name in [&path, &aside] {
+                std::fs::remove_file(name).ok();
+            }
+            FileLog::new(other.clone())
+                .unwrap()
+                .record(&theirs)
+                .unwrap();
+            let held = (
+                std::fs::metadata(&other).unwrap().ino(),
+                std::fs::read(&other).unwrap(),
+            );
+            let changed = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&changed);
+            let (name, from, to) = (path.clone(), other.clone(), aside.clone());
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step != RecordStep::DirectoryOpen || flag.replace(true) {
+                        return;
+                    }
+                    match change {
+                        "renamed over" => std::fs::rename(&from, &name).unwrap(),
+                        "unlinked" => std::fs::remove_file(&name).unwrap(),
+                        "renamed aside" => std::fs::rename(&name, &to).unwrap(),
+                        _ => {}
+                    }
+                }),
+            }));
+            let mut log = FileLog::new(path.clone()).unwrap();
+            let written = match write {
+                "record" => log.record(&first),
+                _ => log.seed(),
+            };
+            SCRIPT.set(None);
+            assert!(
+                changed.get(),
+                "{write}, {change}: the write reached its directory open"
+            );
+            let named = std::fs::symlink_metadata(&path)
+                .map(|meta| (meta.ino(), std::fs::read(&path).unwrap()) == held)
+                .map_err(|error| error.kind());
+            let raise = log.raise(&raised, &[key]).map_err(|error| error.kind());
+            let loaded = FileLog::new(path.clone()).unwrap().load();
+            seen.push((
+                write,
+                change,
+                written.map_err(|error| error.kind()),
+                named,
+                raise,
+                loaded.map_err(|error| error.kind()),
+            ));
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let rows = |write| {
+        [
+            ("renamed over", Err(NotFound), Ok(true)),
+            ("unlinked", Err(NotFound), Err(NotFound)),
+            ("renamed aside", Err(NotFound), Err(NotFound)),
+            ("control", Ok(()), Ok(false)),
+        ]
+        .map(|(change, written, named)| (write, change, written, named, Ok(()), Ok(raised.clone())))
+    };
+    assert_eq!(
+        seen,
+        [rows("record"), rows("seed")].concat(),
+        "each row: the write, the change of the name at its directory open, the write's answer, whether the path \
+         holds the other log's file or the error of its lookup, the raise behind the write, and a later load \
+         of the path"
     );
 }
 
