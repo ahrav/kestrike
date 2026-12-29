@@ -515,7 +515,11 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
 /// that its line feed does not end, are no child either. A `start` line whose command holds no byte is no
 /// child and ends the child ahead of it as every whole `start` line does: the `status` behind it, which
 /// names that child, is read for none, where a reader that took the line would give a second child. One
-/// whose command begins with a space is a child, with that space.
+/// whose command begins with a space is a child, with that space. Between its tick and its command a
+/// `start` line may hold the field of its child's image digest: with 64 lowercase hexadecimal digits
+/// there, with the word `unread` there, and with no such field, the line is the same child with its
+/// tick and its command, where a reader of the form without the field would read the first two as no
+/// child. With 63 digits there, and with a field of another name there, it is none.
 #[test]
 fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_order() {
     let record = concat!(
@@ -600,6 +604,26 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         .map(|run| run.command)
         .collect();
     assert_eq!(commands, [b" run".to_vec()]);
+    let stated = |field: &str| {
+        let line = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=6 ";
+        runs(format!("{line}{field}command=/bin/owner run\n").as_bytes())
+    };
+    let child = Run {
+        tick: Some(6),
+        phase: None,
+        first_status_us: None,
+        last_status_us: None,
+        ..running.clone()
+    };
+    let digits = "0123456789abcdef".repeat(4);
+    let digest = format!("executable-sha256={digits} ");
+    for field in [digest.as_str(), "executable-sha256=unread ", ""] {
+        assert_eq!(stated(field), std::slice::from_ref(&child), "{field:?}");
+    }
+    let short = format!("executable-sha256={} ", &digits[1..]);
+    for field in [short.as_str(), "executable=unread "] {
+        assert_eq!(stated(field), Vec::<Run>::new(), "{field:?}");
+    }
     let again = concat!(
         "start volume=vol-0a incarnation=8 at_us=1500 pid=47 started=none command=/bin/owner run\n",
         "status volume=vol-0a incarnation=8 at_us=1510 phase=Serving\n",

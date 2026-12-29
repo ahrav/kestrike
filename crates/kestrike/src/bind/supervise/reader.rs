@@ -53,6 +53,7 @@ use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, PHASES, Phase, WITHDRAWALS, Withdrawal};
 use crate::host::link::Incarnation;
+use crate::version::{DIGEST, digest};
 
 /// The most of a record's end that [`newest`] and [`recorded`] read, 16 MiB.
 const TAIL_BYTES: u64 = 1 << 24;
@@ -293,7 +294,9 @@ pub fn read(record: &[u8]) -> Reading {
 /// byte or right behind a line feed, for its children in the record's order
 /// (BYTES-IN, RUNS-BY-ORDER, WHOLE-LINES-ONLY). Each whole line of the kind `start` ends the child ahead of
 /// it, whether or not it reads: a `start` line whose three fields, process ID, start tick or command line
-/// do not read as the writer writes them is no child, and the lines behind it are read for none. A start
+/// do not read as the writer writes them is no child, and the lines behind it are read for none. Between
+/// the tick and the command a line holds nothing, or the one field of its child's image digest, which a
+/// later writer puts there: a line with another word in that place is no child. A start
 /// whose write left no whole line is no boundary: the lines behind that part are read for the child ahead
 /// of it. A child takes no line behind its `end` line.
 pub fn runs(record: &[u8]) -> Vec<Run> {
@@ -344,9 +347,13 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
 }
 
 /// A `start` line as one child, from its head and its own fields: the process ID, the tick the process
-/// started in or `none`, and the command line to the line's end. A line whose command holds no byte is no
-/// child: the process table shows a command line of no bytes for a process that has ended and for a thread
-/// of the kernel, so the kill's comparison of the command line would hold for either.
+/// started in or `none`, the digest's field where the line holds it, and the command line to the line's
+/// end. The digest's field is the word [`DIGEST`] with 64 lowercase hexadecimal digits or the word
+/// `unread`; its value is read for its form and not kept. A line with any other word between the tick and
+/// the command, or with a digest of another form, is no child: no word is skipped. A line whose command
+/// holds no byte is no child: the process table shows a command line of no bytes for a process that has
+/// ended and for a thread of the kernel, so the kill's comparison of the command line would hold for
+/// either.
 fn begun(head: &Head, own: &[u8]) -> Option<Run> {
     let start = started(head, own)?;
     let mut fields = own.splitn(3, |byte| *byte == b' ').skip(1);
@@ -354,7 +361,16 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
         "none" => None,
         tick => Some(tick.parse().ok()?),
     };
-    let command = fields.next()?.strip_prefix(b"command=")?.to_vec();
+    let mut rest = fields.next()?;
+    if let Some(stated) = rest.strip_prefix(DIGEST.as_bytes()) {
+        let mut stated = stated.splitn(2, |byte| *byte == b' ');
+        let image = std::str::from_utf8(stated.next()?).ok()?;
+        if image != "unread" {
+            digest(image)?;
+        }
+        rest = stated.next()?;
+    }
+    let command = rest.strip_prefix(b"command=")?.to_vec();
     if command.is_empty() {
         return None;
     }
