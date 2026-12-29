@@ -206,8 +206,11 @@ fn the_linux_platform_locks_this_program_or_names_the_limit_it_read() {
     match LinuxPlatform.lock_program() {
         Ok(bytes) => {
             assert!(bytes > 0);
-            assert!(status_kb("VmLck:") * 1024 >= bytes, "{bytes}");
-            assert!(locked_at(here));
+            // AddressSanitizer's `mlock` returns 0 and leaves the pages unlocked.
+            if !cfg!(kestrike_asan) {
+                assert!(status_kb("VmLck:") * 1024 >= bytes, "{bytes}");
+                assert!(locked_at(here));
+            }
         }
         Err(unlocked) => {
             let (soft, hard) = limit();
