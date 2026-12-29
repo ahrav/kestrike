@@ -13,7 +13,10 @@ use super::datagram::PeerId;
 use super::frame::DATA_DIGEST_LEN;
 use super::geometry::FRAGMENT_LEN;
 use super::hit_walk::{Made, Named};
-use crate::storage::{ChunkFold, Crc32c, HitNote, HitResult, ReadOp, RunningCrc, ZeroRuns};
+use crate::storage::{
+    ChunkFold, Crc32c, EngineBudget, EngineBudgetExceeded, HitNote, HitResult, ReadOp, RunningCrc,
+    ZeroRuns,
+};
 
 const FRAGMENT: u64 = FRAGMENT_LEN as u64;
 
@@ -69,8 +72,7 @@ impl Walks {
         let entry = size_of::<u32>() + DATA_DIGEST_LEN;
         slots
             .checked_mul(size_of::<Walk>() + size_of::<Absorbed>())?
-            .checked_add(slots.checked_mul(fragments)?.checked_mul(entry)?)?
-            .checked_add(BEHIND * size_of::<Behind>())
+            .checked_add(slots.checked_mul(fragments)?.checked_mul(entry)?)
     }
 
     pub(super) fn new(crc: Crc32c, read_ops: u32, fragments: usize) -> Self {
@@ -89,7 +91,7 @@ impl Walks {
         };
         let slots = read_ops as usize;
         Self {
-            behind: Vec::with_capacity(BEHIND),
+            behind: Vec::new(),
             crc,
             runs: ZeroRuns::new(),
             walks: vec![idle; slots].into_boxed_slice(),
@@ -276,6 +278,19 @@ impl Walks {
         })
     }
 
+    pub(super) const fn behind_charge() -> usize {
+        BEHIND * size_of::<Behind>()
+    }
+
+    pub(super) fn hold_behind(
+        &mut self,
+        budget: &mut EngineBudget,
+    ) -> Result<(), EngineBudgetExceeded> {
+        budget.charge(Self::behind_charge())?;
+        self.behind = Vec::with_capacity(BEHIND);
+        Ok(())
+    }
+
     pub(super) fn forget_behind(&mut self) {
         self.behind.clear();
     }
@@ -434,6 +449,6 @@ impl<S: Fn(ReadOp) -> Option<Session>> ChunkFold for Lent<'_, S> {
     }
 
     fn holds_another(&self) -> bool {
-        self.walks.behind.len() < BEHIND
+        self.walks.behind.len() < self.walks.behind.capacity()
     }
 }
