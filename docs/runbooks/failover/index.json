@@ -2255,6 +2255,11 @@
      "path": "crates/kestrike/src/host/plan.rs",
      "symbol": "pub fn starting",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/way_back.rs",
+     "symbol": "pub(super) fn admits",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -4216,6 +4221,11 @@
     {
      "path": "crates/kestrike/src/failover/records.rs",
      "symbol": "pub(crate) fn within_limit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/spells.rs",
+     "symbol": "pub(super) fn hear",
      "sha256": null
     }
    ],
