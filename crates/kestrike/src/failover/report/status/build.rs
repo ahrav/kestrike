@@ -54,7 +54,7 @@ use super::part::{
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
-use crate::failover::loss::{Health, Phase as ReceiptPhase};
+use crate::failover::loss::{Health, Phase as ReceiptPhase, tick_judges};
 use crate::failover::reconcile;
 use crate::failover::records::{
     ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -122,7 +122,7 @@ pub struct Memory {
     /// LOST-CARRIED: per shard, the active volume whose judgement last read lost.
     lost: BTreeMap<Shard, VolumeId>,
     /// EXHAUSTED-CARRIED: the shards the last tick counted under `Blocker::ReplacementExhausted`. A shard with an
-    /// entry in `lost` holds its count by that volume; any other holds it by its tenure's bound instance.
+    /// entry in `lost` holds its count by that volume; any other holds it by the evidence of its tenure.
     exhausted: BTreeSet<Shard>,
     /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
     /// alarm beginning.
@@ -130,8 +130,6 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// EXHAUSTED-CARRIED: a shard counted with no lost volume keeps its count on a tick that leaves its bound
-    /// instance unjudged. `judged` is true where the tick read the shard's record and a whole instance listing.
     pub(crate) fn keeps_exhausted(&self, shard: Shard, judged: bool) -> bool {
         !judged && self.exhausted.contains(&shard) && !self.lost.contains_key(&shard)
     }
@@ -554,7 +552,7 @@ impl<'a> Builder<'a> {
                 self.lost.insert(status.shard, volume);
                 count_one(&mut self.part.volumes[health_at(Some(Health::Lost))]);
             }
-            self.exhausted(status, kept.map(|volume| (volume, false)));
+            self.exhausted(status, None, kept.map(|volume| (volume, false)));
             return class;
         };
         let record = &records.record;
@@ -590,7 +588,7 @@ impl<'a> Builder<'a> {
             let judged = records.judgement.health == Some(Health::Lost);
             (record.active, judged && self.serves(status.shard, record))
         });
-        self.exhausted(status, lost);
+        self.exhausted(status, Some(records), lost);
         self.attaches(&records.active);
         if records.active.volume == record.active && records.active.ended(record.owner) {
             count_one(&mut self.part.owners_ended);
@@ -638,7 +636,12 @@ impl<'a> Builder<'a> {
         Some(Health::Lost)
     }
 
-    fn exhausted(&mut self, status: &ShardStatus, lost: Option<(VolumeId, bool)>) {
+    fn exhausted(
+        &mut self,
+        status: &ShardStatus,
+        records: Option<&ShardRecords>,
+        lost: Option<(VolumeId, bool)>,
+    ) {
         let shard = status.shard;
         let read = status.blocker == Some(Blocker::ReplacementExhausted);
         let unread = matches!(status.state, ShardState::Unobserved(_));
@@ -648,8 +651,12 @@ impl<'a> Builder<'a> {
             }
             (Some(_), None) => false,
             (None, _) => {
-                let judged = !unread && self.part.flags.instances;
-                self.memory.keeps_exhausted(shard, judged)
+                let listed = (self.part.flags.instances, self.part.flags.volumes);
+                let judged = match records {
+                    Some(held) => tick_judges(held, Some(self.verdict(held.record.owner)), listed),
+                    None => listed.0,
+                };
+                self.memory.keeps_exhausted(shard, !unread && judged)
             }
         };
         let kept =

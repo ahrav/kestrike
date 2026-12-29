@@ -31,7 +31,7 @@ use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{Block, BlockHole, open};
-use crate::storage::recovery::delta_tests::packed_at;
+use crate::storage::recovery::delta_tests::{packed_at, renamed};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{MAINTENANCE_LEN, OfKind, read_back};
 use crate::storage::warm_sim::{
@@ -120,6 +120,7 @@ struct History {
     /// `returned(lsn, issue)` names the bytes the block's zero-based read `issue` returns.
     returned: fn(u64, usize) -> Returned,
     torn: bool,
+    joined: bool,
     kind: Option<crate::bind::DeviceKind>,
 }
 
@@ -130,6 +131,7 @@ const AT_REST: History = History {
     buffer: 0,
     returned: |_, _| Returned::Rest,
     torn: false,
+    joined: false,
     kind: None,
 };
 
@@ -257,6 +259,16 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
     }
     let recorded = shard_now(&records).ancestry.as_slice().first().copied();
     let owner = recorded.expect("premise: the record names the owner's suffix");
+    if history.joined {
+        let at = block_unit(LAST) as usize * IO_UNIT;
+        let block = Block {
+            shard: shard(),
+            session: owner.session,
+            lsn: LAST,
+        };
+        let named = renamed(block, START, &a.media.borrow()[at..at + IO_UNIT]);
+        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&named[..]);
+    }
 
     let unit_at = |lsn: u64| block_unit(lsn) as usize * IO_UNIT;
     let lsns = START..START + suffix.len() as u64;
@@ -484,64 +496,106 @@ fn a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted
 }
 
 #[test]
-fn a_command_of_two_blocks_whose_first_never_landed_is_the_tail_on_hdd_and_damage_on_ebs_at_a_takeover()
+fn a_command_of_two_blocks_whose_first_never_landed_is_the_tail_and_a_lost_block_under_a_later_command_is_damage_on_every_kind()
  {
     use crate::bind::DeviceKind;
     for removal in [Removal::Invalidated, Removal::Evicted, Removal::Replaced] {
-        let torn = |kind: DeviceKind| {
-            let history = History {
-                torn: true,
-                kind: Some(kind),
-                ..AT_REST
+        for kind in [DeviceKind::Hdd, DeviceKind::Ebs, DeviceKind::Nvme] {
+            let gone = |joined: bool| {
+                let history = History {
+                    torn: true,
+                    joined,
+                    kind: Some(kind),
+                    ..AT_REST
+                };
+                recovered_under(removal, Tail::Whole, history)
             };
-            recovered_under(removal, Tail::Whole, history)
+            let torn = gone(true);
+            assert!(
+                torn.reserved && torn.sealed == [START, LAST] && torn.certified == Some(START),
+                "premise, {removal:?} {kind}: the owner's uncertified suffix holds sealed blocks 0 and 1: {torn:?}"
+            );
+            assert!(
+                torn.holes == [None, None] && torn.fenced,
+                "premise, {removal:?} {kind}: block 1 passes its checks and C fenced every page: {torn:?}"
+            );
+            assert!(
+                torn.outcome == MetadataOutcome::Open && torn.live,
+                "{removal:?} {kind}: {torn:?}"
+            );
+            assert_eq!(
+                (torn.damage, torn.tails, torn.behind),
+                (0, 1, 1),
+                "{removal:?} {kind}: {torn:?}"
+            );
+            let named = match removal {
+                Removal::Invalidated => Answer::Missing,
+                Removal::Evicted | Removal::Replaced => Answer::Bytes(content(NAMED)),
+            };
+            let answers: Vec<_> = (1..=COUNT)
+                .map(|n| match n {
+                    NAMED => (n, named.clone()),
+                    _ => (n, Answer::Bytes(content(n))),
+                })
+                .collect();
+            assert_eq!(torn.answers, answers, "{removal:?} {kind}");
+            assert_eq!(
+                (torn.omitted, torn.covers),
+                (
+                    u64::from(removal == Removal::Invalidated),
+                    removal == Removal::Invalidated
+                ),
+                "{removal:?} {kind}: {torn:?}"
+            );
+            let lost = gone(false);
+            assert_eq!(
+                (lost.damage, lost.tails, lost.behind),
+                (1, 0, 0),
+                "{removal:?} {kind}: {lost:?}"
+            );
+            assert!(
+                lost.outcome != MetadataOutcome::Open && !lost.live,
+                "{removal:?} {kind}: {lost:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_second_read_that_differs_holds_the_load_behind_a_torn_command_on_hdd() {
+    use crate::bind::DeviceKind;
+    use crate::storage::LoadRefusal;
+    let hole: fn(u64, usize) -> Returned = |lsn, issue| match (lsn, issue) {
+        (START, 1) => Returned::Misread,
+        _ => Returned::Rest,
+    };
+    let behind: fn(u64, usize) -> Returned = |lsn, issue| match (lsn, issue) {
+        (LAST, 1) => Returned::Misread,
+        _ => Returned::Rest,
+    };
+    let differing = [
+        ("the hole's second read", hole),
+        ("the second read of the block behind the hole", behind),
+    ];
+    for (read, returned) in differing {
+        let history = History {
+            torn: true,
+            joined: true,
+            kind: Some(DeviceKind::Hdd),
+            returned,
+            ..AT_REST
         };
-        let hdd = torn(DeviceKind::Hdd);
-        assert!(
-            hdd.reserved && hdd.sealed == [START, LAST] && hdd.certified == Some(START),
-            "premise, {removal:?}: the owner's uncertified suffix holds sealed blocks 0 and 1: {hdd:?}"
-        );
-        assert!(
-            hdd.holes == [None, None] && hdd.fenced,
-            "premise, {removal:?}: block 1 passes its checks and C fenced every page: {hdd:?}"
-        );
-        assert!(
-            hdd.outcome == MetadataOutcome::Open && hdd.live,
-            "{removal:?}: {hdd:?}"
+        let seen = recovered_under(Removal::Evicted, Tail::Whole, history);
+        assert_eq!(
+            seen.issues,
+            [2, 2],
+            "{read}: the hole and the block behind it are each read twice: {seen:?}"
         );
         assert_eq!(
-            (hdd.damage, hdd.tails, hdd.behind),
-            (0, 1, 1),
-            "{removal:?}: {hdd:?}"
+            seen.outcome,
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            "{read}: {seen:?}"
         );
-        let named = match removal {
-            Removal::Invalidated => Answer::Missing,
-            Removal::Evicted | Removal::Replaced => Answer::Bytes(content(NAMED)),
-        };
-        let answers: Vec<_> = (1..=COUNT)
-            .map(|n| match n {
-                NAMED => (n, named.clone()),
-                _ => (n, Answer::Bytes(content(n))),
-            })
-            .collect();
-        assert_eq!(hdd.answers, answers, "{removal:?}");
-        assert_eq!(
-            (hdd.omitted, hdd.covers),
-            (
-                u64::from(removal == Removal::Invalidated),
-                removal == Removal::Invalidated
-            ),
-            "{removal:?}: {hdd:?}"
-        );
-        let ebs = torn(DeviceKind::Ebs);
-        assert_eq!(
-            (ebs.damage, ebs.tails, ebs.behind),
-            (1, 0, 0),
-            "{removal:?}: {ebs:?}"
-        );
-        assert!(
-            ebs.outcome != MetadataOutcome::Open && !ebs.live,
-            "{removal:?}: {ebs:?}"
-        );
+        assert!(!seen.live, "{read}: {seen:?}");
     }
 }
