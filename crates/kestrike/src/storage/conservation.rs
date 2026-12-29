@@ -246,8 +246,8 @@ impl<P: Platform> Storage<P> {
         extents.free_runs_into(&mut out.free_runs);
         out.extents
             .extend(extents.holds().iter().map(|held| Extent {
-                start: held.start,
-                len: held.len,
+                start: held.start_unit(),
+                len: u64::from(held.len_units()),
                 slot: HOLD_SET,
             }));
         let free = tables.free_slots();

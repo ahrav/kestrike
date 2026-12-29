@@ -110,6 +110,12 @@ impl Model {
     fn placeable(&self) -> u64 {
         self.runs().iter().map(|run| run.1 / CHARGE * CHARGE).sum()
     }
+
+    fn short_units(&self, below: u64) -> u64 {
+        let runs = self.runs();
+        let short = runs.iter().filter(|run| run.1 < below);
+        short.map(|run| run.1).sum()
+    }
 }
 
 /// A seeded history of reservations and returns that keeps 300 to 600 extents on a volume that asks for `asked`
@@ -170,6 +176,13 @@ fn counted_history(
             model.taken.remove(&start);
         }
         assert_eq!(allocator.placeable(), model.placeable(), "step {step}");
+        for below in [2, 5, 59, 63] {
+            assert_eq!(
+                allocator.short_units(below),
+                model.short_units(below),
+                "step {step}: the free units in runs under {below} units"
+            );
+        }
         if step % 512 == 0 {
             allocator.check(METADATA_UNITS);
         }

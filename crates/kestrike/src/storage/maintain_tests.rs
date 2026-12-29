@@ -3947,6 +3947,36 @@ fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() 
         ("one free run as long as the mark", base, 758, 756, false),
         ("one free run a unit under the mark", base, 757, 756, true),
         (
+            "free units as many as the mark, one of them in a run shorter than the smallest extent of late",
+            DomainReport {
+                unfit_units: 1,
+                ..base
+            },
+            758,
+            756,
+            true,
+        ),
+        (
+            "one free unit more beside that run",
+            DomainReport {
+                unfit_units: 1,
+                ..base
+            },
+            759,
+            756,
+            false,
+        ),
+        (
+            "twelve charges beside such runs on a volume whose victims leave by place",
+            DomainReport {
+                unfit_units: 244,
+                ..placed
+            },
+            1_000,
+            756,
+            false,
+        ),
+        (
             "no whole charge on a volume whose victims leave by the policy's order",
             base,
             1_000,

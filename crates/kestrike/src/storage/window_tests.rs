@@ -1140,9 +1140,10 @@ const HOLD: u32 = 600;
 fn a_full_volume_of_four_sizes_gives_each_of_four_open_fills_its_run_inside_the_owner_s_hold() {
     let placed =
         four_sizes_fill_a_volume_twice_over(&full_volume(FULL_UNITS, FULL_KEYS), FULL_UNITS);
-    assert!(
-        placed > 0,
-        "the victims of this volume leave in the policy's order, so the window makes the runs"
+    assert_eq!(
+        placed, 0,
+        "the mark leaves out the holes of one unit, which no fill of the four sizes fits, so each short call is \
+         the policy's and its victims leave the runs: no window opens"
     );
 }
 

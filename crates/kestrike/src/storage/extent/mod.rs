@@ -64,12 +64,12 @@ mod unfunded_reserve_tests;
 #[cfg(test)]
 mod work_limit_tests;
 
+#[cfg(test)]
+pub(crate) use allocator::hold_unit_limit;
 pub(crate) use allocator::{
     ExtentAllocator, ExtentRefusal, ExtentRoot, HOLD_LIMIT, HoldFloor, empty_placeable,
     index_capacity, index_table_nodes, space_words, work_bound,
 };
-#[cfg(test)]
-pub(crate) use allocator::{HeldRun, hold_unit_limit};
 pub(crate) use index::RunNode;
 pub use locator::{ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError};
 pub(crate) use partition::HeldPhase;
