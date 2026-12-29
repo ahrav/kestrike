@@ -5109,8 +5109,10 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                     "{row}: the mode printed {:?}",
                     String::from_utf8_lossy(&out.bytes)
                 );
-                assert!(
-                    DeviceLock::acquire(&locks, BDF).is_ok(),
+                let released = device_acquired_once_free(&locks, BDF);
+                assert_eq!(
+                    released.map(drop).map_err(|error| error.kind()),
+                    Ok(()),
                     "{row}: the end released the device lock"
                 );
             }
