@@ -296,6 +296,17 @@ fn control_an_owner_that_starts_again_without_end_one_tick_behind_a_restart_that
 }
 
 #[test]
+fn a_restart_short_of_its_basic_evidence_holds_the_wave_beside_an_owner_that_starts_again_without_end_until_its_progress_bound()
+ {
+    for shape in [Shape::Starting, Shape::Unreported] {
+        let read = beside(INSIDE_THE_WINDOW, shape);
+        let fault = 3;
+        let held = Some((fault, Reason::OwnerNotServing));
+        assert_eq!((read.held, read.last), (held, UNVERIFIED), "{shape:?}");
+        assert_eq!(read.held_ticks, read.ticks - fault, "{shape:?}");
+    }
+}
+#[test]
 fn a_canary_between_its_basic_and_its_full_evidence_holds_with_the_alarm_beside_an_owner_that_starts_again_without_end()
  {
     let cell = Cell {
