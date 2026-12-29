@@ -185,6 +185,8 @@ pub(crate) struct ReadShape {
     pub read_ahead: u8,
     /// The most record windows one read command carries, and so the most verified window checksums one chunk has.
     pub read_windows: u32,
+    /// `get_bytes` caps the total record bytes across the concurrent reads of an owner.
+    pub get_bytes: Option<u64>,
 }
 
 impl ReadShape {
@@ -204,6 +206,7 @@ impl ReadShape {
             read_live: 0,
             read_ahead: storage.read_ahead,
             read_windows: read.windows(),
+            get_bytes: None,
         }
     }
 }
@@ -401,6 +404,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `write` module). An attach leaves it at `u32::MAX`, under which the shares and the lending alone bound the
     /// writes; [`bound_open_writes`](Self::bound_open_writes) sets it.
     pub(super) open_writes: u32,
+    pub(super) get_bytes: Option<u64>,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
     pub(super) write_strayed: bool,
@@ -722,6 +726,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             order,
             write_held: 0,
             open_writes: u32::MAX,
+            get_bytes: None,
             write_ends: 0,
             write_strayed: false,
             ended: EndedSets::new(),
@@ -789,6 +794,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// reads zero while they number `most` or more.
     pub(crate) fn bound_open_writes(&mut self, most: u32) {
         self.open_writes = most;
+    }
+
+    pub(crate) fn bound_gets(&mut self, bytes: Option<u64>) {
+        self.get_bytes = bytes;
     }
 
     /// `shape_ahead` returns the pre-attachment [`ReadShape`], or `None` if `CommandTable::check_driver` rejects
@@ -2236,6 +2245,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_ops: self.reads.len(),
             read_live: self.reads.live(),
             read_ahead: self.read_ahead,
+            get_bytes: self.get_bytes,
             ..ReadShape::over(
                 self.storage,
                 self.arena,

@@ -475,6 +475,14 @@ impl<C> Serve<C> {
         self.deadline_us
     }
 
+    pub(super) fn peer(&self) -> PeerId {
+        self.peer
+    }
+
+    pub(super) fn key(&self) -> [u8; 32] {
+        self.fingerprint.key
+    }
+
     /// The slots holding chunks: the first `held`, since the slots compact toward the first.
     #[inline(always)]
     fn held_chunks(&self) -> &[Option<Held<C>>] {

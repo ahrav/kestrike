@@ -1024,7 +1024,9 @@ where
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
+        let get_bytes = shaped.and_then(|shaped| shaped.get_bytes);
         let later = Volume::shape_ahead(storage, arena, &disk, counts.depth())
+            .map(|shape| crate::storage::ReadShape { get_bytes, ..shape })
             .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
             .and_then(|charges| charges.total());
         let later = later.unwrap_or(0).saturating_add(budget.later());
@@ -1052,6 +1054,7 @@ where
     // the owner's start below.
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
+        volume.bound_gets(shaped.get_bytes);
     }
     let issued = storage
         .issue_cache()

@@ -948,6 +948,71 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "On `nvme` the owner takes {} datagrams in a poll and sends as many.",
         caps.batch
     ));
+    let bytes = shaped
+        .get_bytes
+        .expect("the row of nvme counts its GETs by bytes");
+    page.states(&format!(
+        "A get reads once its record's bytes fit under the {} bytes of records that the owner's reads \
+         hold out at once, and while fewer than {} reads are out.",
+        grouped(bytes),
+        shaped.gets
+    ));
+    let shared = [2, 3, 5].map(|owners| {
+        let grant = crate::storage::HostGrant {
+            owners,
+            ..local.grant()
+        };
+        let driver = crate::storage::DriverGrant::expected(DeviceKind::Nvme, None);
+        let shaped =
+            crate::storage::AttachShape::derive(Some(DeviceKind::Nvme), &driver, 8192, &grant);
+        let shaped = shaped.expect("the grant of the plan with more owners");
+        grouped(shaped.get_bytes.expect("the row's bytes over the owners"))
+    });
+    page.states(&format!(
+        "The kind's row holds the {} bytes for the drive, and the rule divides them among the owners that \
+         share the drive: {} for each of two, {} for each of three and {} for each of five.",
+        grouped(bytes),
+        shared[0],
+        shared[1],
+        shared[2]
+    ));
+    page.states(
+        "One drive of this kind, shared by three owners, read at 993 thousandths of its own rate at 4,096 \
+         bytes under this rule where it read 827 with 72 gets an owner.",
+    );
+    page.states(
+        "A get that fits no more keeps its request slot and waits with its deadline running, a get of at \
+         most 16,384 bytes of record in one list and a larger one in another, each list in order of \
+         arrival.",
+    );
+    let pair = crate::storage::AttachShape::facts(DeviceKind::Nvme).queue;
+    page.states(&format!(
+        "The table's {} commands beyond the {pair} of one queue pair are read commands, so the {} writes \
+         and the {} puts are those of a table of {pair}.",
+        u32::from(shape.table_depth) - pair,
+        shaped.write_commands,
+        shaped.puts
+    ));
+    let kept = crate::net::BUFFERS_PER_READ + u32::from(shape.read_ahead);
+    let read_buffers = count(crate::storage::PoolKind::ReadResponse);
+    let longer = u32::try_from(bytes / u64::from(shape.buffer_bytes)).expect("a count of records");
+    assert!(shaped.gets + (kept - 1) * longer <= read_buffers);
+    page.states(&format!(
+        "A get of one read command keeps one read buffer and a get of more keeps up to {kept}, and the \
+         {read_buffers} buffers hold the {} gets with the {longer} of more than one command that {} bytes \
+         hold.",
+        shaped.gets,
+        grouped(bytes)
+    ));
+    let before = (32_u32 << 20) / shape.buffer_bytes;
+    let added = u64::from(read_buffers - before) * u64::from(shape.buffer_bytes);
+    page.states(&format!(
+        "The {} read buffers above the {before} of the earlier plan add {} bytes to an owner's arena, \
+         and {} to those of three owners of one drive.",
+        read_buffers - before,
+        grouped(added),
+        grouped(3 * added)
+    ));
     page.states(&format!(
         "Each of the {} puts has a waiting place for a free run of units, as each of the {} puts has on \
          `ebs`.",

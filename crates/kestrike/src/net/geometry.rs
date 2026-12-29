@@ -24,6 +24,20 @@ pub(crate) fn read_backed(read_ops: u32, response_buffers: u32, read_ahead: u8) 
     read_ops.min(response_buffers / (BUFFERS_PER_READ + u32::from(read_ahead)))
 }
 
+/// Each concurrent GET requires one read operation record. When `by_bytes` is true, each GET requires one response buffer; otherwise, each requires `BUFFERS_PER_READ + read_ahead` buffers.
+pub(crate) fn gets_backed(
+    read_ops: u32,
+    response_buffers: u32,
+    read_ahead: u8,
+    by_bytes: bool,
+) -> u32 {
+    if by_bytes {
+        read_ops.min(response_buffers)
+    } else {
+        read_backed(read_ops, response_buffers, read_ahead)
+    }
+}
+
 /// The storage geometry a [`FragmentGeometry`] is checked against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GeometryInputs {
