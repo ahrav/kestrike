@@ -1451,6 +1451,8 @@ impl<P: Platform> Storage<P> {
                     admit => admit,
                 };
                 report.domain = Some(read);
+                #[cfg(kestrike_lab)]
+                lab_domain(&read);
                 admit
             };
             let evicted = match self.removal_step(budget, hand_left, admit) {
@@ -1833,6 +1835,54 @@ impl<P: Platform> Storage<P> {
             runs_wanted,
         }
     }
+}
+
+/// Prints the volume domain once a second of the wall clock.
+#[cfg(kestrike_lab)]
+fn lab_domain(read: &DomainReport) {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static PLACE: AtomicU64 = AtomicU64::new(0);
+    static POLICY: AtomicU64 = AtomicU64::new(0);
+    CALLS.fetch_add(1, Ordering::Relaxed);
+    match read.admit() {
+        Admit::Rest => 0,
+        Admit::Policy => POLICY.fetch_add(1, Ordering::Relaxed),
+        Admit::Place(_) => PLACE.fetch_add(1, Ordering::Relaxed),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |at| at.as_secs());
+    if LAST.swap(now, Ordering::Relaxed) == now {
+        return;
+    }
+    eprintln!(
+        "pair domain: at={now} free={} placeable={} used={} members={} longest={} kept={} retired={} in_flight={} escrow={} \
+         apart={} late={} unfit={} free_slots={} filling={} low={} min_slots={} ordered={} calls={} policy={} place={} runs_free={} runs_out={} runs_wanted={}",
+        read.free_units,
+        read.placeable_units,
+        read.used_units,
+        read.members,
+        read.longest_run,
+        read.kept_run,
+        read.retired_units,
+        read.in_flight_units,
+        read.escrow_units,
+        read.apart_units,
+        read.late_units,
+        read.unfit_units,
+        read.free_slots,
+        read.filling_slots,
+        read.low_units,
+        read.min_free_slots,
+        read.ordered,
+        CALLS.load(Ordering::Relaxed),
+        POLICY.load(Ordering::Relaxed),
+        PLACE.load(Ordering::Relaxed),
+        read.runs_free,
+        read.runs_out,
+        read.runs_wanted
+    );
 }
 
 /// The Fills run accepts an all-Free observation of a table's state words
