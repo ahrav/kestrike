@@ -17,6 +17,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use spdk_sys as sys;
 
@@ -696,6 +697,8 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             slots: Some(seat.slots),
             limits: seat.limits,
             part: seat.limits.transfer,
+            pace: super::super::super::parts::Pace::at(None),
+            attached: Instant::now(),
             slice: seat.slice,
             reservation_limits: None,
             own: None,

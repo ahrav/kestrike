@@ -1466,6 +1466,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Option<bool> {
         let storage = owner.storage();
+        if self.pass_awaited(owner) {
+            self.counts().policy.hurry(nanos(now));
+        }
         // The walk took the side list, and no removal saves into it after that.
         let due = self.counts().policy.unit_due(nanos(now), 0);
         if due {
@@ -1493,6 +1496,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(CaptureError::Unavailable) => Some(false),
             Err(_) => None,
         }
+    }
+
+    /// Whether a stop, a roll or the tenure's first publication waits for the running pass.
+    fn pass_awaited<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> bool {
+        self.exit_presses() || self.own_cut(owner).is_none()
     }
 
     fn price_units<'a, D: Disk, T: Datagrams<'a>>(

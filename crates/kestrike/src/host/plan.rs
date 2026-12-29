@@ -1119,6 +1119,8 @@ pub struct Plan {
     suffix: SuffixBounds,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
+    /// The interval between the units of a pass that nothing waits for, 0 where it is the paced one.
+    spread_unit_ns: u64,
     rest: Rest,
     keeps: bool,
     /// The tuple stores delta-block limits: the selected limit first, then the limits the device kind admits for
@@ -1322,6 +1324,7 @@ impl Plan {
         })?;
         let walk_slots = AttachShape::walk_slots(kind);
         let pass = AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec);
+        let spread_unit_ns = AttachShape::pass_spread(kind).map_or(0, unit_ns);
         let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
@@ -1552,6 +1555,7 @@ impl Plan {
             checks,
             suffix,
             walk_slots,
+            spread_unit_ns,
             rest,
             keeps,
             region: (form, Form::admitted(AttachShape::delta_region(kind))),
@@ -1827,6 +1831,7 @@ impl Plan {
             walk_slots: self.walk_slots,
             defer_blocks: delta_blocks(&self.layout) / SLOTS,
             stated_blocks: self.stated_blocks_a_second(),
+            spread_unit_ns: self.spread_unit_ns,
         };
         Serving {
             plane: Some(plane),

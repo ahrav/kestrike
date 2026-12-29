@@ -2118,6 +2118,7 @@ where
                     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
                     defer_blocks: 0,
                     stated_blocks: 0,
+                    spread_unit_ns: 0,
                 },
             )),
             roll: None,

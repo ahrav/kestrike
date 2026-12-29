@@ -1793,9 +1793,55 @@ fn a_flood_fails_below_99_late_gets_in_100_behind_its_head_and_a_tape_s_sections
     assert_eq!(
         late(run(111)).as_deref(),
         Some(
-            "890 of 900 gets and 0 of 0 fills of a flood began late behind its head, fewer than 99 in 100 of either"
+            "890 of 900 gets and 0 of 0 fills of a flood began late behind its head, fewer than 99 in 100 of either; of the class that carries its bytes 445 of 450, and it lasted 11040000 ns for a tape of 10000000"
         )
     );
+}
+
+/// The tape's last instant is 10.010 s, so a tenth over it is 11.011 s: the last large fill, one second late, ends
+/// there behind 1 ms of its own.
+#[test]
+fn a_flood_of_fills_stands_where_the_large_ones_alone_wait_and_the_phase_outlasts_its_tape_by_a_tenth()
+ {
+    let rows: Vec<Row> = (0..1_002)
+        .map(|at| given(at * 10_000, Op::Fill, 100 + at, 1))
+        .collect();
+    let run = |small: u64, large: u64, timely: usize, took: u64| {
+        let mut load = load_of(4, Compare::Whole, 1_000_000);
+        let mut peer = Scripted::new(|round, index, send: &Planned| match (round, send.class) {
+            (1, 1) if index >= timely => answered(send, large, took),
+            (1, 0) => answered(send, small, took),
+            _ => answered(send, 0, took),
+        });
+        let (name, sends, flood) = ("steady", &rows[..], true);
+        let steady = Ask::Given { name, sends, flood };
+        let (mut tenure, ..) = ran(&mut load, &[Ask::Standing, steady], &mut peer);
+        let failed = tenure.phases[1].failed.is_some();
+        let stated = tenure.phases[1].json(told())["flood_late"].clone();
+        (failed, stated["sign"].clone(), stated["by_class"].clone())
+    };
+    let (second, ms) = (1_000_000_000, 1_000_000);
+    // Behind the head of 8 s stand the rows from 801 on: 100 small and 101 large.
+    let stood = |sign: &str, by: Value| (false, json!(sign), by);
+    let fell = |by: Value| (true, Value::Null, by);
+    let apart = json!([[0, 100], [101, 101]]);
+    assert_eq!(
+        run(0, second, 0, ms),
+        stood("carrying class", apart.clone())
+    );
+    assert_eq!(
+        run(0, second, 0, ms - 1),
+        fell(apart),
+        "one nanosecond short"
+    );
+    let one = json!([[0, 100], [100, 101]]);
+    assert_eq!(run(0, second, 802, ms), stood("carrying class", one));
+    let two = json!([[0, 100], [99, 101]]);
+    assert_eq!(run(0, second, 804, ms), fell(two), "98 in 100 large ones");
+    let all = json!([[100, 100], [101, 101]]);
+    assert_eq!(run(ms, ms, 0, ms), stood("all sends", all));
+    let small = json!([[100, 100], [0, 101]]);
+    assert_eq!(run(second, 0, 0, ms), fell(small), "the small ones alone");
 }
 
 #[test]

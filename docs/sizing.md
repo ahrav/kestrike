@@ -388,6 +388,10 @@ entries takes longer in proportion. A unit's write and its read-back take
 8,192 bytes of the recovery share, and the share sets the interval between
 unit writes. A pass on an EBS volume and on a rotating disk writes one unit
 of 41 entries each 122,071 nanoseconds, under a share of 64 MiB a second.
+On a rotating disk it does so only while the journal presses it, or while a
+stop, a roll or the tenure's first publication waits for it. Any other pass
+there takes 2 MiB a second, one unit each 3,906,250 nanoseconds: 39 s for
+410,000 entries, and above 629,760 entries longer than the capture ceiling.
 Above 3,358,679 entries its paced writes alone pass the roll cap of 10
 seconds. Above 20,152,197 entries the
 paced writes alone pass the capture ceiling of 60 seconds, and passes run
@@ -1851,7 +1855,8 @@ larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
 blocks left to the capacity are at most the blocks a paced pass lets in and
 the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
 for the same units, and every other charge to the share stays under 200 MB
-a second. On a rotating disk the pressed rate is the paced one. On an EBS
+a second. On a rotating disk a pressed pass goes at 64 MiB a second and one
+that nothing presses or waits for at 2. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
