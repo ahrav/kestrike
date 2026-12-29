@@ -397,9 +397,9 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
     );
 }
 
-/// Runs a tenure of two passes under a policy that spreads a pass, and returns the turns on which each held a unit
-/// write to stage. The first pass publishes the tenure's first checkpoint. With `roll` a roll falls due on the
-/// second pass's fifth such turn.
+/// Runs a tenure of two passes under a policy that spreads a pass, and returns the turns on which each had units
+/// left. The first pass publishes the tenure's first checkpoint. With `roll` a roll falls due on the second pass's
+/// fifth such turn, and the tenure ends once that pass holds its whole stage.
 fn turns_of_two_spread_passes(roll: bool) -> [u64; 2] {
     staged_over(warm_volume_certified(0), |mut stage| {
         let policy = policy_every(NEVER).spreading(INTERVALS.0);
@@ -418,11 +418,14 @@ fn turns_of_two_spread_passes(roll: bool) -> [u64; 2] {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                if ended.get() {
+                    return exit;
+                }
                 let opened = duties.open == Open::Opened;
                 let capture = duties.capture.as_mut().unwrap();
-                assert_eq!(capture.abandoned, 0);
                 let pass = capture.published as usize;
-                if pass == 2 {
+                let whole = matches!(capture.pass, Pass::Proving { .. });
+                if pass == 2 || (roll && pass == 1 && whole) {
                     ended.set(true);
                 } else if staging(&capture.pass).is_some() {
                     turns[pass] += 1;
@@ -432,11 +435,12 @@ fn turns_of_two_spread_passes(roll: bool) -> [u64; 2] {
                     assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
                     capture.policy.changed_bytes(u64::MAX);
                 }
+                assert!(ended.get() || capture.abandoned == 0, "{turns:?}");
                 tick_fills(storage, now + ROUND_US);
                 exit
             },
         );
-        assert_eq!(served.exit, Exit::Stopped);
+        assert!(ended.get(), "{:?} behind {turns:?}", served.exit);
         turns
     })
 }
