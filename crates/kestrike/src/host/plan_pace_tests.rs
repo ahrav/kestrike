@@ -1,9 +1,10 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    LAB, Round, SlotRun, Stepping, Volume, WHOLE_SLOT, configured, opened, planned, tenure_under,
+    BEGUN, LAB, Round, STORE_US, SlotRun, Stepping, Volume, WHOLE_SLOT, configured, opened,
+    planned, tenure_under,
 };
-use crate::failover::records::delta_blocks;
+use crate::failover::records::{UNIT_ENTRIES, delta_blocks};
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::host::duties::capture_tests::project_members;
@@ -18,6 +19,45 @@ const BLOCKS_A_SECOND: u64 = 2_440;
 const FILLS_A_BLOCK: u64 = 6;
 const SPAN_US: u64 = 60_000_000;
 
+type Steps = &'static [(u64, u64)];
+
+fn at(steps: Steps, now: u64) -> u64 {
+    let step = steps.iter().rev().find(|(from_us, _)| *from_us <= now);
+    step.map_or(0, |(_, value)| *value)
+}
+
+fn sum(steps: Steps, now: u64) -> u64 {
+    let ends = steps.iter().skip(1).map(|step| step.0).chain([u64::MAX]);
+    (steps.iter().zip(ends))
+        .map(|((from_us, rate), end_us)| now.min(end_us).saturating_sub(*from_us) * rate)
+        .sum::<u64>()
+        / 1_000_000
+}
+
+struct Table {
+    keys_max: u64,
+    slots: u32,
+    units: u32,
+    members: u64,
+    walk_slots: Option<u32>,
+}
+
+const WHOLE: Table = Table {
+    keys_max: 960_920,
+    slots: SLOTS,
+    units: UNITS,
+    members: SLOTS as u64,
+    walk_slots: None,
+};
+
+const LARGE: Table = Table {
+    keys_max: 1_500_000,
+    slots: 1_507_080,
+    units: 36_760,
+    members: 1_500_000,
+    walk_slots: Some(410),
+};
+
 #[derive(Debug)]
 struct Turned {
     exit: Exit,
@@ -27,6 +67,7 @@ struct Turned {
     other: u64,
     passes: u32,
     least_left: u64,
+    begun: Vec<(u64, u64)>,
 }
 
 struct Projected;
@@ -35,14 +76,16 @@ impl Drop for Projected {
     fn drop(&mut self) {
         project_members(None);
         WHOLE_SLOT.set(None);
+        STORE_US.set(None);
+        BEGUN.take();
     }
 }
 
-fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
+fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_bytes: 1 << 30,
-        keys_max: 960_920,
+        keys_max: table.keys_max,
         object_bytes: 1 << 10,
         ..configured()
     };
@@ -54,17 +97,18 @@ fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
     let layout = plan.layout();
     assert_eq!(
         (layout.entries, layout.slot_units, delta_blocks(&layout)),
-        (SLOTS, UNITS, REGION),
-        "premise: 968,000 slots, 41 to a unit and one unit more, over the short region"
+        (table.slots, table.units, REGION),
+        "premise: the table's slots, 41 to a unit and one unit more, over the short region"
     );
+    let units = 1 + table.members.div_ceil(UNIT_ENTRIES) as u32;
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let _projected = Projected;
-    project_members(Some(u64::from(SLOTS)));
+    project_members(Some(table.members));
     let each = SlotRun {
         each: true,
         ..SlotRun::default()
     };
-    WHOLE_SLOT.set(Some((UNITS, each)));
+    WHOLE_SLOT.set(Some((units, each)));
     let (mut open, mut rounds) = (false, 0_u64);
     let mut began = None::<(u64, u64)>;
     let (mut offered, mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64, 0_u64);
@@ -89,7 +133,8 @@ fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
         let (from, first) = *began.get_or_insert((now, head));
         let elapsed = now - from;
         (blocks, least_left) = (head - first, least_left.min(left));
-        while offered < elapsed * blocks_a_second / 1_000_000 {
+        STORE_US.set(Some(at(store_us, elapsed)));
+        while offered < sum(blocks_a_second, elapsed) {
             offered += 1;
             for _ in 0..FILLS_A_BLOCK {
                 match round.storage.probe_fill(now * 1_000) {
@@ -105,7 +150,8 @@ fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
     };
     let stepping = Stepping {
         view_us: 500_000,
-        store_us,
+        store_us: 20_000,
+        walk_slots: table.walk_slots,
         ..LAB
     };
     let fresh = (Role::Fresh, &volume);
@@ -117,6 +163,11 @@ fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
         script,
     );
     let passes = WHOLE_SLOT.get().map_or(0, |(_, run)| run.passes);
+    let from = began.map_or(0, |(from, _)| from);
+    let begun = (BEGUN.take().into_iter())
+        .filter(|(now, _)| *now >= from)
+        .map(|(now, left)| (now - from, left))
+        .collect();
     Turned {
         exit,
         blocks,
@@ -125,6 +176,7 @@ fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
         other,
         passes,
         least_left,
+        begun,
     }
 }
 
@@ -132,12 +184,12 @@ fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
 fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_second_for_a_minute_and_none_is_refused_by_capacity()
  {
     let runs: Vec<(u64, Turned)> = std::thread::scope(|scope| {
-        let runs: Vec<_> = [4_000_u64, 20_000]
-            .into_iter()
+        let stores: [Steps; 2] = [&[(0, 4_000)], &[(0, 20_000)]];
+        let runs: Vec<_> = (stores.into_iter())
             .map(|store_us| {
                 (
-                    store_us,
-                    scope.spawn(move || turned(store_us, BLOCKS_A_SECOND)),
+                    store_us[0].1,
+                    scope.spawn(move || turned(&WHOLE, store_us, &[(0, BLOCKS_A_SECOND)])),
                 )
             })
             .collect();
@@ -160,6 +212,57 @@ fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_se
              or otherwise: {run:?}"
         );
     }
+}
+
+#[test]
+fn an_owner_of_1_500_000_objects_starts_each_pass_at_half_its_region_under_3_500_journal_blocks_a_second_and_refuses_no_fill()
+ {
+    const STEP_US: u64 = SPAN_US / 2;
+    let rows: [(Steps, Steps, u64); 4] = [
+        (&[(0, 20_000)], &[(0, 3_500)], 0),
+        (&[(0, 0)], &[(0, 3_500)], 0),
+        (&[(0, 20_000)], &[(0, 1_000), (STEP_US, 3_500)], STEP_US),
+        (&[(0, 0), (STEP_US, 20_000)], &[(0, 3_500)], 0),
+    ];
+    let runs =
+        rows.map(|(store_us, load, _)| std::thread::spawn(move || turned(&LARGE, store_us, load)));
+    for ((store_us, load, loaded_us), run) in rows.into_iter().zip(runs) {
+        let run = run.join().expect("the tenure ends");
+        let row = format!("a store of {store_us:?} us under {load:?} blocks a second");
+        assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
+        let (rest, loaded): (Vec<_>, Vec<_>) =
+            (run.begun.iter()).partition(|(at_us, _)| *at_us < loaded_us);
+        assert!(
+            loaded.len() >= 8 && (loaded_us == 0 || rest.len() >= 3),
+            "premise, {row}: the region turns under the load, behind three passes of a tenure at 1,000 blocks \
+             a second: {run:?}"
+        );
+        assert!(
+            (loaded.iter()).all(|(_, left)| (REGION / 2 - 128..=REGION / 2).contains(left)),
+            "{row}: each walk begins as half the region is left. A pass reckoned at its paced share alone begins \
+             at the margin of 1,024, and one reckoned at its pressed share at some 7,300: {run:?}"
+        );
+        assert_eq!(
+            (run.capacity, run.other, run.taken),
+            (0, 0, sum(load, SPAN_US) * FILLS_A_BLOCK),
+            "{row}: no fill is refused. A walk of 410 slots a turn takes 0.4 s, the fixture's own: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn an_owner_of_1_500_000_objects_at_1_000_journal_blocks_a_second_starts_its_timed_passes_by_the_blocks_they_let_in()
+ {
+    let run = turned(&LARGE, &[(0, 20_000)], &[(0, 1_000)]);
+    let [_, timed @ ..] = &run.begun[..] else {
+        panic!("premise: the minute holds a pass: {run:?}");
+    };
+    assert!(
+        timed.len() >= 4 && timed.iter().all(|(_, left)| (6_000..6_500).contains(left)),
+        "a pass whose paced share lets in some 5,200 blocks begins with those and the margin left, behind the \
+         tenure's first: a start of each pass at half the region would add passes at rest: {run:?}"
+    );
+    assert_eq!((run.capacity, run.other), (0, 0), "{run:?}");
 }
 
 #[test]

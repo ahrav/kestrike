@@ -1652,7 +1652,12 @@ behind such a write:
   above its cut. A pass that lets in the whole region or more is due those
   32 or 128 blocks ahead of that last block alone: the log fills during
   such a pass wherever it starts, and the cut of a pass that starts there
-  gives the tenure the region less those blocks. That holds while the
+  gives the tenure the region less those blocks. On an EBS volume the pass
+  is counted at its paced share there and runs at twice and at four times
+  that share once under half the region is left, so such a pass is due half
+  the region's blocks ahead of that last block, and the log keeps room
+  through it while the pressed pass lets in no more than that half. That
+  holds while the
   log's head rises: once the head has stood for a view period such a pass
   is due as every other is, by the blocks it lets in, so a burst that ends
   short of those last blocks gets its pass in the quiet behind it and the
