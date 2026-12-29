@@ -2,16 +2,22 @@
 
 use crate::net::driver::{DriverConfig, OperationId, Outcome, Request, Taken, take_read};
 use crate::net::frame::{Kind, Status};
+use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::link::Faults;
 use crate::net::owner::OwnerConfig;
 use crate::net::owner_tests::{OWNER, key, payload};
 use crate::net::parked::FollowConfig;
+use crate::net::put::PutConfig;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::net::serve::ServeConfig;
 use crate::net::session::Caps;
 use crate::storage::EngineBudget;
+use crate::storage::owner_fixture::Shape;
 
-use super::{Plant, ROUND_US, SIZES, Scene, Sizes, config, plant, refusal, scene_sized, slot_zero};
+use super::sessions::put_of;
+use super::{
+    Limits, Plant, ROUND_US, SIZES, Scene, Sizes, config, plant, refusal, scene_sized, slot_zero,
+};
 
 /// Each occupied-entry or step-read word covers 64 entries. Entry 193 starts a new word in each set, so adding it costs two more `u64` words than adding entry 192.
 #[test]
@@ -323,4 +329,176 @@ fn a_session_s_end_ends_each_of_128_gets_at_rest_in_the_next_turn() {
             scene.drain();
         },
     );
+}
+
+const PUTS: u32 = 8;
+
+fn eight_puts() -> Sizes {
+    Sizes {
+        entries: PUTS + 2,
+        limits: Limits {
+            metadata_cap: 64,
+            body_cap: 12 * FRAGMENT_LEN,
+        },
+        store_body: 12 * FRAGMENT_LEN as usize,
+        shape: Some(Shape {
+            units: 1008,
+            slots: 400,
+        }),
+        owner: OwnerConfig {
+            caps: Caps {
+                slots: 16,
+                window: 4,
+            },
+            serve: ServeConfig {
+                slots: 16,
+                ..OWNER.serve
+            },
+            request_slots: 16,
+            peer_requests: 16,
+            get_reserve: 8,
+            peer_get_reserve: 8,
+            put: PutConfig {
+                puts: PUTS,
+                peer_puts: PUTS,
+                run_waiters: PUTS,
+                ..OWNER.put
+            },
+            ..OWNER
+        },
+        ..SIZES
+    }
+}
+
+fn checked() -> Vec<u32> {
+    let entries = if cfg!(debug_assertions) { PUTS } else { 0 };
+    (0..entries).collect()
+}
+
+fn eight_at_rest(scene: &mut Scene<'_, '_>, wait_us: u64) -> Vec<OperationId> {
+    scene.open(1);
+    let puts: Vec<_> = (0..PUTS as u8)
+        .map(|n| {
+            let (put, bytes) = put_of(1_000, u64::from(n));
+            scene.submit(key(n), put, &bytes, wait_us)
+        })
+        .collect();
+    for _ in 0..3 {
+        scene.round();
+    }
+    scene.silent = true;
+    for _ in 0..2 {
+        scene.round();
+    }
+    for id in &puts {
+        assert!(
+            scene.driver.admitted_us(*id).is_some() && matches!(scene.take(*id), Taken::Pending),
+            "premise: the engine holds each put and none has ended"
+        );
+    }
+    puts
+}
+
+#[test]
+fn a_turn_that_takes_no_datagram_reads_no_put_whose_reply_is_outstanding() {
+    scene_sized(0x9E57, slot_zero, &[], eight_puts(), |mut scene| {
+        let puts = eight_at_rest(&mut scene, 10_000_000);
+        drop(take_read());
+        for _ in 0..4 {
+            scene.round();
+        }
+        assert_eq!(
+            take_read(),
+            checked().repeat(4),
+            "four turns with no datagram"
+        );
+        for id in &puts {
+            assert!(matches!(scene.take(*id), Taken::Pending));
+        }
+        scene.silent = false;
+        for id in puts {
+            assert_eq!(scene.end(id, 4_000).outcome, Outcome::Published);
+        }
+        scene.drain();
+    });
+}
+
+#[test]
+fn a_put_at_rest_ends_expired_in_the_first_turn_at_or_after_its_deadline() {
+    for undrained in [false, true] {
+        scene_sized(0x9E58, slot_zero, &[], eight_puts(), |mut scene| {
+            let wait_us = 4_000;
+            let puts = eight_at_rest(&mut scene, wait_us);
+            let deadline_us = scene.now() - 5 * super::ROUND_US + wait_us;
+            let _planted = undrained.then(|| plant(Plant::RestedUndrained));
+            while scene.now() < deadline_us {
+                for id in &puts {
+                    assert!(matches!(scene.take(*id), Taken::Pending));
+                }
+                scene.round();
+            }
+            scene.round();
+            for id in puts {
+                let Taken::Done(terminal) = scene.take(id) else {
+                    panic!("a put stands past its deadline, undrained: {undrained}");
+                };
+                assert_eq!(
+                    (terminal.outcome, terminal.decided_us),
+                    (Outcome::Expired, deadline_us),
+                    "undrained: {undrained}"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn a_put_cancelled_at_rest_sends_its_cancel_in_the_next_two_turns() {
+    scene_sized(0x9E59, slot_zero, &[], eight_puts(), |mut scene| {
+        let puts = eight_at_rest(&mut scene, 10_000_000);
+        let cancels = |scene: &Scene<'_, '_>| {
+            let cancel = |frame: &&(u8, u64, u64, u64)| frame.0 == Kind::PutCancel as u8;
+            scene.put_frames.iter().filter(cancel).count()
+        };
+        assert_eq!(cancels(&scene), 0, "premise: no cancel has left");
+        assert!(scene.cancel(puts[3]), "this call cancelled the put");
+        drop(take_read());
+        scene.round();
+        let read = [vec![3], checked(), vec![3]].concat();
+        assert_eq!(take_read(), read, "the cancelled put alone");
+        scene.round();
+        assert_eq!(
+            cancels(&scene),
+            1,
+            "the put's PUT CANCEL stands on the link"
+        );
+    });
+}
+
+#[test]
+fn a_replaced_session_ends_each_put_at_rest_unknown_in_the_turn_of_its_ready() {
+    scene_sized(0x9E5A, slot_zero, &[], eight_puts(), |mut scene| {
+        let puts = eight_at_rest(&mut scene, 10_000_000);
+        scene.silent = false;
+        let now = scene.now();
+        scene.driver.lose_session(now);
+        let before = scene.driver.session_generation(0);
+        for _ in 0..2_000 {
+            if scene.driver.session_generation(0) != before {
+                break;
+            }
+            scene.round();
+        }
+        assert_ne!(scene.driver.session_generation(0), before, "premise");
+        let decided = scene.now() - super::ROUND_US;
+        for id in puts {
+            let Taken::Done(terminal) = scene.take(id) else {
+                panic!("a put of the replaced session stands behind the turn of its READY");
+            };
+            assert_eq!(
+                (terminal.outcome, terminal.decided_us),
+                (Outcome::Unknown, decided)
+            );
+        }
+    });
 }

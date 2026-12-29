@@ -177,6 +177,7 @@ pub(super) enum Plant {
     EveryInvalidateOffered,
     /// The poll touched the request slot and left it unread.
     TouchedUnread,
+    RestedUndrained,
 }
 
 thread_local! {

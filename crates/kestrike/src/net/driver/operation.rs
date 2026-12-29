@@ -600,6 +600,25 @@ impl Operation {
         rests.then_some(self.deadline_us)
     }
 
+    pub(super) fn put_rests(&self, unheard: Option<u64>) -> Option<(RequestId, u64)> {
+        let Engine::Put {
+            id, starved: false, ..
+        } = self.engine
+        else {
+            return None;
+        };
+        let rests = unheard.is_none() && self.pending() && !self.cancelled;
+        rests.then_some((id, self.deadline_us))
+    }
+
+    #[cfg(test)]
+    pub(super) fn put(&self) -> Option<(RequestId, u32)> {
+        match self.engine {
+            Engine::Put { id, supplied, .. } => Some((id, supplied)),
+            _ => None,
+        }
+    }
+
     /// Ends a pending invalidate `Acknowledged` at `now_us`.
     pub(super) fn acknowledge(&mut self, now_us: u64) {
         self.end(Ending::replied(Outcome::Acknowledged), now_us);
