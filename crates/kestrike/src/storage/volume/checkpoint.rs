@@ -157,11 +157,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// RETRY-FIRST: `unit_share_holds` returns `false` while `metadata.delta_retry.1 > 0` and `metadata.delta_shut`
     /// is `false`.
+    /// The room asked is `metadata::unit_room` (JOURNAL-ROOM).
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let bytes = u64::from(units) * UNIT_LEN as u64;
         let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
         let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
-        !retried && (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk)
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let room = super::metadata::unit_room(kind, &self.recovery_io, bytes);
+        !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
     }
 
     pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
