@@ -9,8 +9,8 @@ use super::owner::{
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads};
 use super::put_tests::{
-    Scene, cancel, lending_storage, prepare, request, scene_roomy, scene_roomy_over,
-    scene_roomy_windowed,
+    Scene, cancel, lending_storage, prepare, request, scene_roomy, scene_roomy_capped,
+    scene_roomy_over,
 };
 use super::serve::ServeConfig;
 use super::session::Caps;
@@ -454,10 +454,10 @@ fn a_turn_with_no_fill_at_work_runs_no_fill_step_and_reads_no_fill() {
     });
 }
 
-struct Held;
+pub(super) struct Held;
 
 impl Held {
-    fn hold() -> Self {
+    pub(super) fn hold() -> Self {
         HOLD_VERDICTS.set(true);
         Self
     }
@@ -1811,7 +1811,7 @@ fn scene_of_sixteen(body: impl FnOnce(Scene<'_, '_>)) {
     };
     let largest = 33 * super::geometry::FRAGMENT_LEN as usize;
     let storage = sequence_storage_for_puts(largest, shape, (6, SIXTEEN.put.puts, 6));
-    scene_roomy_windowed(storage, SIXTEEN, &PRINCIPALS, |mut scene| {
+    scene_roomy_capped(storage, SIXTEEN, None, &PRINCIPALS, |mut scene| {
         scene.owner.lend_ahead(true);
         body(scene);
     });

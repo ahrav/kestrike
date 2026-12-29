@@ -1576,6 +1576,19 @@ impl ServeCore {
         }
     }
 
+    pub(super) fn clear_authority(
+        &mut self,
+        peer: PeerId,
+        epoch: u64,
+        request: u64,
+        key: &[u8; 32],
+    ) {
+        let authority = |terminal: &Terminal| matches!(terminal, Terminal::Put(put) if put.kind == Kind::PutAuthority);
+        if let Some(at) = self.queued_at(peer, epoch, request, key, authority) {
+            self.replies[at] = None;
+        }
+    }
+
     pub(super) fn replies_full(&self, peer: PeerId) -> bool {
         let heads = self.reply_heads.get(usize::from(peer.0));
         heads.is_some_and(|&(_, len)| len == self.config.replies)
