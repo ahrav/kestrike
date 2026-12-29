@@ -2391,6 +2391,11 @@ pub(crate) fn region(kind: &str) -> u64 {
     AttachShape::delta_region(kind)
 }
 
+/// The parts the host's plan lays the payload of a volume of `kind` in.
+pub(crate) fn parts(kind: &str) -> u32 {
+    DeviceKind::parse(kind).map_or(1, crate::storage::AttachShape::payload_parts)
+}
+
 /// Whether one host alone reaches the devices of `kind`, as each row of the identity table for the kind states.
 fn alone(kind: DeviceKind) -> bool {
     use crate::failover::records::Reach;

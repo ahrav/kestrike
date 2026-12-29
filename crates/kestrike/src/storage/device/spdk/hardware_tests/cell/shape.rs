@@ -192,6 +192,7 @@ pub(crate) struct Record {
     /// The most delta blocks of the journal's region on the volume's kind, where the volume holds a journal.
     region: Option<u64>,
     share: Option<crate::storage::HostShare>,
+    parts: Option<u32>,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -260,6 +261,7 @@ impl Record {
             journal: None,
             region: None,
             share: None,
+            parts: None,
         })
     }
 
@@ -271,6 +273,7 @@ impl Record {
             journal: None,
             region: None,
             share: None,
+            parts: None,
         };
         Self {
             journal: Some(super::binding::paced(kind)),
@@ -282,6 +285,10 @@ impl Record {
     /// The bytes a second of a capture pass where the volume holds a journal.
     pub(crate) fn journal(&self) -> Option<u64> {
         self.journal
+    }
+
+    pub(crate) fn parts(&self) -> Option<u32> {
+        self.parts
     }
 
     pub(crate) fn region(&self) -> Option<u64> {
@@ -300,6 +307,7 @@ impl Record {
         let (read_buffers, write_buffers) = super::binding::buffers(kind, rated)?.unzip();
         let tick = super::binding::tick(kind, rated)?;
         Ok(record.map(|record| Self {
+            parts: Some(super::binding::parts(kind)),
             tick,
             values: Values {
                 read_buffers,
@@ -333,6 +341,7 @@ impl Record {
             journal: None,
             region: None,
             share: None,
+            parts: None,
         };
         let record = record.unwrap_or_else(absent);
         let values = Values {

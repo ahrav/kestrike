@@ -1253,3 +1253,18 @@ fn a_checkpoint_over_the_simulated_device_takes_the_time_its_bytes_ask_of_the_sh
     );
 }
 }
+
+/// A cell that lays every kind's payload in the fixture's one part reads 1 for `nvme` here.
+#[test]
+fn a_run_under_the_plan_s_shape_lays_its_payload_in_the_parts_of_its_kind() {
+    use super::shape::Record;
+    for (word, parts) in [("nvme", 8), ("ebs", 1), ("hdd", 1)] {
+        let mut shape = plan().shape;
+        shape.record = Record::selected(word, None).unwrap();
+        assert!(shape.record.is_some(), "premise: the host plans {word}");
+        let (_, config, _) = shape.plan(false).unwrap();
+        assert_eq!(config.volume().payload_parts, parts, "{word}");
+    }
+    let (_, config, _) = plan().shape.plan(false).unwrap();
+    assert_eq!(config.volume().payload_parts, 1, "no shape record");
+}

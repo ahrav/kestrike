@@ -2371,6 +2371,10 @@ pub(crate) fn region(_kind: &str) -> u64 {
     0
 }
 
+pub(crate) fn parts(_kind: &str) -> u32 {
+    1
+}
+
 pub(crate) fn share(_kind: &str) -> Option<crate::storage::HostShare> {
     None
 }
