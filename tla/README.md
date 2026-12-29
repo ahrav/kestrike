@@ -841,19 +841,19 @@ fails it until its behaviors are made again.
 They take nine of the envelope's twenty actions. Eleven are left out: `Exhaust`,
 which ends the issuer's generations; `PersistFence`, whose constant is off;
 `RequestExclude`, `Exclude`, `Ack`, `Observe`, `Lose` and `Unprotect`, since the
-exclusion and its observation have no reader in the storage and cross a death on
+storage keeps no observation, and an exclusion reaches the warm load through
 the store's coverage page; `LiveInvalidate`, whose redelivery during a replay no
 behavior drives; `FreshAck`, since no production item holds the floor; and
 `Finished`, which is no step.
 
-The code and the model part at two places, and the replay reads each as follows.
+The code and the model part at two places that the replay reads as follows, and at the hold on reservations behind a warm load, which the driver ends by hand.
 
 `Publish(r)` makes `r` a durable root in one step; `install` records a
 publication in the suffix only once the tenure's suffix is required, and before
 that a root is durable at the checkpoint that holds it. The driver's `Publish` is
 therefore the publication together with its checkpoint, and no behavior dies
 between the two. A death there binds the label in the model and nothing in the
-code, which no property of the model covers and the row `Publish` of
+code, which no property of the model covers; that `install` records nothing before the suffix is required, the row `Publish` of
 `verification/models/links.json` states.
 
 Between `Crash` and `Recover` the model's `vol.index` is empty; the warm load
@@ -921,7 +921,7 @@ OldDropRefillEnds == at < 10
 A fixture's second line is TLC's dump of the counterexample, byte for byte, and
 the first line, written around it, states the recipe, the step count and the
 SHA-256 of `Recovery.tla`. To make one behavior again, `recoverReuse` here, run
-in a scratch directory that holds both modules:
+in a scratch directory that holds both modules, `Recovery.cfg` and the jar as `tla2tools.jar`:
 
 ```sh
 sed '/^SPECIFICATION/,$d' Recovery.cfg > model.cfg
