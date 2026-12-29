@@ -410,7 +410,12 @@ fn a_send_is_late_from_a_millisecond_on_hdd_and_from_a_microsecond_on_nvme_and_e
 fn a_lay_of_more_fills_than_the_plan_has_places_ends_with_each_one_stored() {
     let kind = DeviceKind::Nvme;
     let _supplied = crate::storage::device::assume_supplies(kind);
-    let tenure = lived(&mut ground(kind, 0), 1, &mut load(400), &[Ask::Standing]);
+    let tenure = lived(
+        &mut ground(kind, 0),
+        1,
+        &mut load(400),
+        (&[Ask::Standing], false),
+    );
     assert_eq!((&tenure.cut, tenure.phases[0].ended), (&None, 400));
 }
 

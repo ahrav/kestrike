@@ -602,7 +602,7 @@ pub use frame::{
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(any(test, feature = "measure"))]
-pub(crate) use frame::{KEY_AT, encode_with_body_crc, parse_apart, put_offset, put_pad};
+pub(crate) use frame::{encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
 pub use geometry::{

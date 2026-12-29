@@ -567,3 +567,19 @@ fn a_send_due_while_its_place_is_taken_is_told_apart_from_one_the_peer_began_lat
         );
     });
 }
+
+/// The peer divides the sends by turns, so the four gets of one key fall two to each session. A book by the key would
+/// give one get the instants of another.
+#[test]
+fn each_get_of_a_key_asked_four_times_at_once_has_its_own_instants() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        scene.answered(&[send(Op::Fill, 1, 0)]);
+        for _ in 0..50 {
+            for answer in scene.answered(&[send(Op::Get, 1, 0); 4]) {
+                assert_eq!(answer.end_kind, End::Hit);
+                assert!(answer.sent > 0 && answer.sent <= answer.end, "{answer:?}");
+            }
+        }
+    });
+}

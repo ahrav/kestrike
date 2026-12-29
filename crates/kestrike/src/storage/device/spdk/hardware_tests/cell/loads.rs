@@ -76,7 +76,7 @@ pub(super) struct Answer {
     pub(super) sent: u64,
     /// `first_data` is the instant the peer handed over a fill's first DATA frame.
     pub(super) first_data: u64,
-    /// `end` is the instant of a get's last byte, of a fill's result, or of the frame that refused the send.
+    /// `end` is the clock's reading once the peer has counted the send's last datagram in its ring. A get's compare follows it.
     pub(super) end: u64,
     pub(super) own: u64,
     pub(super) copied: bool,

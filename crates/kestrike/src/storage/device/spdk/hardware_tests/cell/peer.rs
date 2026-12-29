@@ -13,8 +13,8 @@ use super::ops::{Class, Op};
 use crate::net::{
     Caps, Client, ClientConfig, ClientMemory, ClientRequest, DatagramError, Datagrams,
     EndpointConfig, FRAGMENT_LEN, FRAME_OVERHEAD, FetchConfig, FragmentGeometry, HEADER_LEN,
-    KEY_AT, KIND_AT, KeyEntry, Kind, Outcome, Outgoing, OwnerConfig, PacketLease, PacketPool,
-    PeerId, PrepareRefused, Received, Releases, RequestId, SMALL_FRAGMENTS, SessionState,
+    KIND_AT, KeyEntry, Kind, Outcome, Outgoing, OwnerConfig, PacketLease, PacketPool, PeerId,
+    PrepareRefused, REQUEST_AT, Received, Releases, RequestId, SMALL_FRAGMENTS, SessionState,
     ShardRoutes, SupplyRefused, UploadConfig, UploadOutcome, sources,
 };
 use crate::storage::test_platform::TestPlatform;
@@ -62,18 +62,18 @@ impl Wire {
 #[derive(Debug, Clone, Copy)]
 struct Event {
     kind: u8,
-    key: [u8; 32],
+    /// The request the frame names.
+    wire: u64,
     at: u64,
 }
 
 const TAPPED_OUT: [Kind; 4] = [Kind::Get, Kind::PutBegin, Kind::PutData, Kind::Invalidate];
 const TAPPED_IN: [Kind; 2] = [Kind::PutReady, Kind::PutAck];
 
-fn tapped(frame: &[u8], taps: &[Kind]) -> Option<(u8, [u8; 32])> {
+fn tapped(frame: &[u8], taps: &[Kind]) -> Option<(u8, u64)> {
     let kind = *frame.get(KIND_AT)?;
-    let key = frame.get(KEY_AT..KEY_AT + 32)?;
-    (taps.iter().any(|tapped| *tapped as u8 == kind))
-        .then(|| (kind, key.try_into().unwrap_or([0; 32])))
+    let wire = frame.get(REQUEST_AT..)?.first_chunk()?;
+    (taps.iter().any(|tapped| *tapped as u8 == kind)).then(|| (kind, u64::from_be_bytes(*wire)))
 }
 
 struct Link {
@@ -119,10 +119,10 @@ impl<'m> Datagrams<'m> for Link {
             let events = self.events.get_mut();
             let took = self.took.get();
             let read = inside.take(|pieces| {
-                if let Some((kind, key)) = tapped(pieces[0], &TAPPED_IN) {
+                if let Some((kind, wire)) = tapped(pieces[0], &TAPPED_IN) {
                     events.push(Event {
                         kind,
-                        key,
+                        wire,
                         at: took,
                     });
                 }
@@ -199,9 +199,9 @@ impl<'m> Datagrams<'m> for Link {
             inside.hand(posted, len);
             let mut at = None;
             for frame in datagram.header.as_chunks::<HEADER_LEN>().0 {
-                if let Some((kind, key)) = tapped(frame, &TAPPED_OUT) {
+                if let Some((kind, wire)) = tapped(frame, &TAPPED_OUT) {
                     let at = *at.get_or_insert_with(|| (self.clock)().unwrap_or(0));
-                    self.events.get_mut().push(Event { kind, key, at });
+                    self.events.get_mut().push(Event { kind, wire, at });
                 }
             }
             count += 1;
@@ -404,7 +404,7 @@ struct Flight {
     send: usize,
     session: usize,
     id: Option<RequestId>,
-    invalidate: u64,
+    wire: u64,
     until_us: u64,
     op: Op,
     kind: usize,
@@ -726,7 +726,7 @@ fn run(
         bodies,
         classes,
         flights: Vec::new(),
-        keys: HashMap::new(),
+        wires: HashMap::new(),
         retiring: Vec::new(),
         phase: None,
         openings: 0,
@@ -754,7 +754,8 @@ struct Turn<'m, 'e> {
     classes: &'e [Class],
     flights: Vec<Option<Flight>>,
     free: Vec<usize>,
-    keys: HashMap<[u8; 32], Vec<usize>>,
+    /// The flight of each request, by its session, whether it is an INVALIDATE, and the number its frames carry.
+    wires: HashMap<(usize, bool, u64), usize>,
     retiring: Vec<(usize, RequestId)>,
     phase: Option<Phase>,
     openings: u32,
@@ -846,38 +847,26 @@ impl Turn<'_, '_> {
             let mut events = session.client.transport().events.borrow_mut();
             for event in events.drain(..) {
                 let kind = event.kind;
-                let op = match kind {
-                    kind if kind == Kind::Get as u8 => Op::Get,
-                    kind if kind == Kind::Invalidate as u8 => Op::Invalidate,
-                    _ => Op::Fill,
+                let once = kind == Kind::Invalidate as u8;
+                let slot = self.wires.get(&(at, once, event.wire));
+                let Some(flight) = slot.and_then(|&slot| self.flights[slot].as_mut()) else {
+                    continue;
                 };
-                let slots = self.keys.get(&event.key).map_or(&[][..], Vec::as_slice);
-                for &slot in slots {
-                    let Some(flight) = self.flights[slot].as_mut() else {
-                        continue;
-                    };
-                    if flight.session != at || flight.op != op {
-                        continue;
+                if kind == Kind::PutData as u8 {
+                    if flight.first_data == 0 {
+                        flight.first_data = event.at;
                     }
-                    if kind == Kind::PutData as u8 {
-                        if flight.first_data == 0 {
-                            flight.first_data = event.at;
-                        }
-                        if !flight.acked {
-                            flight.last_data = event.at;
-                        }
-                    } else if kind == Kind::PutReady as u8 {
-                        if flight.ready == 0 {
-                            flight.ready = event.at;
-                        }
-                    } else if kind == Kind::PutAck as u8 {
-                        flight.acked = true;
-                    } else if flight.sent == 0 {
-                        flight.sent = event.at;
-                    } else {
-                        continue;
+                    if !flight.acked {
+                        flight.last_data = event.at;
                     }
-                    break;
+                } else if kind == Kind::PutReady as u8 {
+                    if flight.ready == 0 {
+                        flight.ready = event.at;
+                    }
+                } else if kind == Kind::PutAck as u8 {
+                    flight.acked = true;
+                } else if flight.sent == 0 {
+                    flight.sent = event.at;
                 }
             }
         }
@@ -905,17 +894,17 @@ impl Turn<'_, '_> {
                 Op::Get => client
                     .get_intended(planned.key, metadata, body, due_us, now_us, WAIT_US)
                     .ok()
-                    .map(|id| (Some(id), 0)),
+                    .and_then(|id| Some((Some(id), client.get_wire(id)?))),
                 Op::Fill => client
                     .put(planned.key, CacheVersion(0), now_us, WAIT_US)
                     .ok()
-                    .map(|id| (Some(id), 0)),
+                    .and_then(|id| Some((Some(id), client.put_wire(id)?))),
                 Op::Invalidate => client
                     .invalidate(planned.key, 0, 0)
                     .ok()
                     .map(|request| (None, request)),
             };
-            let Some((id, invalidate)) = started else {
+            let Some((id, wire)) = started else {
                 continue;
             };
             session.held[kind] += 1;
@@ -923,7 +912,7 @@ impl Turn<'_, '_> {
                 send,
                 session: at,
                 id,
-                invalidate,
+                wire,
                 until_us: now_us.saturating_add(INVALIDATE_WAIT_US),
                 op: planned.op,
                 kind,
@@ -942,7 +931,7 @@ impl Turn<'_, '_> {
                 self.flights.len() - 1
             });
             self.flights[slot] = Some(flight);
-            self.keys.entry(planned.key).or_default().push(slot);
+            self.wires.insert((at, id.is_none(), wire), slot);
             return true;
         }
         false
@@ -971,13 +960,7 @@ impl Turn<'_, '_> {
             }
         }
         for (at, done) in invalidated {
-            let slots = self.keys.get(&done.key).map_or(&[][..], Vec::as_slice);
-            let found = slots.iter().copied().find(|&slot| {
-                self.flights[slot].as_ref().is_some_and(|flight| {
-                    flight.session == at && flight.id.is_none() && flight.invalidate == done.request
-                })
-            });
-            if let Some(slot) = found {
+            if let Some(&slot) = self.wires.get(&(at, true, done.request)) {
                 self.end(phase, slot, End::Stored);
             }
         }
@@ -1082,13 +1065,8 @@ impl Turn<'_, '_> {
         {
             self.retiring.push((flight.session, id));
         }
-        let key = phase.send(flight.send).key;
-        if let Some(slots) = self.keys.get_mut(&key) {
-            slots.retain(|&held| held != slot);
-            if slots.is_empty() {
-                self.keys.remove(&key);
-            }
-        }
+        self.wires
+            .remove(&(flight.session, flight.id.is_none(), flight.wire));
         self.free.push(slot);
     }
 }
