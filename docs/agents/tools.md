@@ -4852,6 +4852,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 
 Steps 1 to 4, 6 and 7 give a judged run of one cell, step 5 the figure of a host over several such
 runs, step 8 the raw measure of a cell, and steps 9 to 11 a judged pair. [The raw measure tools](#the-raw-measure-tools) states how to read a `MEASURE` line.
+Steps 1, 10 and 11 need no device: [A first line without a device](#a-first-line-without-a-device) gives their commands and the memory a dry run takes.
 
 `measure-raw-pair` refuses, for `plan` and for `lines`, a workload file whose `sizes.volume_gib` is
 above 95 or whose `rates.requests_per_second` is above 13,900: it prints the member, its value and
@@ -5753,7 +5754,9 @@ seven lines, the dry run on the stand-in client, the last members of the samples
 a row, what a phase line holds behind its stamp, the read limits and the exit statuses 0, 1 and 2;
 `samples.rs` states the file's whole form. The tool takes no `--help`: a
 command line it cannot read, that word among them, prints its cause and the whole usage text on
-standard error and exits 2.
+standard error and exits 2. A dry run that the launcher starts gives `measure-pair lines` no line:
+[A first line without a device](#a-first-line-without-a-device) says why and gives the start
+that does.
 
 The driver's own files are `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`,
 `samples.rs`, `steady.rs` and `tape.rs` of `crates/kestrike-tools/src/tools/measure_drive/`, and
@@ -5784,6 +5787,54 @@ plants a `content` whose comparison is a constant false, over the crate's own ge
 `planted_loop_tests.rs` plants a `steady` that sends in a closed loop of one slot. Each control
 shows the check of its property fire.
 
+### A first line without a device
+
+Steps 1, 10 and 11 of [the road](#the-measurement-road) need no device: a dry run on the stand-in and
+the lines that `measure-pair` reads from its samples file. The stand-in keeps every object of the
+load in memory, the workload file's `population_objects` times the mean of its `object_bytes` by
+their `weights`: 890,000 objects of a mean 68,255.5 bytes for `workload-io2-served.json`, 60.7 GB,
+and 28.0 GB for `workload-hdd.json`, the least among the workload files of
+`verification/measurement/targets/` that `plan` takes. A host with less memory makes a copy of the
+workload file outside the checkout with a smaller `population_objects` and names the copy in the
+first, the second and the fifth command below. At 1,000 objects the load is 68 MB. Beside its
+load a run holds its rows and the fills behind the steady phase's misses, which at this file's
+rates are about 6,000 objects, 0.4 GB. The lines are then the copy's, whose digest the tape, the
+plan and the samples header carry.
+
+The commands run in the checkout's top level. `TAPE`, `PLAN` and `SAMPLES` stand for three paths
+that the caller chooses in a directory outside the checkout, and `SAMPLES` names a file that does
+not exist yet. The last command prints seven `MEASURE` lines on standard output:
+
+```sh
+bash scripts/tool.sh measure-tape tape --workload verification/measurement/targets/workload-io2-served.json --seed 1 > TAPE
+bash scripts/tool.sh measure-drive plan --workload verification/measurement/targets/workload-io2-served.json --run first-1 > PLAN
+cargo build --locked --release -p kestrike-tools
+target/release/kestrike-tools "$PWD" measure-drive dry --plan PLAN --tape TAPE --samples SAMPLES
+bash scripts/tool.sh measure-pair lines --workload verification/measurement/targets/workload-io2-served.json --samples SAMPLES --sustained-bits-per-second 3750000000
+```
+
+- The fourth command starts a release build of the tools by the binary's path. Its first word is
+  the checkout's top level, which the launcher gives the build that it starts. The launcher builds
+  the tools with debug assertions on, so a dry run that it starts states `debug_assertions` as
+  true in the samples header, and `measure-pair lines` prints no line from such a file: it exits 0
+  with an empty standard output and one note, which names the debug assertions.
+- Where a limit on the process's memory refuses an allocation of the dry run, the allocator writes
+  `memory allocation of N bytes failed` on standard error and a signal ends the run, with no exit
+  status of the tool's. The samples file that the run created stays, and the next run at that
+  path refuses it as an entry, so the next run names another path.
+- The run waits out neither `steady_s` nor `saturation_s`: the stand-in answers on its own clock,
+  each request at the next turn of 1,000 microseconds.
+- `--sustained-bits-per-second` is the sustained rate of the client host's class, which the order
+  of a measured run states. A dry run has no client host, and 3,750,000,000 is the rate for which
+  the usage text of `measure-pair` works its two caps.
+
+Each line carries the members `stand_in` and `no_install` at 1, and none states a cache. The five
+latency lines follow from the stand-in's turns. The two throughput lines print the caps of the rate
+given, which the stand-in's own rates stand above. The dry run prints `samples_sha256` and the
+file's digest on standard output, and on standard error one line of progress at each 65,536 fills
+of the load. `measure-pair lines` writes its notes and its observation of the steady phase on
+standard error.
+
 ## The tool measure-pair
 
 ```sh
@@ -5791,7 +5842,9 @@ bash scripts/tool.sh measure-pair lines --workload FILE --samples FILE [--sample
 ```
 
 The tool reads one samples file of the host pair into the `MEASURE` lines of the workload file's kind,
-lines on standard output and notes on standard error. Behind the notes of a measuring driver's file
+lines on standard output and notes on standard error. Beside a measuring driver's file
+`--sustained-bits-per-second` is required, and the command exits 1 without it; beside the hit
+gate's file it is an option. Behind the notes of a measuring driver's file
 whose header states no debug build,
 standard error also holds an observation of the steady phase, whose lines open with
 `measure-pair: observed:` and are no notes: no line, note, exit status or member of the record reads
