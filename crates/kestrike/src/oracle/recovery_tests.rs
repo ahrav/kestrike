@@ -2352,6 +2352,113 @@ fn a_refusal_by_eviction_joins_the_use_of_another_label_in_one_legal_order() {
     assert_eq!(account(&held), Err(shown), "{case}, the account");
 }
 
+/// A publication of the tenure explains the ends of a live-only label as an
+/// order that excuses them does, and either joins the other label of its
+/// key.
+///
+/// The cut captured A and B of K, each from one witnessed publication. T1
+/// retries A at version three, a timed-out cover of versions two and three
+/// follows, T1 attempts B at version four, B ends by a grace, and T1 reads
+/// A. One order lands the cover, which excuses the end and takes the retry
+/// out. Another refuses the cover and lands versions three and four: the end
+/// selects version four, and the hit reads version three, which stays
+/// eligible beside the later one. That order shows no entry of the cut, so
+/// the history passes. It passes as well where T0 attempts A at version
+/// three without the witness and T1 restores A in place of the retry and the
+/// hit, with a cover of version three alone, which excuses no end, and with
+/// no cover.
+///
+/// An end that the attempt cannot explain rests on the cover: an end by
+/// expiry, since the attempt has no deadline and the cover leaves version
+/// four out, and an end ahead of the attempt's invocation. Each fails at the
+/// hit of A.
+#[test]
+fn a_publication_of_the_tenure_explains_an_excused_end_in_the_joint_order() {
+    use super::outcome::VisibilityCause::{Expiry, GraceEnd};
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    let both = Some(Cover::Range { lo: 2, hi: 3 });
+    let of_a = Some(Cover::Range { lo: 3, hi: 3 });
+    // The history where T1 restores A (`restored`) or retries and reads it,
+    // with its attempt of B ahead of the end of B or behind it (`behind`).
+    let history = |cover: Option<Cover>, cause, restored: bool, behind: bool| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        if restored {
+            attempt(&mut s, 3, None);
+        }
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if !restored {
+            attempt(&mut s, 3, None);
+        }
+        if let Some(cover) = cover {
+            let mut invalidation = s.begin_invalidate(K);
+            invalidation.set_covers(cover);
+            s.close_custody(invalidation, TIMED_OUT);
+        }
+        if !behind {
+            attempt_of_b(&mut s, 4, None);
+        }
+        s.ended(K, B, cause);
+        if behind {
+            attempt_of_b(&mut s, 4, None);
+        }
+        if restored {
+            s.restore(K, A, CUT);
+        } else {
+            hit_at(&mut s, 1);
+        }
+        s.finish()
+    };
+    let account = |history: &History| {
+        let told = |verdict| match verdict {
+            Verdict::Violation(failed) => (failed.rule.text(), failed.op),
+            verdict => panic!("{verdict:?}"),
+        };
+        preserved(history).map_err(told).map(|accounts| {
+            let counts = accounts
+                .iter()
+                .map(|account| (account.members, account.served));
+            counts.collect::<Vec<_>>()
+        })
+    };
+    let passes = [
+        (
+            "B attempted ahead of its end",
+            history(both, GraceEnd, false, false),
+        ),
+        ("the same, A restored", history(both, GraceEnd, true, false)),
+        (
+            "a cover of version three alone",
+            history(of_a, GraceEnd, false, false),
+        ),
+        ("no cover", history(None, GraceEnd, false, false)),
+    ];
+    for (case, history) in passes {
+        judges(case, &history, Due::Passes);
+        assert_eq!(account(&history), Ok(vec![(0, 0)]), "{case}, the account");
+    }
+    let fails = [
+        ("B ended by expiry", history(both, Expiry, false, false)),
+        (
+            "B attempted behind its end",
+            history(both, GraceEnd, false, true),
+        ),
+    ];
+    for (case, history) in fails {
+        judges(case, &history, Due::LiveOnly(ActionKind::Lookup));
+        let hit = (history.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Lookup)
+            .expect("the hit of A");
+        let shown = ("a recovery restored a live-only entry", hit.op);
+        assert_eq!(account(&history), Err(shown), "{case}, the account");
+    }
+}
+
 /// A removal of a live-only entry's label in T1, which restores nothing of
 /// its key, selects a member that T1 held.
 ///

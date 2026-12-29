@@ -149,9 +149,10 @@
 //! covers each live-only label that the activated tenure uses, by a
 //! publication of that tenure, and each label it restores, by a publication
 //! without the witness that the cut can hold. It covers as well each
-//! live-only label whose visibility ends in the tenure are all excused, by a
+//! live-only label whose visibility ends in the tenure are all excused: by a
 //! witnessed publication of the cut beside the refusal or the cover that the
-//! ends report. Where
+//! ends report, or by a publication of the tenure, which the ends then
+//! select. Where
 //! no order holds such an explanation for both, the later of the two rows
 //! shows a live-only entry. The rule on a dropped cut reads two hits of a
 //! later tenure in the same way ([`revived`]). A label that the tenure
@@ -3173,9 +3174,13 @@ fn judge_cut(
 /// had landed. Beside an acknowledged publication that the cut cannot hold,
 /// a restored label counts for nothing, since that one alone lands. A
 /// live-only label counts as well where every one of its ends in the tenure
-/// is excused: an order that excuses them, a witnessed publication of the
-/// cut beside the refusal or the cover, has to hold beside what explains the
-/// other label. Where every choice of the explanations fails, the later of
+/// is excused. An order that excuses them, a witnessed publication of the
+/// cut beside the refusal or the cover, or one that lands a publication of
+/// the tenure, which the ends then select, has to hold beside what explains
+/// the other label. A label publishes once, so no order holds both. A label
+/// that the tenure uses is explained by a publication of the tenure alone:
+/// behind an excused end no legal order holds a use of the label in the same
+/// tenure. Where every choice of the explanations fails, the later of
 /// the two labels' first rows shows a live-only entry. A label that the
 /// tenure neither uses nor restores, and whose visibility no row of it ends,
 /// constrains nothing.
@@ -3339,21 +3344,23 @@ fn judge_live_only(
     let mut credited: Vec<Credited<'_>> = Vec::new();
     let mut shows: Vec<usize> = Vec::new();
     for ((&entry, at), excused) in live_only.iter().zip(used).zip(excused) {
-        if let Some((at, by)) = excused {
+        let publications = publications(live, log, entry).into_iter();
+        let of_tenure = publications.filter(|&(_, segment)| segment == tenure);
+        let by: Vec<&Row> = of_tenure.map(|(row, _)| row).collect();
+        let mut by = landings_of(live, log, &by);
+        if let Some((at, orders)) = excused {
+            by.extend(orders);
             credited.push(Credited {
                 at,
                 entry,
                 by,
                 alone: true,
             });
+            continue;
         }
         let Some(at) = at else {
             continue;
         };
-        let publications = publications(live, log, entry).into_iter();
-        let of_tenure = publications.filter(|&(_, segment)| segment == tenure);
-        let by: Vec<&Row> = of_tenure.map(|(row, _)| row).collect();
-        let by = landings_of(live, log, &by);
         match lands(&[&by]) {
             Ok(true) => {}
             Ok(false) => shows.push(at),
@@ -3428,8 +3435,9 @@ struct Credited<'r> {
     entry: &'r Row,
     /// What can explain it: a publication of the tenure for a used live-only
     /// label, one without the witness that the cut can hold for a restored
-    /// one, and for a label whose ends are all excused a witnessed publication
-    /// of the cut beside the refusal or the cover that took the label out.
+    /// one, and for a label whose ends are all excused either a publication
+    /// of the tenure or a witnessed publication of the cut beside the refusal
+    /// or the cover that took the label out.
     by: Vec<Explanation<'r>>,
     /// Whether the label counts beside another only where one of its
     /// explanations lands by itself: a restored label and an excused one.
