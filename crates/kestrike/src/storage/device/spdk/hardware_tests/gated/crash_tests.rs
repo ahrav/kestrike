@@ -179,7 +179,7 @@ fn tenure<T: Send>(
         expired.set(!killing.swap(true, Ordering::AcqRel));
         raised.store(true, Ordering::Release);
     });
-    let of = (ordinal, KEYS);
+    let of = (ordinal, cycle.exercise.keys);
     let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park).unwrap();
     let watching = watching(watch);
     let refills = given.refills(&cycle.acts).unwrap();
@@ -197,7 +197,7 @@ fn tenure<T: Send>(
         let turns = PacedTicks::default();
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
-            keys: KEYS,
+            keys: cycle.exercise.keys,
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,
@@ -14353,4 +14353,5 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
     );
 }
 
+mod mutation;
 mod point;

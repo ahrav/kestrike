@@ -155,7 +155,7 @@ thread_local! {
     pub(super) static MARKED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
-fn failed(why: &str) -> i32 {
+pub(super) fn failed(why: &str) -> i32 {
     told(format_args!("{why}"));
     1
 }
