@@ -662,6 +662,52 @@ fn the_sizing_page_states_the_plan_s_figures() {
          entries at {STANDBYS_PER_HOST_MAX} by default"
     ));
 
+    let (window, period, deadline, error) = (10_000_000_u64, 1_000_000_u64, 100_000_u64, 1_000_u64);
+    let bounds =
+        |window| crate::failover::bounds::Bounds::new(8, 2, window, deadline, period, error);
+    let needed = period.max(deadline) + deadline + error;
+    assert!(bounds(window).is_ok() && bounds(needed + 1).is_ok() && bounds(needed).is_err());
+    assert_eq!(window, crate::failover::single_reach::WINDOW_MAX_US);
+    let keyed = [
+        ("window_us", window),
+        ("report_period_us", period),
+        ("report_deadline_us", deadline),
+        ("clock_error_us", error),
+    ];
+    for (key, value) in keyed {
+        page.states(&format!("| `{key}` | {} |", grouped(value)));
+    }
+    page.states("| `retry_max` | 2 |");
+    page.states(&format!(
+        "A shard of single reach starts only at {} or below (`WINDOW_MAX_US` in \
+         `crates/kestrike/src/failover/single_reach.rs`).",
+        grouped(window)
+    ));
+    let guide = flat(&document("../../docs/agents/reconciler.md"));
+    let repeated = format!(
+        "\"owner\": {{ \"registrant_max\": 8, \"retry_max\": 2, \"window\": {window}, \"report_deadline\": \
+         {deadline}, \"report_period\": {period}, \"clock_error\": {error} }}"
+    );
+    assert!(
+        guide.contains(&repeated),
+        "the reconciler's guide repeats: {repeated}"
+    );
+    page.states(&format!(
+        "under a window of {} and a Report period of {}, with a device that answers each command, a Report \
+         among them, in the stated time for 30 s.",
+        grouped(window),
+        grouped(period)
+    ));
+    page.states("| `report_deadline_us` | The device answers each command in | GETs complete, of 107,143 due in the 30 s |");
+    page.states(
+        "| 1,000 | 1.0 ms | 107,141 | | 1,000 | 1.1 ms | 32,596, each in the first 9.1 s | | 100,000 | 2 ms | \
+         104,998 | | 100,000 | 150 ms | 428, each in the first 9.1 s |",
+    );
+    page.states(
+        "In the two rows where the window ran out the owner served again 127.8 ms behind the stretch's end, under \
+         the same tenure, and no cell lost a key.",
+    );
+
     // The same owner of two clients over a volume that states its two rates: an io2 volume of 16,000
     // operations a second, whose bytes a second are those operations of 262,144 bytes.
     let rated = Config {
