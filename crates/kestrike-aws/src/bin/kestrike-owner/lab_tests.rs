@@ -1290,7 +1290,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
+/// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
+/// prints nothing here and is left to the binary's entry, which
 /// answers `run`, `supervise`, `status` and `launch` through their own modules, `format-set` through the lab module's
 /// `format_set` and the exercise's four words through the module `exercise`, and refuses every other.
 #[test]
