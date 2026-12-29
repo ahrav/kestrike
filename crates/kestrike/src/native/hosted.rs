@@ -633,8 +633,8 @@ pub(crate) const START_WORDS: [&str; 21] = [
     "--no-iommu",
 ];
 
-/// The pool kinds by the names `--pool` takes, one for each kind.
-const KINDS: [(&str, PoolKind); PoolKind::ALL.len()] = [
+/// `KINDS` maps `--pool` names to `PoolKind` values.
+const KINDS: [(&str, PoolKind); 6] = [
     ("read-response", PoolKind::ReadResponse),
     ("receive-write", PoolKind::ReceiveWrite),
     ("maintenance", PoolKind::Maintenance),

@@ -229,7 +229,7 @@ fn a_start_s_directory_too_long_for_the_native_library_is_refused_with_its_lengt
     }
     pool.push("p".repeat(4_040 - pool.as_os_str().len() - 1));
     assert_eq!(pool.as_os_str().len(), 4_040);
-    fs::create_dir_all(&pool).unwrap();
+    crate::bind::fixture::owner_dir(&pool).unwrap();
     let start = place.lock.held_start(&pool).unwrap();
     let refused = start.directory().unwrap_err();
     assert_eq!(
@@ -486,6 +486,29 @@ fn a_pool_its_group_or_other_users_can_write_is_refused_unless_its_sticky_bit_st
         let standing = place.lock.held_standing(&place.pool).unwrap();
         assert_eq!(standing.held.files, 1, "{mode:o}");
     }
+}
+
+#[test]
+fn a_pool_is_taken_where_root_or_this_user_owns_it_and_refused_where_a_third_user_does() {
+    let own = fs::metadata("/proc/thread-self").unwrap().uid();
+    let third = own.wrapping_add(1).max(1);
+    let said = "a user other than root and this owner's owns the pool and can rename this owner's directory";
+    for mode in [0o1777, 0o700] {
+        assert_eq!(super::kept(mode, 0, own), Ok(()), "root, {mode:o}");
+        assert_eq!(super::kept(mode, own, own), Ok(()), "this user, {mode:o}");
+        assert_eq!(
+            super::kept(mode, third, own),
+            Err(said),
+            "a third, {mode:o}"
+        );
+    }
+    let root = super::HeldDirectory::open(Path::new("/proc")).unwrap();
+    assert_eq!(
+        root.metadata().unwrap().uid(),
+        0,
+        "premise: root owns /proc"
+    );
+    super::kept_pool(&root, Path::new("/proc")).expect("a pool that root owns is taken");
 }
 
 const KILLED: &str = "bind::held_memory::tests::\

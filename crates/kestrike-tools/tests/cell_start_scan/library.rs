@@ -164,6 +164,21 @@ const LEFT: &[Row] = &[
     ("native/hosted/words.rs", "kept_threads", 1, KEPT),
     ("native/log.rs", "fopencookie", 1, DECLARED),
     (
+        "native/pin_tests.rs",
+        ".output()",
+        1,
+        "the ignored privileged case of the pin reads the boot's lines through `dmesg`, alone \
+         in its process where its documented command runs it by its exact name",
+    ),
+    (
+        "native/pin_tests.rs",
+        ".status()",
+        1,
+        "the two ignored privileged cases of the pin set a card's rings through `ethtool`, each \
+         alone in its process where its documented command runs it by its exact name",
+    ),
+    ("native/pin_tests.rs", "rte_malloc", 1, DECLARED),
+    (
         "net/geometry.rs",
         "include!(\"geometry_kani_bands.rs\")",
         1,

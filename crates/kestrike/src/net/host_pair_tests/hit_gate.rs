@@ -646,7 +646,7 @@ fn simulated_run(
         .iter()
         .map(|(n, bytes)| (key(*n as u8 + 1), RECORDS[*n].1, bytes.as_slice()))
         .collect();
-    let (client_end, owner_end, net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &objects, vec![owner_end]);
     let mut pump = Simulated {
         owner: &mut owner,

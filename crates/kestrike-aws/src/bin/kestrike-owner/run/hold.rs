@@ -23,28 +23,36 @@
 
 use std::io::Write;
 
-use kestrike::native::{Ended, EnvError, ReleaseStage, Stage, StartError, Supervisor};
+use kestrike::native::{Ended, ReleaseStage, Stage, StartError, Supervisor};
 
 use super::lines::kept_panic;
 
 /// Whether a start that ended `ended` left a device that may still write memory: its bring-up reached the
 /// environment's stage, whose probe turns a function's bus mastering on, and its release shows no proven
 /// stop behind it. A start that was refused ahead of the environment's stage reached no device, and neither
-/// did one whose environment refused its configuration, a hugepage directory it cannot name or a core at or
-/// above its limit: that refusal stands ahead of the environment's first native step and started nothing
-/// (`EnvError::Config`). A release that ran to its end through the port's stop shows each stop proven, the
+/// did one whose environment refused ahead of the call of its native initialization, by the environment's
+/// own class of its refusals (`EnvError::probed`), which this rule reads and does not copy: a configuration
+/// it cannot take, and a pin of device memory that refused before the libraries started, as on a posture
+/// that cannot be read. A release that ran to its end through the port's stop shows each stop proven, the
 /// caller's ahead of the port's, and so does a held release whose stages hold the port's stop and the
-/// registration's undo.
+/// registration's undo. A start refused at its environment's stage or at its registration registered
+/// nothing, so its release has no undo to run: there the port's stop stage is the stop of each function the
+/// environment was allowed, and a release held behind it, at the environment's finish or at the arena's
+/// release, shows each stop proven.
 pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     let ahead = match &ended.body {
-        Err(StartError::Environment(EnvError::Config)) => true,
+        Err(StartError::Environment(refused)) => !refused.probed(),
         Err(refused) => matches!(refused.stage(), None | Some(Stage::Arena)),
         Ok(_) => false,
     };
     let stopped = |ran: &[ReleaseStage]| ran.contains(&ReleaseStage::PortStop);
+    let unregistered = matches!(
+        &ended.body,
+        Err(StartError::Environment(_) | StartError::Registration(_))
+    );
     let proven = match &ended.release {
         Ok(report) => stopped(&report.stages),
-        Err(held) => stopped(&held.ran) && held.ran.contains(&ReleaseStage::Undo),
+        Err(held) => stopped(&held.ran) && (unregistered || held.ran.contains(&ReleaseStage::Undo)),
     };
     !ahead && !proven
 }
