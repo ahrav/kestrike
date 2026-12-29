@@ -45,7 +45,15 @@ An owner's start is planned from three keys of its configuration:
 the owner is sized for: the layout's entries, its delta blocks and the floor
 of free slots follow from it. Maintenance evicts down to the lesser of the
 slots the free-slot floor leaves and the objects that the volume's units
-hold. The layout's `entries` are `keys_max` and 64 more. On a full cache the
+hold. The layout's `entries` are `keys_max`, 64 more and, above those, 68 at
+1,024 keys, 260 at 4,096 and 7,016 from 112,192 keys on: one slot for each
+16 of the first two, for removed objects, whose slots wait until the store
+has acknowledged a certified end above their removal. Those slots and the
+64 stay free, so a full cache of 4,096 keys rests 4,096 objects. A sizing
+whose entry cap, volume or engine budget does not hold those slots is laid
+out without them, as the most keys of the table below are and as every
+volume of an earlier build is: its `entries` are `keys_max` and 64 more, and
+the slots of its removals stand among them. On a full cache the
 floor's slots stay free: those 64, or one slot in 1,024 of the entries where
 that is more, up to 1,024, so an owner of 1,048,576 entries or more rests at
 most `keys_max` less 960 objects. On an NVMe device and a rotating disk the
@@ -203,8 +211,8 @@ the least. One run each; no device ran for these figures.
   bit for each object slot and each unit of 4 KiB, and the start's
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
-  plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,512 bytes. Under the absent `engine_bytes` a volume of
+  plans at 1,024 keys with a guard of 171,661,008 bytes and an engine
+  charge of 196,410,704 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -233,7 +241,7 @@ lifts the largest object.
 
 `engine_bytes` lifts the first ceiling. A sizing plans where its engine
 charge fits the key's value, and the plan then sizes two further budgets
-from the layout's entries, `keys_max` and 64 more:
+from the layout's entries:
 
 - **The start's allowance** is the larger of 1,073,741,824 bytes and a warm
   start's charges: the storage's estimate of the checkpoint slot's decode
@@ -260,13 +268,13 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 99,000, 1,415,444,892 at 1,000,000
+1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,055,589 at 1,000,000
 and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
-An owner of 99,000 keys or fewer asks what it asked under the earlier
+An owner of 93,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,567,685,904 bytes more for their starts
-than under that charge, and 219 such owners 74,832,971,892.
+28 owners of 1,000,000 keys ask 9,640,785,420 bytes more for their starts
+than under that charge, and 219 such owners 75,404,714,535.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
@@ -274,8 +282,8 @@ chunks of 65,536 bytes, which hold 744 entries each and take 24 bytes of a
 list, and 88 bytes an entry for the side list. The headroom and the allowance
 charge these bytes already, so no budget and no largest `keys_max` moves with
 them. What moves is the memory in use, which stands at its most from the
-start, on a waiting standby as well: 226,864 bytes at 1,024 keys,
-176,183,832 at 1,000,000 and 320,184,128 at 1,817,612, of which the copy
+start, on a waiting standby as well: 232,848 bytes at 1,024 keys,
+177,391,280 at 1,000,000 and 320,184,128 at 1,817,612, of which the copy
 takes 160,228,640. An owner of an earlier build allocated the copy as
 its residents grew, and the side list at each pass for the residents of that
 pass.
@@ -283,9 +291,9 @@ pass.
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,453,136 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 8,494 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 16,669 MB.
+3,110,337,872 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+allowance is about 8,497 MB, the capture's headroom 3,881,394,861 bytes
+and the sum about 16,673 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -702,10 +710,14 @@ owners of one drive.
 Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs`.
 
-Its low-unit mark is 12,409 units where the mark of an owner of 4 puts is 10,328,
-both under an `object_bytes` of 253,888. Each holds the 8,060 units that a mapped
+Its low-unit mark is 20,468 units where the mark of an owner of 4 puts is 18,386,
+both under an `object_bytes` of 253,888. Each holds the 16,119 units that a mapped
 kind keeps over a volume of this size for removals that wait for their certified
-end, one part in 32 of the payload. The mark falls with `object_bytes`,
+end, one part in 16 of the payload. That part is the whole reserve of a table
+under 112,256 slots on `nvme`, 74,848 on `ebs` and 10,096 on `hdd`, and of a
+payload under 1,874,992, 1,250,000 and 168,736 units. A larger volume keeps
+what its kind's rate retires in 80 ms: 7,016, 4,678 and 631 slots and 117,187,
+78,125 and 10,546 units. The mark falls with `object_bytes`,
 since the plan builds it from the units of the largest object. So fewer
 objects rest on the volume than the table above gives, and the plan refuses a
 volume whose units do not hold the mark and one largest object beside it.
@@ -767,9 +779,9 @@ writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 82,817,536 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 82,824,624 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,977,024;
+stages and the capture's side list, where one on `ebs` charges 58,984,112;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
@@ -780,11 +792,13 @@ record of at most 16,384 bytes: one for each two object slots that its
 maintenance keeps free past 64, and 224 of them from 131,008 keys on, 112
 for each of two clients. Its arena then holds a small buffer of 16,384
 bytes for each small put and 1,560 receive buffers in all, and its low-unit
-mark is 14,481 units.
+mark is 19,284 units.
 An owner on `ebs` holds small puts by the same rule beside its 4, or beside
 the 32 of a plan with stated rates: 252 of them from 581,568 keys on, where
 its arena holds 1,168 receive buffers and takes 50,331,648 bytes, 24 pages
 of 2 MiB.
+A plan with small puts rests a slot for each unit its kind rests, up to
+the slots above its keys: a small record can hold one unit.
 A plan holds as many small puts as its engine budget leaves fill records
 for, and none where it leaves room for fewer than two, since each client
 holds half of them: 26 on `ebs` at the most keys of the
@@ -794,7 +808,7 @@ and their retired allowance, so a volume that such a plan opens again rests
 a few objects fewer than it held, 21 of 20,000 bytes at the most keys on
 16 GiB, and its maintenance evicts down to the mark.
 
-On `hdd` the low-unit mark is 14,110 units, so up to 187 fewer objects of
+On `hdd` the low-unit mark is 16,596 units, so up to 227 fewer objects of
 253,888 bytes rest on its volume than the table above gives, and the
 smallest volume of whole MiB that plans at 1,024 keys and that
 `object_bytes` is 41 MiB, where 20 MiB plan on `ebs`.
@@ -821,14 +835,27 @@ no record stands it plans a new volume. A record of another layout ends the
 start refused ahead of every write, with both layouts and the record's delta
 blocks in its words.
 
+The same reading tells a start where the slots of its removals stand. A
+record that holds them above its `keys_max` and 64 plans them there, and a
+record of `keys_max` and 64 entries plans them among its keys, so a volume
+keeps the layout of its first start and no start lays one out again. A
+build from before those slots lays out `keys_max` and 64 entries alone.
+Over a volume that holds the slots above them its start ends refused ahead
+of every write. Its words name a `keys_max` of the record's entries less
+64 where the record's delta region stands at a limit that build admits,
+from 16,384 keys on `nvme` and `hdd` and from 4,096 on `ebs`, and with that
+key it starts over the volume and keeps the slots of its removals among
+its keys. Below those keys its words say that no `keys_max` plans the
+record, so a return to that build takes a new volume, which starts cold.
+
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to
   the prefix and, for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB,
   2,277,516,648 bytes to the most a start charges, since a warm start is
   charged the records of every block of a full region: on `hdd`
-  3,721,660,270 bytes over 65,539 blocks where 16,387 take 1,444,143,622,
-  and on `nvme` 3,715,652,620 where they take 1,438,135,972. The three
-  budgets of an owner of 16,384 such keys sum to 4,686,879,329 bytes on
-  `hdd` and 4,691,525,729 on `nvme`, where 2,415,919,104 held a region of
+  3,724,270,968 bytes over 65,539 blocks where 16,387 take 1,446,754,320,
+  and on `nvme` 3,718,264,704 where they take 1,440,748,056. The three
+  budgets of an owner of 16,384 such keys sum to 4,687,261,494 bytes on
+  `hdd` and 4,691,908,356 on `nvme`, where 2,415,919,104 held a region of
   16,387 blocks. A start whose host reports less memory available than that
   sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
