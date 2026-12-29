@@ -8830,3 +8830,182 @@ fn a_headroom_stage_that_finds_no_free_slot_and_one_in_flight_asks_the_journal_f
     assert_eq!(storage.domain_report().unwrap().free_slots, 1);
     drop(publish(&storage, &mut dev, &key(4), &[4; 40]).unwrap());
 }
+
+const LONG_BLOCKS: usize = 16;
+
+fn long_tenure<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+) -> Device<'s, 'a> {
+    use super::super::super::volume_fixture::LONG_WRITE;
+    LONG_WRITE.set((LONG_BLOCKS * IO_UNIT) as u32);
+    let dev = tenure(storage, buffers, 64);
+    LONG_WRITE.set(0);
+    let limits = SuffixLimits {
+        flush_ns: 10,
+        queue_blocks: 40,
+        uncertified: 64,
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 64,
+    };
+    let mut log = SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+    dev
+}
+
+fn long_arena() -> super::super::super::device::BufferArena<TestPlatform> {
+    use super::super::super::volume_fixture::MAINTENANCE_LEN;
+    MAINTENANCE_LEN.with(|len| len.set((LONG_BLOCKS * IO_UNIT) as u32));
+    let buffers = arena_with(4, 9);
+    MAINTENANCE_LEN.with(|len| len.set(0));
+    buffers
+}
+
+fn sent_parts(dev: &mut Device<'_, '_>) -> Vec<super::super::super::device::CommandToken> {
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+        if let Some(parts) = dev.control.long_parts().pop() {
+            return parts;
+        }
+    }
+    panic!("the journal's long command reached the device");
+}
+
+fn quarters(at: u64) -> Vec<(u64, u32)> {
+    (0..4).map(|part| (at + 4 * part, 4)).collect()
+}
+
+#[test]
+fn a_journal_command_of_sixteen_blocks_on_hdd_goes_as_four_parts_and_only_the_last_part_s_end_moves_the_durable_end()
+ {
+    let _kind = of_hdd();
+    let _region = super::sim_tests::regioned(64);
+    let storage = storage(1);
+    let buffers = long_arena();
+    let mut dev = long_tenure(&storage, &buffers);
+    storage.platform.ticks(&[Some(1)]);
+    for slot in 0..LONG_BLOCKS {
+        assert_eq!(sealed_removal(&storage, slot), slot as u64);
+    }
+    let parts = sent_parts(&mut dev);
+    assert_eq!(parts.len(), 4, "one transfer of four blocks a part");
+    assert_eq!(delta_commands(&dev.control), quarters(DELTA));
+    for part in &parts {
+        dev.control.hold(*part);
+    }
+    let prefix = || (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
+    for part in [2, 0, 3] {
+        dev.control.release(parts[part]);
+        for _ in 0..3 {
+            tick(&mut dev.volume, &dev.control);
+        }
+        assert_eq!(log_ends(&storage), (16, 0), "part {part} landed");
+        assert_eq!(prefix(), 0, "part {part} landed");
+    }
+    sealed_removal(&storage, 16);
+    for _ in 0..4 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        delta_commands(&dev.control),
+        quarters(DELTA),
+        "one command is outstanding until its last part ends"
+    );
+    dev.control.release(parts[1]);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(log_ends(&storage), (17, 17));
+    assert_eq!(prefix(), 17);
+    let mut sent = quarters(DELTA);
+    sent.push((DELTA + 16, 1));
+    assert_eq!(delta_commands(&dev.control), sent);
+    for lsn in 0..17 {
+        assert_eq!(block_records(&dev.control, lsn).len(), 1, "LSN {lsn}");
+    }
+}
+
+#[test]
+fn a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_never_written_and_ends_the_metadata()
+ {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    let _kind = of_hdd();
+    let _region = super::sim_tests::regioned(64);
+    let storage = storage(1);
+    let buffers = long_arena();
+    let mut dev = long_tenure(&storage, &buffers);
+    storage.platform.ticks(&[Some(1)]);
+    for slot in 0..LONG_BLOCKS {
+        sealed_removal(&storage, slot);
+    }
+    dev.control.refuse_part(
+        1,
+        SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            code: None,
+        },
+    );
+    let parts = sent_parts(&mut dev);
+    assert_eq!(parts.len(), 1, "the device took the first part alone");
+    assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
+    dev.control.hold(parts[0]);
+    for _ in 0..4 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::Open,
+        "the terminal waits for the part the device took"
+    );
+    dev.control.release(parts[0]);
+    for _ in 0..16 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
+    );
+    assert_eq!(log_ends(&storage), (16, 0), "the durable end stands");
+    let prefix = (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!(prefix, 0);
+    assert_eq!(
+        delta_commands(&dev.control),
+        [(DELTA, 4)],
+        "the journal sends no block again"
+    );
+    assert_eq!(
+        block_records(&dev.control, 0).len(),
+        1,
+        "the taken part landed"
+    );
+}
+
+#[test]
+fn a_part_of_a_journal_command_that_posts_an_error_fails_the_command_and_its_blocks_go_again_from_the_same_start()
+ {
+    let _kind = of_hdd();
+    let _region = super::sim_tests::regioned(64);
+    let storage = storage(1);
+    let buffers = long_arena();
+    let mut dev = long_tenure(&storage, &buffers);
+    storage.platform.ticks(&[Some(1)]);
+    for slot in 0..LONG_BLOCKS {
+        sealed_removal(&storage, slot);
+    }
+    let parts = sent_parts(&mut dev);
+    dev.control
+        .fault(parts[1], Fault::Status(DeviceStatus::Kernel(-5)));
+    settle(&storage, &mut dev.volume, &dev.control);
+    let sent = delta_commands(&dev.control);
+    assert_eq!(sent[..4], quarters(DELTA)[..]);
+    assert_eq!(
+        sent[4].0, DELTA,
+        "the resend starts at the failed command's first block"
+    );
+    assert_eq!(log_ends(&storage), (16, 16));
+    assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
+}

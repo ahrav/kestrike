@@ -117,6 +117,7 @@ pub(super) struct Plan {
     cells: usize,
     /// Units one checkpoint-unit command carries at most.
     pass_run: u32,
+    journal_run: u32,
     /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
     unit_copy: usize,
     read_share: ReadShare,
@@ -369,6 +370,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `pass_run` caps each checkpoint-unit command at
     /// `max(1, min(maintenance buffer length, geometry.max_transfer(), io.bulk_room()) / UNIT_LEN)` units.
     pub(super) pass_run: u32,
+    /// `journal_run` caps each suffix-block command at
+    /// `max(1, min(maintenance buffer length, max(long_write, geometry.max_transfer())) / UNIT_LEN)` units.
+    pub(super) journal_run: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
     /// Units of the largest admissible extent; a read of a longer locator is refused.
@@ -590,6 +594,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 io,
                 cells,
                 pass_run,
+                journal_run,
                 unit_copy,
                 read_share,
                 whole_unit,
@@ -702,6 +707,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_windows,
             write_max,
             pass_run,
+            journal_run,
             max_chunks,
             max_units,
             reads: Records::new(read_ops),
@@ -1068,6 +1074,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit command.
         let bytes = unit_copy as u64;
         let pass_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
+        let long = maintenance.min(driven.long_write.max(geometry.max_transfer()));
+        let journal_run = (long as usize / UNIT_LEN).max(1) as u32;
         Ok(Plan {
             read_windows,
             write_max,
@@ -1080,6 +1088,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             io,
             cells,
             pass_run,
+            journal_run,
             unit_copy,
             read_share: facts.read_share,
             whole_unit: AttachShape::facts(facts.kind).whole_unit,

@@ -1044,6 +1044,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(backed),
         backed / huge
     ));
+    let maintenance = pools.pool(crate::storage::PoolKind::Maintenance);
+    let grown =
+        u64::from(maintenance.count) * u64::from(maintenance.buffer_len - shape.buffer_bytes);
+    assert_eq!(grown % huge, 0);
+    page.states(&format!(
+        "Each maintenance buffer holds {} bytes, the {} blocks of one journal command, where it held {}: the \
+         arena of an owner on `hdd` grows by {} bytes, {} pages of 2 MiB.",
+        grouped(u64::from(maintenance.buffer_len)),
+        crate::storage::AttachShape::suffix_run(DeviceKind::Hdd),
+        grouped(u64::from(shape.buffer_bytes)),
+        grouped(grown),
+        grown / huge
+    ));
     let charged = |kind| super::super::tests::cold_start_charge(&alone, kind);
     page.states(&format!(
         "With one client, 1,024 keys and an `object_bytes` of 253,888 on a volume of 1 GiB, an owner on \
@@ -1413,7 +1426,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "A rotating disk holds {} and {} over such a region, with the step and the margin of an NVMe device, \
          and {above} and {waiting} over a smaller one of {} blocks or more.",
         grouped(turning.limits.uncertified),
-        turning.limits.queue_blocks,
+        grouped(turning.limits.queue_blocks as u64),
         grouped(threshold)
     ));
     assert_eq!(
@@ -1476,7 +1489,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped((1_000_000 + u64::from(super::super::SPARE)) / share as u64),
         row.limits.queue_blocks,
         grouped(fills),
-        turning.limits.queue_blocks,
+        grouped(turning.limits.queue_blocks as u64),
         grouped(gathered)
     ));
     page.states(&format!(
@@ -1497,7 +1510,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {queue} blocks on an EBS volume",
         row.limits.queue_blocks,
         grouped(fills),
-        turning.limits.queue_blocks,
+        grouped(turning.limits.queue_blocks as u64),
         grouped(gathered)
     ));
     // The figures of the runs behind the row of an NVMe device stand as those runs read them.

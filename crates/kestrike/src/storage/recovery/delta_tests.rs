@@ -620,7 +620,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
  {
     use crate::storage::device::BlockWrite::{Atomic, Sealed};
     let crc = Crc32c::detect();
-    let block = block(70);
+    let block = block(300);
     let earlier_damage = |below: bool, passed: bool, behind: Option<u64>, run: u64| {
         below || passed || behind.is_some_and(|apart| apart >= run)
     };
@@ -664,7 +664,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
                 0 => assert_eq!(earlier, Ok(3), "{write:?}: a block of today's form"),
                 _ => {
                     assert_eq!(earlier, Err(BlockHole::Content), "{write:?}, {distance}");
-                    for (kind, run) in [("ebs", 1), ("nvme", 1), ("hdd", 64)] {
+                    for (kind, run) in [("ebs", 1), ("nvme", 1), ("hdd", 256)] {
                         assert!(
                             earlier_damage(false, true, None, run),
                             "{kind}: a hole in a block that passed its identity and crc checks is damage"
@@ -692,7 +692,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
 
 #[test]
 #[should_panic(expected = "a command holds its blocks")]
-fn a_distance_of_64_blocks_is_named_by_no_writer() {
+fn a_distance_of_256_blocks_is_named_by_no_writer() {
     let mut payload = vec![0; room()];
     name(&mut payload, COMMAND_BLOCKS);
 }
@@ -710,8 +710,8 @@ fn a_reader_takes_each_distance_up_to_255_at_an_lsn_that_reaches_it_and_refuses_
     use crate::storage::device::BlockWrite::{Atomic, Sealed};
     assert_eq!(
         (COMMAND_BLOCKS, COMMAND_BLOCKS_READ),
-        (64, 256),
-        "a writer states 0 to 63 and a reader takes 0 to 255, each value of the distance byte"
+        (256, 256),
+        "a writer states 0 to 255 and a reader takes 0 to 255, each value of the distance byte"
     );
     let crc = Crc32c::detect();
     for write in [Atomic, Sealed] {

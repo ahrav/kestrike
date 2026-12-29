@@ -93,6 +93,7 @@ mod nvme_status_table_tests;
 #[cfg(test)]
 mod own_record_count_tests;
 mod packet;
+mod parts;
 #[cfg(test)]
 mod persistence_contract;
 #[cfg(test)]
@@ -146,6 +147,8 @@ mod table_charge_tests;
 mod table_custody_tests;
 #[cfg(test)]
 mod table_driver_refusal_tests;
+#[cfg(test)]
+mod table_long_write_tests;
 #[cfg(test)]
 mod table_stopped_drain_tests;
 #[cfg(test)]

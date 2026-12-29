@@ -340,6 +340,7 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
             let raw = match completion.status {
                 DeviceStatus::Kernel(result) => json!(result),
                 DeviceStatus::Nvme(raw) => json!(raw),
+                DeviceStatus::Unsent => json!("unsent"),
             };
             let ok = completion.token.raw() != failing;
             if !ok {

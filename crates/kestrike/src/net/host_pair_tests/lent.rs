@@ -56,6 +56,10 @@ unsafe impl<D: Disk> Disk for Lent<'_, D> {
         self.disk.geometry()
     }
 
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
+    }
+
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,

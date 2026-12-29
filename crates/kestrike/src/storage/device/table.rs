@@ -60,7 +60,8 @@ pub enum Refusal {
     ForeignArena,
     /// The range ends past the device's usable capacity.
     OutOfCapacity,
-    /// The range is longer than the device's maximum transfer.
+    /// A read exceeds the geometry's maximum transfer, or a write exceeds both that maximum and the driver's
+    /// `long_write()`.
     TooLong,
     /// The range is longer than the buffer.
     SpanTooLong,
@@ -95,6 +96,8 @@ pub enum Failure {
     Short {
         transferred: u32,
     },
+    /// The device took only a prefix of a long write's parts (POSTED-OR-UNSENT of `parts`).
+    Unsent,
 }
 
 /// Evidence that the device wrote exactly the requested length of this buffer in a successful read.
@@ -330,6 +333,7 @@ struct ReservationSlot<'a> {
 /// [`CommandTable::assembled`] puts into the table.
 pub(crate) struct Planned<'a> {
     geometry: ValidDeviceGeometry,
+    long_write: u32,
     reservation_share: u32,
     reservation_bytes: u32,
     reservation_buffers: Vec<ReservationSlot<'a>>,
@@ -514,6 +518,8 @@ pub struct CommandTable<'a, D: Disk> {
     /// Dropping the table uses its arena borrow, so the arena's release compiles only after the table drops.
     _arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
+    /// `long_write` is the larger of the driver's `long_write()` and the geometry's largest transfer, in bytes.
+    long_write: u32,
     records: Box<[Record<'a>]>,
     free: Vec<u16>,
     scratch: Vec<Completion>,
@@ -732,6 +738,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             .map_or(0, |limits| limits.report_bytes());
         Ok(Planned {
             geometry,
+            long_write: disk.long_write().max(geometry.max_transfer()),
             reservation_share,
             reservation_bytes,
             reservation_buffers,
@@ -750,6 +757,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     ) -> Self {
         let Planned {
             geometry,
+            long_write,
             reservation_share,
             reservation_bytes,
             reservation_buffers,
@@ -759,6 +767,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             pools: arena.pools(),
             _arena_use: BorrowUntilDrop::new(),
             geometry,
+            long_write,
             records: (0..depth)
                 .map(|slot| Record {
                     token: token_of(slot, 0),
@@ -1086,7 +1095,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         true
     }
 
-    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange) -> Result<(), Refusal> {
+    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange, long: bool) -> Result<(), Refusal> {
         if !custody::admits_submit(self.admission) {
             return Err(match self.admission {
                 Admission::Closed => Refusal::Closed,
@@ -1105,7 +1114,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
-        if device.byte_len() > self.geometry.max_transfer() {
+        let most = match long {
+            true => self.long_write,
+            false => self.geometry.max_transfer(),
+        };
+        if device.byte_len() > most {
             return Err(Refusal::TooLong);
         }
         if device.byte_len() as usize > buffer.capacity() {
@@ -1155,7 +1168,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         } else {
             device
         };
-        if let Err(refusal) = self.check(&buffer, check_range) {
+        let long = !reservation && op == Operation::Write;
+        if let Err(refusal) = self.check(&buffer, check_range, long) {
             return Err(Rejected { buffer, refusal });
         }
         let full = if reservation {
@@ -1497,6 +1511,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 status,
                 failure: if status.deposes() {
                     Failure::Deposed
+                } else if status == DeviceStatus::Unsent {
+                    Failure::Unsent
                 } else {
                     Failure::Device
                 },
