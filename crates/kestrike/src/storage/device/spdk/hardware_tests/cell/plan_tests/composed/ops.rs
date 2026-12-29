@@ -500,6 +500,13 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         }
     }
 
+    /// The key of the oldest fill that ended refused and waits for its start again.
+    pub(super) fn pending(&self) -> Option<u64> {
+        let first = self.again.first()?;
+        let flight = self.flights.iter().find(|flight| flight.id == *first)?;
+        Some(flight.request.key)
+    }
+
     pub(super) fn evicted(&self) -> u64 {
         let total = self.storage.maintain_totals().evicted;
         total.saturating_sub(self.evicted)

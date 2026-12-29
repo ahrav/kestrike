@@ -171,6 +171,8 @@ struct Looped {
     counts: Option<(Tally, u64)>,
     reads: u64,
     fill_bytes: u64,
+    /// The key of a fill that ended refused and waited for its start again where the loop ended.
+    pending: Option<u64>,
 }
 
 fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) -> Result<u64, Cut> {
@@ -440,6 +442,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 counts: None,
                 reads: 0,
                 fill_bytes: 0,
+                pending: None,
             };
         };
         let ended = Ended::default();
@@ -459,6 +462,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 counts: None,
                 reads: 0,
                 fill_bytes: 0,
+                pending: None,
             };
         };
         let ops = match turn {
@@ -504,6 +508,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             counts: Some((ops.tally.clone(), ops.evicted())),
             reads: ops.reads(),
             fill_bytes: ops.fill_bytes,
+            pending: ops.pending(),
         }
     }
 
@@ -553,6 +558,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             counts,
             reads,
             fill_bytes,
+            pending,
         } = looped;
         self.commands.push((span.phase, [reads, written.commands]));
         if span.fresh.is_none() {
@@ -591,7 +597,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
-            (Err(cut), None) => Err(unwritten(cut, samples.rows())),
+            (Err(cut), None) => {
+                let cut = match pending {
+                    Some(key) => Cut {
+                        what: format!("{}; {}: fill of key {key} pending", cut.what, span.phase),
+                        ..cut
+                    },
+                    None => cut,
+                };
+                Err(unwritten(cut, samples.rows()))
+            }
         };
         let ended = match (&mut self.lines, counts) {
             (Some(lines), Some((tally, evicted))) => {
@@ -922,6 +937,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
+            filling: self.journals.open.is_some(),
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, (tape.load(), Mode::Closed), span)?;

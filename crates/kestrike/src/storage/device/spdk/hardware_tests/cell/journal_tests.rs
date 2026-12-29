@@ -158,7 +158,7 @@ fn journal_writes(control: &SimControl, layout: &Layout) -> Vec<u64> {
     capture.events.iter().filter_map(write).collect()
 }
 
-fn held_journal_writes(
+pub(crate) fn held_journal_writes(
     control: &SimControl,
     layout: &Layout,
     held: &mut Vec<crate::storage::CommandToken>,

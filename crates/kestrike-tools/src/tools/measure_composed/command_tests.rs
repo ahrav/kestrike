@@ -2164,7 +2164,8 @@ fn of_workload(files: &Files, from: &str, to: &str) -> Files {
 }
 
 #[test]
-fn restarted_fills_stand_in_the_load_alone_and_a_closed_load_acknowledges_the_population_s_fills() {
+fn restarted_fills_stand_in_the_load_and_the_refill_alone_and_a_closed_load_acknowledges_the_population_s_fills()
+ {
     let whole = files();
     let judged = whole.judged(None).unwrap();
     let composed = |composed: String| Files {
@@ -2175,7 +2176,6 @@ fn restarted_fills_stand_in_the_load_alone_and_a_closed_load_acknowledges_the_po
         (10, "steady", None),
         (11, "saturation", None),
         (20, "restart", Some(("\"history\":9", "\"history\":10"))),
-        (21, "refill", None),
     ] {
         let other = lined(&whole.composed, line, "\"restarted\":0", "\"restarted\":1");
         let other = match history {
@@ -2190,7 +2190,7 @@ fn restarted_fills_stand_in_the_load_alone_and_a_closed_load_acknowledges_the_po
         assert_eq!(
             composed(other).refusal(),
             format!(
-                "the composed file counts restarted fills in phase {phase}, and the load alone starts a refused fill again"
+                "the composed file counts restarted fills in phase {phase}, and the load and the refill alone start a refused fill again"
             )
         );
     }
@@ -2206,8 +2206,78 @@ fn restarted_fills_stand_in_the_load_alone_and_a_closed_load_acknowledges_the_po
         Ok(&judged),
         "a load that started two refused fills again and acknowledged every fill"
     );
+    let declined = lined(&whole.composed, 21, "\"restarted\":0", "\"restarted\":2");
+    let declined = lined(
+        &declined,
+        21,
+        "\"refused\":{}",
+        "\"refused\":{\"journal queue\":2}",
+    );
+    let refilled = composed(declined);
+    assert_eq!(
+        refilled.judged(None).as_ref(),
+        Ok(&judged),
+        "a refill that started two declined fills again and acknowledged every fill"
+    );
+    let (_, rows) = whole.samples.split_once("{\"phase\":\"refill\"").unwrap();
+    let row = rows.lines().nth(1).expect("the refill's first row");
+    assert!(
+        row.ends_with("\"fill\",0,4096,\"acked\"]"),
+        "premise: {row}"
+    );
+    let mut tallied = whole.composed.clone();
+    for (from, to) in [
+        ("\"restarted\":0", "\"restarted\":1"),
+        ("\"refused\":{}", "\"refused\":{\"journal queue\":2}"),
+        ("\"fill\":{\"acked\":8,", "\"fill\":{\"acked\":7,"),
+        (
+            "\"miss\":0,\"refused\":0},\"get\"",
+            "\"miss\":0,\"refused\":1},\"get\"",
+        ),
+    ] {
+        tallied = lined(&tallied, 21, from, to);
+    }
+    let left = Files {
+        samples: changed(&whole.samples, row, &row.replace("acked", "refused")),
+        composed: tallied,
+        ..files()
+    };
+    assert_eq!(
+        left.refusal(),
+        "the composed file holds a closed load that ended a fill unacknowledged, a closed refill of another count of fills than the population, or a closed refill that started a fill again and ended one unacknowledged",
+        "a refill that started a fill again and left another refused"
+    );
+    let both = with_both();
+    let refill = both
+        .composed
+        .lines()
+        .position(|line| line.contains("\"phase\":\"refill\""));
+    let refill = refill.expect("the refill's line") + 1;
+    let declined = lined(&both.composed, refill, "\"restarted\":0", "\"restarted\":2");
+    let declined = lined(
+        &declined,
+        refill,
+        "\"refused\":{}",
+        "\"refused\":{\"journal queue\":2}",
+    );
+    let refilled = composed(declined);
+    assert_eq!(
+        refilled.recorded(RECORD).err(),
+        None,
+        "beside an open journal"
+    );
+    let closed = changed(RECORD, "\"journal\":\"on\"", "\"journal\":\"closed\"");
+    assert_eq!(
+        refilled.recorded(&closed).unwrap_err(),
+        "the record states the journal closed beside a refill that started fills again: a refill starts a refused fill again under an open journal alone"
+    );
+    assert_eq!(
+        both.recorded(&closed).err(),
+        None,
+        "a closed journal and no fill started again"
+    );
 
-    let unfilled = "the composed file holds a closed load that ended a fill unacknowledged, or a closed refill of another count of fills than the population";
+    let unfilled = "the composed file holds a closed load that ended a fill unacknowledged, a closed refill of another count of fills than the population, or a closed refill that started a fill again and ended one unacknowledged";
     let first = "[5005500,5005500,5007750,\"fill\",0,4096,\"acked\"]";
     for (outcome, cause) in [("refused", "{\"reserve CleanReserve\":1}"), ("error", "{}")] {
         let tallied = lined(
@@ -2305,7 +2375,7 @@ fn each_closed_phase_holds_the_rows_that_the_tape_of_the_workload_and_the_seed_g
     };
     assert_eq!(
         nine.refusal(),
-        "the composed file holds a closed load that ended a fill unacknowledged, or a closed refill of another count of fills than the population",
+        "the composed file holds a closed load that ended a fill unacknowledged, a closed refill of another count of fills than the population, or a closed refill that started a fill again and ended one unacknowledged",
         "a refill that fills key 1 twice in a row and every other key once"
     );
 

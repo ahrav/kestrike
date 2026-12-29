@@ -1,22 +1,27 @@
 super::cell::binding::head_form! {
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use serde_json::Value;
 
 use super::cell::binding::OwnerTurn;
 use super::cell::journal::{Journaled, Word};
-use super::cell::journal_tests::clocks;
+use super::cell::journal_tests::{clocks, held_journal_writes};
 use super::cell::measure::journal_laid;
-use super::cell::owner::Opened;
+use super::cell::owner::{Cut, Opened};
 use super::cell::owner_tests::Scratch;
-use super::cell::phases::{End, Plan};
+use super::cell::phases::{End, Plan, Stretch};
 use super::cell::phases_tests::FIRST_US;
 use super::cell::sim::Sim;
 use super::input::Fills;
-use super::run::{Given, Ran, five_phases};
+use super::run::{Bench, Given, Ran, Runner, five_phases};
 use super::run_tests::{STEP_US, full_plan, full_tape, full_workload, phased};
 use super::tape::Taped;
 use crate::failover::records::delta_blocks;
 use crate::host::plan::{CHANGES_A_KEY, JOURNAL_MAX, JOURNAL_MIN, SLOTS};
+use crate::storage::device::sim::{Captured, SimControl};
 use crate::storage::test_platform::TestPlatform;
+use crate::storage::{IO_UNIT, Operation};
 
 const TURN: OwnerTurn = OwnerTurn {
     maintain: 1,
@@ -87,6 +92,87 @@ fn ran_with(word: Word, population: u64, fills: Fills) -> (Plan, Ran) {
         Some(now)
     });
     (plan, ran)
+}
+
+struct Refilling<'r, 'a> {
+    sim: &'r mut Sim<'a>,
+    refill: Rc<Cell<bool>>,
+}
+
+impl<'a> Bench<'a> for Refilling<'_, 'a> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        self.refill.set(stretch == Stretch::Refill);
+        self.sim.over(run, stretch)
+    }
+
+    fn draw(&mut self, opens: usize) -> Result<(), Cut> {
+        self.sim.draw(opens)
+    }
+}
+
+/// The run of [`ran`] with no phase of fills, whose refill finds each write of its journal held from its first fill's write on: for `readings` of the clock, or to the refill's cap of `cap_s` seconds with `None`.
+fn refilled_held(population: u64, readings: Option<u64>, cap_s: u64) -> Ran {
+    let text = full_workload(population, 531, 8);
+    let (mut composed, _) = full_plan(population, 531, 8);
+    composed.spared(FILLS, 8).unwrap();
+    let mut plan = planned(Word::Plan, population).unwrap();
+    plan.refill_cap_s = cap_s;
+    let tape = Taped::read(&full_tape(&text, population), None).unwrap();
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let layout = plan.shape.admitted().unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let latest: Rc<RefCell<Option<SimControl>>> = Rc::new(RefCell::new(None));
+    let keep = Rc::clone(&latest);
+    rig.watch = Some(Box::new(move |control| *keep.borrow_mut() = control.cloned()));
+    let refill = Rc::new(Cell::new(false));
+    let mut bench = Refilling {
+        sim: &mut rig,
+        refill: Rc::clone(&refill),
+    };
+    let (_, clocks) = clocks();
+    let payload = layout.units * IO_UNIT as u64;
+    let fill = |event: &Captured| match *event {
+        Captured::Submitted {
+            operation: Operation::Write,
+            device,
+            ..
+        } => device.start() >= payload,
+        _ => false,
+    };
+    let (mut held, mut left) = (Vec::new(), readings);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        turn: Some(TURN),
+        member: Some(composed.member),
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
+        clocks: Some(&clocks),
+    };
+    let ran = five_phases(&mut bench, Scratch::new().path(), &given, || {
+        if refill.get()
+            && let Some(control) = latest.borrow().as_ref()
+            && control.capture().events.iter().any(fill)
+        {
+            match left {
+                Some(0) => held.drain(..).for_each(|token| control.release(token)),
+                _ => held_journal_writes(control, &layout, &mut held),
+            }
+            if !held.is_empty() {
+                left = left.map(|left| left - 1);
+            }
+        }
+        now += STEP_US;
+        Some(now)
+    });
+    ran
 }
 
 fn count(value: &Value) -> u64 {
@@ -202,6 +288,32 @@ fn each_phase_that_ran_under_an_open_journal_is_drained_once_ahead_of_its_succes
             assert!(unwritten > 0, "premise: fills-load ends with a block unwritten");
         }
     }
+}
+
+#[test]
+fn a_refill_under_an_open_journal_starts_a_fill_again_that_the_journal_declined_or_is_cut_with_its_key() {
+    let population = ruled(Word::Plan);
+    let ran = refilled_held(population, Some(4_000), 3_600);
+    assert_eq!(ran.cell.cut, None);
+    let line = phased(&ran, "refill");
+    let declined = count(&line["refused"]["journal queue"]);
+    assert!(declined > 0, "premise: the journal declined fills of the refill: {line}");
+    assert_eq!(count(&line["restarted"]), declined, "each declined fill started again");
+    let fills = &line["ended"]["fill"];
+    let ended = (count(&fills["acked"]), count(&fills["refused"]));
+    assert_eq!(ended, (population, 0), "each key of the load is refilled");
+
+    let ran = refilled_held(population, None, 1);
+    let cut = ran.cell.cut.as_ref().map(|cut| cut.what.as_str());
+    let cut = cut.unwrap_or_default();
+    let named = cut.strip_prefix("refill-cap; refill: fill of key ");
+    let key = named.and_then(|rest| rest.split(' ').next()?.parse::<u64>().ok());
+    let key = key.unwrap_or_else(|| panic!("the cut names no pending key: {cut}"));
+    assert!(cut.contains(&format!("fill of key {key} pending")), "{cut}");
+    let rows = ran.cell.samples.text();
+    let refill = rows.split("{\"phase\":\"refill\"").nth(1);
+    let refill = refill.expect("the refill opened");
+    assert!(!refill.contains(&format!("\"fill\",{key},")), "key {key} holds a row");
 }
 
 /// The same run with the journal closed holds no journal reading, and its restart refuses each fill and each replace for the history, as a warm tenure with no suffix open does. Under the plan's journal the restart acknowledges them.

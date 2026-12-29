@@ -53,7 +53,8 @@ file and the composed file hold them. It
 refuses a phase that issued other counts of rows than it ended, whose refusals by cause and for history sum
 otherwise than its refused rows and its restarted fills, or whose elapsed_us is another span than the samples
 file holds for it, and an invalidate or replace row in load, saturation or refill. It refuses restarted fills
-outside the load, a load that ended a fill unacknowledged, a refill of another count of fills than the
+outside the load and the refill, a load that ended a fill unacknowledged, a refill that started a fill again
+and ended one unacknowledged, a refill of another count of fills than the
 population, more held and absent keys together than acknowledged invalidations, more revoked writes than a
 phase's refused fills and replaces or one outside steady and restart, a refill that ends at or behind
 refill_cap_s from its command, and other opens than 0, 0, 0, 1 and 2 for the five phases. It refuses a phase
@@ -406,16 +407,18 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
             ));
         }
         let load = phase.name == PhaseName::Load;
-        if !load && phase.restarted != 0 {
+        let refill = phase.name == PhaseName::Refill;
+        if !(load || refill) && phase.restarted != 0 {
             return stated(&format!(
-                "counts restarted fills in phase {word}, and the load alone starts a refused fill again"
+                "counts restarted fills in phase {word}, and the load and the refill alone start a refused fill again"
             ));
         }
         let fills = phase.issued[1];
-        let refilled = phase.name != PhaseName::Refill || fills == read.population_objects();
-        if !refilled || (load && ended[1][ACKED] != fills) {
+        let refilled = !refill || fills == read.population_objects();
+        let again = load || (refill && phase.restarted != 0);
+        if !refilled || (again && ended[1][ACKED] != fills) {
             return stated(
-                "holds a closed load that ended a fill unacknowledged, or a closed refill of another count of fills than the population",
+                "holds a closed load that ended a fill unacknowledged, a closed refill of another count of fills than the population, or a closed refill that started a fill again and ended one unacknowledged",
             );
         }
         let looked = phase.held.checked_add(phase.absent);
@@ -1115,6 +1118,12 @@ pub fn recorded_noted(
     }
     if let Some(cut) = optional("cut")? {
         return Err(format!("the record states the cut {cut:?}"));
+    }
+    let phases = third.phases.iter();
+    let again = phases.filter(|phase| phase.name == PhaseName::Refill && phase.restarted != 0);
+    if texted("journal")? == "closed" && again.count() != 0 {
+        let closed = "the record states the journal closed beside a refill that started fills again: a refill starts a refused fill again under an open journal alone";
+        return Err(closed.to_owned());
     }
     let closed = match field("phases") {
         Some(Value::Array(phases)) => phases.iter().map(text).collect::<Option<Vec<&str>>>(),
