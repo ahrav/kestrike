@@ -42,9 +42,9 @@
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
 //!   namespace's Identify data is set. Every build selects
 //!   [`Mechanism::LabelAtOpen`] for S4 of a single-reach `nvme` identity.
-//! - In crate tests, [`serves_kind`] accepts a single-reach pair exactly
-//!   when [`attaches_kind`] returns `true` and the calling thread holds an
-//!   [`Assumption`] for the kind.
+//! - In crate tests or builds with both the `measure` feature and `kestrike_lab`,
+//!   [`serves_kind`] accepts a single-reach pair exactly when [`attaches_kind`]
+//!   returns `true` and the calling thread holds an [`Assumption`] for the kind.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -410,8 +410,8 @@ pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
 }
 
 /// [`Assumption::Label`] selects `kind` for S4's label at open on a single-reach identity, on the calling thread.
-/// In crate tests, while the calling thread holds this selection, [`serves_kind`] accepts a single-reach pair for
-/// `kind` exactly when [`attaches_kind`] accepts the pair.
+/// In crate tests or builds with both the `measure` feature and `kestrike_lab`, while the calling thread holds this
+/// selection, [`serves_kind`] accepts a single-reach pair for `kind` exactly when [`attaches_kind`] accepts the pair.
 #[cfg(any(test, feature = "measure"))]
 #[must_use]
 pub(crate) fn assume_label(kind: DeviceKind) -> Assumed {
@@ -505,30 +505,30 @@ pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
 
-/// Outside the crate's tests `serves_kind` returns `false` for every single-reach pair, including a pair for
-/// which [`attaches_kind`] returns `true`. In crate tests, `serves_kind` accepts a single-reach pair exactly
-/// when [`attaches_kind`] returns `true` and the calling thread holds an [`Assumption`] for `kind`.
+/// In crate tests or builds with both the `measure` feature and `kestrike_lab`, `serves_kind` accepts a single-reach pair exactly when [`attaches_kind`] returns `true` and the calling thread holds an [`Assumption`] for `kind`.
+/// Every other build refuses every single-reach pair.
 pub(crate) fn serves_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     let shared = crate::bind::identity_reach(kind, pci) == Reach::Shared;
     attaches_kind(kind, pci) && (shared || serving_selected(kind))
 }
 
-#[cfg(test)]
+/// In crate tests or builds with both the `measure` feature and `kestrike_lab`, `serving_selected` returns `true` exactly when the calling thread holds an [`Assumption`] for `kind`. In every other build, `serving_selected` returns `false`.
+#[cfg(any(test, all(feature = "measure", kestrike_lab)))]
 pub(super) fn serving_selected(kind: DeviceKind) -> bool {
     assumed(kind)
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, all(feature = "measure", kestrike_lab))))]
 pub(super) const fn serving_selected(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, all(feature = "measure", kestrike_lab))))]
 const _: () = assert!(
     !serving_selected(DeviceKind::Ebs)
         && !serving_selected(DeviceKind::Nvme)
         && !serving_selected(DeviceKind::Hdd),
-    "only the crate's tests select a single-reach kind that a serving admission accepts"
+    "only the crate's tests and a lab build of the measuring program select a single-reach kind that a serving admission accepts"
 );
 
 /// `soaks_kind` governs admission of a single-reach pair to bound soak runs.

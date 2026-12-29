@@ -122,7 +122,8 @@ buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
 `--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and
 not an 81st slot: 30,801,920 bytes of receive buffers where the pools above
 hold 16,777,216. A client that keeps `--slots 2` under such an owner holds
-2 requests in flight, whatever the owner's table.
+2 requests in flight, whatever the owner's table. Over a
+volume of 98,304 slots the session holds 88, 24 of them a client's puts.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
@@ -164,6 +165,23 @@ stands over `/proc/meminfo` or over a file of `/proc/sys/vm`, as a container
 that lays a file of its own there makes, or the text is malformed, or the
 read failed. Neither act above lifts that refusal. Lift the cause that the
 line names, and start the client where the kernel's own file reads.
+
+A start also needs to read whether the host has an IOMMU and whether VFIO runs
+without one. Where it cannot, no act on the two settings above helps. The line
+then holds `guest_iommu: None`: the start could not list `/sys/class/iommu`,
+or a mount stands over it. Or it holds `vfio_no_iommu: None`:
+`/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` stands and did not
+open, or gave no byte. A caller of the C library reads
+`KESTRIKE_START_STAGE_THREAD` here too. Let the client's own user list the
+directory and read the file on the host: `ls /sys/class/iommu` and
+`cat /sys/module/vfio/parameters/enable_unsafe_noiommu_mode`. An empty or
+absent class and an absent parameter are readings and refuse no start by
+themselves. Then start the client where both read. The start touched no device.
+
+The environment reads the two once more behind the arena. A reading that fails
+only then prints `PinError { step: Posture, code: 0, cause: ... }`, whose cause
+names the same two paths, and the C library returns
+`KESTRIKE_START_STAGE_ENVIRONMENT`. The act is the same.
 
 "A host whose kernel can move its huge pages" in
 `docs/runbooks/failover/RB-bind-volume.md` holds the order for a host that

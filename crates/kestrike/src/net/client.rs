@@ -1780,7 +1780,9 @@ impl<'m> Inbox<'_, 'm> {
                 let had_active = self.sessions.active(OWNER).is_some();
                 match self.sessions.on_ready(frame) {
                     Ok((_, None, _)) if had_active => Taken::Accepted,
-                    Ok((_, replaced, ready)) => {
+                    Ok((session, replaced, ready)) => {
+                        self.upload
+                            .owner_takes(session.epoch, frame.header().put_ahead);
                         *self.state = SessionState::Active;
                         *self.bootstrap = None;
                         self.routes.ready(ready.shard, ready.tenure, self.binder());

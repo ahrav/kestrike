@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-hold-alarm-counts-from-the-last-step",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one passage, behind the clause on a restart that its owner outran, and the record gains five tests. The hold alarm counted the ticks that read Held in a row, so a wave that stood under Verifying for good raised nothing. It now counts from the wave's last step under Held, Verifying and Admitting as well (Gate::alarm), beside the unbroken Held, and Bounds::new refuses a bound below the observation window. The new passage opens \"the hold alarm reads raised once the hold-alarm bound has passed\" and ends \"takes one that equals it\". A clause of the record's limits loses the words \"with no hold alarm\", which held for the earlier count. Three of the cases fail on the earlier code or state a boundary of the new count; the fourth, a_tick_refused_at_the_bound_of_the_kept_baselines_counts_an_end_and_halts, holds the count of ends on a refused tick. The fifth, a_hold_counts_from_its_first_tick_and_no_step_under_it_sets_the_count_back, fails where one count serves both and a step under the hold starts it again.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states when the hold alarm is raised for each wait it names. Its new passage states the one rule of the count: what a step is, under which states it runs and what ends it."
+  }
+}
