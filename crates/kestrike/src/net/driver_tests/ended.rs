@@ -1,4 +1,4 @@
-//! When the reader receives START or DATA for a GET it ended, it sends another CANCEL for that wire ID so the owner can release the slot. For a PUT that ended `Unknown` after exhausting its resends, the client sends one PUT CANCEL when it next accepts a datagram and one for each later PUT the owner refuses with `RequestPressure`. The request driver holds such a PUT for the owner's answer to that PUT CANCEL, for one upload retry interval at most, and ends it on that answer or `Unknown`.
+//! When the reader receives START or DATA for a GET it ended, it sends another CANCEL for that wire ID so the owner can release the slot. For a PUT that ended `Unknown` after exhausting its resends, the client sends one PUT CANCEL when it next accepts a datagram and one for each later PUT the owner refuses with `RequestPressure`. The request driver holds such a PUT for the owner's answer, for one upload retry interval at most; THE OWNER'S ANSWER IS AWAITED ONCE of the operation's module (`net/driver/operation.rs`) states how it then ends.
 
 use crate::net::OwnerConfig;
 use crate::net::driver::{OperationId, Outcome, Request, Standing, Taken, Terminal};

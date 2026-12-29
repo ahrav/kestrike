@@ -183,7 +183,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.leave(left);
     }
 
-    /// Whether the namespace keeps the wire identity that PUT `id` left when its spent resends ended it: the client has taken no answer of the owner that names that identity and no session's end has dropped it, so a PUT CANCEL can still name it. False for every other request, and for an upload that left none, as one that drew no PUT AUTHORITY on a wire slot where an earlier upload's identity stands.
+    /// Whether PUT `id` is a live request whose own wire identity the namespace keeps, the one it left when its spent resends ended it: the client has taken no answer of the owner that names that identity and no session's end has dropped it, so a PUT CANCEL can still name it. False for every other request; for an upload that left none, as one that drew no PUT AUTHORITY on a wire slot where an earlier upload's identity stands; and for a request that has retired, whatever its wire slot still holds: a wire slot holds one such identity, which outlives the request that left it and stands until an answer of the owner names it, a session's end drops it or a later upload on the slot that drew a PUT AUTHORITY leaves its own.
     pub(super) fn keeps_left(&self, id: RequestId) -> bool {
         self.table.get(id).is_some_and(|record| {
             record.operation() == Operation::Put && self.wires.keeps(record.peer(), record.wire())
