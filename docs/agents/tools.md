@@ -770,7 +770,9 @@ fields, argv and source digests from the recorded row of a mutant of the same pr
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
 recorded `joins.qnt`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
 from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
-invariants and replacements, and hold each `case.qnt` to a digest of its own.
+invariants and replacements, and hold each `case.qnt` to a digest of its own. The seven cases of
+`pass-publication` take theirs in the same way from the recorded rows of `capture-suffix`, whose prefix and
+reduction they share, and the test's table names the twin of each.
 The preserve family's case takes its
 fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
 copy it shares and of the run whose recipe it follows, with each text of its replacement behind the
@@ -872,6 +874,9 @@ module behind it. `blobs` of the two suffix heads names the blob of that module,
 `tests/quint_suffix.rs` holds the second head whole. The tool `suffix_fixtures` wrote the 40 replay traces
 at that commit. The cases that the family adds, those of the ring and of the journal command among them,
 stand in `added_cases.json` and take no row of these recordings.
+The `quint/joins.qnt` that also holds the module `passPublication` was laid this way under the two join
+recordings: the model's pin and the typecheck row of `join_recorded.json`, and the three rows of
+`join_cli_recorded.json` that start `join-typecheck`, took the SHA-256 of its copy.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

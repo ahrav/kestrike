@@ -3209,7 +3209,11 @@ the Publish's submission, so the
 properties carry to an implementation that processes no other placement and
 no success between a capture's placement and its Publish's submission. The
 model has no state between those two events, so it checks no schedule that
-interleaves a success or a second placement there. The Rust reservation, which
+interleaves a success or a second placement there. The projection
+`passPublication` of [the joins](#cross-model-joins) holds the states between
+them for one pass, each unit's write, its read-back and the host's loss among
+them, and neither a success nor a second placement there. The Rust
+reservation, which
 holds a capture's slot from placement to its Publish, is checked by the tests
 of `storage::checkpoint`.
 
@@ -5766,13 +5770,14 @@ bounds, and the record `recovery-history-saturation-witnesses` lists them.
 
 cross-model-invariants asks for the cross-model safety obligations that the single-model
 cases leave as assumptions, at three interfaces. A fourth interface is an
-acknowledged invalidation through the replacement of a single-reach disk.
+acknowledged invalidation through the replacement of a single-reach disk. A
+fifth is one capture pass from its start to the settlement of its Publish.
 [joins.qnt](joins.qnt)
 checks each with one composed projection, and the coverage map below names,
 for every part of each interface, the exact existing case that checks it at
 the same interleaving abstraction or the join case that does. The
 single-model cases stay authoritative for their own models. Each join's
-`safety` keeps both source models' `safety` under the joint scheduler, and
+`safety` keeps every source model's `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
 mutation list of a registered mutant. No case compares the mutation lists,
@@ -5781,13 +5786,15 @@ an editor of a join mutant reads the registered mutants' lists, and an editor
 of the floor rule or of the prefix model's shrink condition reads the other.
 
 A projection module imports two source models as instances (`import
-capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
-source action with every variable of the other model unchanged, or one
-action of each model taken together, but for the steps of
-`coverageReplacement` that its reduction map marks as the module's own; the
-projection adds a ghost map from one model's state to the other's and its
+capture(BOUND = BOUND) as C from "./capture"`), and `passPublication` three.
+Each joint step is one
+source action with every variable of the other models unchanged, or one
+action of each of two models taken together, but for the steps of
+`coverageReplacement` that its reduction map marks as the module's own and two
+steps of `passPublication` that change its ghosts alone; the
+projection adds a ghost map from one model's state to another's and its
 joint invariants, and its `safety`
-is both source models' `safety` with those invariants. `turn` counts joint
+is every source model's `safety` with those invariants. `turn` counts joint
 steps to `BOUND`, and each source model counts its own actions against the
 same `BOUND`, which never binds first. A violation of a join case is a
 violation of the composed system; a pass covers every joint schedule from
@@ -5809,7 +5816,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
   must break its named joint invariant after the prefix, within `BOUND + 1`
   states, with states labelled 1 to N in order.
 
-`join-typecheck` typechecks the four modules beside the six source models. A
+`join-typecheck` typechecks the five modules beside the six source models. A
 case takes the first module alone of each source file.
 
 ### Coverage map
@@ -5833,11 +5840,13 @@ case takes the first module alone of each source file.
 | 4. Behind an acknowledgment that a client observed, neither the acknowledging tenure nor a later one fills or hands out the covered version, over a restart, the generation write and the return of the old disk, with a page reply that a displaced tenure adopts late | `join-coverage-replacement-safety` (`NoCoveredBytes`, `NoCoveredBytesOnceAdopted`, `ObservedIsAdopted`); reach `witnessOldDiskReopened`, `witnessNewDiskReopened`, `witnessReturnThenServes`, `witnessLateReply`, `witnessLateReplyBehindReturn`, `witnessUnknownCommit`; mutants `generation-write-clears-the-pages`, `warm-load-keeps-covered-entries`, `refused-write-acknowledged`, `displaced-fill-ignores-coverage` | new: coverage at three tenures with preservation's image of each of two disks |
 | 4. No tenure of the new generation serves from the old disk | `join-coverage-replacement-safety` (`OldDiskStaysClosed`); reach `witnessReturnThenServes`, `witnessReturnBehindLabel`; mutants `generation-write-keeps-the-label`, `label-compare-admits-any-disk` | new: the same projection, which checks the label compare as the model states it; the label's two roots and its pending state stay with `tla/Device.tla`, and the code's compare with the tests of `single-reach-label-decides-every-open` |
 | 4. The rest of I2: a tenure displaced ahead of the acknowledgment answers no GET with the covered version behind it | open in this record | the wait of a new generation carries it for a disk that one host reaches; `overlap-W-H3` and `overlap-W-H4` check the order of that tenure's last hit and its successor's first acknowledgment, under the premises of `W` on the two hosts' clocks, and neither they nor the wait's record claim I2 |
+| 5. In every state of one pass, the walk in steps, the saved removals, the placement, each unit's write and read-back, the submission and the Publish's settlement among them, the record names one capture's cut and entries, the named slot is the placed one with every unit read back, the store does not name the slot that the pass still writes, and a recovery behind the host's loss is warm and holds the named capture's members less the removed and the superseded | `join-pass-publication-safety` (`NamedCutGivesOneMembership`); reach `witnessLostBeforeCommit`, `witnessUnknownPublishRecovered`, `witnessLostAfterCommit`, `witnessAppliedBehindLoss`; mutants `publish-before-read-back`, `replay-from-earlier-cut` | new: capture with suffix and prefix, one pass a trace. Several captures of a tenure stay with `prefix-safety` and `join-prefix-saturation-safety`; a slot's late landing and its second use, for a pass whose snapshot is one step, with [the displaced writer model](#displaced-writer-model) |
 
 Records: `join-capture-cut-durable-suffix-model`,
 `join-coverage-ack-recovered-membership-model`,
-`join-named-slots-settled-floor-reuse-model` and
-`join-acknowledged-invalidation-through-replacement-model`.
+`join-named-slots-settled-floor-reuse-model`,
+`join-acknowledged-invalidation-through-replacement-model` and
+`join-pass-publication-named-cut-membership-model`.
 
 ### Reduction maps
 
@@ -5952,6 +5961,36 @@ further step. Version intervals, the saturated page, a size rejection, attempt
 landings, barriers, eviction, expiry and damage stay with each model's own
 cases.
 
+`passPublication` (capture.qnt as `C`, suffix.qnt as `S`, prefix.qnt as `P`).
+A step that names one model leaves the two others unchanged:
+
+| Joint step | Source actions | Ghosts |
+|---|---|---|
+| `bind`, `publish`, `remove`, `release`, `start`, `scan` | those of `captureSuffix`, the two refusals among them | `idOf`; `startCut` at `start` |
+| `place` | `C::complete` | `slot` takes the lowest slot outside `P::possible` and `P::quar` |
+| `writeUnit(u)`, `readBack(u)` | none | `wrote`, `back`: unit 0 is written and read back, then unit 1 |
+| `submit` | `P::capture` of the checkpoint's size, once both units are read back | `pub` takes the Publish's id |
+| `apply(i)` | `P::applyId(i)`. Where the store commits the pass's Publish: with `S::publishPass` while the tenure waits for its reply, and with `S::landAsked` once the tenure gave the reply up, behind the loss as well | `late` at a commit behind the loss |
+| `succeed(i)` | `P::succeedId(i)`; that of a Confirm with `S::settle` where the tenure gave its Publish up | |
+| `unresolved(i)` | `P::unresolvedId(i)`; that of the pass's Publish in flight with `S::sendPass` | |
+| `read`, `confirm` | `P::read`, `P::confirm`, from the submission until the pass's own success is learned | |
+| `seal`, `land`, `blockDone`, `certify`, `extend`, `lose` | those of `captureSuffix` | |
+| `recover` | `S::recover` and `P::recover`; no write in flight is applied behind it | |
+
+State map: capture slots and units are the suffix's keys and units as in
+`captureSuffix`; the pass's Publish is capture 1 of the prefix model, whose
+capture 0 is the record's first checkpoint, with no entry and the cut 0.
+Reductions: `CAP = 1` as in `captureSuffix`; one pass runs in a trace, since no
+action of the capture model returns to its idle phase; the two units go in one
+order. A reply that is lost behind the commit is the history that gives it up
+ahead of the commit, and a host that is lost while it waits is the one that
+gives it up ahead of the loss. No step turns the suffix's ring, and a search
+over the same root and bound finds the capturing tenure's room, start and floor
+unmoved in every state, so `publishPass` ahead of the learned success gives the
+writer nothing. A stale unit attempt needs a second capture and has no step.
+Split records, damage and the capture model's own crash and load stay with
+the source models' cases.
+
 ### Bounds, states and seconds
 
 | Case | Root | `BOUND` | After the root | Distinct states | Depth | Seconds |
@@ -5960,8 +5999,10 @@ cases.
 | `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 5,851,736 | 20 | 149.6 |
 | `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,031,786 | 12 | 79.4 |
 | `join-coverage-replacement-safety` | both keys filled on disk 1 under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 51 | 46 | 11,265,567 | 52 | 449.1 |
+| `join-pass-publication-safety` | the root of `join-capture-suffix-safety` (8 steps) | 27 | 19 | 2,070,391 | 28 | 616.7 |
 
-The last row's seconds are one run at eight TLC workers on a 32-vCPU Graviton4
+The seconds of the row of `join-coverage-replacement-safety` are one run at
+eight TLC workers on a 32-vCPU Graviton4
 (Neoverse V2) host with nothing else running, under Quint 0.33.0 and Apalache
 0.62.1 with that host's aarch64 builds of Node.js v24.22.3 and Temurin
 21.0.12.1. Its longest history has 51 steps, so the bound cuts none. The same
@@ -5970,13 +6011,18 @@ model with two lost replies in place of one, a page-request limit of 18 and
 63, in 92 minutes at 18 workers on that host beside other runs; no case holds
 that run.
 
+The row of `join-pass-publication-safety` is one run at eight TLC workers on a
+16-vCPU Graviton4 (Neoverse V2) host beside another search of eight workers,
+under the same versions.
+
 The first row is from a 32-vCPU Graviton4 (Neoverse V2) host at eight workers
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
 Node.js v24.22.3 and Temurin 21.0.12.1.
 
 Quint hands Apalache a case as one JSON text and Apalache takes at most
-20,000,000 characters. The cases of `coveragePreserve` make about 17.1 million,
-so a case holds one projection and its two sources, and `joins.qnt` itself is
+20,000,000 characters. The cases of `coveragePreserve` make about 17.1 million
+and those of `passPublication` about 17.3 million,
+so a case holds one projection and its sources, and `joins.qnt` itself is
 past the bound.
 
 Steps of each reach and mutant trace, the states after the initial one, from
@@ -5988,8 +6034,10 @@ and `fallback-before-page-fence` came with the fallback, whose 1,014 more
 distinct states the `join-coverage-preserve-safety` row counts, and their
 steps are from a run of that text; `acknowledged-entry-stays-live`, whose
 acknowledgment adds the entry to `acked` and leaves it live, is from one
-run of this text on aarch64, and the row of coverage-replacement is from the
-run that its bounds row names:
+run of this text on aarch64, and the rows of coverage-replacement and of
+pass-publication are from the runs that their bounds rows name. The shortest
+traces of `witnessLostBeforeCommit` and of `witnessAppliedBehindLoss` have 19
+and 22 steps:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
@@ -5997,12 +6045,15 @@ run that its bounds row names:
 | coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 | coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessLateReplyBehindReturn` (16), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14), `label-compare-admits-any-disk` (`OldDiskStaysClosed`, 14), `displaced-fill-ignores-coverage` (`NoCoveredBytes`, 11) |
+| pass-publication | `witnessLostBeforeCommit` (20), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (25) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 15), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 19) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
 fallback's two cases and the `acknowledged-entry-stays-live` mutant. The
 fourteen cases of coverage-replacement took 614 seconds one case at a time in
-the run that its bounds row names. These are not lane measurements.
+the run that its bounds row names. The seven of pass-publication took 1,055
+seconds one case at a time in the run of its bounds row. These are not lane
+measurements.
 
 The mutant `generation-write-clears-the-pages` breaks by this history: tenure
 1 writes page 0 for its INVALIDATE of key 0, the write commits, tenure 1
@@ -6037,6 +6088,38 @@ conditional on the `END` and NEW-EXCLUSION provider and lineage-fence
 premises provider-contract-handoff holds, and `preserve-p4-retention-proposed` keeps that credit
 blocked. A warm miss, an empty recovered set or a cold replacement satisfies
 no retained-S witness here: each requires a nonempty recovered set.
+
+The pass-publication projection holds in one search the walk of several steps,
+the removals that the walk saves beside it and the read-back of each unit,
+together with the slot, the Publish and the journal behind the load. Its
+statement: whatever the step of the pass at which its host is lost, the record
+names one capture's cut, entries and slot, and the successor loads that
+capture's members less those that a whole REMOVE excludes or a later
+incarnation supersedes, with the journal above the cut. Up to the store's
+commit that capture is the record's first one, which is empty, so the load is
+the journal's from the cut 0. The statement is for one pass and rests on `END`,
+DURABLE and NEW-EXCLUSION as the suffix model does, and the bound of 27 steps
+ends histories that could go on.
+
+Its two mutants break the property at the commit, and neither changes a
+loaded membership: a search of each for the clause on the recovery alone, to 23
+steps for the first and to 27 for the second, ends with no violation. No source
+model of the join holds what an unread unit's write left, and a replay from the
+earlier cut reads the same blocks while the region holds them.
+`suffix-mutant-cut-at-publish`, whose later cut skips a recorded REMOVE, and
+`pass-published-at-completion`, whose checkpoint loses the saved member, stand
+for those losses. The half of the property that keeps the placed slot apart
+from the named one ahead of the commit has no mutant among the cases. The edit
+that places the pass on the named slot fails it at `place`; without that half
+the edit fails at the commit alone, so a pass lost ahead of its commit would
+pass. No case holds those runs.
+
+The replay of this projection can keep a member whose REMOVE is not durable.
+Where an acknowledged INVALIDATE removed the member, the warm successor leaves
+it out at its test of the fenced coverage, which the module does not hold:
+NEW-EXCLUSION is a premise on the device, and `join-coverage-preserve-safety`
+checks the coverage's exclusions apart from the journal. No replay reaches the
+module yet, so no check ties a step of it to the code.
 
 The coverage-preserve projection checks that the recovering tenure's fenced
 coverage covers every invalidation recovery excludes (`ExclusionCovered`). It
