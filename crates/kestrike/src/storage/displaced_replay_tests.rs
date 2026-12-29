@@ -387,7 +387,7 @@ impl Driver {
             fault,
             layout,
             limits: SuffixLimits {
-                flush_ns: u64::MAX - 1,
+                flush_ns: u32::MAX,
                 queue_blocks,
                 oldest_ns: u64::MAX,
                 uncertified: u64::MAX >> 1,
@@ -634,7 +634,7 @@ impl Driver {
         let stage = self.part_ends(part)?;
         self.strays();
         stage.abandon(&mut self.possible);
-        drop(self.capture.finish());
+        self.capture.finish();
         Ok(())
     }
 
@@ -662,7 +662,7 @@ impl Driver {
         }
         self.cover();
         self.stage = None;
-        drop(self.capture.finish());
+        self.capture.finish();
         Ok(())
     }
 
@@ -673,7 +673,7 @@ impl Driver {
         }
         let stage = self.stage.take().ok_or("a pass with no stage")?;
         stage.abandon(&mut self.possible);
-        drop(self.capture.finish());
+        self.capture.finish();
         Ok(())
     }
 

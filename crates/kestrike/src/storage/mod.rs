@@ -798,6 +798,10 @@ mod join;
 mod join_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod join_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod kept;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod kept_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod keyops_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1161,7 +1165,7 @@ pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use capture::SUFFIX_BUSY;
+pub(crate) use capture::{ROOM_UNASKED, SUFFIX_BUSY};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use close_out::{CLOSE_PASSES, CLOSE_STEP, CloseOut, CloseRefusal};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1186,8 +1190,8 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
-    Refusal, Rejected, Stale, TableError, TableReport, Terminal,
+    Admission, CommandTable, Failure, ListRun, Operation, PollReport, QuiesceProgress, Quiesced,
+    ReadDone, Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1208,8 +1212,8 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, ReportShare, SMALL_EXTENT,
-    ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, ReportShare, Rest,
+    SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, SeatPhase, Turn};
@@ -1245,6 +1249,8 @@ pub use join::{
     Sought, SoughtError,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use kept::PLACE_BYTES as KEPT_PLACE_BYTES;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use lease::{ExtentLease, LeaseReport};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use lease::{HandoffError, Resident};
@@ -1254,8 +1260,8 @@ pub use lookup::LookupError;
 pub(crate) use lookup::{INTERPOSE, Pause};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use maintain::{
-    CertifyStall, DomainReport, MaintainError, MaintainReport, MaintainStage, MaintainTotals,
-    Maintained, RemovedMember, StageReport,
+    CertifyStall, DomainReport, MaintainDue, MaintainError, MaintainReport, MaintainStage,
+    MaintainTotals, Maintained, RemovedMember, StageReport,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use mapping::{Region, RetainedMapping};
@@ -1306,6 +1312,7 @@ pub(crate) use recovery::capture_tests::{
     ORACLES as CAPTURE_ORACLES, Standing as CaptureStanding, Stood as CaptureStood,
     finish as finish_test_capture, mutate as capture_mutate, pass_removed as capture_pass_removed,
     pass_standing as capture_pass_standing, recorded as capture_recorded,
+    side_room as capture_side_room,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_trace::{CaptureOracle, CaptureTrace, TraceEvent};
@@ -1379,8 +1386,9 @@ pub use recovery_judge::{RecoveryVerdict, judge_recovery};
 pub use register::{EraReport, RegisterError, Registration, RegistrationIndex, RegistrationReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use release::{
-    CERTIFY_CONTROLS, CertifyReport, Outstanding, ReturnError, ReturnOutcome, ReturnTransfer,
-    SERVICE_CONTROLS, SERVICE_PER_SLOT, ServiceError, ServiceReport, certify_minimum,
+    CERTIFY_CONTROLS, CertifyReport, Outstanding, RestRefused, ReturnError, ReturnOutcome,
+    ReturnTransfer, SERVICE_CONTROLS, SERVICE_PER_SLOT, ServiceError, ServiceReport,
+    certify_minimum,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use remove::{InvalidateError, Invalidation};
@@ -1405,17 +1413,18 @@ pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::WarmSource;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::checkpoint::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused};
+pub(crate) use volume::checkpoint::{Encode, Encoded, Panicked, UnitDone, UnitRefused};
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
-    AttachError, Basis, ChainMember, ChainShort, ControlRefusal, CpuSet, Fenced, GateRefusal,
-    GateStep, GeometryRefusal, Grant, KeyReadError, LoadedEnds, MAX_CPUS, MAX_READ_AHEAD,
-    MemberCount, NextStart, OpenReason, PhaseReport, PlanMember, PlanShort, RECOVERY_PHASES,
-    RECOVERY_TRANSITIONS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecordShort,
-    RecoveryLimits, RecoveryPhase, RecoveryReport, StartRefusal, TickConfig, TickReport,
-    Transition, ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry,
+    AttachError, Basis, ChainMember, ChainShort, ChecksApartRefusal, ControlRefusal, CpuSet,
+    Fenced, FillHold, GateRefusal, GateStep, GeometryRefusal, Grant, HeldCause, HitChunk, HitFold,
+    HitNote, HitResult, HitTaker, KeyReadError, LoadedEnds, MAX_CPUS, MAX_READ_AHEAD, MemberCount,
+    NOTE_WORDS, NextStart, OpenReason, PhaseReport, PlanMember, PlanShort, RECOVERY_PHASES,
+    RECOVERY_TRANSITIONS, RESULT_WORDS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus,
+    RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport, StartRefusal, TickConfig,
+    TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry,
     VolumeReport, VolumeWatermarks, WriteProgress,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

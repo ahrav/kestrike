@@ -531,8 +531,8 @@ fn a_get_of_one_fragment_is_admitted_and_sent_ahead_of_longer_reads_that_pass_it
             first.len(),
             first.iter().filter(|frame| frame.0 == 0).count()
         ),
-        (19, 19),
-        "four STARTs and 15 granted fragments are 127,326 of the bucket's 131,072 bytes"
+        (15, 15),
+        "15 granted fragments are 126,390 of the bucket's 131,072 bytes, and a 16th makes 134,816"
     );
     let manifest = Manifest {
         allocation: 7,
@@ -545,8 +545,8 @@ fn a_get_of_one_fragment_is_admitted_and_sent_ahead_of_longer_reads_that_pass_it
     core.read_done(small, ReadEnd::Complete(manifest), AT);
     assert_eq!(
         sent(&mut core, AT),
-        [(1, Kind::Start, 0), (1, Kind::Data, 0)],
-        "the short read's frames leave in the poll its read ends, ahead of the 16th fragment"
+        [(1, Kind::Data, 0)],
+        "the short read's frame leaves in the poll its read ends, ahead of the 16th fragment"
     );
     core.check_indexes();
 }
@@ -584,7 +584,7 @@ fn a_get_of_one_fragment_leads_the_batch_behind_its_read_where_the_shaper_admits
             first.iter().filter(|frame| frame.0 == 0).count()
         ),
         (8, 8),
-        "two STARTs and six fragments are 51,024 of the bucket's 131,072 bytes"
+        "eight fragments are 67,408 of the bucket's 131,072 bytes"
     );
     let manifest = Manifest {
         allocation: 7,
@@ -595,17 +595,17 @@ fn a_get_of_one_fragment_leads_the_batch_behind_its_read_where_the_shaper_admits
     let bytes = serve_bytes(1_000).into();
     assert!(core.chunk(small, manifest, 0..1_000, bytes, &[], AT));
     core.read_done(small, ReadEnd::Complete(manifest), AT);
-    let mut second = vec![(1, Kind::Start, 0), (1, Kind::Data, 0), (0, Kind::Start, 0)];
-    second.extend((0..4).map(|index| (0, Kind::Data, index)));
+    let mut second = vec![(1, Kind::Data, 0)];
+    second.extend((0..4).chain(0..3).map(|index| (0, Kind::Data, index)));
     assert_eq!(
         batch(&mut core, AT + 135, 8),
         second,
-        "the short read's two frames lead the batch, the third longer read's five follow, and the eighth place holds the fourth's START for its fragment"
+        "the short read's frame leads the batch, the third longer read's four follow, and the fourth's take the last three places"
     );
     core.check_indexes();
 }
 
-/// The floor replenishes 67,500 bytes in each 135-microsecond poll interval, enough for a 56,896-byte mixed batch.
+/// The floor replenishes 100,000 bytes in each 200-microsecond poll interval, enough for a 77,280-byte mixed batch.
 #[test]
 fn short_reads_take_eight_places_of_each_batch_and_longer_reads_the_other_eight() {
     let mut core = floor_core_of(256);
@@ -626,11 +626,11 @@ fn short_reads_take_eight_places_of_each_batch_and_longer_reads_the_other_eight(
         let bytes = serve_bytes(OBJECT).into();
         assert!(core.chunk(id, object, 0..OBJECT as u64, bytes, &[], AT));
     }
-    for slot in 0..36 {
+    for slot in 0..72 {
         let (id, _, fits) = asked(&mut core, (1, slot), (1_000, 2));
         assert!(
             fits,
-            "36 frames of 1,234 bytes behind one of 8,426 are 52,850 of the 1,000,000 that 2 ms carry"
+            "72 frames of 1,234 bytes behind one of 8,426 are 97,274 of the 1,000,000 that 2 ms carry"
         );
         core.read_started(id);
         let bytes = serve_bytes(1_000).into();
@@ -643,20 +643,20 @@ fn short_reads_take_eight_places_of_each_batch_and_longer_reads_the_other_eight(
     assert_eq!(
         peers(batch(&mut core, AT, 16)),
         [0; 15],
-        "the first batch, in table order: three longer reads' five frames each, and the fourth's START held"
+        "the first batch, in table order: three longer reads' four frames each and the fourth's three, 126,390 of the bucket's 131,072 bytes"
     );
     let shared: Vec<u16> = [[1; 8], [0; 8]].concat();
     for poll in 1..=9 {
         assert_eq!(
-            peers(batch(&mut core, AT + 135 * poll, 16)),
+            peers(batch(&mut core, AT + 200 * poll, 16)),
             shared,
-            "batch {poll} behind the first: four short reads' START and fragment, then eight frames of two longer reads"
+            "batch {poll} behind the first: eight short reads' fragments, then eight frames of two longer reads"
         );
     }
     assert_eq!(
-        peers(batch(&mut core, AT + 1_350, 16)),
+        peers(batch(&mut core, AT + 2_000, 16)),
         [0; 15],
-        "the 36 short reads' 72 frames left in nine batches, 1,215 microseconds into their 2 ms"
+        "the 72 short reads' frames left in nine batches, 1,800 microseconds into their 2 ms"
     );
     core.check_indexes();
 }

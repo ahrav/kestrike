@@ -23,6 +23,8 @@ use super::hold::{self, Held};
 pub(super) const OWN: &str = "PEAK_RSS_OWN";
 pub(super) const RUNNER: &str = "PEAK_RSS_RUNNER";
 pub(super) const OUTCOMES: &str = "PEAK_RSS_OUTCOMES";
+/// `<target>=<count>` gives the test program of `<target>` that many test threads.
+pub(super) const THREADS: &str = "PEAK_RSS_THREADS";
 const LOG: &str = "log";
 
 struct Place {
@@ -122,6 +124,12 @@ pub(super) fn logged(name: &str, manifest: Option<&OsStr>) -> Result<bool, Strin
     Ok(!selector::runs_custom_harness(&own, &Text::from(target)))
 }
 
+fn threads<'a>(name: &str, setting: &'a OsStr) -> Option<&'a OsStr> {
+    let (named, _) = name.rsplit_once('-')?;
+    let count = setting.as_bytes().strip_prefix(named.as_bytes())?;
+    count.strip_prefix(b"=").map(OsStr::from_bytes)
+}
+
 /// `publish` returns `AlreadyExists` if `directory` already contains `<name>.<process ID>.outcomes`.
 pub(super) fn publish(log: &Path, directory: &OsStr, name: &str) -> io::Result<()> {
     let mut log = File::open(log)?;
@@ -143,19 +151,24 @@ fn start(
     args: &[OsString],
     held: Option<Held>,
     own: Option<&Path>,
-    log: Option<&Path>,
+    log: Option<(&Path, &str)>,
 ) -> io::Result<Child> {
     let mut command = Command::new(binary);
     crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
     // The record destination and hold request configure only the runner.
-    if let Some(log) = log {
+    if let Some((log, name)) = log {
         command.arg("--logfile").arg(log);
+        let setting = env::var_os(THREADS).unwrap_or_default();
+        if let Some(count) = threads(name, &setting) {
+            command.arg("--test-threads").arg(count);
+        }
     }
     command
         .args(args)
         .env_remove("PEAK_RSS_RECORD")
         .env_remove("PEAK_RSS_HOLD")
-        .env_remove(OUTCOMES);
+        .env_remove(OUTCOMES)
+        .env_remove(THREADS);
     match own {
         Some(path) => command
             .env(OWN, path)
@@ -372,7 +385,7 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
         args,
         held,
         own,
-        log.as_ref().map(|(log, _)| log.as_path()),
+        log.as_ref().map(|(log, name)| (log.as_path(), *name)),
     );
     let refused = hold.is_some_and(hold::start_refused);
     let child = match started {

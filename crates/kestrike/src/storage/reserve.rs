@@ -345,6 +345,19 @@ impl<P: Platform> Storage<P> {
         // a thread that was already unwinding.
         let mut access = access.poison_on_unwind();
         let claimed = claim(&mut access, live, &layout, window, budget);
+        // A claim refused for room while a slot is retired asks the store for a certified end, and says that a
+        // slot awaits its return.
+        if matches!(
+            claimed,
+            Err(ReserveError::RetiredPressure
+                | ReserveError::CleanReserve
+                | ReserveError::ObjectSlotsFull
+                | ReserveError::PayloadFull)
+        ) && access.tables().state.ledger.retired != 0
+        {
+            self.returns.asks.store(true, Ordering::Relaxed);
+            self.returns.awaited.store(true, Ordering::Relaxed);
+        }
         access.release();
         let claim = claimed?;
         let id = AllocationId::new(SlotIndex(claim.slot), claim.incarnation);
@@ -750,6 +763,7 @@ pub(crate) fn return_extent(
     // starts clean.
     tables.queue().clear(slot, units, previous);
     tables.clear_naming(slot);
+    pool.kept().clear(slot);
     tables.state.ledger.free += 1;
     release_slot(tables, slot);
     match phase {
@@ -810,6 +824,7 @@ fn return_held(
         }
     };
     tables.bound_runs();
+    pool.note_room();
     returned
 }
 
@@ -967,6 +982,7 @@ pub(crate) fn return_last(
         visits: 1 + visits,
     };
     tables.bound_runs();
+    pool.note_room();
     tables.queue().returned_part(extent.units, current);
     if phase == HeldPhase::Retired {
         tables.uncharge(slot, extent.units, false);

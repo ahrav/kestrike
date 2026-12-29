@@ -7178,7 +7178,12 @@ fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
         ("staging_tests", "spdk"),
         ("statistics_model", "spdk"),
     ];
-    let below_volume = ["helpers_model", "lifecycle_tests", "warm_model"];
+    let below_volume = [
+        "helpers_model",
+        "hit_checks_model",
+        "lifecycle_tests",
+        "warm_model",
+    ];
     const VOLUME: &str =
         "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\nmod volume;\n";
     const FOR_ORDINARY: &str =
@@ -7216,6 +7221,7 @@ fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
             "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\nmod volume;\n".to_owned(),
             vec![
                 under_volume("helpers_model", FOR_ORDINARY),
+                under_volume("hit_checks_model", FOR_ORDINARY),
                 under_volume("warm_model", FOR_ORDINARY),
             ],
         ),

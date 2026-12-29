@@ -194,7 +194,8 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
         Some(EndpointConfigError::Receive(PacketPoolError::Reserve))
     );
     let short_room = packet_config(6, 8192);
-    let room = PacketLayout::of(8192).unwrap().data_room;
+    let private = PacketLayout::private(PoolKind::PacketReceive);
+    let room = PacketLayout::of(8192, private).unwrap().data_room;
     assert!(room < FRAME_OVERHEAD + MAX_DATAGRAM);
     assert_eq!(
         config().validate::<u64>(&short_room).err(),
@@ -223,7 +224,8 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
 /// A 16 KiB receive stride holds the pinned native object header, packet header, headroom and one whole frame, and every populated data room lies inside its own buffer and its own backing page.
 #[test]
 fn the_receive_stride_holds_a_frame_inside_one_page() {
-    let layout = PacketLayout::of(16384).expect("a layout");
+    let private = PacketLayout::private(PoolKind::PacketReceive);
+    let layout = PacketLayout::of(16384, private).expect("a layout");
     assert!(
         layout.data_room >= FRAME_OVERHEAD + MAX_DATAGRAM,
         "{layout:?}"
@@ -678,6 +680,7 @@ fn lease_holds_no_padding() {
         + size_of::<&PacketPool<'_>>()
         + size_of::<usize>()
         + size_of::<PacketUse>()
+        + size_of::<usize>()
         + size_of::<usize>();
     assert_eq!(size_of::<PacketLease<'_>>(), fields);
 }
@@ -1211,7 +1214,7 @@ fn the_link_holds_references_only_for_datagrams_it_took() {
     let references =
         |net: &std::rc::Rc<std::cell::RefCell<super::link::Net<'_>>>| net.borrow().nic_held();
     let (mut near, mut far, net) =
-        super::link::network(2, 8384, 0, [super::link::Faults::default(); 2]);
+        super::link::network(2, 8400, 0, [super::link::Faults::default(); 2]);
     let a = first.source(0..4).unwrap();
     let b = second.source(0..2).unwrap();
     let datagram = Outgoing {
@@ -1225,7 +1228,7 @@ fn the_link_holds_references_only_for_datagrams_it_took() {
         4,
         "two references for each datagram taken, none for the third"
     );
-    let oversized = vec![0; 8385];
+    let oversized = vec![0; 8401];
     let refused = Outgoing {
         peer: PeerId(0),
         header: &oversized,
@@ -1285,7 +1288,7 @@ fn a_two_buffer_datagram_holds_and_releases_each_buffer_on_its_own() {
         let first = arena.acquire(kind).unwrap();
         let second = arena.acquire(kind).unwrap();
         let (mut near, mut far, net) =
-            super::link::network(2, 8384, seed, [super::link::Faults::default(); 2]);
+            super::link::network(2, 8400, seed, [super::link::Faults::default(); 2]);
         net.borrow_mut()
             .set_tx_release(super::link::TxRelease::Delayed(50));
         let datagram = Outgoing {
@@ -1323,7 +1326,7 @@ fn a_two_buffer_datagram_holds_and_releases_each_buffer_on_its_own() {
 #[test]
 fn the_in_memory_link_keeps_the_seam_contract() {
     let pool = super::packet::test_pool_with(4, 2, 4096).unwrap();
-    let room = pool.layout().data_room;
+    let room = pool.layout().data_room - FRAME_OVERHEAD;
     let long = vec![0x5A; room];
     let (mut near, mut far) = link(3, room + 16);
     let mut header = *b"head";
