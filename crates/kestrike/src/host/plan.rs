@@ -206,10 +206,10 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, LoadLimits, NextStart, NodeMask, PhysicalClock,
-    PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig, RecoveryLimits,
-    ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock, ShapeRefusal,
-    Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
+    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, KindFacts, LoadLimits, NextStart, NodeMask,
+    PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
+    RecoveryLimits, ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock,
+    ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
     ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
@@ -1462,8 +1462,7 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let row = AttachShape::facts(kind);
-        let receive = receive(&shaped, &grant, row.puts, row.lends_large);
+        let receive = receive(&shaped, &grant, &AttachShape::facts(kind));
         let maintenance = AttachShape::maintenance_bytes(kind, shaped.shape.buffer_bytes);
         let pools = pools(commands, report, &shaped, (receive, maintenance));
         let backing = arena_of(&storage, &pools).validate();
@@ -2264,14 +2263,12 @@ impl Composes for Next {
     }
 }
 
-/// The buffers of the packet receive pool for `shaped` under `grant`, on a kind whose row holds at most `most`
-/// large PUTs: the control reserve, data buffers for the large PUTs, and [`SMALL_FRAGMENTS`] buffers for each
-/// small PUT. [`RECEIVE`] sets the minimum pool size.
-fn receive(shaped: &Shaped, grant: &HostGrant, most: u32, lends_large: bool) -> u32 {
-    let backed = AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots);
+fn receive(shaped: &Shaped, grant: &HostGrant, row: &KindFacts) -> u32 {
+    let backed = AttachShape::puts_backed(row.puts, shaped.write_buffers, grant.free_slots);
     let lent = |puts| u32::try_from(PutConfig::lent_buffers(puts, WINDOW)).unwrap_or(u32::MAX);
-    let large = match (shaped.shape.write_join, lends_large) {
+    let large = match (shaped.shape.write_join, row.lends_large) {
         (0, _) => lent(shaped.puts),
+        _ if row.pages_out.is_some() => lent(shaped.puts),
         (_, true) => lent(backed),
         (_, false) => backed.saturating_mul(WINDOW),
     };

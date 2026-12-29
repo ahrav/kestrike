@@ -984,3 +984,70 @@ fn an_error_of_the_hold_set_keeps_the_extent_and_stops_fills() {
         "no phase holds a byte of the kept extent"
     );
 }
+
+#[test]
+fn a_failed_command_of_four_one_page_fills_keeps_each_page_and_its_late_bytes_reach_no_object() {
+    use super::device::sim::Attempt;
+    use super::publish_tests::{TRIES, budget};
+    use super::volume::ReadStatus;
+    use super::volume_fixture::read_back;
+    const PAGES: u8 = 4;
+    let _nvme = super::failed_read_leaves_tests::held(crate::bind::DeviceKind::Nvme);
+    let mut config = wide_config(12, 256);
+    (config.volume.write_join, config.volume.best_fit) = (BUFFER, true);
+    let storage = wide_from(7, &config);
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.control.record_attempts();
+    let mut fills = Vec::new();
+    for n in 1..=PAGES {
+        let mut fill = reserve(&storage, &key(n), 0, 1_000).expect("premise: the reservation");
+        let taken = fill.receive(
+            &mut dev.volume,
+            &bytes(1_000, u64::from(n)),
+            &mut ample_io(),
+        );
+        assert_eq!(taken, Ok(1_000), "premise: fill {n} joins the run");
+        fills.push(fill);
+    }
+    let places: Vec<(u64, u64)> = (fills.iter())
+        .map(|fill| held_units(&storage, fill.id()))
+        .map(|(start, len)| (start, u64::from(len)))
+        .collect();
+    dev.volume.flush_writes();
+    let [command] = write_tokens(&dev.control)[..] else {
+        panic!("premise: one command carries the four pages");
+    };
+    dev.control.fault(command, Fault::LandedStatus(EIO));
+    settle(&mut dev.volume, &dev.control);
+    for (fill, n) in fills.into_iter().zip(1..) {
+        assert!(fill.progress(&dev.volume).failed, "fill {n}");
+        assert!(fill.terminal_failed(&dev.volume), "fill {n}");
+        fill.abort();
+    }
+    let served = storage.service(&mut WorkBudget::new(1 << 12));
+    assert_eq!(served.expect("service runs").reclaimed_bytes, 0);
+    super::attempt_tests::service(&storage);
+    let (mut kept, units) = write_holds(&storage);
+    kept.sort_unstable();
+    assert_eq!((kept, units), (places.clone(), u64::from(PAGES)));
+
+    let payload = bytes(1_000, 99);
+    let mut fill = reserve(&storage, &key(1), 0, payload.len()).expect("a fill behind the failure");
+    dev.fill(&mut fill, &payload);
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .expect("the object is published");
+    let (start, _) = held_units(&storage, lease.id());
+    assert!(places.iter().all(|place| place.0 != start), "{places:?}");
+    let [stale, _] = &dev.control.attempts()[..] else {
+        panic!("premise: the failed command and the last fill moved bytes");
+    };
+    assert_eq!(stale.bytes.len(), usize::from(PAGES) * IO_UNIT);
+    dev.control.land_attempt(&Attempt {
+        start: stale.start,
+        bytes: stale.bytes.clone(),
+    });
+    let read = read_back(&mut dev.volume, &dev.control, &lease);
+    assert_eq!((read.status, read.bytes), (ReadStatus::Complete, payload));
+}
