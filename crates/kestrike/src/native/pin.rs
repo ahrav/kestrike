@@ -46,7 +46,7 @@
 //!   finish, a start ahead of its arena's release. A caller that met a
 //!   standing ring leaves it to its maker.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_int, c_uint, c_void};
 use std::fmt;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -173,8 +173,8 @@ pub(crate) struct Pins<R> {
     free: Vec<u32>,
     /// The first slot that no pin has filled.
     next: u32,
-    /// While `Some`, [`unpin`](Self::unpin) adds each slot here and its pages stay pinned.
-    kept: Option<Vec<u32>>,
+    keepers: BTreeSet<u16>,
+    kept: Vec<u32>,
 }
 
 impl<R: Ring> Pins<R> {
@@ -184,7 +184,8 @@ impl<R: Ring> Pins<R> {
             pieces: BTreeMap::new(),
             free: Vec::new(),
             next: 0,
-            kept: None,
+            keepers: BTreeSet::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -281,9 +282,9 @@ impl<R: Ring> Pins<R> {
             .collect();
         for base in inside {
             let (slot, _) = self.pieces.remove(&base).expect("the piece was listed");
-            match &mut self.kept {
-                Some(kept) => kept.push(slot),
-                None => self.empty(slot),
+            match self.keepers.is_empty() {
+                true => self.empty(slot),
+                false => self.kept.push(slot),
             }
         }
     }
@@ -294,13 +295,16 @@ impl<R: Ring> Pins<R> {
         }
     }
 
-    pub(crate) fn keep(&mut self) {
-        self.kept.get_or_insert_default();
+    pub(crate) fn keep(&mut self, port: u16) {
+        self.keepers.insert(port);
     }
 
-    pub(crate) fn give_back(&mut self) {
-        for slot in self.kept.take().unwrap_or_default() {
-            self.empty(slot);
+    pub(crate) fn give_back(&mut self, port: u16) {
+        self.keepers.remove(&port);
+        if self.keepers.is_empty() {
+            for slot in std::mem::take(&mut self.kept) {
+                self.empty(slot);
+            }
         }
     }
 }
@@ -604,15 +608,15 @@ pub(crate) fn release(va: usize, len: usize) {
 }
 
 /// When the library unmaps a page after [`keep`], the kernel retains its frame until [`give_back`].
-pub(crate) fn keep() {
+pub(crate) fn keep(port: u16) {
     if let Some(process) = pins().as_mut() {
-        process.pins.keep();
+        process.pins.keep(port);
     }
 }
 
-pub(crate) fn give_back() {
+pub(crate) fn give_back(port: u16) {
     if let Some(process) = pins().as_mut() {
-        process.pins.give_back();
+        process.pins.give_back(port);
     }
 }
 
