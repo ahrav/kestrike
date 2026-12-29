@@ -12,29 +12,125 @@
 //! - ROW-BEHIND-ACK: each act takes its ledger row behind the owner's acknowledgment under that session, through
 //!   the cell's [`acted`], and `mutate` exits 0 only once the owner's record counts as many acknowledged acts as
 //!   the ledger holds rows and each of them as owed.
+//! - ONE-ATTEMPT: a cycle takes one `mutate` that connected. `mutate` lodges the claim `cell-mutate.<ordinal>`
+//!   of its run, cycle, start and session behind its connection and ahead of its first act, by a first write
+//!   that leaves a standing entry as it is, sends no act where the claim is not lodged, and removes the claim on
+//!   no way out. A `mutate` that finds the claim of its cycle exits 2 ahead of its connection: the owner may hold
+//!   an act of the earlier one that the ledger lacks, an acknowledged act whose reply or row was lost among
+//!   them, and the rows alone do not show it. A claim of another run or cycle is removed at the lodging, where
+//!   its text reads as such a claim, and refuses nothing.
 //! - FORM-WORDED: `settle` takes one of the two words of [`Form`] from `KESTRIKE_CELL_FORM` and refuses an unset
 //!   variable and every other value ahead of any read of the cycle.
 
 use std::io::Write;
+use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::super::cell::channel::Call;
 use super::super::cell::commands::{self, Var, last_open, outside_state};
-use super::super::cell::exercise::{Exercise, acted, clean, end_status, last_start};
-use super::super::cell::inputs::Reader;
+use super::super::cell::exercise::{
+    Exercise, acted, clean, end_status, last_start, record_name, reserved,
+};
+use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger};
 use super::super::cell::measure::tagged;
 use super::super::cell::ops::Op;
-use super::super::cell::owner::Opened;
+use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::{Act, Pattern};
+use super::super::cell::replace::unfinished;
 use super::super::cell::rules::{Opening, unwritten};
 use super::super::cell::said::Deferred;
+use super::super::cell::state;
 use super::commands::usage;
 use super::crash::{Timing, failed, settled};
+use super::instants::{line, recorded};
 
 /// The short name of the variable that hands `settle` the word of the exercise's form.
-pub(crate) const FORM: &str = "FORM";
+pub(crate) const FORM_VARIABLE: &str = "FORM";
+/// The kind of the claim's record, `cell-mutate.<ordinal>`.
+const CLAIM: &str = "mutate";
+/// `mutate` reserves 4 state-directory entries: its claim, its ask and a staging name for each.
+const MUTATE_RESERVE: usize = 4;
+
+/// The claim `cell-mutate.<ordinal>` of the `mutate` that connected to the owner of start `ordinal` under
+/// `session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    form: u64,
+    run: String,
+    cycle: u64,
+    ordinal: u64,
+    session: u64,
+}
+
+impl Claim {
+    /// Whether `held` is the whole text of a claim of another run or cycle than `base`'s, as [`line`] renders
+    /// one.
+    fn earlier(held: &[u8], base: &Base) -> bool {
+        let claim = std::str::from_utf8(held).ok().and_then(|text| {
+            let claim: Self = serde_json::from_str(text).ok()?;
+            (line(&claim) == text).then_some(claim)
+        });
+        claim.is_some_and(|claim| {
+            claim.form == FORM
+                && (claim.run.as_str(), claim.cycle) != (base.run.as_str(), base.cycle)
+        })
+    }
+
+    /// `unclaimed` is `Ok` where no `mutate` of the cycle of `base` connected to the owner of start `ordinal`:
+    /// no entry stands at the claim's name, or the entry is a claim of another run or cycle, as
+    /// [`Claim::earlier`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// `unclaimed` returns one line that names the claim where the claim of this run, cycle and start stands,
+    /// the failure of the read, and [`recorded`]'s refusal of every other entry at the claim's name.
+    fn unclaimed(dir: &Path, base: &Base, ordinal: u64) -> Result<(), String> {
+        let name = record_name(CLAIM, ordinal);
+        let held =
+            state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+        if held.is_some_and(|text| Self::earlier(text.as_bytes(), base)) {
+            return Ok(());
+        }
+        match recorded::<Self>(dir, CLAIM, ordinal, base)? {
+            None => Ok(()),
+            Some(_) => Err(format!(
+                "{name} stands: an earlier mutate connected, and its owner may hold an act that the ledger lacks"
+            )),
+        }
+    }
+
+    /// `lodged` publishes the claim of the `mutate` that connected to the owner of start `ordinal` under
+    /// `session`. It removes a claim of another run or cycle that stands at the name, where the entry's bytes
+    /// read as one at both reads of the removal, and then makes the claim's first write, which leaves every
+    /// other standing entry as it is.
+    ///
+    /// # Errors
+    ///
+    /// `lodged` returns one line that names the claim and says that no act is sent: for a removal that fails,
+    /// for an entry that stands at the claim's name or at its staging name, and for a write or a sync that
+    /// fails.
+    fn lodged(dir: &Path, base: &Base, (ordinal, session): (u64, u64)) -> Result<(), String> {
+        let name = record_name(CLAIM, ordinal);
+        let unlodged = |error: std::io::Error| {
+            let kind = error.kind();
+            format!("{name}: {kind:?}: the claim of this mutate is not lodged, and it sends no act")
+        };
+        let earlier = |held: &[u8]| Self::earlier(held, base);
+        state::remove_read(dir, &name, state::TEXT_LIMIT, earlier).map_err(unlodged)?;
+        let claim = Self {
+            form: FORM,
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal,
+            session,
+        };
+        state::lodged_first(dir, &name, line(&claim).as_bytes()).map_err(unlodged)
+    }
+}
 
 /// `unsent` returns the acts of `pattern` that a fill left unsent: the first fill of the last key and every act
 /// behind it, in the pattern's order.
@@ -103,12 +199,17 @@ impl Stood {
     /// # Errors
     ///
     /// `read` returns an exit status with its reason. The status is 2 for a refused input or record of the
-    /// cycle: a workload or a start history that does not read, a pattern record that is refused or absent, and
-    /// a ledger that cannot be opened or is absent. It is 1 for a last start whose open was refused, whose owner
-    /// has ended or whose end record is refused, each decided ahead of an absent pattern record and the ledger.
+    /// cycle: a state directory with no room for the reserve of `mutate`, a replacement of the volume that is
+    /// not finished, a workload or a start history that does not read, a pattern record that is refused or
+    /// absent, a ledger that cannot be opened or is absent, and what [`Claim::unclaimed`] refuses, the claim of
+    /// an earlier `mutate` of the cycle among it. It is 1 for a last start whose open was refused, whose owner
+    /// has ended or whose end record is refused, each decided ahead of an absent pattern record, of the ledger
+    /// and of the claim.
     fn read(exercise: &Exercise) -> Result<Self, (i32, String)> {
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
         let refused = |why: String| (2, why);
+        reserved(dir, "mutate", MUTATE_RESERVE).map_err(refused)?;
+        unfinished(base).map_err(refused)?;
         let workload = exercise.snapshot().map_err(refused)?;
         let (pattern, _) = exercise.shaped(&workload, None).map_err(refused)?;
         let (last, opening) = last_open(exercise, &workload).map_err(refused)?;
@@ -136,6 +237,7 @@ impl Stood {
             let unfilled = "the cycle holds no ledger: mutate sends what a fill left unsent";
             (2, unfilled.to_owned())
         })?;
+        Claim::unclaimed(dir, base, last).map_err(refused)?;
         Ok(Self {
             pattern,
             last,
@@ -153,6 +255,8 @@ impl Stood {
 ///
 /// It sends the acts that [`through_both`] reads of the acts that [`unsent`] returns, each through [`acted`],
 /// which appends the act's row behind the owner's acknowledgment under the session of the last start's open.
+/// Behind its connection and ahead of the first act it lodges its claim, as [`Claim::lodged`] does, and it
+/// leaves the claim standing on every way out.
 /// Behind the last act it lets go of the ledger and asks for the owner's record, as [`settled`] does, until that
 /// record counts as many acknowledged acts as the ledger holds rows and each of them as owed: an act is owed
 /// once its sample of the journal's end lies at or below the persisted prefix, so each fill it sent then has its
@@ -161,9 +265,13 @@ impl Stood {
 ///
 /// It exits 2 ahead of its connection for a state directory it cannot hold, for what [`Stood::read`] refuses
 /// with that status, for a ledger that [`unsent`] refuses and where [`through_both`] finds no refill or no
-/// invalidation of a key that takes no refill. It exits 1 for what [`Stood::read`] could not judge; for a later
+/// invalidation of a key that takes no refill. The ledger of a successor's exercise and the ledger behind a
+/// second fill are among those: the cell's reader of the last open refuses a successor's exercise, and the rows
+/// of a first pattern under a former session are not what [`unsent`] takes. It exits 1 for what [`Stood::read`]
+/// could not judge; for a later
 /// start that stands where it reads the last start again, ahead of its dial and behind it; for a connection
-/// that fails; for an act that the owner refuses, answers with no acknowledgment or answers under another
+/// that fails; for a claim that is not lodged, behind which it sends no act; for an act that the owner refuses,
+/// answers with no acknowledgment or answers under another
 /// session, and for one whose row cannot be appended, each of which ends the sends; where [`settled`] returns
 /// an error, at its limit among them; and where the line cannot be written.
 pub(super) fn mutating<C: Call>(
@@ -217,6 +325,7 @@ pub(super) fn mutating<C: Call>(
         .and_then(|()| connect(exercise, pattern, &stood.opening))
         .and_then(|mut call| {
             another()?;
+            Claim::lodged(dir, base, (last, session))?;
             (acts.iter()).try_for_each(|act| acted(&mut call, &mut book, session, pattern, *act))
         });
     drop(book);
@@ -263,11 +372,11 @@ impl Form {
     /// value but the two words, an empty one and one that is no UTF-8 among them. It reads no other variable,
     /// so a variable whose name begins with the same letters sets no form.
     pub(super) fn read(var: Var<'_>) -> Result<Self, String> {
-        let word = Reader(var).set(FORM).ok().flatten();
+        let word = Reader(var).set(FORM_VARIABLE).ok().flatten();
         let named = (Self::ALL.into_iter()).find(|form| Some(form.word()) == word.as_deref());
         named.ok_or_else(|| {
             let words = Self::ALL.map(Self::word).join(", ");
-            format!("{}: it admits one of {words}", Reader::name(FORM))
+            format!("{}: it admits one of {words}", Reader::name(FORM_VARIABLE))
         })
     }
 }

@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
 use super::super::super::cell::exercise::acted;
+use super::super::super::cell::ledger::FAILED_SYNCS;
 use super::super::super::cell::ops::Class;
 use super::super::super::cell::pattern::Act;
 use super::super::mutation::{
@@ -138,6 +139,16 @@ fn a_ledger_that_is_not_what_a_fill_left_is_refused_by_its_key_and_its_session()
             rows[2].3 = UNDER + 1;
             rows
         }),
+        ("one row at another version", {
+            let mut rows = left.clone();
+            rows[3].2 = 2;
+            rows
+        }),
+        ("two rows in each other's place", {
+            let mut rows = left.clone();
+            rows.swap(1, 2);
+            rows
+        }),
         ("no row", Vec::new()),
     ];
     for (what, rows) in refused {
@@ -159,29 +170,94 @@ fn a_ledger_that_is_not_what_a_fill_left_is_refused_by_its_key_and_its_session()
 }
 
 /// `left` sends the first fill of every key but the last, each with its row behind the acknowledgment, through
-/// the standing fill's own steps ahead of its acts: the fill that a mutation lands behind.
-fn left(exercise: &Exercise) -> i32 {
+/// the standing fill's own steps ahead of its acts: the fill that a mutation lands behind. The first `unasked`
+/// keys take their row with no request, so the owner counts that many acts fewer than the ledger holds rows.
+fn left(exercise: &Exercise, unasked: u64) -> i32 {
     let connect = commands::remote;
     commands::filled_by(exercise, connect, |call, book, (_, _, session), pattern| {
         let fills = pattern.acts().into_iter().take(pattern.keys as usize - 1);
         for act in fills {
-            acted(call, book, session, pattern, act)?;
+            match act.key < unasked {
+                true => drop(book.append(act.op, act.key, act.version, session)?),
+                false => acted(call, book, session, pattern, act)?,
+            }
         }
         Ok(())
     })
 }
 
-/// `mutate` runs `mutating` over the owner's own connection on the host's clock, and returns its exit, what it
-/// printed and whether it dialed the owner.
-fn mutate(exercise: &Exercise) -> (i32, String, bool) {
-    let (mut out, dialed) = (Vec::new(), Cell::new(false));
-    let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+/// A request that a mutation handed its connection, with whether the owner acknowledged it.
+type Noted = ((Op, u64, u64), bool);
+
+/// What a mutation asked of the owner: `None` where it dialed no owner, and else each request that it handed
+/// its connection.
+type Asked = Option<Vec<Noted>>;
+
+/// `Noting` hands each request to `call` and notes it in `asked` with whether its reply is an acknowledgment.
+struct Noting<'a, C> {
+    call: C,
+    asked: &'a RefCell<Vec<Noted>>,
+}
+
+impl<C: Call> Call for Noting<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let reply = self.call.call(request);
+        let acked = matches!(&reply, Ok(reply) if reply.replied == Replied::Acked);
+        let asked = (request.op, request.key, request.version);
+        self.asked.borrow_mut().push((asked, acked));
+        reply
+    }
+}
+
+/// `mutate_on` runs `mutating` over the owner's own connection on `timing`, and returns its exit, what it
+/// printed and what it asked of the owner.
+fn mutate_on(exercise: &Exercise, timing: Timing<'_>) -> (i32, String, Asked) {
+    let (mut out, dialed, asked) = (Vec::new(), Cell::new(false), RefCell::new(Vec::new()));
     let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
         dialed.set(true);
-        commands::remote(exercise, acts, opening)
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(Noting {
+            call,
+            asked: &asked,
+        })
     };
     let exit = mutating(exercise, own_euid(), connect, timing, &mut out);
-    (exit, String::from_utf8(out).unwrap(), dialed.get())
+    let asked = dialed.get().then(|| asked.into_inner());
+    (exit, String::from_utf8(out).unwrap(), asked)
+}
+
+/// `mutate` is [`mutate_on`] on the host's clock.
+fn mutate(exercise: &Exercise) -> (i32, String, Asked) {
+    mutate_on(
+        exercise,
+        (&mut clock_us, &mut |pace| std::thread::sleep(pace)),
+    )
+}
+
+/// The text of the claim of a mutation that connected to the owner of start 1 under `session`, in the cycle
+/// numbered `cycle` of the fixture's run.
+fn claim_of(cycle: u64, session: u64) -> String {
+    format!(
+        "{{\"form\":1,\"run\":\"{RUN}\",\"cycle\":{cycle},\"ordinal\":1,\"session\":{session}}}\n"
+    )
+}
+
+/// The name of the claim of a mutation at start 1.
+const CLAIM: &str = "cell-mutate.1";
+
+/// An output that refuses each write and keeps the bytes it was offered.
+#[derive(Default)]
+struct Closed(Vec<u8>);
+
+impl std::io::Write for Closed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(bytes);
+        Err(std::io::Error::other("the output is closed"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The rows that stand behind `left` over `keys` keys and the acts of `landed` behind them, each under `session`.
@@ -229,12 +305,23 @@ fn a_mutation_lands_a_row_for_each_act_through_both_fates_and_ends_once_the_reco
     let (exercise, acts) = (&cycle.exercise, &cycle.acts);
     let landed =
         landed(acts, KEYS).expect("the pattern fills a key twice and ends one invalidated");
-    let (filled, (exit, out, dialed), answers) = served(&cycle, || {
-        let filled = left(exercise);
+    let (filled, (exit, out, asked), answers) = served(&cycle, || {
+        let filled = left(exercise, 0);
         (filled, mutate(exercise), answers(exercise, acts))
     });
-    assert_eq!((filled, exit, dialed), (0, 0, true), "{out}");
+    assert_eq!((filled, exit), (0, 0), "{out}");
+    let acked: Vec<_> = landed.iter().map(|act| (*act, true)).collect();
+    assert_eq!(
+        asked,
+        Some(acked),
+        "each act once, in order, and each acknowledged"
+    );
     let session = connected(exercise);
+    assert_eq!(
+        state::read(cycle.dir(), CLAIM).unwrap(),
+        Some(claim_of(CYCLE, session)),
+        "the claim names the run, the cycle, the start and the session"
+    );
     let expected = rows_behind(KEYS, &landed, session);
     assert_eq!(
         rows(&cycle),
@@ -255,11 +342,23 @@ fn a_mutation_lands_a_row_for_each_act_through_both_fates_and_ends_once_the_reco
         "the mutation ends once every acknowledged act of the session is owed"
     );
     // The owner serves what the acts left: a key whose last act is a fill hits with the pattern's bytes at that
-    // fill's version, and a key whose last act is an invalidation misses. A hit's reply states no version.
+    // fill's version, judged as no error, and a key whose last act is an invalidation misses. A hit's reply
+    // states no version.
     for (key, answer) in (0..KEYS).zip(answers) {
         let last = expected.iter().rev().find(|row| row.1 == key).unwrap();
         match (last.0, &answer) {
-            (Op::Fill, Replied::Hit { bytes, .. }) => {
+            (
+                Op::Fill,
+                Replied::Hit {
+                    bytes,
+                    judged_error,
+                    ..
+                },
+            ) => {
+                assert!(
+                    !judged_error,
+                    "key {key}: the owner judged the read an error"
+                );
                 assert!(
                     acts.intact(key, last.2, bytes),
                     "key {key}: the bytes of {last:?}"
@@ -283,10 +382,10 @@ fn a_mutation_exits_2_ahead_of_its_connection_where_the_pattern_lacks_one_of_the
     let fates: Vec<Fate> = (0..keys).map(|key| cycle.acts.fate(key)).collect();
     assert_eq!(landed(&cycle.acts, keys), None, "{fates:?}");
     let exercise = &cycle.exercise;
-    let (filled, mutated) = served(&cycle, || (left(exercise), mutate(exercise)));
+    let (filled, mutated) = served(&cycle, || (left(exercise, 0), mutate(exercise)));
     assert_eq!(
         (filled, mutated),
-        (0, (2, String::new(), false)),
+        (0, (2, String::new(), None)),
         "{fates:?}: no line and no dial"
     );
     assert_eq!(
@@ -305,7 +404,7 @@ fn a_mutation_exits_2_and_dials_no_owner_ahead_of_a_fill_and_behind_a_fill_that_
         let filled = fill(exercise, &Given::default()).0;
         (early, filled, mutate(exercise))
     });
-    let refused = (2, String::new(), false);
+    let refused = (2, String::new(), None);
     assert_eq!(early, refused, "no pattern record stands ahead of a fill");
     assert_eq!(filled, 0);
     assert_eq!(late, refused, "the ledger holds the last key's fill");
@@ -352,7 +451,7 @@ fn a_mutation_ends_at_an_act_with_no_acknowledgment_with_a_row_for_each_act_befo
         landed(acts, KEYS).expect("the pattern fills a key twice and ends one invalidated");
     let asked = Mutex::new(Vec::new());
     let (filled, exit, out) = served(&cycle, || {
-        let filled = left(exercise);
+        let filled = left(exercise, 0);
         let mut out = Vec::new();
         // The mutation ends at the act and reads no clock: a wait for the owner's record would end at once on
         // this one, which gives no reading.
@@ -382,29 +481,49 @@ fn a_mutation_ends_at_an_act_with_no_acknowledgment_with_a_row_for_each_act_befo
 }
 
 #[test]
-fn a_mutation_whose_acts_are_not_counted_as_owed_inside_its_limit_exits_1_with_its_rows_standing() {
+fn a_mutation_exits_1_at_its_limit_behind_a_timely_answer_that_counts_one_act_too_few() {
     let cycle = Cycle::new();
     let (exercise, acts) = (&cycle.exercise, &cycle.acts);
     let landed =
         landed(acts, KEYS).expect("the pattern fills a key twice and ends one invalidated");
     let (filled, exit, out) = served(&cycle, || {
-        let filled = left(exercise);
+        // The row of key 0 stands with no request, so the owner counts one acknowledged act fewer than the
+        // ledger holds rows, and no answer of its record counts every row as owed.
+        let filled = left(exercise, 1);
         let mut out = Vec::new();
-        // The first reading starts the wait for the owner's record, and every later one stands past its limit.
-        let mut readings = 0_u32;
+        // The clock reads inside the limit until the wait has taken an answer and pauses ahead of its next ask,
+        // which is its one pause of another length than the 10 ms between two reads; from there it reads past
+        // the limit.
+        let (expired, mut begun) = (Cell::new(false), false);
         let mut clock = || {
-            readings += 1;
-            Some(if readings == 1 { 0 } else { u64::MAX / 2 })
+            let reading = match (begun, expired.get()) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => u64::MAX / 2,
+            };
+            begun = true;
+            Some(reading)
         };
-        let timing: Timing<'_> = (&mut clock, &mut |_| {});
+        let mut pause = |wait: Duration| match wait == Duration::from_millis(10) {
+            true => std::thread::sleep(wait),
+            false => expired.set(true),
+        };
+        let timing: Timing<'_> = (&mut clock, &mut pause);
         let exit = mutating(exercise, own_euid(), commands::remote, timing, &mut out);
         (filled, exit, out)
     });
     assert_eq!((filled, exit, out.as_slice()), (0, 1, &b""[..]));
+    let expected = rows_behind(KEYS, &landed, connected(exercise));
     assert_eq!(
         rows(&cycle),
-        rows_behind(KEYS, &landed, connected(exercise)),
+        expected,
         "each act was acknowledged and keeps its row"
+    );
+    let record = cycle.record(1).expect("the answer that the wait took");
+    assert_eq!(
+        (record.ask.is_some(), record.acked + 1),
+        (true, expected.len() as u64),
+        "the owner answered inside the limit, and its record counts one act fewer than the ledger's rows"
     );
 }
 
@@ -414,17 +533,180 @@ fn a_mutation_whose_line_cannot_be_written_exits_1_with_its_rows_standing() {
     let (exercise, acts) = (&cycle.exercise, &cycle.acts);
     let landed =
         landed(acts, KEYS).expect("the pattern fills a key twice and ends one invalidated");
-    let (filled, exit) = served(&cycle, || {
-        let filled = left(exercise);
+    let (filled, exit, offered) = served(&cycle, || {
+        let filled = left(exercise, 0);
         let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-        let mut closed = Refusing(Arc::default());
+        let mut closed = Closed::default();
         let exit = mutating(exercise, own_euid(), commands::remote, timing, &mut closed);
-        (filled, exit)
+        (filled, exit, closed.0)
     });
     assert_eq!((filled, exit), (0, 1));
+    let session = connected(exercise);
+    assert_eq!(
+        String::from_utf8(offered).unwrap(),
+        format!(
+            "\nMUTATED {{\"acts\":{},\"session\":{session}}}\n",
+            landed.len()
+        ),
+        "the output was offered the line, behind the acts and the wait"
+    );
+    assert_eq!(rows(&cycle), rows_behind(KEYS, &landed, session));
+}
+
+#[test]
+fn a_mutation_behind_one_that_connected_is_refused_by_its_claim_and_sends_nothing() {
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (filled, first, second) = served(&cycle, || {
+        let filled = left(exercise, 0);
+        // The sync of the first row fails behind the owner's acknowledgment, and the row is cut back. Neither
+        // invocation reads a clock: the first ends at its row, and the second ahead of its dial.
+        FAILED_SYNCS.set(1);
+        let first = mutate_on(exercise, (&mut || None, &mut |_| {}));
+        let second = mutate_on(exercise, (&mut || None, &mut |_| {}));
+        (filled, first, second)
+    });
+    assert_eq!(filled, 0);
+    let fill = ((Op::Fill, KEYS - 1, 1), true);
+    assert_eq!(
+        first,
+        (1, String::new(), Some(vec![fill])),
+        "one request, which the owner acknowledged, and no line"
+    );
+    assert_eq!(
+        second,
+        (2, String::new(), None),
+        "no dial, no request and no line"
+    );
+    let session = connected(exercise);
     assert_eq!(
         rows(&cycle),
-        rows_behind(KEYS, &landed, connected(exercise))
+        rows_behind(KEYS, &[], session),
+        "the rows are the fill's alone"
+    );
+    assert_eq!(
+        state::read(cycle.dir(), CLAIM).unwrap(),
+        Some(claim_of(CYCLE, session)),
+        "the claim of the first invocation stands behind its failure"
+    );
+}
+
+#[test]
+fn a_claim_of_an_earlier_cycle_refuses_no_mutation_and_an_entry_that_is_no_claim_refuses_it() {
+    let cycle = Cycle::new();
+    let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
+    let landed =
+        landed(acts, KEYS).expect("the pattern fills a key twice and ends one invalidated");
+    let (filled, session, unread, mutated) = served(&cycle, || {
+        let filled = left(exercise, 0);
+        let session = connected(exercise);
+        // A claim's text with a member that no claim holds is no claim of any cycle.
+        let other = claim_of(CYCLE, session).replace('}', ",\"more\":0}");
+        state::publish(dir, CLAIM, other.as_bytes()).unwrap();
+        let unread = (mutate(exercise), state::read(dir, CLAIM).unwrap(), other);
+        let earlier = claim_of(CYCLE - 1, session);
+        state::publish(dir, CLAIM, earlier.as_bytes()).unwrap();
+        (filled, session, unread, mutate(exercise))
+    });
+    assert_eq!(filled, 0);
+    let (refused, kept, other) = unread;
+    assert_eq!(
+        (refused, kept),
+        ((2, String::new(), None), Some(other)),
+        "an entry that is no claim: no dial, and the entry stays as it stood"
+    );
+    let acked: Vec<_> = landed.iter().map(|act| (*act, true)).collect();
+    assert_eq!(
+        (mutated.0, mutated.2),
+        (0, Some(acked)),
+        "behind the claim of the cycle before: {}",
+        mutated.1
+    );
+    assert_eq!(
+        state::read(dir, CLAIM).unwrap(),
+        Some(claim_of(CYCLE, session)),
+        "the claim of this cycle stands in the earlier one's place"
+    );
+}
+
+/// A connection to no owner: it counts each request and answers none.
+struct Unanswered<'a>(&'a Cell<u32>);
+
+impl Call for Unanswered<'_> {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        self.0.set(self.0.get() + 1);
+        Err("the channel ended".to_owned())
+    }
+}
+
+#[test]
+fn a_mutation_exits_1_with_no_act_sent_where_its_claim_is_not_lodged_the_owner_ended_a_later_start_stands_or_the_open_was_refused()
+ {
+    use super::super::super::cell::exercise::open_record;
+    use super::super::super::cell::owner::OpenRecord;
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    assert_eq!(served(&cycle, || left(exercise, 0)), 0);
+    let session = connected(exercise);
+    // No owner serves behind the tenure, and no end record says so: these invocations take a connection that
+    // counts their requests. With `later`, a second start of the cycle stands once the connection is made.
+    let asked = Cell::new(0);
+    let unserved = |later: bool| {
+        let mut out = Vec::new();
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            if later {
+                cycle.started(2, &Given::default());
+            }
+            Ok(Unanswered(&asked))
+        };
+        let timing: Timing<'_> = (&mut || None, &mut |_| {});
+        let exit = mutating(exercise, own_euid(), connect, timing, &mut out);
+        (exit, out, asked.get(), state::read(dir, CLAIM).unwrap())
+    };
+    let nothing = (1, Vec::new(), 0, None);
+    let staging = dir.join(format!("{CLAIM}.tmp"));
+    std::fs::write(&staging, b"").unwrap();
+    assert_eq!(
+        unserved(false),
+        nothing,
+        "an entry stands at the claim's staging name: no claim is lodged and no act is sent"
+    );
+    std::fs::remove_file(&staging).unwrap();
+    cycle.ended(1);
+    assert_eq!(
+        mutate(exercise),
+        (1, String::new(), None),
+        "the owner of the last start has ended: no dial"
+    );
+    std::fs::remove_file(dir.join(record_name("end", 1))).unwrap();
+    assert_eq!(
+        unserved(true),
+        nothing,
+        "a later start stands behind the dial: no claim is lodged and no act is sent"
+    );
+    let refused = OpenRecord {
+        open: Opened::Refused,
+        reason_code: "Unloadable".to_owned(),
+        reason: None,
+        stop: None,
+        generation: None,
+        session: None,
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+        cut: None,
+    };
+    let text = open_record(cycle.base(), 2, &refused);
+    state::publish(dir, &record_name("open", 2), text.as_bytes()).unwrap();
+    assert_eq!(
+        mutate(exercise),
+        (1, String::new(), None),
+        "the open of the last start was refused: no dial"
+    );
+    assert_eq!(
+        (rows(&cycle), state::read(dir, CLAIM).unwrap()),
+        (rows_behind(KEYS, &[], session), None),
+        "the ledger keeps the fill's rows, and no claim stands"
     );
 }
 
@@ -433,7 +715,7 @@ fn an_invalidation_sent_again_at_its_key_and_version_is_acknowledged_and_takes_i
     let cycle = Cycle::new();
     let (exercise, acts) = (&cycle.exercise, &cycle.acts);
     let (filled, sent, first, again, read) = served(&cycle, || {
-        let filled = left(exercise);
+        let filled = left(exercise, 0);
         let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
         let session = opening.session.expect("the open's session");
         let mut call = commands::remote(exercise, acts, &opening).unwrap();
@@ -528,10 +810,14 @@ fn settle_does_nothing_under_held_hands_published_to_its_caller_and_exits_2_for_
     for (name, value) in [(form, &b"release"[..]), ("KESTRIKE_CELL_FORMER", b"held")] {
         assert_eq!(settled(name, value), (2, String::new(), 0), "{name}");
     }
-    let mut closed = Refusing(Arc::default());
+    let mut closed = Closed::default();
     assert_eq!(
         settling(&set(form, b"held"), &mut closed, || 7),
         1,
         "held with a line that cannot be written"
+    );
+    assert_eq!(
+        closed.0, b"\nSETTLED {\"form\":\"held\"}\n",
+        "the line was offered"
     );
 }
