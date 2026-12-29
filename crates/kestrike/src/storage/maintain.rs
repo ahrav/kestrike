@@ -149,7 +149,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
-use super::runs::{Reading, RunWords};
+use super::runs::{Reading, RunWords, takes};
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
@@ -301,7 +301,7 @@ impl MaintainCursor {
     }
 
     pub(super) fn take_runs(&self, kept: u64, units: u64, extents: u64) {
-        if kept != 0 && 2 * units > kept {
+        if takes(kept, units) {
             self.runs.taken.fetch_add(extents, Ordering::Relaxed);
         }
     }
@@ -979,6 +979,12 @@ impl<P: Platform> Storage<P> {
             .awaited_us
             .store(now_us, Ordering::Relaxed);
         self.maintain.runs.waiters.store(waiting, Ordering::Relaxed);
+    }
+
+    /// A waiter waits for a run when the kept run has at least one unit and the body needs more than half its
+    /// units; otherwise the waiter waits for units.
+    pub fn takes_run(&self, units: u64) -> bool {
+        takes(self.pool.telemetry().kept_run(), units)
     }
 
     pub fn maintain_due(&self) -> MaintainDue {

@@ -2276,6 +2276,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.permits.check(peer)
     }
 
+    pub(super) fn waits_for_runs(&mut self) -> u32 {
+        let storage = self.volume.storage();
+        self.put
+            .waits_for_runs(&mut self.requests, |units| storage.takes_run(units))
+    }
+
     pub fn put_report(&self) -> super::put::PutReport {
         self.put.report()
     }
@@ -3500,7 +3506,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.maintain_funded = (steps, self.maintain_funded.1 + over);
         }
         let mut work = WorkBudget::new(steps);
-        let waiting = self.put.waits_for_runs();
+        let waiting = self.waits_for_runs();
         let refused = self.put.take_refused_run();
         self.volume.storage().await_runs(waiting, refused, now_us);
         let maintained = self.volume.storage().maintain(&mut work);

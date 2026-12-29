@@ -16906,3 +16906,65 @@ fn a_recorded_upload_replayed_in_every_order_behind_each_end_begins_nothing_and_
         }
     }
 }
+
+/// Fragments `storage` into four free runs of 20 units, each behind a one-unit pin, and holds every other unit
+/// that a claim of 40 units or fewer takes. Returns the pins and the fillers.
+fn holes_of_twenty(
+    storage: &Storage<TestPlatform>,
+) -> Vec<crate::storage::ExtentReservation<'_, TestPlatform>> {
+    let (mut held, mut cut) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        cut.push(claim(storage, 20).unwrap());
+        held.push(claim(storage, 1).unwrap());
+    }
+    for units in (1..=40).rev() {
+        while let Ok(filler) = claim(storage, units) {
+            held.push(filler);
+        }
+    }
+    for hole in cut {
+        hole.cancel().unwrap();
+    }
+    held
+}
+
+#[test]
+fn a_body_under_half_of_the_kept_run_that_waits_for_units_is_no_upload_waiting_for_a_run() {
+    run_wait_scene(fragmentable_storage(), capped(2), |mut scene| {
+        let held = holes_of_twenty(scene.storage);
+        let large = request(1, 1);
+        let serial = scene.begin(1, large, 10);
+        let header = scene.frame(1, Kind::PutPrepare, large, 10, one_extent(serial, 50));
+        scene.inject(1, &header);
+        scene.polls(2);
+        assert_eq!(
+            (
+                run_waiters(&scene),
+                scene.owner.waits_for_runs(),
+                scene.storage.domain_report().unwrap().kept_run,
+            ),
+            (1, 1, 50),
+            "premise: the body of 50 units finds no run among the holes of 20 and the volume keeps a run of 50"
+        );
+        let small = request(1, 1);
+        let serial = scene.begin(0, small, 12);
+        let header = scene.frame(0, Kind::PutPrepare, small, 12, one_extent(serial, 24));
+        scene.inject(0, &header);
+        scene.polls(3);
+        assert!(
+            scene.replies(0).is_empty() && scene.replies(1).is_empty(),
+            "premise: both PREPAREs wait"
+        );
+        assert_eq!(
+            run_waiters(&scene),
+            2,
+            "premise: the body of 24 units finds no run either"
+        );
+        assert_eq!(
+            scene.owner.waits_for_runs(),
+            1,
+            "a kept run of 50 units holds two bodies of 24, so the second waiter waits for units"
+        );
+        drop(held);
+    });
+}
