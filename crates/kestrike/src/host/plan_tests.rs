@@ -38,7 +38,7 @@ use crate::host::config::{Client as Peer, Config, ENGINE_BYTES, RESERVATION_COMM
 use crate::host::duties::{Duties, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
 use crate::host::fencer_tests::{Driving, connected, shared_table};
-use crate::host::incarnation::Serving;
+use crate::host::incarnation::{PassShape, Serving};
 use crate::host::lane::tests::{SharedLog, landed};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover::{Role, Sources, Tenure, recover};
@@ -941,7 +941,8 @@ fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other
         let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the configuration plans");
         let plane = Plane(Box::new(fresh_tests::plane()));
         let serving = plan.serving(plane, config.periods, hosted(&plan, &Rc::default()));
-        let (_, _, (_, walk_slots, ..)) = serving.capture.expect("the plan gives a capture policy");
+        let (_, _, PassShape { walk_slots, .. }) =
+            serving.capture.expect("the plan gives a capture policy");
         walk_slots
     };
     assert_eq!(walk(Some(mapped(DeviceKind::Nvme))), 410);
@@ -3301,16 +3302,15 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 duties.inline_lane().defer();
                 duties.inline_lane().hold();
             }
-            if let Some((config, headroom, (run_units, walk_slots, defer_blocks, stated_blocks))) =
-                capture
-            {
+            if let Some((config, headroom, shape)) = capture {
                 let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
                 let policy = policy.expect("the start's budget holds the policy's side list");
-                let run_units = stepping.pass_run.unwrap_or(run_units);
-                let policy = policy.in_runs(run_units).expect("the plan's run");
-                let walk_slots = stepping.walk_slots.unwrap_or(walk_slots);
-                let policy = policy.walking(walk_slots).expect("the plan's walk");
-                let policy = policy.deferring(defer_blocks).carrying(stated_blocks);
+                let shape = PassShape {
+                    run_units: stepping.pass_run.unwrap_or(shape.run_units),
+                    walk_slots: stepping.walk_slots.unwrap_or(shape.walk_slots),
+                    ..shape
+                };
+                let policy = shape.shapes(policy).expect("the plan's run and walk");
                 let spare = Cut::provided(storage.most_members(config.n_max), &headroom);
                 (duties.set_capturing(policy, headroom, spare))
                     .expect("the duties take the plan's policy");
@@ -4250,7 +4250,7 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         wide.periods,
         hosted(&plan, &Rc::default()),
     );
-    let (policy, headroom, (_, _, defer_blocks, _)) =
+    let (policy, headroom, PassShape { defer_blocks, .. }) =
         serving.capture.expect("the plan gives a capture policy");
     assert_eq!(
         defer_blocks, 2_049,

@@ -185,8 +185,9 @@ use crate::net::{Blockers, Datagrams, Owner, Shutdown};
 use crate::storage::checkpoint::{Cut, SuffixBounds};
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
-    Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource, contain,
+    BufferArena, CaptureConfig, CaptureError, CapturePolicy, CommandTable, Disk, EngineBudget,
+    OpenReason, Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource,
+    contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -1170,6 +1171,28 @@ where
     }
 }
 
+/// What the capture policy of a tenure takes beside its configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassShape {
+    /// The most units of one pass command ([`CapturePolicy::in_runs`]).
+    pub run_units: u32,
+    /// The slots that one walk turn visits ([`CapturePolicy::walking`]).
+    pub walk_slots: u32,
+    /// [`CapturePolicy::deferring`].
+    pub defer_blocks: u64,
+    /// The most journal blocks a second that the volume's stated rates carry, 0 for a volume that states none
+    /// ([`CapturePolicy::carrying`]).
+    pub stated_blocks: u64,
+}
+
+impl PassShape {
+    pub(super) fn shapes(self, policy: CapturePolicy) -> Result<CapturePolicy, CaptureError> {
+        let policy = policy.in_runs(self.run_units)?.walking(self.walk_slots)?;
+        let policy = policy.deferring(self.defer_blocks);
+        Ok(policy.carrying(self.stated_blocks))
+    }
+}
+
 /// What a serving tenure's duties are built from. Each builder's inputs are an option: the duties take a builder
 /// exactly where the caller gave its inputs.
 pub struct Serving {
@@ -1177,13 +1200,10 @@ pub struct Serving {
     pub plane: Option<Plane>,
     pub bounds: SuffixBounds,
     pub periods: Periods,
-    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`), and a tuple:
-    /// `run_units` limits the units per pass command, `walk_slots` counts the slots visited per walk turn, and the
-    /// last two tuple elements are `defer_blocks` and the most journal blocks a second that the volume's stated
-    /// rates carry, 0 for a volume that states none. The policy's side
-    /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
-    /// clock's reading behind the lane's start.
-    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32, u64, u64))>,
+    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`) and the shape of the
+    /// tenure's passes. The policy's side list is charged to the engine budget ([`Composition::budget`]), and its
+    /// time ceiling starts at the turn clock's reading behind the lane's start.
+    pub capture: Option<(CaptureConfig, EngineBudget, PassShape)>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
@@ -1231,16 +1251,12 @@ fn unserved(
     if serving.next_start.is_none() && serving.requests.is_some() {
         return Err(Exit::Fault(UNCOMPOSED.to_owned()));
     }
-    let Some((config, headroom, (run_units, walk_slots, defer_blocks, stated_blocks))) =
-        serving.capture
-    else {
+    let Some((config, headroom, shape)) = serving.capture else {
         return CaptureRefusal::of_arena(arena).map_or(Ok(0), |refused| Err(uncaptured(refused)));
     };
     let ahead = engine.used();
     let policy = CapturePolicy::new(config, 0, &mut engine)
-        .and_then(|policy| policy.in_runs(run_units))
-        .and_then(|policy| policy.walking(walk_slots))
-        .map(|policy| policy.deferring(defer_blocks).carrying(stated_blocks))
+        .and_then(|policy| shape.shapes(policy))
         .map_err(uncaptured)?;
     let refused = CaptureRefusal::of(&policy, headroom, (arena, indexed));
     refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
@@ -1288,14 +1304,11 @@ where
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));
-    if let Some((config, headroom, (run_units, walk_slots, defer_blocks, stated_blocks))) = capture
-    {
+    if let Some((config, headroom, shape)) = capture {
         // The engine budget retains its original value if policy creation or installation fails.
         let mut charged = *budget;
         let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
-            .and_then(|policy| policy.in_runs(run_units))
-            .and_then(|policy| policy.walking(walk_slots))
-            .map(|policy| policy.deferring(defer_blocks).carrying(stated_blocks))
+            .and_then(|policy| shape.shapes(policy))
             .map_err(uncaptured)?;
         duties
             .set_capturing(policy, headroom, spare)
