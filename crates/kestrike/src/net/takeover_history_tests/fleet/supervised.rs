@@ -42,8 +42,9 @@
 //! builds a status of the volume under the newer run, which is that later publication. Such a child leaves a
 //! status that its predecessor published itself there as well: the agent's turn receives it as that
 //! incarnation's ([`Fleet::announced`]), ahead of each status the fleet makes for the volume under its run, but
-//! in a turn where the fleet builds a status of the volume under a newer run, which is the later publication
-//! and stands alone. The planted early start publishes the final status behind the successor's, in place of the
+//! in a turn where the fleet builds a status of the volume under a newer run: that status stands for the newer
+//! run's first publication, behind which the product's cell holds no untaken status of an earlier incarnation,
+//! and it stands alone. The planted early start publishes the final status behind the successor's, in place of the
 //! status the fleet built for the successor in that turn. An agent that received the successor's `Starting`
 //! status ahead of it drops it as a predecessor's late one, by the incarnation order of `host::agent`; where
 //! the successor published none, the agent reads the predecessor's.
@@ -791,11 +792,17 @@ impl Fleet<'_> {
     /// `built` holds the statuses the turn made ahead of this call, less each sample of a deposed tenure: the
     /// fleet stamps such a sample with the run its supervisor holds at the sampling
     /// ([`Fleet::serving_status`]), which is no publication of that run, so a sample drops no status that
-    /// waits in its volume's cell. The fleet makes them outside the volume's
-    /// cell, where the product's process publishes its statuses to the cell, and a cell keeps the later of two
-    /// publications the agent has not taken. Where `built` holds a status of a cell's volume under a greater
-    /// incarnation, that status is the later publication and the take drops the one the cell holds, as one
-    /// waits there behind a start that announced nothing ([`Fleet::start_child`]). A status the link side took
+    /// waits in its volume's cell. The fleet makes them outside the volume's cell, where a run of the product
+    /// publishes to the cell, and its first publication is its `Starting` status, ahead of its role read
+    /// (`host::incarnation::begin`). That status goes to the cell's first slot, where it replaces an untaken
+    /// status and discards a final status of an earlier incarnation from the second (`StatusCell::publish`): a
+    /// run that has published leaves no untaken status of an earlier incarnation in the cell. A child that
+    /// announces nothing publishes no `Starting` status ([`Fleet::start_child`]), and a status the turn built
+    /// under its run stands for that publication. So where `built` holds a status of a cell's volume under a
+    /// greater incarnation, the take drops the one the cell holds. The ends of `begin` ahead of the
+    /// publication, a refused time namespace, an unwound reading of the start's clock and a `Starting` status
+    /// the cell took on no try, publish no status of their run, and the fleet runs none of them. A status the
+    /// link side took
     /// ahead of the turn had left the cell, and the agent receives it. The take is of one status a cell: the
     /// product's cell holds a second slot, for a final status that follows its incarnation's statuses, and the
     /// agent's caller takes twice a turn, which the fleet does not model.
