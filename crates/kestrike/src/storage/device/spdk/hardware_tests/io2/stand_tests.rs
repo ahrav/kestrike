@@ -992,6 +992,29 @@ fn the_frame_that_runs_the_stand_holds_a_deferral_scope_directly_behind_its_abor
     assert!(body.find(guarded).unwrap() < run && run < body.find(ends).unwrap());
 }
 
+/// A panic that leaves a closure over a rig or over the bench, and is caught above the stand, leaves the stop state set, whatever the rig or the bench had read by then: the stand refuses its next rig and its next draw, and a tenure that ends on it keeps its custody. The closures here panic with nothing started, so the state is set for the panic alone. The frame that runs a real stand ends the process at such a panic, so no run of the module gets here.
+#[test]
+fn a_panic_out_of_a_rig_or_the_bench_leaves_the_stand_refused() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for over_bench in [false, true] {
+        let (plan, dir) = (plan(), Dir::new());
+        let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = Environment::detached();
+        let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+        let ran = catch_unwind(AssertUnwindSafe(|| match over_bench {
+            true => volume.benched(|_| panic!("made over the bench")),
+            false => volume.rigged(|_| panic!("made over a rig")),
+        }));
+        let ran: Result<Result<(), Cut>, _> = ran;
+        assert!(ran.is_err(), "premise: the panic leaves the stand");
+        assert!(volume.unstopped(), "over the bench: {over_bench}");
+        let unproven = Cut::unproven("a driver's stop is unproven");
+        assert_eq!(volume.rigged(|_| ()), Err(unproven.clone()));
+        assert_eq!(volume.draw(), Err(unproven));
+    }
+}
+
 /// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.
 #[test]
 fn the_stand_keeps_what_the_bench_left_of_its_drivers() {

@@ -86,6 +86,8 @@ impl<'a> Volume<'a, '_> {
         self.stopped()?;
         let taken = self.taken();
         let mut rig = cell_form::rig(&*self.lock, taken, std::mem::take(&mut self.drawn));
+        // A panic that leaves `run` skips every line behind it, so the state is set here and its real value stated behind the return.
+        self.unstopped = true;
         let ran = run(&mut rig);
         let Spdk {
             registration,
@@ -95,7 +97,7 @@ impl<'a> Volume<'a, '_> {
             started,
             ..
         } = rig;
-        self.unstopped |= unstopped || registration.is_some();
+        self.unstopped = unstopped || registration.is_some();
         self.io = io.or(self.io.take());
         (self.drawn, self.started) = (authorities, started);
         Ok(ran)
@@ -107,7 +109,9 @@ impl<'a> Volume<'a, '_> {
         let held = identity(self.lock);
         let taken = self.taken();
         let sessions = Sessions::new(self.lock);
-        let bench = cell_form::bench(sessions, taken, (self.unstopped, self.io.take()));
+        // As over a rig, the state is set ahead of `run`; the bench gets the one that stood.
+        let stood = std::mem::replace(&mut self.unstopped, true);
+        let bench = cell_form::bench(sessions, taken, (stood, self.io.take()));
         let mut bench = Held { bench, dir, held };
         let ran = run(&mut bench);
         let Bound {
@@ -117,7 +121,7 @@ impl<'a> Volume<'a, '_> {
             ..
         } = bench.bench;
         // The bench starts from the stand's stop state and can only set it; the stand keeps a state that is set whatever the bench's caller wrote.
-        self.unstopped |= unstopped;
+        self.unstopped = stood || unstopped;
         (self.io, self.started) = (io, started);
         ran
     }
