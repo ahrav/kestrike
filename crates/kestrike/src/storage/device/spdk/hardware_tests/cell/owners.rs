@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::loads::{Answer, End, Planned, Times};
 use super::ops::Op;
-use super::shipped::{Control, Report};
+use super::shipped::{Control, Plan, Report};
 use crate::bind::supervise::POLICY;
 use crate::failover::report::Ended;
 use crate::host::link::StatusCell;
@@ -243,5 +243,63 @@ pub(super) fn phase(name: &str, paced: bool, owners: &[Offered<'_>]) -> Result<V
         "window": {"begin_ns": window.0, "end_ns": window.1},
         "hits": shared(Op::Get, paced, window, owners).ok_or_else(unheld)?,
         "fills": shared(Op::Fill, paced, window, owners).ok_or_else(unheld)?,
+    }))
+}
+
+pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
+    let limit = spdk_sys::RTE_MAX_LCORE;
+    let mut named = BTreeMap::<usize, String>::new();
+    let mut name = |processor: usize, thread: String| match named.get(&processor) {
+        Some(first) => Err(format!(
+            "processor {processor} is named for {first} and for {thread}"
+        )),
+        None => {
+            named.insert(processor, thread);
+            Ok(())
+        }
+    };
+    if custody >= limit {
+        return Err(format!(
+            "the custody thread stands on processor {custody}, and the environment's core lies below {limit}"
+        ));
+    }
+    name(custody as usize, "the custody thread".to_owned())?;
+    let mut stated = Vec::with_capacity(owners.len());
+    for (owner, plan) in owners.iter().enumerate() {
+        let seats = plan.seats();
+        let turn = seats.owner.filter(|turn| *turn < limit);
+        let turn =
+            turn.ok_or_else(|| format!("owner {owner} names no turn below processor {limit}"))?;
+        name(turn as usize, format!("the turn of owner {owner}"))?;
+        let checks = plan.product().body_check_cpus();
+        let lane: Vec<usize> = (seats.recovery.cpus())
+            .filter(|processor| !checks.contains(processor))
+            .collect();
+        if lane.is_empty() || seats.peers.is_empty() {
+            return Err(format!(
+                "owner {owner} names no processor for its lane or for a peer"
+            ));
+        }
+        for (role, processors) in [
+            ("lane", &lane[..]),
+            ("checks", checks),
+            ("peers", &seats.peers[..]),
+        ] {
+            for processor in processors {
+                name(*processor, format!("the {role} of owner {owner}"))?;
+            }
+        }
+        stated.push(json!({
+            "turn": turn,
+            "lane": lane,
+            "checks": checks,
+            "peers": seats.peers,
+            "node": seats.node,
+        }));
+    }
+    Ok(json!({
+        "custody": custody,
+        "processors": named.len(),
+        "owners": stated,
     }))
 }
