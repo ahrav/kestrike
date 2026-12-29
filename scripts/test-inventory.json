@@ -4622,6 +4622,7 @@
             "host::duties::step_tests::power_cut_tests::replacement_tests::control_a_tenure_whose_shutdown_keeps_its_owner_fails_the_history",
             "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_acknowledging_tenure_stopped_ahead_of_its_workload_fails_the_history",
             "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_device_refused_as_another_device_through_another_exit_than_held_is_marked",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_owner_that_answers_a_cover_ahead_of_its_page_acknowledges_an_invalidate_behind_the_read_that_showed_its_successor",
             "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_owner_that_names_every_record_acknowledges_a_fill_behind_the_read_that_showed_its_successor",
             "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_owner_whose_record_reads_answer_the_old_record_is_shown_its_successor_by_no_read",
             "host::duties::step_tests::power_cut_tests::replacement_tests::control_coverage_pages_rolled_back_ahead_of_the_successor_admit_a_covered_fill_in_its_first_live_tenure",

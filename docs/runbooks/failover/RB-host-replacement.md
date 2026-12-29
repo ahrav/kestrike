@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 93 |
+| Revision | 94 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -417,7 +417,9 @@
   the lock again, and under it repeat the reading. Go on only where both replies read `active` with one
   `InvocationID`, `run.invocation` equals it, `run.directory` reads `{directory_file}`, and `directory_read` reads
   `admitted` with the `version` that the file holds. Read the host's `state` in that file, the one that this run
-  admits, and start nothing where it reads `retired`.
+  admits, and start nothing where it reads `retired`. Release `{directory_lock}` by part 6 once that start is made.
+  Where this proof stops ahead of the start, start nothing, release the lock by part 6 and escalate to
+  `{escalation_owner}` with the readings.
   The lock holds off the operators who take it and no other writer. Started again, the host is the named standby, and
   behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
   takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. On every other
