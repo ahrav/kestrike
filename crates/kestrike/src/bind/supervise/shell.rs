@@ -106,7 +106,8 @@
 //!   changes no hand-over, and a start, the reading of a stop and a backoff only by the time an install
 //!   takes, as stated above, and what a turn left undone is one line on the error
 //!   stream, said where a seal or an install first fails and again only behind an install that succeeded
-//!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell.
+//!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell, and its due
+//!   tick reads the clock once.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -611,7 +612,8 @@ impl Shell<'_> {
     /// idle core, each behind the agent's turn, and otherwise a sleep to that time, a turn at most, and the
     /// agent's turn behind it (AGENT-TURN). The core gets the clock's reading behind the agent's turn, for
     /// the spacing of the start and for the tick that dates it, so the time that turn's install takes is no
-    /// part of the child's run.
+    /// part of the child's run. A supervision with no agent has no such turn, and its tick takes the reading
+    /// the rest began with.
     fn rest(&mut self) -> Result<Option<Output>, Failed> {
         let now_us = self.now_us();
         let due = match self.wake {
@@ -627,7 +629,8 @@ impl Shell<'_> {
             if !untaken {
                 self.turn();
             }
-            let now_us = self.now_us();
+            let agent = self.sealer.is_some();
+            let now_us = if agent { self.now_us() } else { now_us };
             self.spaced = self.core.spaced(now_us);
             if let Some(output) = self.core.step(Event::Tick { now_us }) {
                 return Ok(Some(output));
