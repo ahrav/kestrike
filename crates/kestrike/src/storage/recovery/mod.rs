@@ -169,6 +169,8 @@ pub(crate) mod suffix_tests;
 #[cfg(test)]
 mod tail_confirm_tests;
 #[cfg(test)]
+mod tail_pair;
+#[cfg(test)]
 pub(crate) mod unwritten_tests;
 #[cfg(test)]
 pub(crate) use session_tests::{
