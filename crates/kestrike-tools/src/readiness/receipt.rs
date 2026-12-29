@@ -308,7 +308,8 @@ fn index_ids(entries: &[Value]) -> Result<[BTreeSet<Text>; 2], Refusal> {
 ///
 /// `supplied` refuses, naming `name`, a record the judge cannot read, with the judge's sentence,
 /// and a record whose `record_sha256` is not the one the entry's rehearsal records, with both
-/// digests. It returns a fault where no entry of `entries` is named `name` and where the entry's
+/// digests. A fault of [`Refusal::unfit`] from the judge's read goes on as it came, with no name
+/// and no sentence. It returns a fault where no entry of `entries` is named `name` and where the entry's
 /// rehearsal or the judge's reading holds no `record_sha256`.
 fn supplied(
     name: &Text,
@@ -319,6 +320,9 @@ fn supplied(
     let record = || text!("the rehearsal record supplied for runbook ", name);
     judges.forget();
     let read = judges.rehearsal(path).map_err(|refusal| {
+        if refusal.is_unfit() {
+            return refusal;
+        }
         Refusal::refused(text!(record(), " does not read: ", refusal.sentence()))
     })?;
     let id = Value::String(name.clone());

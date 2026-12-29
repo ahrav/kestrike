@@ -2238,9 +2238,10 @@ fn an_owner_peer_is_split_at_its_commas() {
 }
 
 /// The refusal of a peer of two entries takes one reservation for the samples, one for the weights
-/// and one for each entry. Each reservation that fails is a fault that names its list.
+/// and one for each entry. Each of the four that fails is the marked fault, which names no list:
+/// the count of grants stands, and which list each count refuses is left unshown.
 #[test]
-fn a_rejected_reservation_for_a_listed_peers_entries_is_a_fault() {
+fn a_rejected_reservation_for_a_listed_peers_entries_is_the_marked_fault() {
     let listed = one_text(LISTED);
     let setup = Setup {
         edit: &listed,
@@ -2249,26 +2250,20 @@ fn a_rejected_reservation_for_a_listed_peers_entries_is_a_fault() {
     let outcome = |grants: usize| {
         let (result, _) = granting(grants, || arranged(&setup));
         let refusal = result.expect_err("the owner lists two entries");
-        (refusal.kind(), refusal.sentence().to_string())
+        (
+            refusal.kind(),
+            refusal.is_unfit(),
+            refusal.sentence().to_string(),
+        )
     };
-    let entries = "the entries of a listed peer do not fit in memory";
-    assert_eq!(
-        outcome(0),
-        (
-            Kind::Fault,
-            "the samples of a run do not fit in memory".to_owned()
-        )
-    );
-    assert_eq!(
-        outcome(1),
-        (
-            Kind::Fault,
-            "the run's workload's weights do not fit in memory".to_owned()
-        )
-    );
-    assert_eq!(outcome(2), (Kind::Fault, entries.to_owned()));
-    assert_eq!(outcome(3), (Kind::Fault, entries.to_owned()));
-    assert_eq!(outcome(4), (Kind::Refused, TWO_ENTRIES.to_owned()));
+    for grants in 0..4 {
+        assert_eq!(
+            outcome(grants),
+            (Kind::Fault, true, String::new()),
+            "{grants}"
+        );
+    }
+    assert_eq!(outcome(4), (Kind::Refused, false, TWO_ENTRIES.to_owned()));
 }
 
 /// A single-entry listing reserves its buffer once at the full listing

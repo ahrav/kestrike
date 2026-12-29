@@ -467,7 +467,7 @@ fn weight_list(weights: &Value) -> Result<Vec<u64>, Refusal> {
         )));
     };
     let mut list = Vec::new();
-    room(&mut list, items.len(), "the run's workload's weights")?;
+    room(&mut list, items.len())?;
     for (at, weight) in items.iter().enumerate() {
         list.push(whole(weight).ok_or_else(|| {
             fault(format!(
@@ -493,7 +493,7 @@ fn checked_samples(
 ) -> Result<Vec<Sample>, Refusal> {
     let what = Text::from("a sample");
     let mut samples = Vec::new();
-    let mut held = room(&mut samples, count, "the samples of a run").err();
+    let mut held = room(&mut samples, count).err();
     let mut weights = None;
     let mut length = None;
     let mut checked = |i: usize,

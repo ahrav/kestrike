@@ -3233,3 +3233,56 @@ fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate
     assert_eq!(item.get("grade"), Some(&word("MISSING")));
     assert_eq!(lift, Some(word(both)), "a null source");
 }
+
+/// The rehearsal judge's marked fault goes through `supplied` as it came, with no runbook's name and
+/// no sentence, where every other fault of that judge becomes a refusal that names the runbook.
+#[test]
+fn a_marked_fault_of_the_rehearsal_judge_goes_on_as_it_came() {
+    let name = Text::from("RB-x");
+    let path = Text::from("ev/rehearsal.json");
+    let answering = |result: &str| {
+        let mut results = Object::new();
+        results.insert(path.clone(), parsed(result));
+        StandIn::new(results)
+    };
+    let marked = supplied(&name, &path, &[], &mut answering(r#"{"unfit": true}"#))
+        .expect_err("the judge's fault");
+    assert!(marked.is_unfit());
+    let fault = r#"{"fault": true, "sentence": "no such record"}"#;
+    let worded = supplied(&name, &path, &[], &mut answering(fault)).expect_err("the judge's fault");
+    assert_eq!(
+        (
+            worded.kind(),
+            worded.is_unfit(),
+            worded.sentence().to_string().as_str()
+        ),
+        (
+            Kind::Refused,
+            false,
+            "the rehearsal record supplied for runbook RB-x does not read: no such record"
+        )
+    );
+}
+
+/// A judge's read whose bytes find no room is evidence as its parse's refused reservation is: the
+/// marked fault reads `refused: Fault: ` with nothing behind it, beside the digests of that call's
+/// reads.
+#[test]
+fn a_judges_read_that_finds_no_room_is_evidence_of_a_fault_with_an_empty_sentence() {
+    let scratch = crate::paths::tests::Scratch::new("readiness-receipt");
+    let path = scratch.0.join("record.json");
+    fs::write(&path, [b'x'; 64]).expect("the record is written");
+    let what = Text::from("the game-day judge's record");
+    let mut judges = StandIn::new(Object::new());
+    let missing = called(&mut judges, |_| {
+        let opened = fs::File::open(&path).expect("the record opens");
+        crate::heap::limited(0, || {
+            crate::hit_gate::read_open(opened, &path, crate::hit_gate::Form::Text, &what, None)
+        })
+        .map(|_| Value::Null)
+    });
+    assert_eq!(
+        json::line(&missing),
+        r#"{"missing": "refused: Fault: ", "read": {}}"#
+    );
+}

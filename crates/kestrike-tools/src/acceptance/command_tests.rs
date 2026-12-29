@@ -1590,3 +1590,84 @@ fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_s
     );
     assert_eq!(listing(&scratch.0), before);
 }
+
+/// Under a limit that refuses every request of the allocator, the fault a read has just returned
+/// for bytes that found no room goes to `refused`. The read made one request, which was refused;
+/// the handler asks for no byte, hands the whole line to the stream in one write, flushes once and
+/// returns 2, and where the stream takes the line and fails the flush it returns 120. A read fault
+/// that held a sentence would take the formatting arm, whose request cannot fail and ends the test
+/// executable.
+#[test]
+fn a_read_that_finds_no_room_reaches_the_refusal_line_with_no_further_request() {
+    let scratch = crate::paths::tests::Scratch::new("acceptance-no-room-line");
+    let source = crate::hit_gate::test_support::read_of_64(&scratch.0.join("f"));
+    let found = crate::hit_gate::test_support::handled_with_no_room(source, |err, fault| {
+        super::refused(err, fault)
+    });
+    assert!(found.marked, "the read's fault is the marked one");
+    assert_eq!(found.refused, 1, "the read's refused requests");
+    assert_eq!(found.asked, 0, "bytes the handler asked");
+    for (name, (exit, stream), expected) in [
+        ("flushed", &found.written, 2),
+        ("unflushed", &found.unflushed, 120),
+    ] {
+        assert_eq!(
+            (
+                *exit,
+                std::str::from_utf8(&stream.bytes),
+                stream.writes,
+                stream.flushes
+            ),
+            (expected, Ok("acceptance: refused: \n"), 1, 1),
+            "{name}"
+        );
+    }
+}
+
+/// An inputs file within the read limit whose bytes find no room under the thread's limit is
+/// refused with the line of a failed reservation, exit 2 and nothing on standard output, and the
+/// earlier output stays. The file is sparse and one byte longer than the limit. Under the same
+/// limit the inputs file of ordinary size is judged, and a sparse file of 1 MiB is read and refused
+/// for what it holds, with a sentence.
+#[test]
+fn an_inputs_file_whose_bytes_find_no_room_is_refused_and_the_earlier_output_stays() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    let scratch = laid_out();
+    let dir = path_text(&scratch.0);
+    added(&scratch.0.join("out.json"), b"earlier\n");
+    let judge = |inputs: &str, output: &str| {
+        owned(&[
+            "judge",
+            "--inputs",
+            &format!("{dir}/{inputs}"),
+            "--output",
+            &format!("{dir}/{output}"),
+        ])
+    };
+    let unpadded = judge("in.json", "fitting.json");
+    let fitting = ran_within(UNFIT_LIMIT, twin.root(), &unpadded, &mut sources);
+    assert_eq!(
+        fitting,
+        expect(1, "", ""),
+        "the inputs file of ordinary size is judged under the limit"
+    );
+    for (name, len) in [("small.json", 1 << 20), ("sparse.json", UNFIT_LIMIT + 1)] {
+        let made = fs::File::create_new(scratch.0.join(name)).expect("the inputs file is made");
+        let len = u64::try_from(len).expect("a length fits a u64");
+        crate::hit_gate::test_support::sparse(&made, len);
+    }
+    let before = listing(&scratch.0);
+    let small = judge("small.json", "out.json");
+    let read = ran_within(UNFIT_LIMIT, twin.root(), &small, &mut sources);
+    assert_eq!((read.exit, read.out.as_str()), (2, ""));
+    assert!(
+        read.err.starts_with("acceptance: refused: inputs file "),
+        "a sparse file that fits is read: {}",
+        read.err
+    );
+    let sparse = judge("sparse.json", "out.json");
+    let refused = ran_within(UNFIT_LIMIT, twin.root(), &sparse, &mut sources);
+    assert_eq!(refused, expect(2, "", "acceptance: refused: \n"));
+    assert_eq!(listing(&scratch.0), before);
+}

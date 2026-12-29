@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use super::{GRANTS, parse_samples, per_request, summarize};
 use crate::decimal::Decimal;
-use crate::heap::limited;
+use crate::heap::{limited, refusals};
 use crate::hit_gate::judgment::reason;
 use crate::hit_gate::test_support::UNFIT_LIMIT;
 use crate::hit_gate::{Kind, QUANTILES, Refusal, Sample, microseconds};
@@ -1009,43 +1009,52 @@ fn refusal(result: Result<Value, Refusal>) -> (Kind, String) {
     }
 }
 
+/// Under a limit that refuses every request of the allocator, the reader's reservation returns the
+/// marked fault behind exactly one refused request, its own: a sentence for the fault, kept or
+/// dropped, would be a second request, which cannot fail and ends the test executable.
 #[test]
-fn a_refused_reservation_of_the_samples_is_a_fault_behind_every_refusal_of_the_lines() {
-    let at = |name: &str, grants| refusal(granting(grants, || run(case(name))));
-    assert_eq!(
-        at(GOOD, 0),
-        (
-            Kind::Fault,
-            "the samples of the file do not fit in memory".to_owned()
-        )
-    );
-    let (kind, sentence) = at("a sample line that is no JSON", 0);
+fn a_list_refused_under_a_limit_of_0_is_the_marked_fault_behind_one_request() {
+    let mut values: Vec<u64> = Vec::new();
+    let (outcome, refused) = limited(0, || refusals(|| super::reserve(&mut values, 4)));
+    assert!(outcome.is_err_and(|refusal| refusal.is_unfit()));
+    assert_eq!(refused, 1, "refused requests");
+}
+
+fn marked(result: Result<Value, Refusal>) -> bool {
+    result.is_err_and(|refusal| refusal.is_unfit())
+}
+
+#[test]
+fn a_refused_reservation_of_the_samples_is_the_marked_fault_behind_every_refusal_of_the_lines() {
+    let at = |name: &str, grants| granting(grants, || run(case(name)));
+    assert!(marked(at(GOOD, 0)));
+    let (kind, sentence) = refusal(at("a sample line that is no JSON", 0));
     assert_eq!(kind, Kind::Refused);
     assert!(sentence.starts_with("a sample is not JSON: "), "{sentence}");
     assert_eq!(
-        at("a malformed sample before a sample", 0),
+        refusal(at("a malformed sample before a sample", 0)),
         (Kind::Refused, SHAPE.to_owned())
     );
     taken(GOOD);
 }
 
+/// The reader reserves for the samples, for each of four strata, for the hits of a record size and
+/// for the routed hits. Refused at its place in the count of grants, each is the marked fault,
+/// which names no list: the places stand, and which list each refuses is left unshown.
 #[test]
-fn each_refused_reservation_of_per_request_is_a_fault_that_names_its_list() {
+fn each_refused_reservation_of_per_request_is_the_marked_fault() {
     let data = samples_file(&[700], "hit", "request-weighted", 0, &[]);
     let call = || {
         per_request(&data, &request_weighted(), policy(), qualification(), 2.0)
             .map(|fields| as_recorded(self::fields(fields)))
     };
-    for (grants, list) in [
-        (0, "the samples of the file"),
-        (1, "the latencies of a stratum"),
-        (5, "the hit latencies of a record size"),
-        (6, "the routed hit latencies"),
-    ] {
+    for grants in [0, 1, 5, 6] {
+        let refusal = granting(grants, call).expect_err("a refused reservation");
+        assert!(refusal.is_unfit(), "{grants}");
         assert_eq!(
-            refusal(granting(grants, call)),
-            (Kind::Fault, format!("{list} do not fit in memory")),
-            "{grants}"
+            reason(&refusal),
+            word("MemoryError: "),
+            "{grants}: the reason a cell of the report reads"
         );
     }
     assert_eq!(

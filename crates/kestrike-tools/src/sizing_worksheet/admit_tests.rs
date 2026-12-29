@@ -1121,3 +1121,32 @@ fn a_call_follows_max_at_inputs_at_inputs_and_faults_past_them() {
         vec![bound("m1"), admitted(1, 6, 2)]
     );
 }
+
+/// A marked fault of a measured input's evidence or of its exceedance count goes on as it came,
+/// with no request of the allocator, where every other fault takes the input's name ahead of its
+/// sentence.
+#[test]
+fn a_marked_fault_of_an_input_keeps_its_mark_and_another_takes_the_inputs_name() {
+    let name = Text::from("m1");
+    let (fault, bytes) = limited(0, || {
+        crate::heap::asked(|| super::named(&name, Refusal::unfit()))
+    });
+    assert!(fault.is_unfit());
+    assert_eq!(bytes, 0, "bytes asked");
+    let read = Refusal::fault(Text::from(
+        "evidence 'e.json' cannot be read: Input/output error",
+    ));
+    let worded = super::named(&name, read);
+    assert_eq!(
+        (
+            worded.kind(),
+            worded.is_unfit(),
+            worded.sentence().to_string().as_str()
+        ),
+        (
+            Kind::Fault,
+            false,
+            "sizing input 'm1': evidence 'e.json' cannot be read: Input/output error"
+        )
+    );
+}

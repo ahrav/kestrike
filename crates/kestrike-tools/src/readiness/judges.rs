@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -174,15 +174,8 @@ impl<'a> Adapters<'a> {
         if path.code_points().any(|code| code == 0) {
             return Err(unreadable(NUL));
         }
-        let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None).map_err(
-            |refusal| {
-                renamed(
-                    refusal,
-                    &text!(what, " ", Text::from_os(&name).repr()),
-                    &named,
-                )
-            },
-        )?;
+        let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None)
+            .map_err(|refusal| unread(refusal, what, &name, &named))?;
         let digest = Text::from(python::hexdigest(&data));
         self.seen
             .insert(path.clone(), Value::String(digest.clone()));
@@ -496,6 +489,21 @@ fn normalized(codes: &[u32]) -> (usize, Vec<&[u32]>) {
         }
     }
     (root, names)
+}
+
+/// `unread` names the file of a refused read by `named`, the path as the caller gave it, where the
+/// reader named it by `name`, the path it opened. A fault of [`Refusal::unfit`] goes on as it came,
+/// ahead of any text: it holds no sentence to rename, and a text would ask the allocator that has
+/// just refused.
+fn unread(refusal: Refusal, what: &str, name: &OsStr, named: &Text) -> Refusal {
+    if refusal.is_unfit() {
+        return refusal;
+    }
+    renamed(
+        refusal,
+        &text!(what, " ", Text::from_os(name).repr()),
+        named,
+    )
 }
 
 /// `renamed` writes `named` in place of `lead` at the start of the sentence of `refusal`, keeping

@@ -2214,5 +2214,12 @@ fn a_judges_read_that_finds_no_room_is_written_as_a_fault_and_the_judgment_goes_
         word(read(&receipt, &["evidence", "packages", "CR-1"])).to_owned()
     };
     assert_eq!(package(Some(&unfit)), "refused: Fault: ");
+    let limb = limited(0, || crate::natural::Natural::from_u64(1).map(drop))
+        .expect_err("the limb finds no room");
+    assert_eq!(
+        package(Some(&limb)),
+        "refused: Fault: ",
+        "a judge's own reservation"
+    );
     assert_eq!(package(None), "refused: Fault: no campaign");
 }

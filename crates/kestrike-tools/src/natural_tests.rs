@@ -1,6 +1,6 @@
 use super::*;
 use crate::decimal::Decimal;
-use crate::heap::asked;
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::Kind;
 use crate::json::Integer;
 
@@ -153,11 +153,13 @@ fn the_order_is_the_u128_order() {
     assert!(natural(1).shifted(128).unwrap() > natural(u128::MAX));
 }
 
+/// A shift whose limbs the allocator refuses is the marked fault, which holds no sentence; the count
+/// of limbs fits a `usize`, so the refusal is the reservation's own.
 #[test]
-fn a_shift_whose_limbs_the_allocator_refuses_is_a_fault() {
+fn a_shift_whose_limbs_the_allocator_refuses_is_the_marked_fault() {
     let one = natural(1);
     let (refused, bytes) = asked(|| one.shifted(1 << 63));
-    assert_eq!(fault(refused), RESERVATION);
+    assert!(refused.expect_err("no such room").is_unfit());
     assert!(
         bytes >= 1 << 60,
         "the shift asked the allocator for {bytes} bytes"
@@ -168,6 +170,16 @@ fn a_shift_whose_limbs_the_allocator_refuses_is_a_fault() {
         bytes < 1 << 10,
         "the shift asked the allocator for {bytes} bytes"
     );
+}
+
+/// Under a limit that refuses every request of the allocator, the number of one limb is the marked
+/// fault behind exactly one refused request, the limb's: a sentence for the fault, kept or dropped,
+/// would be a second request, which cannot fail and ends the test executable.
+#[test]
+fn a_limb_refused_under_a_limit_of_0_is_the_marked_fault_behind_one_request() {
+    let (outcome, refused) = limited(0, || refusals(|| Natural::from_u64(7)));
+    assert!(outcome.is_err_and(|refusal| refusal.is_unfit()));
+    assert_eq!(refused, 1, "refused requests");
 }
 
 fn decimal(value: &Natural) -> Decimal {

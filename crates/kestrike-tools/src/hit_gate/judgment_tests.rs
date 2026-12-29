@@ -1717,10 +1717,7 @@ fn a_rejected_reservation_in_the_cells_judgment_is_the_cells_one_fault() {
     let (receipt, _) = granted_in_idle(&arranged, &campaign, granted - 1);
     let idle = cell(&receipt, IDLE);
     assert_eq!(as_text(at(idle, "verdict")), "inconclusive", "{idle:?}");
-    assert_eq!(
-        texts(at(idle, "reasons")),
-        ["a block position's hit latencies do not fit in memory"]
-    );
+    assert_eq!(texts(at(idle, "reasons")), ["MemoryError: "]);
     assert_eq!(texts(at(idle, "bound")), ["i-client", "i-owner", "vol-1"]);
     assert!(as_object(idle).get("identity").is_none(), "{idle:?}");
 }
@@ -3334,4 +3331,23 @@ fn a_reason_words_each_kind_of_refusal() {
     assert_eq!(rendered, Err(Refusal::unfit()));
     let whole = render(&items).expect("the text fits with the limit lifted");
     assert_eq!(whole.len(), "[\n 0\n]\n".len() + 199_999 * " 0,\n".len());
+}
+
+/// Under a limit that refuses every request of the allocator, the grouping of a campaign's runs ends
+/// at its first reservation, the set of run ids, with the marked fault behind that one refused
+/// request. The reservation of the cells' index stands behind that granted set and behind requests
+/// that cannot fail, so no limit reaches it alone; it shares the one closure this case holds.
+#[test]
+fn a_set_of_run_ids_that_finds_no_room_is_the_marked_fault_behind_one_request() {
+    let arranged = Arranged::new();
+    let campaign = campaign(&arranged);
+    let shape = shaped(&campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));
+    assert!(!shape.runs.is_empty(), "the campaign holds runs");
+    let (_, q) = super::qualification(&arranged.document).expect("the document's qualification");
+    let mut tally = super::Tally::default();
+    let (outcome, refused) = limited(0, || {
+        crate::heap::refusals(|| super::grouped(q, &shape, &mut tally).map(drop))
+    });
+    assert!(outcome.is_err_and(|refusal| refusal.is_unfit()));
+    assert_eq!(refused, 1, "refused requests");
 }

@@ -1305,3 +1305,46 @@ fn a_fresh_value_holds_the_defaults_and_a_setting_drops_the_kept_listing() {
         git(&scratch.0, &["rm", "--cached", "--quiet", "later.rs"]);
     }
 }
+
+/// A buffer for a Git command's output that finds no room reaches `shown` as `GitError::Start`
+/// around an error of kind `OutOfMemory` with no system error number, here the one `git.rs` builds
+/// from the reservation's own error: its fault is the marked one, made with no request of the
+/// allocator. A system's `ENOMEM`, another error of the start and another variant keep their
+/// sentences.
+#[test]
+fn a_git_output_that_finds_no_room_is_the_marked_fault_and_other_errors_keep_their_sentences() {
+    let reserve = Vec::<u8>::new()
+        .try_reserve(usize::MAX)
+        .expect_err("no such room");
+    let unreserved = GitError::Start(std::io::Error::new(
+        std::io::ErrorKind::OutOfMemory,
+        reserve,
+    ));
+    let (fault, bytes) = crate::heap::limited(0, || crate::heap::asked(|| unshown(unreserved)));
+    assert!(fault.is_unfit());
+    assert_eq!(bytes, 0, "bytes asked");
+    for (error, sentence) in [
+        (
+            GitError::Start(std::io::Error::from_raw_os_error(libc::ENOMEM)),
+            "git: Cannot allocate memory (os error 12)",
+        ),
+        (
+            GitError::Start(std::io::Error::from_raw_os_error(libc::ENOENT)),
+            "git: No such file or directory (os error 2)",
+        ),
+        (
+            GitError::Failed("git show: fatal".to_owned()),
+            "git show: fatal",
+        ),
+    ] {
+        let fault = unshown(error);
+        assert_eq!(
+            (
+                fault.kind(),
+                fault.is_unfit(),
+                fault.sentence().to_string().as_str()
+            ),
+            (Kind::Fault, false, sentence)
+        );
+    }
+}

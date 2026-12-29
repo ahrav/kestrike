@@ -3218,3 +3218,32 @@ fn a_failed_draw_and_ten_thousand_taken_names_are_faults_that_unlink_nothing() {
     assert_eq!(fs::read(&taken).expect("the file reads"), b"planted\n");
     assert_eq!(names_in(&scratch.0), ["output-aaaaaaaa"]);
 }
+
+/// Under a limit that refuses every request of the allocator, the read of an ended judge's output of
+/// 64 bytes is the marked fault behind exactly one refused request, the bytes' own: a sentence for
+/// the fault, kept or dropped, would be a second request, which cannot fail and ends the test
+/// executable. A read the system refuses for want of memory carries its number and keeps its
+/// sentence.
+#[test]
+fn an_output_that_finds_no_room_is_the_marked_fault_behind_one_request() {
+    let scratch = Scratch::new("readiness-rerun");
+    let path = scratch.0.join("out");
+    fs::write(&path, [b'x'; 64]).expect("the output is written");
+    let file = File::open(&path).expect("the output opens");
+    let (outcome, refused) = crate::heap::limited(0, || crate::heap::refusals(|| read_all(&file)));
+    assert!(outcome.is_err_and(|fault| fault.is_unfit()));
+    assert_eq!(refused, 1, "refused requests");
+    let starved = unread(io::Error::from_raw_os_error(libc::ENOMEM));
+    assert_eq!(
+        (
+            starved.kind(),
+            starved.is_unfit(),
+            starved.sentence().to_string().as_str()
+        ),
+        (
+            Kind::Fault,
+            false,
+            "an output of the game-day judge cannot be read: Cannot allocate memory"
+        )
+    );
+}

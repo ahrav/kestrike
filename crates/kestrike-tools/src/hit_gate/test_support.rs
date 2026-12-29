@@ -8,11 +8,12 @@
 //! fixture writers of other modules' test support.
 
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::{MANIFEST, OBLIGATIONS, ObligationIds, obligation_ids};
+use super::{MANIFEST, OBLIGATIONS, ObligationIds, Refusal, obligation_ids, read_open};
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::Form;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -320,6 +321,101 @@ pub(crate) fn repeated(sound: &Value) -> Vec<(String, String)> {
         }
     }
     texts
+}
+
+/// A stream for a refusal handler under a limit that refuses every request of the allocator: it
+/// keeps what it is written in room reserved ahead, so taking a line asks nothing, counts its
+/// writes and its flushes, and fails each flush where `failing` holds.
+pub(crate) struct Sink {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) writes: usize,
+    pub(crate) flushes: usize,
+    failing: bool,
+}
+
+impl Sink {
+    fn new(failing: bool) -> Self {
+        Self {
+            bytes: Vec::with_capacity(256),
+            writes: 0,
+            flushes: 0,
+            failing,
+        }
+    }
+}
+
+impl Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.writes += 1;
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flushes += 1;
+        if self.failing {
+            Err(io::ErrorKind::BrokenPipe.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// What [`handled_with_no_room`] saw.
+pub(crate) struct Handled {
+    /// Whether the source's fault is the one [`Refusal::unfit`] makes.
+    pub(crate) marked: bool,
+    /// The requests of the source that the allocator refused.
+    pub(crate) refused: usize,
+    /// The bytes the handler's two calls asked of the allocator.
+    pub(crate) asked: usize,
+    /// The handler's exit over the stream that takes the line and its flush, and that stream.
+    pub(crate) written: (u8, Sink),
+    /// The handler's exit over the stream that takes the line and fails its flush, and that stream.
+    pub(crate) unflushed: (u8, Sink),
+}
+
+/// `handled_with_no_room` runs `source` under a limit that refuses every request of the allocator
+/// and, under the same limit, hands the fault it returns to `handler` twice: over a stream that
+/// takes the line and over one that takes it and fails the flush. It counts the source's refused
+/// requests apart from the bytes the handler asks.
+///
+/// # Panics
+///
+/// `handled_with_no_room` panics, behind the limit, where `source` returns no fault.
+pub(crate) fn handled_with_no_room<T>(
+    source: impl FnOnce() -> Result<T, Refusal>,
+    handler: impl Fn(&mut dyn Write, &Refusal) -> u8,
+) -> Handled {
+    let (mut taking, mut failing) = (Sink::new(false), Sink::new(true));
+    let (fault, refused, exits, asked) = limited(0, || {
+        let (found, refused) = refusals(source);
+        match found {
+            Err(fault) => {
+                let (exits, asked) =
+                    asked(|| (handler(&mut taking, &fault), handler(&mut failing, &fault)));
+                (Some(fault), refused, exits, asked)
+            }
+            Ok(_) => (None, refused, (0, 0), 0),
+        }
+    });
+    let fault = fault.expect("the source finds no room");
+    Handled {
+        marked: fault.is_unfit(),
+        refused,
+        asked,
+        written: (exits.0, taking),
+        unflushed: (exits.1, failing),
+    }
+}
+
+/// The read of a new file of 64 bytes at `path`, opened ahead of the call, so a caller can run the
+/// read alone under a limit of its own.
+pub(crate) fn read_of_64(path: &Path) -> impl FnOnce() -> Result<Vec<u8>, Refusal> + use<> {
+    file(path, &[b'x'; 64]);
+    let opened = File::open(path).expect("the file opens");
+    let (path, what) = (path.to_path_buf(), Text::from("file"));
+    move || read_open(opened, &path, Form::Text, &what, None)
 }
 
 #[cfg(test)]

@@ -1452,3 +1452,30 @@ fn the_rows_replay_under_a_scratch_root_that_needs_quoting() {
         }
     }
 }
+
+/// A marked fault of the lane receipt's read goes on as it came, with no request of the allocator,
+/// where a worded one names the receipt's path as a path object.
+#[test]
+fn a_marked_fault_of_the_lane_receipts_read_keeps_its_mark_and_asks_nothing() {
+    let path = Text::from("ev/receipt.json");
+    let (fault, bytes) =
+        crate::heap::limited(0, || crate::heap::asked(|| posix(Refusal::unfit(), &path)));
+    assert!(fault.is_unfit());
+    assert_eq!(bytes, 0, "bytes asked");
+    let read = Refusal::refused(Text::from(
+        "lane receipt 'ev/receipt.json' is not a regular file",
+    ));
+    let worded = posix(read, &path);
+    assert_eq!(
+        (
+            worded.kind(),
+            worded.is_unfit(),
+            worded.sentence().to_string().as_str()
+        ),
+        (
+            Kind::Refused,
+            false,
+            "lane receipt PosixPath('ev/receipt.json') is not a regular file"
+        )
+    );
+}

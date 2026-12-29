@@ -14,8 +14,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use super::{checkout_commit, listed, modified_files, stored_bytes};
+use super::{checkout_commit, listed, modified_files, stored_bytes, undrained, unrevised};
 use crate::environ::{Environ, set};
+use crate::hardware_host::RevisionError;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::tracked_tree::{commit, environ, git, output, refused, tracked_tree};
@@ -1480,4 +1481,88 @@ fn the_stored_entries_are_the_commit_s_own_under_a_replace_ref() {
         "judge read 'a.txt' as blob {replaced} and commit {head} stores blob {stored} at that path{OWN}"
     );
     assert_eq!(refused(held(&replaced)), (Kind::Refused, differs));
+}
+
+/// The reader thread's buffer for an output of `git rev-parse` that finds no room reaches
+/// `checkout_commit` as `RevisionError::Start` around an error of kind `OutOfMemory` with no system
+/// error number: its fault is the marked one, made with no request of the allocator. A system's
+/// `ENOMEM`, another error of the start and the other variants keep their sentences.
+#[test]
+fn a_revision_output_that_finds_no_room_is_the_marked_fault_and_other_errors_keep_their_sentences()
+{
+    let unreserved = RevisionError::Start(io::ErrorKind::OutOfMemory.into());
+    let (fault, bytes) = crate::heap::limited(0, || crate::heap::asked(|| unrevised(unreserved)));
+    assert!(fault.is_unfit());
+    assert_eq!(bytes, 0, "bytes asked");
+    for (error, kind, sentence) in [
+        (
+            RevisionError::Start(io::Error::from_raw_os_error(libc::ENOMEM)),
+            Kind::Fault,
+            "git rev-parse HEAD cannot start: Cannot allocate memory (os error 12)",
+        ),
+        (
+            RevisionError::Start(io::Error::from_raw_os_error(libc::ENOENT)),
+            Kind::Fault,
+            "git rev-parse HEAD cannot start: No such file or directory (os error 2)",
+        ),
+        (
+            RevisionError::Undecodable,
+            Kind::Fault,
+            "git rev-parse HEAD wrote output that is no UTF-8",
+        ),
+        (
+            RevisionError::Exited {
+                code: 128,
+                stderr: "fatal".to_owned(),
+            },
+            Kind::Refused,
+            "the checkout's commit cannot be read: git rev-parse HEAD exited 128: fatal",
+        ),
+    ] {
+        let found = unrevised(error);
+        assert_eq!(
+            (
+                found.kind(),
+                found.is_unfit(),
+                found.sentence().to_string().as_str()
+            ),
+            (kind, false, sentence)
+        );
+    }
+}
+
+/// A buffer for a child's output that finds no room reaches `printed` as an error of kind
+/// `OutOfMemory` with no system error number, here the one `git.rs` builds from the reservation's
+/// own error: its refusal is the marked fault, made with no request of the allocator. A system's
+/// `ENOMEM` and another error, as a failed kill or wait gives in the read's place, keep the refusal
+/// that names the checkout's state.
+#[test]
+fn a_child_output_that_finds_no_room_is_the_marked_fault_and_other_errors_keep_their_sentences() {
+    let reserve = Vec::<u8>::new()
+        .try_reserve(usize::MAX)
+        .expect_err("no such room");
+    let unreserved = io::Error::new(io::ErrorKind::OutOfMemory, reserve);
+    let (fault, bytes) = crate::heap::limited(0, || crate::heap::asked(|| undrained(&unreserved)));
+    assert!(fault.is_unfit());
+    assert_eq!(bytes, 0, "bytes asked");
+    for (error, sentence) in [
+        (
+            io::Error::from_raw_os_error(libc::ENOMEM),
+            "the checkout's state cannot be read: Cannot allocate memory (os error 12)",
+        ),
+        (
+            io::Error::from_raw_os_error(libc::ESRCH),
+            "the checkout's state cannot be read: No such process (os error 3)",
+        ),
+    ] {
+        let found = undrained(&error);
+        assert_eq!(
+            (
+                found.kind(),
+                found.is_unfit(),
+                found.sentence().to_string().as_str()
+            ),
+            (Kind::Refused, false, sentence)
+        );
+    }
 }

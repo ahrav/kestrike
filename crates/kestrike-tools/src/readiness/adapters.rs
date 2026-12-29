@@ -685,8 +685,13 @@ fn admitted(context: &Context, registry: &Registry<'_>) -> Result<Manifest, Refu
 }
 
 /// `posix` writes the lane receipt's path in a refusal of its read as `PosixPath(<repr>)`, the
-/// form a read of the joined path object names it by.
+/// form a read of the joined path object names it by. A fault of [`Refusal::unfit`] goes on as it
+/// came, ahead of any text: it names no path, and a text would ask the allocator that has just
+/// refused.
 fn posix(refusal: Refusal, path: &Text) -> Refusal {
+    if refusal.is_unfit() {
+        return refusal;
+    }
     let lead = text!("lane receipt ", path.repr());
     let sentence = refusal.sentence();
     if !sentence.starts_with(&lead) {

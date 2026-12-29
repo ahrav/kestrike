@@ -13,7 +13,7 @@ use std::process::{Child, ExitStatus, Stdio};
 use crate::environ::{self, Environ};
 use crate::git::{self, drained};
 use crate::hardware_host::{RevisionError, git_revision};
-use crate::hit_gate::{Refusal, Seen};
+use crate::hit_gate::{Refusal, Seen, found_no_room};
 use crate::paths::pure_bytes;
 use crate::python;
 use crate::red_green::tree::{EXECUTABLE, FILE, named_entries};
@@ -32,17 +32,24 @@ type Look<'a> = &'a mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>;
 /// A `git` that exits other than 0 with both outputs in UTF-8 is a refusal: `the checkout's commit
 /// cannot be read: ` and the text of [`RevisionError::Exited`]. Output that is no UTF-8 on either
 /// stream is a fault whatever the exit code, and so are a `git` that cannot start or be waited on and
-/// a refused environment, each with the text of its [`RevisionError`].
+/// a refused environment, each with the text of its [`RevisionError`]. Where a buffer for an output
+/// of `git` finds no room, the fault is [`Refusal::unfit`], which holds no sentence.
 pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal> {
-    git_revision(&pure(top), environ).map_err(|error| match error {
+    git_revision(&pure(top), environ).map_err(unrevised)
+}
+
+/// `unrevised` is the refusal or the fault of [`checkout_commit`] for `error`.
+fn unrevised(error: RevisionError) -> Refusal {
+    match &error {
         RevisionError::Exited { .. } => Refusal::refused(text!(
             "the checkout's commit cannot be read: ",
             error.to_string()
         )),
+        RevisionError::Start(cause) if found_no_room(cause) => Refusal::unfit(),
         RevisionError::Start(_) | RevisionError::Undecodable => {
             Refusal::fault(text!(error.to_string()))
         }
-    })
+    }
 }
 
 /// `modified_files` returns the names from two `git` commands at `root`: each line of
@@ -72,7 +79,8 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// and two lowercase hexadecimal digits. If `git::drained` fails before any status is lost,
 /// `modified_files` calls [`Child::try_wait`] once, and kills and reaps the child where that call
 /// returns `Ok(None)` or an error other than `ECHILD`; a failed kill or wait replaces the read's error
-/// in the refusal. A name of `environ` that holds `=` after its first byte makes `modified_files`
+/// in the refusal. Where a buffer for a child's output finds no room and no kill or wait fails, the
+/// error is [`Refusal::unfit`], which holds no sentence. A name of `environ` that holds `=` after its first byte makes `modified_files`
 /// return a fault before it spawns `git`. A NUL byte in `root`, or in a name of `environ` or the
 /// first value of that name, which the standard library refuses at the spawn, is a fault; a later
 /// value of a repeated name reaches no child. A stop is the fault `process stopped by delivery of
@@ -263,10 +271,10 @@ fn printed(
     };
     let (status, printed, said) = match drained(&mut child, &mut looked) {
         Ok(read) => read,
-        Err(error) if lost => return Err(unreadable(text!(error.to_string()))),
+        Err(error) if lost => return Err(undrained(&error)),
         Err(error) => {
             let error = ended(&mut child).err().unwrap_or(error);
-            return Err(unreadable(text!(error.to_string())));
+            return Err(undrained(&error));
         }
     };
     let Some(status) = status else {
@@ -300,6 +308,19 @@ fn printed(
         )));
     }
     Ok(printed)
+}
+
+/// `undrained` is the refusal for `error`, a failed read of a child's outputs or the failed kill or
+/// wait that stands in its place: `the checkout's state cannot be read: ` and the error, or
+/// [`Refusal::unfit`], which builds no sentence, where a buffer for an output found no room.
+fn undrained(error: &io::Error) -> Refusal {
+    if found_no_room(error) {
+        return Refusal::unfit();
+    }
+    Refusal::refused(text!(
+        "the checkout's state cannot be read: ",
+        error.to_string()
+    ))
 }
 
 /// `ended` returns `Ok(())` where `child.try_wait()` reports a status, a stop included, or `ECHILD`;

@@ -1340,3 +1340,96 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     assert_eq!(failed, 120, "the failed write's exit");
     assert_eq!(bytes, 0, "bytes asked");
 }
+
+/// Under a limit that refuses every request of the allocator, the fault a read has just returned
+/// for bytes that found no room goes to `refused`. The read made one request, which was refused;
+/// the handler asks for no byte, hands the whole line to the stream in one write, flushes once and
+/// returns 2, and where the stream takes the line and fails the flush it returns 120. A read fault
+/// that held a sentence would take the formatting arm, whose request cannot fail and ends the test
+/// executable.
+#[test]
+fn a_read_that_finds_no_room_reaches_the_refusal_line_with_no_further_request() {
+    let scratch = crate::paths::tests::Scratch::new("recovery-packages-no-room-line");
+    let source = crate::hit_gate::test_support::read_of_64(&scratch.0.join("f"));
+    let found = crate::hit_gate::test_support::handled_with_no_room(source, |err, fault| {
+        super::refused(err, fault)
+    });
+    assert!(found.marked, "the read's fault is the marked one");
+    assert_eq!(found.refused, 1, "the read's refused requests");
+    assert_eq!(found.asked, 0, "bytes the handler asked");
+    for (name, (exit, stream), expected) in [
+        ("flushed", &found.written, 2),
+        ("unflushed", &found.unflushed, 120),
+    ] {
+        assert_eq!(
+            (
+                *exit,
+                std::str::from_utf8(&stream.bytes),
+                stream.writes,
+                stream.flushes
+            ),
+            (expected, Ok("recovery-packages: refused: \n"), 1, 1),
+            "{name}"
+        );
+    }
+}
+
+/// A campaign file within the read limit whose bytes find no room under the thread's limit is
+/// refused with the line of a failed reservation, exit 2 and nothing on standard output, and the
+/// earlier receipt stays. The file is sparse and one byte longer than the limit. Under the same
+/// limit the campaign of ordinary size is judged, and a sparse file of 1 MiB is read and refused
+/// for what it holds, with a sentence.
+#[test]
+fn a_campaign_whose_bytes_find_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let scratch = Scratch::new("recovery-unfit-bytes");
+    let (path, output) = (
+        scratch.0.join("campaign.json"),
+        scratch.0.join("package.json"),
+    );
+    let empty = json::line(&Value::Object(campaign_of("CR-1", Vec::new())));
+    create(&path, empty.as_bytes());
+    create(&output, b"earlier\n");
+    let args: Vec<OsString> = vec![
+        "judge".into(),
+        "--campaign".into(),
+        path.clone().into(),
+        "--output".into(),
+        output.clone().into(),
+    ];
+    let ran = |limit: usize| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(limit, || command(&top(), &args, &mut out, &mut err));
+        assert_eq!(names_in(&scratch.0), ["campaign.json", "package.json"]);
+        let kept = fs::read(&output).expect("the receipt reads") == b"earlier\n";
+        (exit, out, String::from_utf8(err).expect("UTF-8"), kept)
+    };
+    assert_eq!(
+        ran(UNFIT_LIMIT),
+        (1, Vec::new(), String::new(), false),
+        "the campaign of ordinary size is judged under the limit and its receipt written"
+    );
+    rewrite(&output, b"earlier\n");
+    let sized = |len: usize| {
+        fs::remove_file(&path).expect("the campaign is removed");
+        let made = fs::File::create_new(&path).expect("the campaign is made");
+        let len = u64::try_from(len).expect("a length fits a u64");
+        crate::hit_gate::test_support::sparse(&made, len);
+    };
+    sized(1 << 20);
+    let (exit, out, err, kept) = ran(UNFIT_LIMIT);
+    assert_eq!((exit, out, kept), (2, Vec::new(), true));
+    assert!(
+        err.starts_with("recovery-packages: refused: campaign "),
+        "a sparse file that fits is read: {err}"
+    );
+    sized(UNFIT_LIMIT + 1);
+    assert_eq!(
+        ran(UNFIT_LIMIT),
+        (
+            2,
+            Vec::new(),
+            "recovery-packages: refused: \n".to_owned(),
+            true
+        )
+    );
+}

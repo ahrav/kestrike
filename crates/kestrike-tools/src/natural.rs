@@ -14,6 +14,8 @@ pub(crate) struct Natural {
     limbs: Vec<u64>,
 }
 
+/// The fault of a count of limbs that no `usize` holds. A reservation that the allocator refuses is
+/// [`Refusal::unfit`] instead, by [`reserved`].
 fn reservation_fault() -> Refusal {
     Refusal::fault(Text::from(RESERVATION))
 }
@@ -22,7 +24,7 @@ fn reserved(count: usize) -> Result<Vec<u64>, Refusal> {
     let mut limbs = Vec::new();
     limbs
         .try_reserve_exact(count)
-        .map_err(|_| reservation_fault())?;
+        .map_err(|_| Refusal::unfit())?;
     Ok(limbs)
 }
 

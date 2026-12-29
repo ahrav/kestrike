@@ -2113,3 +2113,32 @@ fn a_failed_walk_of_the_prefix_ahead_of_an_unwalkable_component_is_refused_with_
         assert_eq!(whole, text!(lead, "embedded null byte"));
     });
 }
+
+/// A marked fault of a judge's read goes on as it came, with no request of the allocator, where a
+/// worded one names the file by the path as the caller gave it.
+#[test]
+fn a_marked_fault_of_a_judges_read_keeps_its_mark_and_asks_nothing() {
+    let name = OsStr::new("/x/../record.json");
+    let named = Text::from("record 'record.json'");
+    let (fault, bytes) = crate::heap::limited(0, || {
+        crate::heap::asked(|| unread(Refusal::unfit(), "record", name, &named))
+    });
+    assert!(fault.is_unfit());
+    assert_eq!(bytes, 0, "bytes asked");
+    let read = Refusal::refused(Text::from(
+        "record '/x/../record.json' is not a regular file",
+    ));
+    let worded = unread(read, "record", name, &named);
+    assert_eq!(
+        (
+            worded.kind(),
+            worded.is_unfit(),
+            worded.sentence().to_string().as_str()
+        ),
+        (
+            Kind::Refused,
+            false,
+            "record 'record.json' is not a regular file"
+        )
+    );
+}

@@ -554,7 +554,7 @@ fn measured(
     let reference = required(name, value, "the value", "evidence")?;
     if let Some(problem) = context
         .evidence_problem(reference)
-        .map_err(|refusal| fault(name, refusal.sentence()))?
+        .map_err(|refusal| named(name, refusal))?
     {
         return Ok(missing(text!(name, ": ", problem)));
     }
@@ -564,7 +564,7 @@ fn measured(
     let exceedances = Natural::from_u64(samples)
         .and_then(|samples| samples.product(denominator - numerator))
         .and_then(|product| product.nearest(denominator, 0))
-        .map_err(|refusal| fault(name, refusal.sentence()))?;
+        .map_err(|refusal| named(name, refusal))?;
     let mut admitted = vec![
         text!(
             name,
@@ -608,6 +608,16 @@ fn non_null(value: &Value) -> Option<Value> {
 
 fn fault(name: &Text, what: impl Piece) -> Refusal {
     Refusal::fault(text!("sizing input ", name.repr(), ": ", what))
+}
+
+/// `named` is the fault that names the input `name` ahead of the sentence of `refusal`. A fault of
+/// [`Refusal::unfit`] goes on as it came: it holds no sentence to name, and a new one would ask the
+/// allocator that has just refused.
+fn named(name: &Text, refusal: Refusal) -> Refusal {
+    if refusal.is_unfit() {
+        return refusal;
+    }
+    fault(name, refusal.sentence())
 }
 
 fn object_of<'v>(name: &Text, value: &'v Value, holder: &str) -> Result<&'v Object, Refusal> {

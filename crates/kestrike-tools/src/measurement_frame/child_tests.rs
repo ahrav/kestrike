@@ -12,12 +12,17 @@ use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Ended, LOOKING, Pipes, milliseconds, nonblocking, output_within, read, within};
+use super::{
+    Drained, Ended, LOOKING, Pipes, joined, milliseconds, nonblocking, output_within, read, within,
+};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
+use crate::heap::{asked, limited, refusals};
+use crate::hit_gate::Refusal;
 use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
+use crate::text::Text;
 
 const LONG: Duration = Duration::from_secs(60);
 
@@ -1360,6 +1365,64 @@ fn a_read_appends_ends_passes_over_or_faults_by_what_the_pipe_answers() {
     assert_eq!(
         fault.sentence().to_string(),
         "`prog`: its output cannot be read: boom"
+    );
+}
+
+/// Under a limit that refuses every request of the allocator, a read's bytes that find no room in
+/// the stream's buffer are the marked fault behind exactly one refused request, the buffer's: a
+/// sentence for the fault, kept or dropped, would be a second request, which cannot fail and ends
+/// the test executable.
+#[test]
+fn a_read_whose_bytes_find_no_room_is_the_marked_fault_behind_one_request() {
+    let program = OsStr::new("prog");
+    let mut chunk = vec![0; 16];
+    let mut into = Vec::new();
+    let mut stream: Option<&[u8]> = Some(b"bytes");
+    let (outcome, refused) = limited(0, || {
+        refusals(|| read(&mut stream, &mut into, libc::POLLIN, program, &mut chunk))
+    });
+    assert!(outcome.is_err_and(|fault| fault.is_unfit()));
+    assert_eq!(refused, 1, "refused requests");
+    assert!(into.is_empty());
+}
+
+/// Under the same limit the drain of a child's pipes ends at its first act, the reservation of the
+/// read buffer, with the marked fault behind that one refused request.
+#[test]
+fn a_drain_whose_read_buffer_finds_no_room_is_the_marked_fault_behind_one_request() {
+    let pipes = Pipes {
+        stdin: None,
+        input: &[],
+        stdout: None,
+        stderr: None,
+        out: Vec::new(),
+        err: Vec::new(),
+    };
+    let mut now = Instant::now;
+    let (drained, refused) = limited(0, || {
+        refusals(|| pipes.drain(OsStr::new("prog"), None, &mut now))
+    });
+    assert!(matches!(drained, Drained::Failed(fault) if fault.is_unfit()));
+    assert_eq!(refused, 1, "refused requests");
+}
+
+/// The fault of a failed drain joined with the fault of a failed stop is the marked fault where
+/// either is marked, and that join asks nothing of the allocator; two worded faults join into one
+/// sentence.
+#[test]
+fn a_join_with_the_marked_fault_is_the_marked_fault_and_asks_nothing() {
+    let mark = Refusal::unfit();
+    let worded = Refusal::fault(Text::from("`prog`: it cannot be killed: boom"));
+    for (first, then) in [(&mark, &worded), (&worded, &mark), (&mark, &mark)] {
+        let (fault, bytes) = limited(0, || asked(|| joined(first, then)));
+        assert!(fault.is_unfit());
+        assert_eq!(bytes, 0, "bytes asked");
+    }
+    let both = joined(&worded, &worded);
+    assert!(!both.is_unfit());
+    assert_eq!(
+        both.sentence().to_string(),
+        "`prog`: it cannot be killed: boom; `prog`: it cannot be killed: boom"
     );
 }
 

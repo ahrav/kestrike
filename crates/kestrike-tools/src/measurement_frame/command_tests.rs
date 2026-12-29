@@ -2855,3 +2855,100 @@ fn a_target_whose_cell_key_finds_no_room_is_refused_and_the_earlier_receipt_stay
         "the ticket names the padded cell as one the target receipt lacks"
     );
 }
+
+/// Under a limit that refuses every request of the allocator, the fault the median has just
+/// returned for a copy that found no room goes to `refused`. The median made one request, which was
+/// refused; the handler asks for no byte, hands the whole line to the stream in one write, flushes
+/// once and returns 2, and where the stream takes the line and fails the flush it returns 120. A
+/// fault that held a sentence would take the formatting arm, whose request cannot fail and ends the
+/// test executable.
+#[test]
+fn a_median_that_finds_no_room_reaches_the_refusal_line_with_no_further_request() {
+    let values = [3.0, 1.0, 2.0];
+    let found = crate::hit_gate::test_support::handled_with_no_room(
+        || crate::measurement_frame::moments::median(&values),
+        |err, fault| super::refused(err, fault),
+    );
+    assert!(found.marked, "the median's fault is the marked one");
+    assert_eq!(found.refused, 1, "the median's refused requests");
+    assert_eq!(found.asked, 0, "bytes the handler asked");
+    for (name, (exit, stream), expected) in [
+        ("flushed", &found.written, 2),
+        ("unflushed", &found.unflushed, 120),
+    ] {
+        assert_eq!(
+            (
+                *exit,
+                std::str::from_utf8(&stream.bytes),
+                stream.writes,
+                stream.flushes
+            ),
+            (expected, Ok("measurement-frame: refused: \n"), 1, 1),
+            "{name}"
+        );
+    }
+}
+
+/// A campaign file within the read limit whose bytes find no room under the thread's limit is
+/// refused with the line of a failed reservation, exit 2 and nothing on standard output, and the
+/// earlier receipt stays. The file is sparse and one byte longer than the limit. Under the same
+/// limit the campaign of ordinary size is reported, and a sparse file of 1 MiB is read and refused
+/// for what it holds, with a sentence.
+#[test]
+fn a_campaign_whose_bytes_find_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let (records, _) = committed();
+    let mut campaign = Campaign::new(records);
+    campaign.cell("hit_latency", "hardware", "h1", None, &[]);
+    let scratch = Scratch::new("command-unfit-bytes");
+    let (path, output) = (
+        scratch.0.join("campaign.json"),
+        scratch.0.join("receipt.json"),
+    );
+    written(&path, json::line(&campaign.value).as_bytes());
+    written(&output, b"earlier\n");
+    let tree = Tree::committed(&[], &[]);
+    let args: Vec<OsString> = vec![
+        "report".into(),
+        "--campaign".into(),
+        path.clone().into(),
+        "--output".into(),
+        output.clone().into(),
+    ];
+    let mut sources = tree.sources();
+    let mut limited_run = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(UNFIT_LIMIT, || {
+            command(&top(), &args, &mut sources, &mut report, &mut out, &mut err)
+        });
+        (exit, out, String::from_utf8(err).expect("UTF-8"))
+    };
+    assert_eq!(
+        limited_run(),
+        (1, Vec::new(), String::new()),
+        "the campaign of ordinary size is reported under the limit"
+    );
+    replaced(&output, b"earlier\n");
+    let sized = |len: usize| {
+        std::fs::remove_file(&path).expect("the campaign is removed");
+        let made = File::create_new(&path).expect("the campaign is made");
+        let len = u64::try_from(len).expect("a length fits a u64");
+        crate::hit_gate::test_support::sparse(&made, len);
+    };
+    sized(1 << 20);
+    let (exit, out, err) = limited_run();
+    assert_eq!((exit, out), (2, Vec::new()));
+    assert!(
+        err.starts_with("measurement-frame: refused: campaign "),
+        "a sparse file that fits is read: {err}"
+    );
+    sized(UNFIT_LIMIT + 1);
+    assert_eq!(
+        limited_run(),
+        (2, Vec::new(), "measurement-frame: refused: \n".to_owned())
+    );
+    assert_eq!(
+        std::fs::read(&output).expect("the receipt reads"),
+        b"earlier\n"
+    );
+    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+}

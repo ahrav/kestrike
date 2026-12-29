@@ -21,8 +21,8 @@ use crate::hit_gate::run_support::{
     counts, integer_value as integer, text,
 };
 use crate::hit_gate::test_support::{
-    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again,
-    repeated, top,
+    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, handled_with_no_room,
+    padded, placed_again, read_of_64, repeated, sparse, top,
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, Refusal, admit, campaign_id, campaign_seed, obligation_ids,
@@ -1818,6 +1818,37 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     assert_eq!(bytes, 0, "bytes asked");
 }
 
+/// Under a limit that refuses every request of the allocator, the fault a read has just returned
+/// for bytes that found no room goes to `refused`. The read made one request, which was refused;
+/// the handler asks for no byte, hands the whole line to the stream in one write, flushes once and
+/// returns 2, and where the stream takes the line and fails the flush it returns 120. A read fault
+/// that held a sentence would take the formatting arm, whose request cannot fail and ends the test
+/// executable.
+#[test]
+fn a_read_that_finds_no_room_reaches_the_refusal_line_with_no_further_request() {
+    let scratch = scratch("hit-gate-no-room-line");
+    let source = read_of_64(&scratch.0.join("f"));
+    let found = handled_with_no_room(source, |err, fault| super::refused(err, fault));
+    assert!(found.marked, "the read's fault is the marked one");
+    assert_eq!(found.refused, 1, "the read's refused requests");
+    assert_eq!(found.asked, 0, "bytes the handler asked");
+    for (name, (exit, stream), expected) in [
+        ("flushed", &found.written, 2),
+        ("unflushed", &found.unflushed, 120),
+    ] {
+        assert_eq!(
+            (
+                *exit,
+                std::str::from_utf8(&stream.bytes),
+                stream.writes,
+                stream.flushes
+            ),
+            (expected, Ok("hit-gate: refused: \n"), 1, 1),
+            "{name}"
+        );
+    }
+}
+
 /// The script prints the campaign line and then faults where the cell's key holds a lone surrogate;
 /// the entry builds every position first, so its fault leaves standard output empty.
 #[test]
@@ -2616,6 +2647,52 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
                 .to_owned(),
         },
         "with room the reader reaches the end of the padded text, whose padding repeats a key"
+    );
+    assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
+    assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);
+}
+
+/// A campaign file within the read limit whose bytes find no room under the thread's limit is
+/// refused with the line of a failed reservation, exit 2 and nothing on standard output, and the
+/// earlier receipt stays. The file is sparse and one byte longer than the limit. Under the same
+/// limit the campaign of ordinary size is judged, and a sparse file of 1 MiB is read and refused
+/// for what it holds, with a sentence.
+#[test]
+fn a_campaign_whose_bytes_find_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let scratch = scratch("hit-gate-unfit-bytes");
+    let dir = scratch.0.to_str().expect("UTF-8").to_owned();
+    let (args, output) = judged_to(&scratch.0, r#"{"campaign": "c", "runs": []}"#);
+    let fitting = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
+    assert_eq!(
+        (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),
+        (1, "", ""),
+        "the campaign of ordinary size is judged under the limit"
+    );
+    placed_again(&output, b"earlier\n");
+    let campaign = scratch.0.join("campaign.json");
+    let sized = |len: usize| {
+        fs::remove_file(&campaign).expect("the campaign is removed");
+        let made = File::create_new(&campaign).expect("the campaign is made");
+        sparse(&made, u64::try_from(len).expect("a length fits a u64"));
+    };
+    sized(1 << 20);
+    let read = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
+    assert_eq!((read.exit, read.out.as_str()), (2, ""));
+    assert!(
+        read.err
+            .starts_with("hit-gate: refused: campaign {dir}/campaign.json "),
+        "a sparse file that fits is read: {}",
+        read.err
+    );
+    sized(UNFIT_LIMIT + 1);
+    let refused = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
+    assert_eq!(
+        refused,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "hit-gate: refused: \n".to_owned(),
+        }
     );
     assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
     assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);

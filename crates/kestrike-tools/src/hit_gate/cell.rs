@@ -277,7 +277,7 @@ fn pooled(slots: &Positions, position_hits: u64) -> Result<Option<Block>, Refusa
     let mut out = Vec::with_capacity(4);
     for (((_, arm), group), count) in slots.iter().zip(counts) {
         let mut values = Vec::new();
-        room(&mut values, count, "a block position's hit latencies")?;
+        room(&mut values, count)?;
         for run in group {
             values.extend(hit_latencies(routed(run)));
         }

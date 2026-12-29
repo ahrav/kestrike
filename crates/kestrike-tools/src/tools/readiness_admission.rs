@@ -2,7 +2,8 @@
 //! game-day judge over the evidence directory and prints `{refused, doubt, image}` as one JSON line,
 //! returning 0; a non-null `refused` or `doubt` is the confirmation's verdict on the record. A
 //! `Refusal` from `admitted` is one line on standard error, returning 1 where that line is written,
-//! with standard output left empty.
+//! with standard output left empty. The line of a reservation that the allocator refused is the
+//! fixed text `readiness-admission: not enough memory`.
 
 pub const NAME: &str = "readiness-admission";
 
@@ -71,7 +72,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
             let value = |name| values.get(name).expect("each option is required");
             match admitted(top, value("--evidence"), value("--record"), value("--seal")) {
                 Ok(line) => line,
-                Err(refusal) => return failed(&format!("{NAME}: {refusal}\n"), 1),
+                Err(refusal) => return failed(&line(&refusal), 1),
             }
         }
         Parsed::Help(help) => help,
@@ -82,6 +83,18 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     };
     let _ = emit(err, &format!("{NAME}: standard output: {error}\n"));
     STREAM_FAILED
+}
+
+/// The line of `refusal` on standard error: the tool's name, `: ` and the sentence. For the fault of
+/// a failed reservation ([`crate::hit_gate::Refusal::unfit`]), which holds no sentence, the line is
+/// fixed text, so `line` asks nothing of the allocator that has just refused.
+#[cfg(target_os = "linux")]
+fn line(refusal: &crate::hit_gate::Refusal) -> std::borrow::Cow<'static, str> {
+    if refusal.is_unfit() {
+        std::borrow::Cow::Borrowed("readiness-admission: not enough memory\n")
+    } else {
+        std::borrow::Cow::Owned(format!("{NAME}: {refusal}\n"))
+    }
 }
 
 /// `admitted` reads the pinned game-day catalog and fault-injection profiles under `top`, then the
@@ -159,4 +172,28 @@ pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;
     let _ = std::io::stderr().write_all(b"readiness-admission: error: the tool needs Linux\n");
     2
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::line;
+    use crate::heap::{asked, limited};
+    use crate::hit_gate::Refusal;
+    use crate::text::Text;
+
+    /// Under a limit that refuses every request of the allocator, the line of a failed reservation
+    /// is the tool's fixed text and asks for no byte; a refusal that holds a sentence is the tool's
+    /// name, `: ` and that sentence.
+    #[test]
+    fn the_line_of_a_failed_reservation_is_fixed_text_that_asks_nothing_of_the_allocator() {
+        let mark = Refusal::unfit();
+        let (said, bytes) = limited(0, || asked(|| line(&mark)));
+        assert_eq!(said, "readiness-admission: not enough memory\n");
+        assert_eq!(bytes, 0, "bytes asked");
+        let worded = Refusal::refused(Text::from("the stated record 'r' is unreadable"));
+        assert_eq!(
+            line(&worded),
+            "readiness-admission: the stated record 'r' is unreadable\n"
+        );
+    }
 }

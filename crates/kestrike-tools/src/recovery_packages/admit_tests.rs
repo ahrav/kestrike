@@ -1392,29 +1392,20 @@ fn a_receipt_in_utf16_is_refused_where_the_script_admits_it() {
 
 /// The decoded standard output, the decoded standard error, their joined text and the detail of each
 /// of the four lines, in the order `lines` reads them, are the admission's seven reservations through
-/// `room`: a refusal of each in turn is a fault that names it, and seven grants admit the repeat.
+/// `room`: a refusal of each in turn is the marked fault, and seven grants admit the repeat. The
+/// fault names no text, so the case holds the seven places in the count and leaves unshown which
+/// text each refuses.
 #[test]
-fn a_refused_reservation_is_a_fault_that_names_its_text() {
-    let refused = [
-        "the decoded bytes of the raw stdout artifact do not fit in memory",
-        "the decoded bytes of the raw stderr artifact do not fit in memory",
-        "the joined raw artifacts do not fit in memory",
-        "the detail bytes of the raw stderr artifact's retained line do not fit in memory",
-        "the detail bytes of the raw stderr artifact's residual line do not fit in memory",
-        "the detail bytes of the raw stderr artifact's persisted line do not fit in memory",
-        "the detail bytes of the raw stderr artifact's controller-reset line do not fit in memory",
-    ];
-    for grants in 0..=refused.len() {
+fn a_refused_reservation_is_the_marked_fault() {
+    for grants in 0..=7 {
         let (outcome, _) = granting(grants, || {
             admitted(&case_of("admitted CR-1"), "admit/admitted CR-1")
         });
-        match refused.get(grants) {
-            Some(sentence) => {
-                let refusal = outcome.expect_err("the refused reservation ends the admission");
-                assert_eq!(refusal.kind(), Kind::Fault, "{grants}");
-                assert_eq!(refusal.to_string(), *sentence);
-            }
-            None => assert!(outcome.is_ok(), "{outcome:?}"),
+        if grants < 7 {
+            let refusal = outcome.expect_err("the refused reservation ends the admission");
+            assert!(refusal.is_unfit(), "{grants}");
+        } else {
+            assert!(outcome.is_ok(), "{outcome:?}");
         }
     }
 }
@@ -1634,9 +1625,9 @@ fn the_ranges_and_the_complete_lines_are_those_splitlines_gives_at_each_line_bre
 }
 
 /// The byte total detects allocation requests that exceed the range's byte length in aggregate. The
-/// range `0..usize::MAX` is above a reservation's capacity limit, so `copied` returns `Kind::Fault`
-/// before calling the allocator. With no reservation granted, `copied` returns the same fault for a
-/// range of three bytes, and with one granted it returns the copy.
+/// range `0..usize::MAX` is above a reservation's capacity limit, so `copied` returns the marked
+/// fault before calling the allocator. With no reservation granted, `copied` returns the same fault
+/// for a range of three bytes, and with one granted it returns the copy.
 #[test]
 fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
     let codes = [u32::from(b'a'), 0xe9, 0xd800, 0x1_f600, u32::from(b'b')];
@@ -1649,19 +1640,18 @@ fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
         (6..11, &codes[3..]),
         (6..6, &codes[..0]),
     ] {
-        let (copy, bytes) = asked(|| copied(&text, &range, "the bytes"));
+        let (copy, bytes) = asked(|| copied(&text, &range));
         let held = Text::from_code_points(held.iter().copied()).expect("a part of the text");
         assert_eq!(copy.expect("the reservation is granted"), held, "{range:?}");
         assert_eq!(bytes, range.len(), "{range:?}");
     }
-    let refusal = copied(&text, &(0..usize::MAX), "the bytes").expect_err("no such allocation");
-    assert_eq!(refusal.kind(), Kind::Fault);
-    assert_eq!(refusal.to_string(), "the bytes do not fit in memory");
-    let refused = granting(0, || copied(&text, &(0..3), "the bytes"));
+    let (refused, bytes) = asked(|| copied(&text, &(0..usize::MAX)));
+    assert!(refused.expect_err("no such allocation").is_unfit());
+    assert_eq!(bytes, 0, "a range past the capacity limit asks nothing");
+    let refused = granting(0, || copied(&text, &(0..3)));
     let refusal = refused.expect_err("the reservation of three bytes is refused");
-    assert_eq!(refusal.kind(), Kind::Fault);
-    assert_eq!(refusal.to_string(), "the bytes do not fit in memory");
-    let granted = granting(1, || copied(&text, &(0..3), "the bytes"));
+    assert!(refusal.is_unfit());
+    let granted = granting(1, || copied(&text, &(0..3)));
     assert_eq!(granted.expect("one grant"), Text::from("a\u{e9}"));
     let asked_by = |text: &str, lines: &[&str]| {
         let text = Text::from(text);
@@ -1699,26 +1689,22 @@ fn refused_under(grants: usize, entry: &Object, stdout: &Text, stderr: &Text) ->
     (refusal.kind(), refusal.to_string())
 }
 
+fn marked_under(grants: usize, entry: &Object, stdout: &Text, stderr: &Text) -> bool {
+    granting(grants, || {
+        lines(entry, stdout, stderr, Injection::ControllerDisable)
+    })
+    .is_err_and(|refusal| refusal.is_unfit())
+}
+
 /// The count of granted reservations places the fault among a name's checks: no grant stops the first
-/// name at its detail, and one grant lets the first name reach its observed events.
+/// name at its detail, and one grant lets the first name reach its observed events and stops the
+/// second name at its detail. A detail's refused reservation is the marked fault, which names no line.
 #[test]
 fn a_details_reservation_stands_behind_its_stream_checks_and_ahead_of_the_observed_events() {
-    let reserved = |name: &str| {
-        let sentence = format!(
-            "the detail bytes of the raw stderr artifact's {name} line do not fit in memory"
-        );
-        (Kind::Fault, sentence)
-    };
     let refused = |sentence: &str| (Kind::Refused, sentence.to_owned());
     let (entry, stdout, stderr) = lines_input("lines/the lines of a repeat");
-    assert_eq!(
-        refused_under(0, &entry, &stdout, &stderr),
-        reserved("retained")
-    );
-    assert_eq!(
-        refused_under(1, &entry, &stdout, &stderr),
-        reserved("residual")
-    );
+    assert!(marked_under(0, &entry, &stdout, &stderr), "retained");
+    assert!(marked_under(1, &entry, &stdout, &stderr), "residual");
     let line = "observe: retained x\n";
     let (mut twice, mut printed) = (stderr.clone(), stdout.clone());
     twice.push_str(line);
@@ -1736,10 +1722,7 @@ fn a_details_reservation_stands_behind_its_stream_checks_and_ahead_of_the_observ
     for (events, shown) in [("3", "3"), ("true", "True"), ("null", "None")] {
         let mut entry = entry.clone();
         entry.insert("observed", parsed(events));
-        assert_eq!(
-            refused_under(0, &entry, &stdout, &stderr),
-            reserved("retained")
-        );
+        assert!(marked_under(0, &entry, &stdout, &stderr), "{events}");
         let sentence =
             format!("the receipt's case entry holds observed events that are no list: {shown}");
         assert_eq!(
@@ -1748,10 +1731,7 @@ fn a_details_reservation_stands_behind_its_stream_checks_and_ahead_of_the_observ
         );
     }
     let (entry, stdout, stderr) = lines_input("lines/an observed event of another detail");
-    assert_eq!(
-        refused_under(0, &entry, &stdout, &stderr),
-        reserved("retained")
-    );
+    assert!(marked_under(0, &entry, &stdout, &stderr));
     assert_eq!(
         refused_under(1, &entry, &stdout, &stderr),
         refused("the receipt records 1 retained lines, not the one the raw stderr artifact holds")
@@ -2786,4 +2766,16 @@ fn an_admission_opens_each_of_its_three_files_once() {
         format!("{stem}.stderr"),
     ];
     assert_eq!(opens.opened(), expected);
+}
+
+/// Under a limit that refuses every request of the allocator, the copy of a range of three bytes is
+/// the marked fault behind exactly one refused request, the copy's own: a sentence for the fault,
+/// kept or dropped, would be a second request, which cannot fail and ends the test executable.
+#[test]
+fn a_copy_refused_under_a_limit_of_0_is_the_marked_fault_behind_one_request() {
+    let text = Text::from("abc");
+    let (outcome, refused) =
+        crate::heap::limited(0, || crate::heap::refusals(|| copied(&text, &(0..3))));
+    assert!(outcome.is_err_and(|refusal| refusal.is_unfit()));
+    assert_eq!(refused, 1, "refused requests");
 }

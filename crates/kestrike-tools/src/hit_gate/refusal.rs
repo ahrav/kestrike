@@ -48,10 +48,11 @@ impl Refusal {
         }
     }
 
-    /// Returns the fault for a reservation that fails during document reading or receipt text
-    /// output. Its sentence is empty. The six commands that print a refusal through a `refused`
-    /// handler tell the fault by [`Refusal::is_unfit`] and write its line, which ends with
-    /// `refused: `, as fixed text.
+    /// Returns the fault for a reservation that the allocator refuses: of a file's bytes, of a
+    /// document's or a receipt's text, of a list a judge fills, or of a child's output. Its sentence
+    /// is empty, since a sentence would ask the allocator again. The six commands that print a
+    /// refusal through a `refused` handler tell the fault by [`Refusal::is_unfit`] and write its
+    /// line, which ends with `refused: `, as fixed text.
     pub fn unfit() -> Self {
         Self {
             sentence: Text::new(),

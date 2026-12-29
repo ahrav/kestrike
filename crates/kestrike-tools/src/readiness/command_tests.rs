@@ -3811,3 +3811,131 @@ fn judge_admits_untracked_inputs_and_a_receipt_below_the_checkout_s_top() {
     let digest = hexdigest(&fs::read(&inputs).expect("the inputs read"));
     assert_eq!(word(member(&receipt(&text), "inputs_sha256")), digest);
 }
+
+/// Under a limit that refuses every request of the allocator, the fault a read has just returned
+/// for bytes that found no room goes to `refused`. The read made one request, which was refused;
+/// the handler asks for no byte, hands the whole line to the stream in one write, flushes once and
+/// returns 2, and where the stream takes the line and fails the flush it returns 120. A read fault
+/// that held a sentence would take the formatting arm, whose request cannot fail and ends the test
+/// executable.
+#[test]
+fn a_read_that_finds_no_room_reaches_the_refusal_line_with_no_further_request() {
+    let scratch = crate::paths::tests::Scratch::new("readiness-no-room-line");
+    let source = crate::hit_gate::test_support::read_of_64(&scratch.0.join("f"));
+    let found = crate::hit_gate::test_support::handled_with_no_room(source, |err, fault| {
+        super::refused(err, fault)
+    });
+    assert!(found.marked, "the read's fault is the marked one");
+    assert_eq!(found.refused, 1, "the read's refused requests");
+    assert_eq!(found.asked, 0, "bytes the handler asked");
+    for (name, (exit, stream), expected) in [
+        ("flushed", &found.written, 2),
+        ("unflushed", &found.unflushed, 120),
+    ] {
+        assert_eq!(
+            (
+                *exit,
+                std::str::from_utf8(&stream.bytes),
+                stream.writes,
+                stream.flushes
+            ),
+            (expected, Ok("readiness: refused: \n"), 1, 1),
+            "{name}"
+        );
+    }
+}
+
+/// An inputs file within the read limit whose bytes find no room under the thread's limit ends
+/// `judge` with the line of a failed reservation, exit 2 and nothing on standard output; no receipt
+/// is written, and a file at `--output` keeps its bytes. The file is sparse and one byte longer
+/// than the limit. Under the same limit the inputs of ordinary size are judged, and a sparse file
+/// of 1 MiB is read and refused for what it holds, with a sentence.
+#[test]
+fn an_inputs_file_whose_bytes_find_no_room_is_refused_and_no_receipt_is_written_or_replaced() {
+    let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    let small = case.inputs(&judging.head, false);
+    let sized = |name: &str, len: usize| {
+        let path = case.path(name);
+        let made = fs::File::create_new(&path).expect("the inputs file is made");
+        let len = u64::try_from(len).expect("a length fits a u64");
+        crate::hit_gate::test_support::sparse(&made, len);
+        path
+    };
+    let fits = sized("fits.json", 1 << 20);
+    let sparse = sized("sparse.json", limit + 1);
+    written(Path::new(&case.path("stale.json")), STALE);
+    let mut judge = |inputs: &str, output: &str| {
+        let output = case.path(output);
+        let args = ["judge", "--inputs", inputs, "--output", &output];
+        let ran = ran_within(limit, &args, &mut judging.sources);
+        (ran, fs::read(&output).ok())
+    };
+    let fitting = judge(&small, "small-receipt.json");
+    assert_eq!(
+        fitting.0,
+        (1, String::new(), String::new()),
+        "the inputs of ordinary size are judged under the limit"
+    );
+    assert!(fitting.1.is_some(), "the receipt is written");
+    let (read, kept) = judge(&fits, "stale.json");
+    assert_eq!(
+        (read.0, read.1.as_str(), kept.as_deref()),
+        (2, "", Some(STALE))
+    );
+    assert!(
+        read.2.starts_with("readiness: refused: inputs file "),
+        "a sparse file that fits is read: {}",
+        read.2
+    );
+    let before = listing(&case.scratch.0);
+    let refusing = (2, String::new(), refusal(""));
+    assert_eq!(
+        judge(&sparse, "stale.json"),
+        (refusing.clone(), Some(STALE.to_vec()))
+    );
+    assert_eq!(judge(&sparse, "no-receipt.json"), (refusing, None));
+    assert_eq!(listing(&case.scratch.0), before);
+}
+
+/// Under a limit that refuses every request of the allocator, the fault of a read whose bytes found
+/// no room goes through `placed`, with and without an inputs value, unplaced and marked, and the
+/// placement asks for no byte. The context holds the runbook index's bytes, so a read fault that
+/// held a sentence would be looked up in the index, whose entries ask the allocator.
+#[test]
+fn a_read_that_finds_no_room_goes_through_placement_unplaced() {
+    let rows = check::tests::rows();
+    let row = rows
+        .iter()
+        .find(|row| row.case == Some(BASE_CASE))
+        .expect("the check's rows hold the base record's row");
+    let (record, committed) = check::tests::world(row, Path::new("/"));
+    let index = rd::record::pinned_bytes(&committed.context.files, "runbooks_sha256")
+        .expect("the context names the runbook index once");
+    assert!(
+        index.is_some_and(|bytes| !bytes.is_empty()),
+        "the context holds the index's bytes"
+    );
+    let scratch = Scratch::new("readiness-no-room-placement");
+    let null = Value::Null;
+    for (name, inputs) in [("check", None), ("judge", Some(&null))] {
+        let source = crate::hit_gate::test_support::read_of_64(&scratch.0.join(name));
+        let (refused, placed) = crate::heap::limited(0, || {
+            let (read, refused) = crate::heap::refusals(source);
+            let placed = read.err().map(|fault| {
+                let marked = fault.is_unfit();
+                let (returned, bytes) =
+                    crate::heap::asked(|| super::placed(fault, &record, inputs, &committed));
+                (marked, returned, bytes)
+            });
+            (refused, placed)
+        });
+        let (marked, returned, bytes) = placed.expect("the read finds no room");
+        assert!(marked, "{name}: the read's fault is the marked one");
+        assert_eq!(refused, 1, "{name}: the read's refused requests");
+        assert!(returned.is_unfit(), "{name}: the mark behind placement");
+        assert!(returned.sentence().is_empty(), "{name}: no second line");
+        assert_eq!(bytes, 0, "{name}: bytes the placement asked");
+    }
+}

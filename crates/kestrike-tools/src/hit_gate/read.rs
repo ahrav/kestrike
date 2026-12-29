@@ -138,8 +138,9 @@ pub fn open_file(path: &Path, form: Form, what: &Text) -> Result<File, Refusal> 
 ///
 /// In order: a [`Refusal::fault`] when the status cannot be read; a [`Refusal::refused`]
 /// `<what> <path> is not a regular file`, then `<what> <path> exceeds <limit> bytes` when the size passes
-/// `limit`, neither reading a byte; a fault when the file reports a block size from 2³¹ to 2³² − 1, when
-/// the read fails or when its bytes do not fit in memory; and
+/// `limit`, neither reading a byte; a fault when the file reports a block size from 2³¹ to 2³² − 1 or
+/// when the read fails; the fault of [`Refusal::unfit`], which holds no sentence, when the read's
+/// bytes find no room in memory; and
 /// `<what> <path> grew while it was read` when the read returns more bytes than the size. A fault for a
 /// failed close replaces each of these.
 pub fn read_open(
@@ -208,8 +209,17 @@ fn zeroed(length: usize) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
+/// The error of a reservation that the allocator refuses: the kind alone, with no text and no system
+/// error number, so making it asks nothing of the allocator.
 fn no_room(_: TryReserveError) -> io::Error {
-    io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory")
+    io::ErrorKind::OutOfMemory.into()
+}
+
+/// Whether `error` reports a reservation that the allocator refused, as [`no_room`] and the standard
+/// library's readers make it: of kind [`io::ErrorKind::OutOfMemory`] with no system error number. A
+/// system call that fails for want of memory carries its number and is none.
+pub(crate) fn found_no_room(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
 }
 
 /// `read_in_blocks` is [`read_at_most`] with the final buffer taken from `tail`. It calls `tail` with
@@ -414,7 +424,8 @@ pub(crate) fn noted(path: &Path, data: Option<&[u8]>) {
 }
 
 /// The bytes `steps` read for the open file when it is a regular file of at most `limit` bytes that
-/// reads no longer than its size.
+/// reads no longer than its size. A read whose bytes find no room returns [`Refusal::unfit`] ahead of
+/// the file's name, which would ask the allocator that has just refused.
 fn read_sized(
     file: &File,
     name: &dyn Fn() -> Text,
@@ -438,7 +449,13 @@ fn read_sized(
     }
     let data = block_of(status.block)
         .and_then(|block| (steps.read)(file, size.saturating_add(1), block))
-        .map_err(|error| Refusal::fault(text!(name(), " cannot be read: ", strerror(&error))))?;
+        .map_err(|error| {
+            if found_no_room(&error) {
+                Refusal::unfit()
+            } else {
+                Refusal::fault(text!(name(), " cannot be read: ", strerror(&error)))
+            }
+        })?;
     if u64::try_from(data.len()).expect("a length fits a u64") > size {
         return Err(Refusal::refused(text!(name(), " grew while it was read")));
     }

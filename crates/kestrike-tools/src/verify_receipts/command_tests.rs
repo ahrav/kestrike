@@ -275,6 +275,28 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));
 }
 
+/// The import of a saved receipt whose bytes find no room ends in the `Refusal` fault with the
+/// import's own sentence: under a thread limit below the file's size the reader is refused the one
+/// reservation of the file's bytes and returns its fault, which holds no sentence, and with the
+/// limit lifted the same receipt is imported. An import that copied the reader's sentence would give
+/// an empty reason.
+#[test]
+fn an_imported_receipt_whose_bytes_find_no_room_is_the_refusal_with_the_imports_own_sentence() {
+    let scratch = Scratch::new("verify-receipts-import-no-room");
+    let path = scratch.0.join("receipt.json");
+    let receipt = format!("[{}]", vec!["0"; 40_000].join(","));
+    fs::write(&path, receipt).expect("the receipt is written");
+    let read = || {
+        let read = imported(path.as_os_str());
+        read.map(|read| matches!(read, Value::Array(_)))
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+    let fault = "Refusal: the imported receipt's bytes do not fit in memory".to_owned();
+    let under = refusals(|| heap::limited(4096, read));
+    assert_eq!(under, (Err((fault, false)), 1));
+    assert_eq!(read(), Ok(true));
+}
+
 /// A record whose `id` passes 256 characters fails the shape rule, so the second judgment names
 /// it once, by its first 256 characters, and no refusal of credit carries the `id`. A record at
 /// the bound is credited, and credit's refusal names it whole.

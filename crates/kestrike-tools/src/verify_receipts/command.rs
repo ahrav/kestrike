@@ -314,7 +314,9 @@ fn git_revision(top: &Path) -> Result<Text, Fault> {
 /// decoding or JSON parsing fails, and where the parser's allocator refuses a reservation,
 /// with the reason `<count> more bytes do not fit in memory`, as a crash of
 /// [`Crash::no_room`]. A symbolic link or a
-/// [`hit_gate::read_file`] refusal produces a `Refusal` fault.
+/// [`hit_gate::read_file`] refusal produces a `Refusal` fault; where the read's bytes find no room,
+/// the fault's sentence is `the imported receipt's bytes do not fit in memory`, since the reader's
+/// fault for it holds none.
 fn imported(path: &OsStr) -> Result<Value, Fault> {
     let shown = Text::from_os(path);
     let sentence = |reason: String| text!("unreadable ", shown, ": ", reason);
@@ -333,7 +335,16 @@ fn imported(path: &OsStr) -> Result<Value, Fault> {
         &Text::from("the imported receipt"),
         None,
     )
-    .map_err(refusal)?;
+    .map_err(|refused| {
+        if refused.is_unfit() {
+            Fault::new(
+                "Refusal",
+                "the imported receipt's bytes do not fit in memory",
+            )
+        } else {
+            refusal(refused)
+        }
+    })?;
     let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(decoded(&bytes, error)))?;
     let parsed = json::try_parse(text)
         .map_err(|unfit| Fault::from(Crash::no_room(sentence(unfit.to_string()))))?;

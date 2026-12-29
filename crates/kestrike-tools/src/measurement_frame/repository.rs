@@ -13,8 +13,8 @@ use super::child::{Ended, command_within, startable};
 use super::lister::Listed;
 use super::vocabulary::{KINDS, RECORDS_PATH};
 use crate::environ::{self, Environ, first_of_each};
-use crate::git;
-use crate::hit_gate::{self, READ_LIMIT, Refusal};
+use crate::git::{self, GitError};
+use crate::hit_gate::{self, READ_LIMIT, Refusal, found_no_room};
 use crate::json::{Integer, Value};
 use crate::python::{int, returncode};
 use crate::text::{Text, text};
@@ -339,8 +339,16 @@ fn shown(sources: &Sources, args: &[&str], last: &OsStr) -> Result<Output, Refus
     full.push(last);
     environ::check(&sources.environ)
         .map_err(|error| Refusal::fault(text!("git: ", error.to_string())))?;
-    git::output(&sources.environ, &full)
-        .map_err(|error| Refusal::fault(Text::from(error.to_string())))
+    git::output(&sources.environ, &full).map_err(unshown)
+}
+
+/// `unshown` is the fault of a Git command whose output [`git::output`] did not return: the error's
+/// text, or [`Refusal::unfit`], which builds no text, where a buffer for the output found no room.
+fn unshown(error: GitError) -> Refusal {
+    match &error {
+        GitError::Start(cause) if found_no_room(cause) => Refusal::unfit(),
+        _ => Refusal::fault(Text::from(error.to_string())),
+    }
 }
 
 fn argument(text: &Text) -> Result<OsString, Refusal> {

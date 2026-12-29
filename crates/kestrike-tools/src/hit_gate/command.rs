@@ -199,7 +199,7 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
 
 /// `commanded` reads the manifest, then the catalog, at the paths `values` names or at the defaults
 /// under `top`, and returns the text for `out` and the exit of the command `word`. A reservation that
-/// fails while a document is parsed or the text of `check` or `judge` is written returns
+/// fails while a document is read or parsed or the text of `check` or `judge` is written returns
 /// [`Refusal::unfit`], so the refusal line reads `hit-gate: refused: `.
 fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
     let manifest =

@@ -6,8 +6,9 @@
 //! the bytes of that read. [`admit`] calls the caller's receipt check at most once. The checks run in a
 //! fixed order, and the first refusal or fault ends the admission: [`Kind::Refused`] carries a sentence
 //! of the admission's rules, and [`Kind::Fault`] carries the text of the receipt check's `Err`, a failed
-//! status, read or close of an opened file, a refused reservation, or an absent or mistyped member of
-//! the receipt, the manifest or the package.
+//! status, read or close of an opened file, or an absent or mistyped member of
+//! the receipt, the manifest or the package. A reservation that the allocator refuses is the fault of
+//! [`Refusal::unfit`], which carries no text.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -84,10 +85,10 @@ pub fn complete_lines(text: &Text) -> Vec<Text> {
 ///
 /// # Errors
 ///
-/// `copied` returns a [`Kind::Fault`] naming `what` if the reservation fails.
-fn copied(text: &Text, range: &Range<usize>, what: &str) -> Result<Text, Refusal> {
+/// `copied` returns [`Refusal::unfit`] if the reservation fails.
+fn copied(text: &Text, range: &Range<usize>) -> Result<Text, Refusal> {
     let mut space = Vec::new();
-    room(&mut space, range.len(), what)?;
+    room(&mut space, range.len())?;
     Ok(filled(space, text, range.clone()))
 }
 
@@ -137,8 +138,7 @@ fn observed(
             "the raw stdout artifact holds a {name} line"
         ))));
     }
-    let what = format!("the detail bytes of the raw stderr artifact's {name} line");
-    let detail = copied(stderr, behind, &what)?;
+    let detail = copied(stderr, behind)?;
     let position = *position;
     let events: &[Value] = match entry.get("observed") {
         Some(Value::Array(events)) => events,
@@ -355,16 +355,19 @@ const REPLACEMENT: &str = "\u{fffd}";
 ///
 /// # Errors
 ///
-/// `assembled` returns a [`Kind::Fault`] naming `what` if the reservation fails, or if the second
-/// call yields a different total byte length than the first.
+/// `assembled` returns a [`Kind::Fault`] naming `what` if the pieces' lengths sum past a `usize`, or
+/// if the second call yields a different total byte length than the first, and [`Refusal::unfit`]
+/// if the allocator refuses the reservation.
 fn assembled<'a, I>(pieces: impl Fn() -> I, what: &str) -> Result<String, Refusal>
 where
     I: Iterator<Item = &'a str>,
 {
     let length = pieces().try_fold(0_usize, |length, piece| length.checked_add(piece.len()));
-    let length = length.unwrap_or(usize::MAX);
+    let Some(length) = length else {
+        return Err(fault(format!("{what} do not fit in memory")));
+    };
     let mut joined = Vec::new();
-    room(&mut joined, length, what)?;
+    room(&mut joined, length)?;
     for piece in pieces() {
         if piece.len() > length - joined.len() {
             return Err(fault(format!(

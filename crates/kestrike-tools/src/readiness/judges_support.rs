@@ -1,7 +1,8 @@
 //! Stand-in judges for the receipt's cases. [`StandIn`] answers each call from a map of results by
 //! the key the call names: the evidence path of a lane, the `episode` file of a fault-injection
 //! profile, the evidence directory of a rerun ([`NONE_KEY`] where it is null) and the path of every
-//! other call. A result is `{value}`, `{refusal}` or `{fault, sentence}`, with `read` naming the
+//! other call. A result is `{value}`, `{refusal}`, `{fault, sentence}` or `{unfit}`, the fault of a
+//! failed reservation, with `read` naming the
 //! digests the call records in `seen` before it answers, or `{mirror: true}` for a rerun that
 //! reproduces the run record the result of `gd-GD-2` holds.
 
@@ -95,6 +96,9 @@ impl StandIn {
             (found.get("fault"), found.get("sentence"))
         {
             return Err(Refusal::fault(sentence.clone()));
+        }
+        if found.get("unfit").is_some() {
+            return Err(Refusal::unfit());
         }
         assert_eq!(
             found.get("mirror"),
