@@ -334,10 +334,18 @@ impl<C> Noted<C> {
 /// An error that the channel held ahead of the watcher's take, and that `Relay` reads behind it, finds the word
 /// taken. A reply that is no acknowledgment under the session closes the word as well, since the standing fill and
 /// the stream each end at it, and `Relay` records no error for it: such a reply is no cut.
+///
+/// For a fill whose line times a power cut, `Relay` also bounds the watcher while a call is outstanding. Ahead of
+/// each request it writes the end of that call, a reading of the fill's clock and the limit's seconds behind it,
+/// into the watcher's limit, and it takes that end back behind the reply, once a call that failed has closed the
+/// word. The channel arms its own limit behind that reading, so the end is no later than the channel's.
 pub(super) struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
     claim: Option<(&'n Path, String, String)>,
+    /// The watcher's limit, the fill's clock and the limit's seconds, where the relay bounds the watcher by the
+    /// end of each call: under [`Lines::Instant`] alone.
+    ends: Option<(&'n Mutex<Option<u64>>, Shared<'n>, u64)>,
     /// The status the owner's refusal of the last call stated, as [`Call::refused_as`] gives it: `None` ahead of
     /// the first call and behind every reply that is no such refusal.
     refused: Option<String>,
@@ -350,6 +358,7 @@ impl<'n, C> Relay<'n, C> {
             noted,
             ask: None,
             claim: None,
+            ends: None,
             refused: None,
         }
     }
@@ -371,6 +380,10 @@ impl<C: Call> Call for Relay<'_, C> {
             self.claim = None;
         }
         let mut written = false;
+        if let Some((limit, now, limit_s)) = self.ends {
+            let end = window(&mut || now(), limit_s).unwrap_or(0);
+            *limit.lock().unwrap() = Some(end);
+        }
         let reply = call.called(request, &mut || {
             written = true;
             noted.sent.store(true, Ordering::Release);
@@ -397,6 +410,9 @@ impl<C: Call> Call for Relay<'_, C> {
                 let mut failed = noted.failed.borrow_mut();
                 failed.get_or_insert_with(|| (why.clone(), written));
             }
+        }
+        if let Some((limit, ..)) = self.ends {
+            *limit.lock().unwrap() = None;
         }
         reply
     }
@@ -459,7 +475,9 @@ impl Drop for Ended<'_> {
 /// relay, a reading of the clock `now`, it reads `now` behind each matching record and relays none that it read at
 /// or behind the limit; a clock that gives no reading reads as behind it. It looks at the limit and takes the word
 /// under the lock of `limit`, which the fill holds from its reading of the wait's start until the limit stands: a
-/// record that finds no limit there was read ahead of that wait.
+/// record that finds no limit there was read ahead of that wait. Under [`Lines::Instant`] the fill's [`Relay`]
+/// also writes the end of each call it is about to make into `limit`, so the watcher relays no record that it
+/// first read at or behind the end of the call that is outstanding.
 /// Beside a held instant it refuses a matching record that counts fewer acknowledged acts than a watch over `keys`
 /// keys is armed behind, as [`halfway`] reads it, and beside `streaming` a matching record that names a range or
 /// counts fewer acts than the fill asked behind. It refuses a matching record of either that states another act in
@@ -939,7 +957,9 @@ fn filled_state(var: Var<'_>) -> Option<State> {
 
 /// `plain` holds a fill that sends its acts with no watcher to a last start that armed no hold for its words:
 /// the plain fill reads the records anew behind the answer of [`held_fill`], and a start may have published
-/// its open in between.
+/// its open in between. Its error is the error of the plain fill's connection: that fill has sent no act and
+/// ends with exit 1, also for records that leave open what the last start armed, which end the first look with
+/// exit 2.
 ///
 /// # Errors
 ///
@@ -969,12 +989,15 @@ fn plain(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
 /// with the state's word. Where it is not, it sends nothing and hands a connection back: the caller's fill is
 /// the plain one, and that connection asks once more as the plain fill makes it ([`plain`]).
 ///
-/// Behind its `INSTANT` line it exits 0 where it sent every act, and where a call then ended with no reply or
-/// at its limit; it exits 1 for another error of a call. That call need not be the held act's: a suffix state
-/// can hold behind the act's acknowledgment. It exits 1 with no `INSTANT` where no hold stood inside the limit
-/// of its wait, also behind a pattern it sent whole, whose `FILLED` line it printed, and where the trip record
-/// is another start's or state's. It exits 2 where the standing fill does, and ahead of its connection for
-/// records that leave open what the last start armed.
+/// A fill that printed its `INSTANT` line exits 0 where every act was acknowledged, whichever of `FILLED` and
+/// `INSTANT` came first, and where a call ended with no reply or at its limit; it exits 1 for another error of a
+/// call. That call need not be the held act's: a suffix state can hold behind the act's acknowledgment. While a
+/// call is outstanding it takes a hold only where it reads the confirmed record inside the end of that call, and
+/// behind a pattern it sent whole only inside one limit more. A record that it first reads at or behind that end
+/// gives no `INSTANT`: the call ends at its limit and the fill exits 1, as it does behind a whole pattern, whose
+/// `FILLED` line it printed, and where the trip record is another start's or state's. It exits 2 where the
+/// standing fill does, and ahead of its connection for records that leave open what the last start armed. Where
+/// the second look of the connection it hands back finds such records, or the arming, that fill exits 1.
 ///
 /// # Errors
 ///
@@ -1050,8 +1073,10 @@ where
 /// `relaying` is the fill of an exercise that admitted it: the standing fill behind the last start `last`, in
 /// the state directory that `hold` holds and `exercise` is pinned to, with the watcher that relays the record
 /// of `given`'s instant in `lines`, the wait for that relay, and the exits [`filling`] states. Under
-/// [`Lines::Instant`] the standing fill writes its `FILLED` line to `out` as the watcher writes its own; under
-/// [`Lines::Both`] it writes it to the process's standard output. `now` and
+/// [`Lines::Instant`] the standing fill writes its `FILLED` line to `out` as the watcher writes its own, and its
+/// relay bounds the watcher by the end of each call; under
+/// [`Lines::Both`] it writes it to the process's standard output, and the watcher reads no limit while a call is
+/// outstanding. `now` and
 /// `spawn` are those of [`filling_with`].
 fn relaying<C: Call>(
     (exercise, hold, last): (&Exercise, std::fs::File, u64),
@@ -1155,6 +1180,7 @@ fn relaying<C: Call>(
         Ok(Relay {
             ask,
             claim,
+            ends: (lines == Lines::Instant).then_some((limit, now, base.limit_s)),
             ..Relay::over(&noted)
         })
     };

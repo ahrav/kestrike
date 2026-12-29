@@ -14,7 +14,7 @@ use super::super::super::cell::units::{Hold, unit_name};
 use super::super::clock::Provider;
 use super::super::commands::{Cased, Worded, recorded};
 use super::super::commands_tests::Lingering;
-use super::super::crash::{held_fill, held_fill_at, powered};
+use super::super::crash::{Shared, held_fill, held_fill_at, powered};
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
 use super::super::owner::{BOUNDS, TIME_CEILING_NS};
@@ -25,18 +25,26 @@ use super::*;
 
 const UNIT: u64 = 4096;
 
-/// The six states of a fill, behind the open.
-const FILLS: [State; 6] = [
-    State::SegmentWrite,
-    State::SegmentLanded,
-    State::HeaderWrite,
-    State::HeaderLanded,
-    State::SuffixWrite,
-    State::SuffixLanded,
+/// The six states of a fill, behind the open, each with its word as the guide writes it.
+const FILLS: [(State, &str); 6] = [
+    (State::SegmentWrite, "segment-write"),
+    (State::SegmentLanded, "segment-landed"),
+    (State::HeaderWrite, "header-write"),
+    (State::HeaderLanded, "header-landed"),
+    (State::SuffixWrite, "suffix-write"),
+    (State::SuffixLanded, "suffix-landed"),
 ];
 
-/// The two states of the open that the network-disk kind admits.
-const OPENS: [State; 2] = [State::ActivationWrite, State::RootSlotWrite];
+/// The two states of the open that the network-disk kind admits, each with its word as the guide writes it.
+const OPENS: [(State, &str); 2] = [
+    (State::ActivationWrite, "activation-write"),
+    (State::RootSlotWrite, "root-slot-write"),
+];
+
+/// The acts of the fixture's pattern over its eight keys, counted by hand from the keys' fates: eight fills; an
+/// invalidation and a second fill for each of the four keys that are filled twice, keys 1, 3, 4 and 5; and one
+/// invalidation for key 7, which is invalidated. Keys 0, 2 and 6 are filled once.
+const ACTS: usize = 17;
 
 /// The words of a cell command over the state directory `dir`, with `more` set beside them.
 fn words<'w>(
@@ -64,7 +72,7 @@ fn words<'w>(
 }
 
 /// What a command wrote, with `seen` raised at the flush behind which the text is the one line `INSTANT` and
-/// the state's word, and nothing else.
+/// the word, and nothing else.
 struct Lined<'s> {
     text: Vec<u8>,
     line: String,
@@ -72,10 +80,10 @@ struct Lined<'s> {
 }
 
 impl<'s> Lined<'s> {
-    fn of(state: State, seen: &'s AtomicBool) -> Self {
+    fn of(word: &str, seen: &'s AtomicBool) -> Self {
         Self {
             text: Vec::new(),
-            line: format!("\nINSTANT {}\n", state.name()),
+            line: format!("\nINSTANT {word}\n"),
             seen,
         }
     }
@@ -172,19 +180,23 @@ impl<C: Call> Call for Ending<'_, C> {
     }
 }
 
-/// `filled_until` runs the cell's fill under `state`, [`commands::filled_on`], over the owner's own connection,
-/// and raises `kill` once the fill's one line stands on its output and the owner stands parked, or the fill
-/// returned. Behind the kill the fill's call ends with `error`. It returns the fill's exit, what it wrote, and
-/// whether the line stood with the owner parked while the fill had not returned and no kill was raised.
+/// `filled_until` runs the cell's fill under the state of the word `name`, [`commands::filled_on`], over the
+/// owner's own connection, and raises `kill` once the fill's one line stands on its output and the owner stands
+/// parked, or the fill returned. Behind the kill the fill's call ends with `error`. It returns the fill's exit,
+/// what it wrote, and whether the line stood with the owner parked while the fill had not returned and no kill
+/// was raised.
+///
+/// The wait for the line and the park ends at [`SPAN`] of the real clock, which bounds a fill that never prints:
+/// the callers hold the flag it returns, so a line that came no sooner fails them and passes none.
 fn filled_until(
     exercise: &Exercise,
-    state: State,
+    name: &str,
     (kill, parked): (&AtomicBool, &AtomicBool),
     error: &'static str,
 ) -> (i32, String, bool) {
     let (seen, returned) = (AtomicBool::new(false), AtomicBool::new(false));
-    let mut out = Lined::of(state, &seen);
-    let word = [("INSTANT", state.name())];
+    let mut out = Lined::of(name, &seen);
+    let word = [("INSTANT", name)];
     let var = words(&exercise.base.state, &word);
     let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
         commands::remote(exercise, acts, opening).map(|call| Ending { call, kill, error })
@@ -214,15 +226,14 @@ fn filled_until(
 #[test]
 fn the_cell_s_fill_prints_one_instant_line_while_the_gated_owner_is_parked_at_each_state_of_a_fill()
 {
-    for state in FILLS {
-        let name = state.name();
+    for (state, name) in FILLS {
         let cycle = Cycle::new();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let exercise = &cycle.exercise;
         let (first, (exit, out, read_parked), parks) =
             held(&cycle, &mut rig, (state, false), |kill, parked| {
-                filled_until(exercise, state, (kill, parked), "the channel ended")
+                filled_until(exercise, name, (kill, parked), "the channel ended")
             });
         assert_eq!(out, format!("\nINSTANT {name}\n"), "{name}: the one line");
         assert!(
@@ -234,7 +245,7 @@ fn the_cell_s_fill_prints_one_instant_line_while_the_gated_owner_is_parked_at_ea
         let trip = Trip::standing(cycle.dir()).unwrap().expect("a trip record");
         let held = (trip.of.ordinal, trip.of.instant, trip.kept);
         assert_eq!(held, (1, state, name.ends_with("-write")), "{name}");
-        let (rows, acts) = (cycle.ledger().lines.len(), cycle.acts.steps().count());
+        let (rows, acts) = (cycle.ledger().lines.len(), ACTS);
         assert!(
             rows < acts,
             "{name}: {rows} rows of {acts} acts, so no FILLED"
@@ -255,7 +266,7 @@ fn a_fill_whose_held_call_ends_in_another_error_behind_its_line_exits_1() {
         held(&cycle, &mut rig, (state, false), |kill, parked| {
             filled_until(
                 exercise,
-                state,
+                "segment-write",
                 (kill, parked),
                 "the reply is no line of the wire",
             )
@@ -291,8 +302,7 @@ fn assert_filled(out: &str, acts: u64) {
 /// the `FILLED` line of the whole pattern.
 #[test]
 fn a_fill_whose_hold_does_not_stand_inside_its_limit_prints_no_instant_line_and_exits_1() {
-    for state in FILLS {
-        let name = state.name();
+    for (state, name) in FILLS {
         let cycle = Cycle::new();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -311,7 +321,7 @@ fn a_fill_whose_hold_does_not_stand_inside_its_limit_prints_no_instant_line_and_
             (exit, String::from_utf8(out).unwrap(), sent.get())
         });
         assert_eq!((exit, parks), (Ok(1), 0), "{name}");
-        let acts = cycle.acts.steps().count() as u64;
+        let acts = ACTS as u64;
         assert_filled(&out, acts);
         assert_eq!(sent, acts, "{name}: the fill sent every act");
         assert_eq!(Trip::standing(cycle.dir()), Ok(None), "{name}");
@@ -330,7 +340,7 @@ fn a_fill_behind_an_arming_that_ended_unheld_sends_every_act_and_exits_1_with_no
     let exercise = &cycle.exercise;
     let (_, (exit, out), parks) = held(&cycle, &mut rig, (state, true), |kill, _| {
         let mut out = Vec::new();
-        let word = [("INSTANT", state.name())];
+        let word = [("INSTANT", "segment-write")];
         let var = words(&exercise.base.state, &word);
         let fill = (exercise, own_euid());
         let exit = held_fill_at(&var, fill, commands::remote, &mut out, &passing()).map_err(drop);
@@ -338,7 +348,7 @@ fn a_fill_behind_an_arming_that_ended_unheld_sends_every_act_and_exits_1_with_no
         (exit, String::from_utf8(out).unwrap())
     });
     assert_eq!((exit, parks), (Ok(1), 0), "{out}");
-    let (rows, acts) = (cycle.ledger().lines.len(), cycle.acts.steps().count());
+    let (rows, acts) = (cycle.ledger().lines.len(), ACTS);
     assert_filled(&out, acts as u64);
     assert_eq!(rows, acts, "the owner acknowledged every act");
     let writes = std::fs::read_to_string(cycle.dir().join(WRITES)).unwrap();
@@ -432,12 +442,14 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
     }
 }
 
-/// `planted` runs the cell's fill under `state`, [`commands::filled_on`], behind a first tenure that armed it,
-/// over a connection to no owner whose first call runs `plant` with the cycle's state directory and base and
-/// the flag that the fill's one line raises, and that acknowledges every act where `acks` is set. It returns
-/// the fill's exit and what it wrote.
+/// `planted` runs the cell's fill under the state and word `at`, [`commands::filled_on`], behind a first tenure
+/// that armed the state, over a connection to no owner whose first call runs `plant` with the cycle's state
+/// directory and base and the flag that the fill's one line raises, and that acknowledges every act where
+/// `acks` is set. With a clock `now` the fill is the relay's on that clock, [`held_fill_at`]. It returns the
+/// fill's exit and what it wrote.
 fn planted(
-    (state, acks): (State, bool),
+    ((state, name), acks): ((State, &str), bool),
+    now: Option<Shared<'_>>,
     plant: impl FnOnce((&Path, &Base), &AtomicBool) + Send,
 ) -> (i32, String) {
     let cycle = Cycle::new();
@@ -446,7 +458,7 @@ fn planted(
     let exercise = &cycle.exercise;
     let (_, filled, parks) = held(&cycle, &mut rig, (state, false), |kill, _| {
         let seen = AtomicBool::new(false);
-        let mut out = Lined::of(state, &seen);
+        let mut out = Lined::of(name, &seen);
         let at = (exercise.base.state.as_path(), &exercise.base);
         let sent = Cell::new(0);
         let connect = |_: &Exercise, _: &Acts, opening: &Opening| {
@@ -456,14 +468,62 @@ fn planted(
                 acks: acks.then_some(Counting(&sent, session)),
             })
         };
-        let word = [("INSTANT", state.name())];
+        let word = [("INSTANT", name)];
         let var = words(&exercise.base.state, &word);
-        let exit = commands::filled_on(&var, (exercise, own_euid()), connect, &mut out);
+        let fill = (exercise, own_euid());
+        let exit = match now {
+            None => commands::filled_on(&var, fill, connect, &mut out),
+            Some(now) => {
+                let relayed = held_fill_at(&var, fill, connect, &mut out, now);
+                relayed.map_err(drop).expect("the relay's fill")
+            }
+        };
         kill.store(true, Ordering::Release);
         (exit, String::from_utf8(out.text).unwrap())
     });
     assert_eq!(parks, 0, "the owner took no act and held nothing");
     filled
+}
+
+/// While a call is outstanding the fill takes a hold only inside the end of that call: one limit, 160 s here,
+/// behind the reading of the fill's clock ahead of the request. A confirmed trip record that the watcher first
+/// reads at that end gives no `INSTANT` line, and the fill exits 1 behind the call's error. The same record read
+/// a microsecond inside the end gives the line, and the fill exits 0 behind its cut. The clock reads 0 ahead of
+/// the request and the row's reading behind it, which the watcher takes behind the record. The call stays
+/// outstanding until the watcher read the clock or the line stands, or until [`SPAN`] of the real clock, which
+/// bounds a watcher that reads neither: the row holds that the clock was read.
+#[test]
+fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_call_and_its_line_a_microsecond_inside()
+ {
+    const END: u64 = 160_000_000;
+    let at = FILLS[0];
+    for (reading, exit, line) in [(END, 1, ""), (END - 1, 0, "\nINSTANT segment-write\n")] {
+        let (readings, read) = (AtomicU64::new(0), AtomicBool::new(false));
+        let now = || match readings.fetch_add(1, Ordering::AcqRel) {
+            0 => Some(0),
+            _ => {
+                read.store(true, Ordering::Release);
+                Some(reading)
+            }
+        };
+        let filled = planted((at, false), Some(&now), |(dir, base), seen| {
+            let trip = trip_of((dir, base), (1, at.0));
+            state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+            let begun = Reading::now();
+            let decided = || match exit {
+                0 => seen.load(Ordering::Acquire),
+                _ => seen.load(Ordering::Acquire) || read.load(Ordering::Acquire),
+            };
+            while !decided() && begun.elapsed() < SPAN {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        assert_eq!(filled, (exit, line.to_owned()), "read at {reading}");
+        assert!(
+            read.load(Ordering::Acquire),
+            "read at {reading}: the watcher read the clock behind the record"
+        );
+    }
 }
 
 /// `turned` gives the fill's watcher one turn over `cycle`, its last, with a whole request written and `word` as
@@ -481,10 +541,14 @@ fn turned(
 /// The fill takes a trip record only as a confirmed one: beside the mark of a pending publish, and beside that
 /// mark moved aside, a turn of its watcher that read the record prints no line and leaves the fill's word open,
 /// and the next turn prints the line once the entry is gone. The fill itself then exits 0 behind its cut.
+///
+/// The fill's first call stays outstanding until the line stands, or until [`SPAN`] of the real clock, which
+/// bounds a fill that never prints: a call that ended at that bound fails the row.
 #[test]
 fn a_fill_prints_no_line_for_a_trip_record_beside_its_pending_mark_and_its_line_once_the_mark_is_gone()
  {
-    let state = State::SegmentWrite;
+    let at = FILLS[0];
+    let state = at.0;
     let aside = format!("{}.4242.aside", hold::PENDING);
     for mark in [hold::PENDING, aside.as_str()] {
         let cycle = Cycle::new();
@@ -499,7 +563,8 @@ fn a_fill_prints_no_line_for_a_trip_record_beside_its_pending_mark_and_its_line_
         let line = "\nINSTANT segment-write\n".to_owned();
         let gone = turned(&cycle, state, &word);
         assert_eq!(gone, (Ok(true), line.clone(), false), "{mark}: gone");
-        let (exit, out) = planted((state, false), |(dir, base), seen| {
+        let outstanding = AtomicBool::new(false);
+        let (exit, out) = planted((at, false), None, |(dir, base), seen| {
             std::fs::write(dir.join(mark), b"").unwrap();
             let trip = trip_of((dir, base), (1, state));
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
@@ -508,7 +573,12 @@ fn a_fill_prints_no_line_for_a_trip_record_beside_its_pending_mark_and_its_line_
             while !seen.load(Ordering::Acquire) && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            outstanding.store(seen.load(Ordering::Acquire), Ordering::Release);
         });
+        assert!(
+            outstanding.load(Ordering::Acquire),
+            "{mark}: the line stood while the call was outstanding"
+        );
         assert_eq!((exit, out), (0, line), "{mark}: the fill");
     }
 }
@@ -530,7 +600,7 @@ fn a_fill_prints_no_line_for_a_trip_record_of_another_run_cycle_start_state_or_s
         let why = refused.expect_err(name);
         assert!(why.starts_with(TRIP) || why.starts_with(WRITES), "{why}");
         assert_eq!((out.as_str(), open), ("", true), "{name}");
-        let (exit, out) = planted((state, true), |(dir, base), _| {
+        let (exit, out) = planted((FILLS[0], true), None, |(dir, base), _| {
             let trip = foreign((dir, base), state)[row].clone();
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
         });
@@ -700,7 +770,7 @@ fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_
             asked.set(asked.get() + 1);
             Err::<Counting<'_>, _>("no owner".to_owned())
         };
-        let word = [("INSTANT", state.name())];
+        let word = [("INSTANT", "segment-write")];
         let (var, mut out) = (words(dir, &word), Vec::new());
         let exit = commands::filled_on(&var, (exercise, own_euid()), connect, &mut out);
         assert_eq!((exit, asked.get(), out.len()), (2, 0, 0), "{name}");
@@ -712,7 +782,8 @@ fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_
 
 /// A fill that found no matching arming asks once more as the plain fill connects: where the start's open record
 /// came to stand in between, it refuses there, with no connection made. Under a word that the start did not arm the
-/// connection is made.
+/// connection is made. The whole command then exits 1 with nothing written: the refusal is the error of the plain
+/// fill's connection, where the first look's refusals exit 2.
 #[test]
 fn a_plain_fill_refuses_at_its_connection_where_the_armed_open_came_to_stand_behind_the_first_look()
 {
@@ -727,7 +798,8 @@ fn a_plain_fill_refuses_at_its_connection_where_the_armed_open_came_to_stand_beh
     let name = record_name("open", 1);
     let open = state::read(dir, &name).unwrap().unwrap();
     let opening = Opening::parse(&open).unwrap();
-    for (word, made) in [("segment-write", 0), ("header-write", 1)] {
+    let armed = "start 1 armed segment-write behind this fill's first look: the fill sent no act";
+    for (word, made, reason) in [("segment-write", 0, armed), ("header-write", 1, "no owner")] {
         std::fs::remove_file(dir.join(&name)).unwrap();
         let asked = Cell::new(0);
         let connect = |_: &Exercise, _: &Acts, _: &Opening| {
@@ -742,9 +814,31 @@ fn a_plain_fill_refuses_at_its_connection_where_the_armed_open_came_to_stand_beh
         };
         state::publish(dir, &name, open.as_bytes()).unwrap();
         let why = connect(exercise, &cycle.acts, &opening).err().unwrap();
-        assert_eq!(asked.get(), made, "{word}: {why}");
-        assert_eq!(why == "no owner", made == 1, "{word}: {why}");
+        assert_eq!((asked.get(), why.as_str()), (made, reason), "{word}");
     }
+    // The whole command: the open record comes to stand at the second read of the instant's variable, the plain
+    // fill's first, behind the one read of the relay's first look.
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    let (asked, reads) = (Cell::new(0), Cell::new(0));
+    let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+        asked.set(asked.get() + 1);
+        Err::<Counting<'_>, _>("no owner".to_owned())
+    };
+    let set = [("INSTANT", "segment-write")];
+    let given = words(dir, &set);
+    let var = |variable: &str| {
+        if variable == "KESTRIKE_CELL_INSTANT" {
+            reads.set(reads.get() + 1);
+            if reads.get() == 2 {
+                state::publish(dir, &name, open.as_bytes()).unwrap();
+            }
+        }
+        given(variable)
+    };
+    let mut out = Vec::new();
+    let exit = commands::filled_on(&var, (exercise, own_euid()), connect, &mut out);
+    assert!(reads.get() >= 2, "the plain fill read the word");
+    assert_eq!((exit, asked.get(), out.len()), (1, 0, 0), "the second look");
 }
 
 /// The relay is the fill's only for a state of a fill that the last start armed as a state: behind a start
@@ -759,10 +853,18 @@ fn a_fill_under_another_word_or_behind_another_arming_is_handed_back_as_the_plai
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let exercise = &cycle.exercise;
-    let (_, (exit, ..), _) = held(&cycle, &mut rig, (state, false), |kill, parked| {
-        filled_until(exercise, state, (kill, parked), "the channel ended")
+    let (_, (exit, _, read_parked), _) = held(&cycle, &mut rig, (state, false), |kill, parked| {
+        filled_until(
+            exercise,
+            "segment-write",
+            (kill, parked),
+            "the channel ended",
+        )
     });
-    assert_eq!(exit, 0, "premise: the start's arming is a matching one");
+    assert!(
+        read_parked && exit == 0,
+        "premise: the start's arming is a matching one, and the fill read its hold"
+    );
     let (dir, base) = (cycle.dir(), cycle.base());
     let powers = |state, last| powered(state, (dir, base, last));
     assert_eq!(powers(state, 1), Ok(true), "the state the start armed");
@@ -840,11 +942,10 @@ fn a_fill_under_a_state_that_the_last_start_did_not_arm_prints_filled_and_exits_
         (exit, String::from_utf8(out).unwrap())
     });
     assert_eq!((exit, parks), (0, 0), "{out}");
-    let acts = cycle.acts.steps().count();
-    let filled = format!("\nFILLED {{\"acts\":{acts},");
+    let filled = format!("\nFILLED {{\"acts\":{ACTS},");
     assert!(out.starts_with(&filled), "{out}");
     assert!(!out.contains("INSTANT"), "{out}");
-    assert_eq!(cycle.ledger().lines.len(), acts, "the pattern's rows");
+    assert_eq!(cycle.ledger().lines.len(), ACTS, "the pattern's rows");
 }
 
 /// What the wait of a gated start left: its exit, its reasons, its units, and how often it released.
@@ -962,11 +1063,14 @@ fn stepping() -> impl Fn() -> Option<u64> {
 /// releases nothing and exits 3. The owner's tenure runs over the simulated disk on the calling thread, and its
 /// park stands until the start returned and the state directory was read for an open record; the start waits on a
 /// thread of its own, on a clock that stays inside its limit until the tenure returned.
+///
+/// The park also ends at [`SPAN`] of the real clock and where the start's thread ends, so that a start that never
+/// returns ends the case. A park that ended ahead of the look for an open record fails the case, whatever ended
+/// it: no open record at that look shows nothing of a start beside an owner that was freed.
 #[test]
 fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state_of_the_open_and_exits_3()
  {
-    for state in OPENS {
-        let name = state.name();
+    for (state, name) in OPENS {
         let cycle = Cycle::new();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -978,16 +1082,20 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
             Arc::new(AtomicBool::new(false)),
         );
         let (freed, over) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+        let looked = Arc::new(AtomicBool::new(false));
         let (parks, unread) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+        let early = Rc::new(Cell::new(false));
         let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unread));
         let (read, raised) = (Arc::clone(&seen), Arc::clone(&stop));
-        let looked = Arc::clone(&freed);
+        let (ended, made, unlooked) = (Arc::clone(&freed), Arc::clone(&looked), Rc::clone(&early));
         let park = Box::new(move || {
             parked.set(parked.get() + 1);
             let begun = Reading::now();
-            while !looked.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            let waits = || !(made.load(Ordering::Acquire) || ended.load(Ordering::Acquire));
+            while waits() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            unlooked.set(!made.load(Ordering::Acquire));
             expired.set(!read.load(Ordering::Acquire));
             raised.store(true, Ordering::Release);
         });
@@ -1008,7 +1116,7 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
         assert!(writes.regioned(), "the line of the hold's regions");
         let mut recording = Recording::new(Doubled::made(), writes);
         let (at, line) = ((cycle.dir(), cycle.base()), &seen);
-        let (freed, over) = (&freed, &over);
+        let (freed, over, looked) = (&freed, &over, &looked);
         let units = lingering(&cycle, 1);
         let started = std::thread::scope(|threads| {
             let start = threads.spawn(move || {
@@ -1017,10 +1125,11 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
                     true => Some(u64::MAX),
                     false => Some(0),
                 };
-                let mut out = Lined::of(state, line);
+                let mut out = Lined::of(name, line);
                 let armed = hold::Armed::First(state);
                 let waited = waited_at(at, (1, armed), units, &clock, &mut out);
                 let open = at.0.join(record_name("open", 1)).exists();
+                looked.store(true, Ordering::Release);
                 (waited, String::from_utf8(out.text).unwrap(), open)
             });
             let turns = PacedTicks::default();
@@ -1045,6 +1154,10 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
             !unread.get(),
             "{name}: the line was flushed ahead of the park's end"
         );
+        assert!(
+            !early.get(),
+            "{name}: the owner was freed ahead of the look for an open record"
+        );
         assert_eq!((waited.exit, &waited.reasons[..]), (3, &[][..]), "{name}");
         assert!(!open, "{name}: no open record stands");
         assert_eq!(parks.get(), 1, "{name}");
@@ -1066,11 +1179,8 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
 /// reads in the turn whose clock reading is the limit gives none either.
 #[test]
 fn a_first_start_whose_hold_does_not_stand_inside_its_limit_prints_no_line_unwinds_and_exits_1() {
-    for (state, at_limit) in [(OPENS[0], false), (OPENS[1], false), (OPENS[0], true)] {
-        let row = format!(
-            "{}, a trip record in the last turn: {at_limit}",
-            state.name()
-        );
+    for ((state, name), at_limit) in [(OPENS[0], false), (OPENS[1], false), (OPENS[0], true)] {
+        let row = format!("{name}, a trip record in the last turn: {at_limit}");
         let cycle = Cycle::new();
         launched(&cycle, 1);
         let unit = unit_name(cycle.base(), 1);
@@ -1190,8 +1300,7 @@ fn a_first_start_prints_no_line_for_a_trip_record_of_another_run_cycle_start_sta
 #[test]
 fn the_second_start_of_a_cycle_opens_beside_the_first_start_s_trip_record_and_prints_no_instant_line()
  {
-    for state in OPENS {
-        let name = state.name();
+    for (state, name) in OPENS {
         let cycle = Cycle::new();
         launched(&cycle, 1);
         launched(&cycle, 2);
@@ -1249,8 +1358,8 @@ fn a_first_start_prints_no_line_for_a_confirmed_trip_record_beside_a_unit_that_e
 /// that stands, and so they are under each state of a fill, whose hold comes behind the open: `OPEN` and exit 0.
 #[test]
 fn an_armed_first_start_whose_owner_opened_with_no_hold_prints_no_line_unwinds_and_exits_1() {
-    let missed = OPENS.map(|state| (hold::Armed::First(state), 1));
-    let opens = FILLS.map(|state| (hold::Armed::First(state), 0));
+    let missed = OPENS.map(|(state, _)| (hold::Armed::First(state), 1));
+    let opens = FILLS.map(|(state, _)| (hold::Armed::First(state), 0));
     let rows = missed.into_iter().chain(opens);
     for (armed, exit) in rows.chain([(hold::Armed::Nothing, 0)]) {
         let cycle = Cycle::new();

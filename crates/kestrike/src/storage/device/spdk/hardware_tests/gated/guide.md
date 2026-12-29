@@ -203,11 +203,11 @@ the cache's own owner.
   later start ends `store` as well, with no write.
 - **`fill`**, the cell's case of that name, prints one line behind its last act, `FILLED` and a JSON object of
   `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
-  them, and exits 0. A plain fill that ends with another status prints no such line. Behind a gated owner's
-  open record whose start armed one of the six states of a fill, it prints `INSTANT` and the state's word
-  behind the confirmed record of the hold at which the owner parks. A fill that is cut there prints no
-  `FILLED`, and one that sent the whole pattern with no hold prints `FILLED` and exits 1; "The hold and the
-  trip record" states the line and the exits.
+  them, and exits 0. A plain fill that ends with another status prints no such line. A fill whose own
+  `KESTRIKE_CELL_INSTANT` names one of the six states of a fill, behind a gated owner's open record whose
+  start armed that state, prints `INSTANT` and the state's word behind the confirmed record of the hold at
+  which the owner parks. A fill that is cut there prints no `FILLED`, and one that sent the whole pattern
+  with no hold prints `FILLED` and exits 1; "The hold and the trip record" states the line and the exits.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
@@ -255,7 +255,7 @@ the cache's own owner.
 | Variable | Value |
 | --- | --- |
 | `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start`, its owner and, behind a gated owner's open record, the cell's `fill` read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either at the `start` and the owner. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. The cell's `fill` refuses no word behind a gated owner's open record: it takes the relay for a state of a fill that the last start armed, and every other word leaves it the plain fill. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. The cell's `fill` refuses no word behind a gated owner's open record: it takes the relay where its word names the state of a fill that the last start armed, and every other word leaves it the plain fill. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
@@ -640,25 +640,32 @@ park.
 Under `activation-write` and `root-slot-write` the start of the cycle's first tenure prints it, with no open
 record, beside a row of the units' listing that shows its unit as active: `start` sends that unit no stop,
 releases nothing of the device, drops the lifecycle lock and exits 3. Exit 0 is an open that stands, which
-this is not. That start is the cycle's first where every earlier one entered no tenure, and a later one
-where a start ahead of it left a start record alone; a start behind the recorded tenure asks for no hold
+this is not. That start need not be the first of the cycle: it is the start that finds no writes record and
+no start that entered a tenure, by the tenure records and the records that an owner alone writes, so it can
+stand behind a start that left its start record alone. A start behind the recorded tenure asks for no hold
 and waits for its open record. `successor_start` reads the hold as `start` does. Under the six states of a
-fill the cell's `fill` prints the line, behind the open record of the start that armed the state. Behind
-its line it exits 0 where it then sent every act, and where a call then ended with no reply or at its limit;
-it exits 1 for another error of a call. That call need not be the held act's: a suffix state can hold
-behind the act's acknowledgment, and the ledger tells which acts were acknowledged. The unit stays at the
+fill the cell's `fill` prints the line, behind the open record of the start that armed the state and under
+its own word for that state. A fill that printed the line exits 0 where every act was acknowledged, whether
+its `FILLED` line came ahead of the `INSTANT` line or behind it, and where a call ended with no reply or at
+its limit; it exits 1 for another error of a call. That call need not be the held act's: a suffix state can
+hold behind the act's acknowledgment, and the ledger tells which acts were acknowledged. The unit stays at the
 hold until the interruption or a `stop` ends it. A hold that the command does not read inside its limit
 gives no such line: `start` takes the cleanup of every failed wait, which stops its own unit and releases
 the device where the custody rules of the cell's usage text let it, and exits 1, and so it does where its
 owner opened with no hold, where the directory's sync failed and where its line was not taken; `fill` exits
 1, and a fill that sent the whole pattern with no hold, as behind an arming that ended unheld, prints
-`FILLED` and exits 1 with no `INSTANT`. The fill's limit while a call is outstanding is that call's own,
-which the calling thread reads: a hold that comes to stand as that limit passes can still get its line where
-the watcher reads it ahead of that thread, and the line is then true of the hold. A fill behind a start
-that armed no such hold, or under another word, is the plain fill, also under a mistyped word, which then
-sends the whole pattern. Where the records leave open what the last start armed, a writes record that does
+`FILLED` and exits 1 with no `INSTANT`. While a call of the fill is outstanding, the fill's limit is the end
+of that call: one limit behind a reading of the clock that the fill takes ahead of the request, so no later
+than the end the channel holds the call to. A hold whose confirmed record the fill first reads at or behind
+that end gives no line: the call ends at its limit and the fill exits 1. Behind a pattern it sent whole the
+fill waits one limit more for the record. A fill behind a start that armed no such hold, or under another
+word, is the plain fill, and so is one under a mistyped word. The plain fill watches for no hold: beside an
+owner that the start armed, the owner can still hold the write, and the fill's call then ends at its limit
+with no line. Where the records leave open what the last start armed, a writes record that does
 not read or whose arming line names another state than its header among them, `fill` exits 2 ahead of its
-connection. The crash exercise's `fill` prints `HELD`
+connection. The plain fill looks once more as it connects, since a start can publish its open between the two
+looks: where that look finds the arming, or such records, the fill has sent no act and exits 1. The crash
+exercise's `fill` prints `HELD`
 and `INSTANT` for its ten points, as "The point of a crash exercise's kill" states.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
@@ -793,8 +800,9 @@ record and records and holds nothing; under `control`, and with no instant, noth
 beside `cell-trip-pending`, and one of another
 tenure than the header of `cell-writes` states, by its run, cycle, start, start record and instant, are
 refused inputs of a command's admission: `start` and the owner exit 2. Behind its admission, the wait of
-`start` and of `fill` holds a trip record to its own run, cycle, start, start record and state:
-one of another tenure ends the command with exit 1 and no line. The admission's refusals stand under a named instant alone: a command
+`start` and of `fill` holds a trip record to its own run, cycle, start and state, and to the digest of the
+start record that stands at that start's ordinal: one of another tenure ends the command with exit 1 and no
+`INSTANT` line. A `fill` that sent the whole pattern has then still written its `FILLED` line. The admission's refusals stand under a named instant alone: a command
 that names no instant, or runs under `control`, reads neither record. A trip record's line is taken only
 where its range is one a device command names, in the shape of its state's write as the wrapper holds it
 (one unit at unit 8 for the activation record; one block of at most 16,384 bytes at byte 0 or at the byte

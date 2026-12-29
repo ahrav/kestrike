@@ -11971,7 +11971,7 @@ fn a_watcher_that_finds_no_record_leaves_the_fill_s_word_open_and_one_that_relay
     let (relayed, out, open) = turn();
     assert_eq!((relayed, open), (Ok(true), false), "the record stands");
     assert!(
-        out.ends_with(&format!("\nINSTANT {}\n", instant.word())),
+        out.ends_with("\nINSTANT payload-write-outstanding\n"),
         "{out}"
     );
     assert!(

@@ -994,7 +994,7 @@ fn a_watcher_relays_a_point_s_trip_record_under_an_open_word_and_inside_the_limi
     cycle.started(1, &given(point));
     let (dir, entry) = (cycle.dir(), cycle.dir().join(TRIP));
     let trip = kept_trip(&cycle, point).line();
-    let lines = format!("\nHELD {}\n\nINSTANT {}\n", trip.trim_end(), point.name());
+    let lines = format!("\nHELD {}\n\nINSTANT segment-write\n", trip.trim_end());
     let rows = [
         (false, None, true),
         (true, None, false),
