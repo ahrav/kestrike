@@ -1770,7 +1770,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         };
         let plan = Plan::of_range(&two, CpuSet::empty(), &part).expect("one range's owner plans");
         assert_eq!(plan.shaped().shape.table_depth, shape.table_depth);
-        plan.spdk().queue_pairs
+        (plan.spdk().queue_pairs, plan.storage.volume().pages_out)
     });
     assert_eq!(pairs[1], pairs[2]);
     page.states(&format!(
@@ -1778,7 +1778,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
          ranges asks {}; its table keeps the {} commands. One queue of a drive read 8.5 to 8.8 GB a second and two \
          of an odd and an even number 11.9 to 12.0, so an owner of one pair reaches the lower rate beside owners at \
          rest, and so can two busy ones whose queues are both odd or both even.",
-        pairs[0], pairs[1], shape.table_depth
+        pairs[0].0, pairs[1].0, shape.table_depth
+    ));
+    assert_eq!(local.storage.volume().pages_out, 3);
+    page.states(&format!(
+        "The count of three is that of an owner alone on its drive: each of two owners keeps {} out and each of three \
+         or four {}, by its own commands alone. An owner whose neighbours rest keeps its count until it starts again.",
+        pairs[0].1, pairs[1].1
     ));
     let caps = &local.owner;
     page.states(&format!(

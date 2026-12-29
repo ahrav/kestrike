@@ -101,11 +101,17 @@ fn the_owners_of_a_split_drive_ask_the_pairs_of_the_drive_and_keep_the_table_of_
         let (spdk, shaped) = (plan.spdk(), plan.shaped());
         (spdk.queue_pairs, spdk.queue_depth, shaped.gets)
     };
-    assert_eq!(asked(&alone), (2, 192, 168));
+    let pages = |plan: &Plan| plan.storage.volume().pages_out;
+    assert_eq!((asked(&alone), pages(&alone)), ((2, 192, 168), 3));
     assert_eq!(
         ranges.each_ref().map(asked),
         [(2, 192, 168), (2, 192, 168), (1, 192, 168), (1, 192, 168)],
         "two owners hold four pairs at the drive, and three or four owners one pair each"
+    );
+    assert_eq!(
+        ranges.each_ref().map(pages),
+        [2, 2, 1, 1],
+        "two owners keep four joined commands out, and three or four owners one each"
     );
 }
 

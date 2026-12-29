@@ -621,6 +621,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             metadata_commands: METADATA_COMMANDS as u32,
             write_join: 0,
             write_cut: 0,
+            pages_out: 0,
             payload_parts: 1,
             best_fit: false,
             hold_full: false,

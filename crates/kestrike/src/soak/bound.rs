@@ -644,6 +644,7 @@ pub(super) fn storage_config(
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
         write_cut: 0,
+        pages_out: 0,
         payload_parts: 1,
         best_fit: false,
         hold_full: false,
