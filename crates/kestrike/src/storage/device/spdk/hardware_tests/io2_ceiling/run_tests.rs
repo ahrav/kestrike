@@ -2,11 +2,11 @@
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
-use std::os::fd::AsFd;
+use std::io::{PipeReader, PipeWriter, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -213,9 +213,15 @@ fn a_figure_that_is_missing_or_in_another_form_refuses_every_line() {
     }
 }
 
-/// `fio-run` can exit 0 and leave a process of fio at work. Where the driver's wait meets the limit first, the run prints no line and its mark stays, and the wait has ended with that process still at work. Where the process ends within the limit, the run is whole, its mark leaves, and no process is left behind it. The wait takes the end of every child, so the case runs in a child of its own.
+/// `fio-run` can exit 0 and leave a process of fio at work. The process that the stand-in leaves here ends once it has read a word of the case's, and no time ends it. Where the driver's wait meets the limit first, the run prints no line and its mark stays, and the wait has ended with that process still at work. Where the process ends within the limit, the run is whole, its mark leaves, and no process is left behind it. The wait takes the end of every child, so the case runs in a child of its own.
 #[test]
 fn a_process_that_fio_run_leaves_keeps_the_mark_until_it_has_ended() {
+    /// The pipe that a left process reads its one word from. Its writing end closes with the case's process, which ends such a read too.
+    static WORD: LazyLock<(PipeReader, PipeWriter)> =
+        LazyLock::new(|| std::io::pipe().expect("a pipe"));
+    fn word_given() {
+        (&WORD.1).write_all(b"\n").expect("the word");
+    }
     let id = concat!(
         "storage::device::spdk::hardware_tests::io2_ceiling::run_tests::",
         "a_process_that_fio_run_leaves_keeps_the_mark_until_it_has_ended",
@@ -226,8 +232,12 @@ fn a_process_that_fio_run_leaves_keeps_the_mark_until_it_has_ended() {
         // A look with a clock at its limit, which waits for nothing.
         let look = || adopting()?.childless((&mut || Some(1), 1));
         let left = "a process that fio-run left is not known to have ended by the limit";
+        // The stand-in's shell opens the pipe ahead of the process that it leaves, and ends with exit 9 where it cannot.
+        let (own, pipe) = (std::process::id(), WORD.0.as_raw_fd());
+        let late =
+            format!("{{ head -n 1 <&3 > /dev/null 2>&1 & }} 3< /proc/{own}/fd/{pipe}").leak();
         let leaves = StandIn {
-            late: "sleep 2 < /dev/null > /dev/null 2>&1 &",
+            late,
             ..StandIn::WHOLE
         };
         adopting().expect("the adoption");
@@ -239,13 +249,17 @@ fn a_process_that_fio_run_leaves_keeps_the_mark_until_it_has_ended() {
         assert_eq!(record(&met)["cut"], left);
         assert_eq!((met.exit, met.proven, met.words.len()), (1, false, 1));
         assert_eq!(met.kept.as_deref(), Some(BOOT), "the mark");
-        // A wait that stayed until the process ended would have taken its end.
+        // A wait that stayed for the process would not have come back, since its word is not given yet.
         assert_eq!(look(), Err(left.to_owned()), "the process runs on");
+        word_given();
+        let ended = adopting().unwrap().childless((&mut || Some(0), 1));
+        assert_eq!(ended, Ok(()), "the first process ends on its word");
         let ran = StandIn {
             childless: |clock| {
                 let adopted = adopting()?;
                 let look = adopted.childless((&mut || Some(1), 1));
                 assert!(look.is_err(), "premise: a process is left at the wait");
+                word_given();
                 adopted.childless(clock)
             },
             ..leaves
