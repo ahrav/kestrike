@@ -496,7 +496,8 @@ impl Fleet<'_> {
             let ready = serving.is_some_and(|serving| {
                 serving.rising.is_none() && serving.owner.readiness() == Readiness::Live
             });
-            let requests = self.cells[cell].flip_requests;
+            let counted = &self.cells[cell];
+            let requests = counted.flip_requests + counted.void_requests;
             let state = match (serving.is_some(), stands, ready) {
                 (false, ..) => "none",
                 (true, false, _) => "ended",
