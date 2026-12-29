@@ -3761,11 +3761,10 @@ impl<'m> PutCore<'m> {
                 if held {
                     self.report.command_waits += 1;
                 }
-                let staged = || {
-                    let staged = fill.progress(volume);
-                    !staged.failed && staged.submitted_units < staged.len_units
-                };
-                if held || put.staged || (put.consumed == put.count() && (!moved || staged())) {
+                if held
+                    || put.staged
+                    || (put.consumed == put.count() && (!moved || fill.holds_staged(volume)))
+                {
                     let peer = put.peer;
                     self.wait_for(requests, volume, peer, Wait::Command);
                     if volume.write_room() == 0 {
@@ -3786,11 +3785,7 @@ impl<'m> PutCore<'m> {
             };
             let Some(mut held) = held else {
                 // A segment a refused submit left staged is retried before the next fragment arrives, so the PUT does not wait on its client for a write it holds.
-                let staged = fill.progress(volume);
-                if (put.staged || put.consumed == put.count())
-                    && !staged.failed
-                    && staged.submitted_units < staged.len_units
-                {
+                if (put.staged || put.consumed == put.count()) && fill.holds_staged(volume) {
                     match self.receive(put, volume, commands, Piece::Copied(&[], None)) {
                         Ok((_, wait)) => {
                             if let Some(wait) = wait {

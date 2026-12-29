@@ -909,6 +909,13 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             })
     }
 
+    pub(crate) fn holds_staged<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
+        (self.staging.as_ref())
+            .filter(|_| volume.serves(self.storage))
+            .and_then(|staging| volume.write_unsent(staging.set))
+            .unwrap_or(self.object.units() > 0)
+    }
+
     /// The cause a flush saved on this fill's write set when it ended a run of the set unwritten, classified as the receive path classifies a refused submit: `Closed` for closed admission, `Lost` on a lost volume, and otherwise `Refused`. `None` for a set that no flush refused, before staging or on another volume.
     pub fn flush_refusal<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<ReceiveError> {
         let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage))?;
