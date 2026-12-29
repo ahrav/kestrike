@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use super::handoff::{ISSUED, TRANSFERRED, acts};
 use super::{RECLAIM_INIT, arm, r_cas, r_takeover};
 use crate::fixtures::{self, case};
 use crate::json::{Integer, Object, Value};
@@ -10,13 +11,15 @@ use crate::python;
 use crate::quint_check::{Declaration, Refusal, Trace};
 
 const DIRECTORY: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
+const HANDOFF_DIRECTORY: &str = "crates/kestrike/src/host/handoff_replay_fixtures";
 const SEED: u64 = 0x7e00;
-const ACTIONS: [&str; 26] = [
+const ACTIONS: [&str; 27] = [
     "start",
     "decideAny",
     "decideOf",
     "reply",
     "timeout",
+    "settle",
     "command",
     "observe",
     "freshReport",
@@ -194,6 +197,8 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
     let rows = [
         recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
         recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
+        recipe("fresh_settles_ahead_of_the_late_copy", "fresh", &[&[fresh[0], "settle(1)", "decideOf(2)", "reply(2)", "freshReport(2)", "freshWrite(2)", "decideOf(1)", "command(2)"]]),
+        recipe("fresh_settles_behind_the_late_copy", "fresh", &[&[fresh[0], "settle(1)", "decideOf(1)", "decideOf(2)", "reply(2)"]]),
         recipe("fresh_timeout_then_commit", "fresh", &[&[fresh[0], "timeout(1)", "decideAny"]]),
         recipe("takeover_reaches_fb", "serving", &[&fence, &taken, &["command(2)", "command(1)", r#"observe(1, "laterTenure")"#, "command(2)"]]),
         recipe("takeover_unnamed_refuses", "serving", &[&[r#"takeoverStart("h3")"#], &fence, &[cas[0], "decideAny", "reply(3)"], &win3]),
@@ -221,7 +226,35 @@ pub fn replay_declaration() -> Result<Declaration, Refusal> {
     Declaration::new(DIRECTORY, "tenure", project(|recipe| recipe.binding())?)
 }
 
-pub(crate) fn fixture_traces() -> Result<Vec<fixtures::Trace>, String> {
+fn handoffs<T>(make: impl Fn(Recipe<'_>) -> T) -> [T; 3] {
+    let behind = |actions: &[&str]| [ISSUED.as_slice(), &acts(actions)].concat();
+    let committed = behind(&["decideAny", "transferTimeout(1)"]);
+    let uncommitted = behind(&["transferTimeout(1)"]);
+    [
+        ("handoffAcknowledged", TRANSFERRED.as_slice()),
+        ("handoffUnknownCommitted", &committed),
+        ("handoffUnknownUncommitted", &uncommitted),
+    ]
+    .map(|(name, actions)| {
+        make(Recipe {
+            name,
+            root: Root::Serving,
+            actions: actions.iter().map(String::as_str).collect(),
+        })
+    })
+}
+
+pub fn handoff_declaration() -> Result<Declaration, Refusal> {
+    let traces = handoffs(|recipe| recipe.binding())
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    Declaration::new(HANDOFF_DIRECTORY, "tenure", traces)
+}
+
+pub(crate) fn fixture_traces(handoff: bool) -> Result<Vec<fixtures::Trace>, String> {
+    if handoff {
+        return Ok(handoffs(|recipe| recipe.writer()).into());
+    }
     project(|recipe| Ok(recipe.writer())).map_err(|error| error.to_string())
 }
 

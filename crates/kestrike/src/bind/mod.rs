@@ -182,8 +182,8 @@
 //!   the host holds them, each main-table route whose preferred source is
 //!   one of them. That lock is taken last, behind the owner lock and the
 //!   device locks, and nothing is acquired under it.
-//!   It waits for its holder, for 180 seconds at the most, where every
-//!   other lock of the module refuses at once. A replay keeps it for one
+//!   It waits for its holder, for 180 seconds at the most, where the owner
+//!   lock and the device locks refuse at once. A replay keeps it for one
 //!   route read and the route commands behind it, and a bind for the
 //!   ENI's second check and the driver writes of its move. A route of the
 //!   recorded key that
@@ -365,6 +365,8 @@ mod fake_links;
 #[cfg(test)]
 mod fake_neighbors;
 #[cfg(test)]
+mod fake_routes;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
@@ -380,6 +382,7 @@ mod guest_tests;
 mod held_directory;
 #[cfg(test)]
 pub(crate) mod held_directory_tests;
+mod held_memory;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
@@ -422,11 +425,16 @@ mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+#[cfg(test)]
+mod marked_directory_tests;
 mod metadata;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
+mod names;
+#[cfg(test)]
+mod names_tests;
 #[cfg(test)]
 mod neighbor_listing_tests;
 #[cfg(test)]
@@ -456,7 +464,7 @@ mod record_reads_tests;
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
-mod refusal_marker_tests;
+pub(crate) mod refusal_marker_tests;
 #[cfg(test)]
 mod release_listing_tests;
 #[cfg(test)]
@@ -490,6 +498,8 @@ mod rings_closing_tests;
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
@@ -554,7 +564,7 @@ pub use binder::SESSION_SPAN;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
     OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
     VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path, prepare_state_dir,
     private_state_dir, shell_word,
@@ -577,6 +587,9 @@ pub(crate) use held_directory::{
 };
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
+pub(crate) use held_memory::ScratchStart;
+pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing};
+#[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
 pub use host::{
@@ -598,19 +611,21 @@ pub use lock::{
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
-pub use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
 };
 pub use mappings::{
-    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding,
+    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NOT_THE_WRITER,
+    NvmeBinding, left_in_place,
 };
+pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use names::NamesRefusal;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use owner_budgets::node_of;
 pub use owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seat, Seating};

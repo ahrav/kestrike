@@ -187,7 +187,7 @@ pub(super) struct Side {
     bins: BTreeMap<u64, u64>,
 }
 
-fn summed(one: u64, other: u64) -> Result<u64, String> {
+pub(super) fn summed(one: u64, other: u64) -> Result<u64, String> {
     let sum = one.checked_add(other);
     sum.ok_or_else(|| format!("fio states the counts {one} and {other}, whose sum passes 64 bits"))
 }

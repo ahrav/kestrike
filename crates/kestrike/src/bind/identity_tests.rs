@@ -10,6 +10,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -22,7 +23,7 @@ use super::fixture::{
     ring_info, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::Host;
-use super::identity::{Controller, ControllerIdentity, IdentityError, Try, walk_label};
+use super::identity::{Controller, ControllerIdentity, IdentityError, TABLE_READ, Try, walk_label};
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::reading_label_tests::printed;
@@ -8265,6 +8266,71 @@ fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
             false,
         );
         assert_eq!(read(links, false), refused, "{links:?}");
+    }
+}
+
+const LISTED_ONCE: &str =
+    "20 20 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+const LISTED_TWICE: &str = "20 20 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n\
+                            21 20 0:26 / /mnt rw - tmpfs tmpfs rw\n";
+
+fn judged_over(tables: &[&str]) -> (bool, usize) {
+    let fixture = Fixture::new(512);
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    fixture.file("proc/thread-self/mountinfo", tables[0]);
+    let reads = Rc::new(Cell::new(0));
+    let next = {
+        let reads = Rc::clone(&reads);
+        let later: Vec<String> = tables[1..].iter().map(|&table| table.to_owned()).collect();
+        move |table: &Path| {
+            if let Some(text) = later.get(reads.get()) {
+                fs::write(table, text).unwrap();
+            }
+            reads.set(reads.get() + 1);
+        }
+    };
+    TABLE_READ.set(Some(Box::new(next)));
+    let admitted = fixture.host.kernel(&seqnum).is_ok();
+    TABLE_READ.set(None);
+    (admitted, reads.get())
+}
+
+#[test]
+fn a_mount_table_that_lists_an_id_twice_is_read_again_at_most_twice() {
+    let twice = LISTED_TWICE;
+    assert_eq!(judged_over(&[LISTED_ONCE, twice]), (true, 1), "premise");
+    assert_eq!(
+        judged_over(&[twice, LISTED_ONCE]),
+        (true, 2),
+        "an ID listed twice at the first read alone"
+    );
+    assert_eq!(
+        judged_over(&[twice, twice, LISTED_ONCE]),
+        (true, 3),
+        "an ID listed twice at the first two reads"
+    );
+    assert_eq!(
+        judged_over(&[twice, twice, twice, LISTED_ONCE]),
+        (false, 3),
+        "an ID listed twice at each of the three reads"
+    );
+}
+
+#[test]
+fn a_mount_table_with_another_fault_than_an_id_listed_twice_is_refused_at_its_first_read() {
+    let looped =
+        "20 21 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+    let unparsed = format!("{LISTED_ONCE}22 20 0:26 / /mnt rw\n");
+    let unparsed_twice = format!("{LISTED_TWICE}22 20 0:26 / /mnt rw\n");
+    for (fault, table) in [
+        ("a loop of parent links", looped),
+        ("a record with no separator", &unparsed[..]),
+        (
+            "a record with no separator beside an ID listed twice",
+            &unparsed_twice[..],
+        ),
+    ] {
+        assert_eq!(judged_over(&[table, LISTED_ONCE]), (false, 1), "{fault}");
     }
 }
 

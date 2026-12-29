@@ -63,7 +63,7 @@ for block in "$dir"/sys/block/*; do
   flock -x -w 0.5 "$dir/drive$minor" true || { echo "kestrike-bind: identity: in-use device=drive$minor" >&2; exit 1; }
   echo "$minor" > "$state/minor"
   {
-    echo "format=4"
+    echo "format=5"
     echo "nvme.volume=$volume"
     echo "nvme.bdf=$(cat "$block/device/address")"
     echo "nvme.nsid=$(cat "$block/nsid")"
@@ -74,6 +74,7 @@ for block in "$dir"/sys/block/*; do
     echo "nvme.kind=$kind"
     echo "nvme.serial=$serial"
     echo "nvme.pci=1d0f:8061"
+    echo "nvme.mark=7"
   } > "$state/mappings"
   rm "$block" "$dir/dev/${block##*/}"
   mv "$dir/sys/dev/block/259:$minor" "$dir/bound$minor"
@@ -297,6 +298,7 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         ),
         ("identity: kind-pci kind=ebs pci=1d0f:0065", 1, true),
         ("identity: namespaces count=2", 1, true),
+        ("identity: namespaces count=0", 1, false),
         ("identity: kind-model kind=nvme model=unreadable", 1, false),
         ("identity: kind-pci kind=nvme pci=unreadable", 1, false),
         ("Group", 1, false),
@@ -815,11 +817,18 @@ fn the_standard_error_of_kestrike_bind_and_of_fio_has_its_room_ahead_of_their_st
 #[test]
 fn a_start_whose_standard_error_gets_no_room_is_refused() {
     let cell = seated("measure-raw-no-room");
-    let program = std::process::Command::new("/bin/true");
-    let refused = Started::new(program, &cell.at("run"), "fio", 1 << 62).err();
-    let refusal = refused.expect("no room of that size");
-    let cause = "fio does not start: its standard error has no room of 4611686018427387904 bytes: ";
+    let mark = cell.at("started");
+    let mut program = std::process::Command::new("/bin/sh");
+    program.args(["-c", ": > \"$0\""]).arg(&mark);
+    let refused = Started::new(program, &cell.at("run"), "fio", 0).err();
+    let refusal = refused.expect("no room of no bytes");
+    let cause = "fio does not start: its standard error has no room of 0 bytes: ";
     assert!(refusal.starts_with(cause), "{refusal}");
+    let cutoff = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < cutoff && !mark.exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!mark.exists(), "the program started");
 }
 
 #[test]
@@ -1820,17 +1829,27 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
     }
     let unread = "None => f.write_str(\"unreadable\"),";
     assert_eq!(identity.matches(unread).count(), 2);
+    holds(
+        &identity,
+        "Self::Namespaces(count) => write!(f, \"namespaces count={count}\"),",
+    );
+    holds(
+        &identity,
+        "field.truncate(field.trim_end_matches(' ').len());",
+    );
     let keys = |text: &str, ahead: &str| -> Vec<String> {
         let keys = text.split(ahead).skip(1);
         let keys = keys.filter_map(|key| key.split_once(['=', '"']));
         keys.map(|(key, _)| key.to_owned()).collect()
     };
-    let declared = mappings.split_once("const NVME: [&str; 10] = [");
+    let declared = mappings.split_once("const NVME: [&str; 11] = [");
     let declared = declared.and_then(|(_, list)| list.split_once("];"));
-    let declared = keys(declared.expect("the binder's keys").0, "\"nvme.");
+    holds(&mappings, "const NVME_MARK: &str = \"nvme.mark\";");
+    let declared = declared.expect("the binder's keys").0;
+    let declared = keys(&declared.replace("NVME_MARK", "\"nvme.mark\""), "\"nvme.");
     assert_eq!(keys(BINDER, "echo \"nvme."), declared);
-    holds(&mappings, "const FORMAT: &str = \"4\";");
-    holds(BINDER, "echo \"format=4\"");
+    holds(&mappings, "const FORMAT: &str = \"5\";");
+    holds(BINDER, "echo \"format=5\"");
     let compared = keys(include_str!("spdk.rs"), "(\"nvme.");
     assert_eq!(compared, ["bdf", "nsid", "serial", "capacity"]);
     assert!(compared.iter().all(|key| declared.contains(key)));

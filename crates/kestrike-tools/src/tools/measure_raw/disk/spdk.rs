@@ -204,10 +204,17 @@ impl Started {
         let (out, err) = (unnamed().map_err(failed)?, unnamed().map_err(failed)?);
         let reserved = libc::off_t::try_from(room).map_err(io::Error::other);
         let reserved = reserved.and_then(|room| {
-            // SAFETY: `fallocate` takes the descriptor that `err` holds open and three integers.
-            match unsafe { libc::fallocate(err.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, room) } {
-                0 => Ok(()),
-                _ => Err(io::Error::last_os_error()),
+            loop {
+                // SAFETY: `fallocate` takes the descriptor that `err` holds open and three integers.
+                match unsafe {
+                    libc::fallocate(err.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, room)
+                } {
+                    0 => return Ok(()),
+                    _ => match io::Error::last_os_error() {
+                        error if error.kind() == io::ErrorKind::Interrupted => {}
+                        error => return Err(error),
+                    },
+                }
             }
         });
         reserved.map_err(|error| {
@@ -312,7 +319,9 @@ impl Seat {
             Ok(Some(status)) => {
                 let said = binder.log().unwrap_or_else(|unread| unread);
                 let own = said.split("; ").find(|line| !opens(line, &NOTICES));
-                let own = own.filter(|line| !line.ends_with("unreadable"));
+                let own = own.filter(|line| {
+                    !line.ends_with("unreadable") && !line.ends_with("namespaces count=0")
+                });
                 let own = own.unwrap_or_default();
                 let answer = match status.code() {
                     Some(1) if opens(own, &IN_USE) => Answer::InUse,
