@@ -526,6 +526,7 @@
             "failover::rollout::tests::ended::an_owner_s_present_exit_that_reads_overtaken_halts_takeover_and_keeps_the_slot",
             "failover::rollout::tests::outrun::a_restart_that_ended_so_is_delivered_by_no_later_gate",
             "failover::rollout::tests::outrun::a_restart_whose_tenure_ended_by_itself_ends_and_the_release_takes_the_next_tenure",
+            "failover::rollout::tests::outrun::an_unsent_restart_whose_owner_moved_on_keeps_its_place_until_that_owner_serves",
             "failover::rollout::tests::owner_ends::a_gate_that_takes_the_record_keeps_the_count_and_one_over_the_log_counts_no_end_it_did_not_see",
             "failover::rollout::tests::owner_ends::a_second_end_by_fault_behind_the_release_s_restarts_halts_and_no_other_rise_does",
             "failover::rollout::tests::owner_ends::a_tick_refused_at_the_bound_of_the_kept_baselines_counts_an_end_and_halts",
