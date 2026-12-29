@@ -2645,6 +2645,195 @@ fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
     }
 }
 
+/// Histories that pass where a failure is due, each beside the nearest
+/// history that fails. They register what the check leaves
+/// ([`super::retention`]): a check that reads a label of the cut that a
+/// tenure above the capture publishes again once for the cut and once for
+/// that tenure, that asks one order over the activations of a cut, and that
+/// joins an omission with another label's use, turns the passing arms.
+///
+/// T0 attempts A at version one with the witness and at version three
+/// without it, and B at version two with the witness, and the cut captures
+/// both. T1 attempts A at version five, times out a cover of versions two
+/// and three, ends B by expiry and restores A. An acknowledged cover of
+/// versions one to three and a hit of A follow. The restore stands on
+/// version three, the end of B needs the first cover landed, and that cover
+/// takes version three out, so a failure at the restore is due. The history
+/// passes, with the attempt at version five timed out or acknowledged. It
+/// fails at the restore with the first cover acknowledged, and at the end
+/// of B with no first cover.
+///
+/// In the third history the cut captures A at version one and B at version
+/// two, each with the witness. T1 attempts A at version three, times out a
+/// cover of versions two and three and hits A. T2 activates from the same
+/// cut, and B ends there by expiry. The hit needs version three uncovered
+/// and the end of B needs the cover landed, so a failure at the end of B is
+/// due. The history passes, and fails at the hit with the cover
+/// acknowledged.
+///
+/// In the fourth history the cut captures A at version three without the
+/// witness and B at version two with it. T1 attempts B at version four and
+/// hits B, and no row of T1 names A. With version two landed the hit is the
+/// live-only B's, and with it refused nothing removed A, which T1 omits, so
+/// a failure is due. The history passes, and fails at the hit without T1's
+/// attempt. Behind a timed-out cover of versions three and four, which
+/// takes T1's attempt out where it removes A, `check` passes the history as
+/// well and the account leaves it undecided.
+#[test]
+fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
+    use super::outcome::VisibilityCause::Expiry;
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1, T2};
+    let closes = |s: &mut Script, open: Open, outcome: Outcome| {
+        if outcome == ACK {
+            s.close(open, Some(ACK));
+        } else {
+            s.close_custody(open, outcome);
+        }
+    };
+    let both = Cover::Range { lo: 2, hi: 3 };
+    // The first history with T1's attempt of A closed as `own` and its
+    // first cover as `cover`.
+    let restored = |own: Outcome, cover: Option<Outcome>| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        attempt(&mut s, 3, None);
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(5);
+        closes(&mut s, publication, own);
+        if let Some(outcome) = cover {
+            let mut invalidation = s.begin_invalidate(K);
+            invalidation.set_covers(both);
+            closes(&mut s, invalidation, outcome);
+        }
+        s.ended(K, B, Expiry);
+        s.restore(K, A, CUT);
+        let mut invalidation = s.begin_invalidate(K);
+        invalidation.set_covers(Cover::Range { lo: 1, hi: 3 });
+        s.close(invalidation, Some(ACK));
+        hit_at(&mut s, 1);
+        s.finish()
+    };
+    // The third history with T1's cover closed as `cover`.
+    let activated_twice = |cover: Outcome| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        attempt(&mut s, 3, None);
+        let mut invalidation = s.begin_invalidate(K);
+        invalidation.set_covers(both);
+        closes(&mut s, invalidation, cover);
+        hit_at(&mut s, 1);
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        s.ended(K, B, Expiry);
+        s.finish()
+    };
+    // The fourth history with T1's attempt of B where `retry`, and behind it
+    // a timed-out cover of version three to `cover`. T0 attempts A ahead of
+    // B without the cover, and behind it with one.
+    let omitted = |retry: bool, cover: Option<u64>| {
+        let mut s = Script::new();
+        if cover.is_none() {
+            attempt(&mut s, 3, None);
+        }
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        if cover.is_some() {
+            attempt(&mut s, 3, None);
+        }
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if retry {
+            attempt_of_b(&mut s, 4, None);
+        }
+        if let Some(hi) = cover {
+            let mut invalidation = s.begin_invalidate(K);
+            invalidation.set_covers(Cover::Range { lo: 3, hi });
+            s.close_custody(invalidation, TIMED_OUT);
+        }
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+        s.end_lookup(lookup, HIT, Some(B));
+        s.finish()
+    };
+    let shown = |history: &History| {
+        let told = |verdict| match verdict {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(failed) => Some((failed.rule.text(), failed.op)),
+            verdict @ Verdict::Inconclusive(_) => panic!("{verdict:?}"),
+        };
+        let account = preserved(history).map(|_| None).unwrap_or_else(told);
+        assert_eq!(account, told(check(history)), "the account");
+        account
+    };
+    let passes = [
+        (
+            "a restore, the attempt timed out",
+            restored(TIMED_OUT, Some(TIMED_OUT)),
+        ),
+        (
+            "a restore, the attempt acknowledged",
+            restored(ACK, Some(TIMED_OUT)),
+        ),
+        ("two activations", activated_twice(TIMED_OUT)),
+        ("an omission beside a use", omitted(true, None)),
+    ];
+    for (case, history) in &passes {
+        assert_eq!(shown(history), None, "{case}");
+    }
+    let covered = omitted(true, Some(4));
+    let passed = check(&covered);
+    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+    let account = preserved(&covered).map(|_| ());
+    assert!(
+        matches!(
+            account,
+            Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. }))
+        ),
+        "{account:?}"
+    );
+    let fails = [
+        (
+            "a restore beside an acknowledged cover",
+            restored(TIMED_OUT, Some(ACK)),
+            (ActionKind::Restore, A),
+        ),
+        (
+            "a restore and an end with no cover",
+            restored(ACK, None),
+            (ActionKind::VisibilityEnded, B),
+        ),
+        (
+            "two activations beside an acknowledged cover",
+            activated_twice(ACK),
+            (ActionKind::Lookup, A),
+        ),
+        (
+            "a use beside an omission with no attempt of the tenure",
+            omitted(false, None),
+            (ActionKind::Lookup, B),
+        ),
+    ];
+    for (case, history, (kind, label)) in &fails {
+        let row =
+            (history.rows().iter()).rfind(|row| row.kind == *kind && row.label == Some(*label));
+        let due = (
+            "a recovery restored a live-only entry",
+            row.expect("the row").op,
+        );
+        assert_eq!(shown(history), Some(due), "{case}");
+    }
+}
+
 /// A removal of a live-only entry's label in T1, which restores nothing of
 /// its key, selects a member that T1 held.
 ///

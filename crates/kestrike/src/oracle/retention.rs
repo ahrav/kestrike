@@ -115,7 +115,9 @@
 //! A use of a live-only entry's key and label in the activated tenure shows
 //! that the tenure held the member, and fails as a restore of it whether or
 //! not a restore row records it (`Retained::LiveOnlyRead`): a hit, an
-//! expired lookup, a recorded expiry, a visibility end, or a logical
+//! expired lookup, a recorded expiry, a visibility end, recorded or implied
+//! by a slot's release that names the key, the label and a cause, or a
+//! logical
 //! eviction invoked behind the tenure's first restore from the cut. A
 //! visibility end is a notice and no removal by itself. It selects a
 //! resident label or reports what took the label out before it, so it shows
@@ -145,7 +147,8 @@
 //! eviction does, unless it may report a removal recorded ahead of the
 //! capture ([`ends_residence`]).
 //!
-//! What explains two labels of one key has to hold in one legal order. It
+//! Within one activation, what explains two labels of one key has to hold in
+//! one legal order. It
 //! covers each live-only label that the activated tenure uses, by a
 //! publication of that tenure, and each label it restores, by a publication
 //! without the witness that the cut can hold. Another captured label that
@@ -216,10 +219,18 @@
 //! - Where no publication lands, the search says which cancelled or
 //!   timed-out effects can take hold at all. It has no publication to place
 //!   one beside, so the rules above say whether one removes the entry.
-//! - Each omitted entry of a key is classed by a search of its own, and no
-//!   one legal order need join two omissions.
+//! - Each omitted entry of a key is classed by a search of its own. No one
+//!   legal order need join two omissions, or an omission and another
+//!   label's use or restore.
 //! - The key search holds no capture row, so a publication of the activated
 //!   tenure can explain a use of a label that the cut already holds.
+//! - A label that the cut holds and that a tenure above the capture
+//!   publishes again, acknowledged or not, is read once. Where the activated
+//!   tenure restores a label and attempts a publication of it too, the
+//!   restore can pass though every version that the cut can hold is
+//!   covered, and the label can fail to count in the joint order.
+//! - The joint order is asked inside one activation. Two activations of one
+//!   cut can show two labels that no one order holds.
 //! - A search that stops at its bound leaves the entry neither required nor
 //!   live-only. Where the class turns on its answer, its reason is the
 //!   verdict unless a judgment fails: it is Inconclusive and never a pass.
