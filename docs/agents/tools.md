@@ -5104,10 +5104,12 @@ data of each drive it names.
   instance type differ from host to host by more than the bars.
 - A pair takes the length of both sides, twice the 60 seconds of rest and the condition's refresh twice. While the
   command runs it prints causes on standard error alone, and `DIR/series` holds the sides that ended.
-- The cache's side is a short run of `kestrike-measure measure`, so it shows nothing of a restart or a refill.
+- The cache's side is a short run of `kestrike-measure measure`, or of `kestrike-measure kinds-measure` for the
+  kinds `nvme` and `hdd`, so it shows nothing of a restart or a refill.
 - The volume and the owner's keys bound a population. A load whose counted part would hold under five seconds is
-  refused ahead of the first write, with the count of objects that fit. Several drives, and a sweep of another boot,
-  plan again from the raw point, so there the same refusal can stand behind the condition and that point.
+  refused ahead of the first write, with the count of objects that fit. Several drives, a sweep of another boot, and
+  one whose held rung stands fewer seconds into its load than `--burst-s` plan again from the raw point, so there
+  the same refusal can stand behind the condition and that point.
 - A fill at saturation takes one drive. The raw side leaves out each drive's own part of the burst's bytes, and the
   cache's side the first bytes of the host, and the two part where drives differ.
 - Where the command ends with no proof that an owner gave its drive back, reboot the host before you name the drive
