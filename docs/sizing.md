@@ -15,23 +15,27 @@ test target `failover_unit` reads this page. It fails for a figure of three
 digits or more that the case does not state, and for a sentence that the
 case builds from the code and the page does not hold.
 
-**What exists today: no program of this tree starts an owner that a client
-can reach, in a default build or in a lab build.** `kestrike-owner` refuses every invocation with
-exit status 2 unless it is built under the cfg `kestrike_lab`, which no
-manifest, Cargo configuration, workflow or unit file sets
+**What exists today: no default build of this tree starts an owner.**
+`kestrike-owner` refuses every invocation with exit status 2 unless it is
+built under the cfg `kestrike_lab`, which no manifest, Cargo configuration,
+workflow or unit file sets
 (`crates/kestrike-aws/src/bin/kestrike-owner/main.rs`). Under that cfg its
-word `run` ends ahead of the dataplane on every host, where the claim of its
-mapped device is refused
-(`crates/kestrike-aws/src/bin/kestrike-owner/run/mod.rs`). The takeover and
-the volume replacement that this page describes run in the crate's test
-builds alone, and the reconciler service observes and plans with no store
-write and no mutating provider call
-([the reconciler guide](agents/reconciler.md)).
+word `run` takes the bound claim of its mapped device ahead of the dataplane
+(`crates/kestrike-aws/src/bin/kestrike-owner/run/mod.rs`): the claim holds the
+function at the recorded address to the mark that a record of mappings format
+5 states, and it is refused over a record of format 4, which states none. On
+one host of the kind `ebs` an owner of a lab build answered a client's
+requests this way, over first shard and volume records that a program outside
+this tree had made, since no program of this tree makes them. The takeover and
+the volume replacement that this page describes run in the crate's test builds
+alone, and the reconciler service observes and plans with no store write and
+no mutating provider call ([the reconciler guide](agents/reconciler.md)).
 [What production use still needs](agents/hosted-client.md#what-production-use-still-needs)
-lists the gates. So this page sizes a zone that no program starts.
-No run on a device stands behind a figure here. The page states no
-throughput and no latency of a request. The one time it gives for an outage,
-a lost host's, is a sum of the zone loop's constants
+lists the gates. So this page sizes a zone that no program starts. No run on a
+device stands behind a figure here, but for the time of a restart in
+[How a tenure ends](#how-a-tenure-ends) that says so. The page states no
+throughput and no latency of a request. The time it gives for a lost host is a
+sum of the zone loop's constants
 ([When a host or a volume is lost](#when-a-host-or-a-volume-is-lost)).
 
 ## What one owner holds
@@ -1099,12 +1103,14 @@ A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
 for this page. The agent gives a restart 60 seconds.
 
-So an owner that rolls under a steady load restarts once for each region
-of delta blocks that its changes fill
-([How a tenure ends](#how-a-tenure-ends)): each 45 minutes at 6 blocks a
-second and 4,096 keys or more, and about every 50
-seconds where no standby is named and each tenure fills its blocks.
-No document gives the whole time an owner is dark across a restart:
+So an owner that rolls under a steady load restarts once for each region of
+delta blocks that its changes fill ([How a tenure ends](#how-a-tenure-ends)):
+each 45 minutes at 6 blocks a second and 4,096 keys or more, and about every
+50 seconds where no standby is named and each tenure fills its blocks. No
+document bounds the whole time an owner is dark across a restart. On one host
+with a full `io2` volume of 8 GiB, a restart by hand with no load took about
+one second from the stop to the next answered GET, and a planned one under a
+fill about as long.
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
 

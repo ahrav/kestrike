@@ -581,12 +581,12 @@ fn a_child_killed_by_sigkill_leaves_its_mark_and_its_files_and_the_next_start_is
 
     let shown = Some(("i-0123456789abcdef0", BOOT));
     let ahead = marked_ahead(&state, shown);
-    let refused = quiet_boot(&Host::system(), &lock, shown, None, &ahead, &pool).unwrap_err();
+    let refused = quiet_boot(&Host::system(), &lock, shown, &ahead, &pool).unwrap_err();
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
     let said = format!(
         "cell-unstopped holds this boot's id: a process may have taken this state directory's device in this \
-         boot, and no proof of a quiet controller lifts the mark: the mapped device entry carries no mark of \
-         the instance its bind bound; {stand} and stay while the pool stays mounted and the files are left; \
-         reboot the host before the next start"
+         boot, and no proof of a quiet controller lifts the mark: the mappings: Io({absent:?}); {stand} and \
+         stay while the pool stays mounted and the files are left; reboot the host before the next start"
     );
     assert_eq!(refused, said);
     assert!(

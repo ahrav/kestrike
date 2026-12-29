@@ -334,6 +334,7 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The terms of [`ValidatedConfig::structural_floor`] as this storage recorded them from its configuration, or `None` unless the storage is live.
+    /// `ceiling` is the placeable units of an empty payload of one part. Validation held `low_units` to [`ValidatedConfig::placeable_ceiling`], which is at most that value.
     pub(crate) fn floor_terms(&self) -> Option<super::config::FloorTerms> {
         let pool = self.live_pool()?;
         Some(super::config::FloorTerms {
@@ -341,7 +342,9 @@ impl<P: Platform> Storage<P> {
             record_units: pool.image.largest_units,
             ceiling: super::extent::empty_placeable(
                 pool.descriptor().geometry.payload_units(),
+                0,
                 pool.image.largest.units(0),
+                1,
             ),
             marks: pool.watermarks(),
         })
@@ -1109,6 +1112,22 @@ impl Pool {
             .expect("a sequence holds every extent its lookup names");
         access.release();
         Some(ExtentLocator::from_bits(bits))
+    }
+
+    /// `sequence_hint` returns the locator at `index` of the prefix that `id`'s slot names, read under one [`try_lock_quiet`](Self::try_lock_quiet).
+    /// It returns `None` if `try_lock_quiet` fails, the slot's locator does not decode as `Held::Sequence`, `prefix(block, id, count)` fails, or `index` falls outside the returned prefix.
+    pub(super) fn sequence_hint(&self, id: AllocationId, index: u32) -> Option<ExtentLocator> {
+        let mut access = self.try_lock_quiet().ok()?;
+        let mut tables = access.tables();
+        let bits = match Held::decode(tables.held_locator(id.slot().0)) {
+            Some(Held::Sequence { block, count }) => {
+                (tables.blocks().prefix(block, id, count).ok())
+                    .and_then(|prefix| prefix.get(index as usize).copied())
+            }
+            _ => None,
+        };
+        access.release();
+        bits.map(ExtentLocator::from_bits)
     }
 
     /// The headroom watermarks, or `None` for a storage configured without

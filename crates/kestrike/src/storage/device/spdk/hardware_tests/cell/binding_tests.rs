@@ -12288,7 +12288,7 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     let lock = locked(&state);
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let unread = match before.0.starts_with(b"format=3\n") {
-        true => "the mappings file: OtherVersion { record: 3, build: 4 }",
+        true => "the mappings file: OtherVersion { record: 3, build: 5 }",
         false => "the mappings file: Version",
     };
     let read = held(&lock, pair).unwrap_err();
