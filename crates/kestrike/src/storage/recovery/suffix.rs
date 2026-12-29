@@ -9,10 +9,11 @@
 //!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
 //!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
 //!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued. Each resend writes the failed
-//!   command's exact LSN range, preserving each block's unit bytes across attempts. OPEN-JOINS: in a log that paces no
-//!   seal, a command that takes every sealed block seals the open block and carries it where that block already held a
-//!   record when the command before it was taken. A block that opened since then stays open. A command that ends at the
-//!   region's last unit, a resend, and a command whose next block the share refuses leave the open block open.
+//!   command's exact LSN range, preserving each block's unit bytes across attempts. OPEN-JOINS: in a log that
+//!   [`joins`](SuffixLog::joins), a command that takes every sealed block seals the open block and carries it once that
+//!   block has waited its flush interval and its pace. A younger block stays open and takes further records. A command
+//!   that ends at the region's last unit, a resend, and a command whose next block the share refuses leave the open
+//!   block open.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -209,8 +210,10 @@ pub struct SuffixLog {
     region: (u64, u64, u64),
     /// The block identity's crc and shard, kept after a close so the sealed blocks still encode.
     identity: Option<(Crc32c, Shard)>,
-    /// Whether the open block already held a record when the last command was taken.
-    waited: bool,
+    /// Whether the open block had waited its flush interval and its pace at the last [`flush_due`](Self::flush_due).
+    aged: bool,
+    /// `joined` permits a command that takes every sealed block to carry the aged open block (OPEN-JOINS).
+    joined: bool,
     /// The layout the log opened over, whose delta region maps each block to its prefix unit; kept after a close,
     /// so the delta writer checks it against the layout its volume admits for every block it drains.
     layout: Option<Layout>,
@@ -396,6 +399,7 @@ impl SuffixLog {
     pub fn close(&mut self) {
         let packer = Packer::under(self.packer.write());
         (self.open, self.opened, self.packer) = (None, None, packer);
+        self.aged = false;
     }
 
     pub fn covered(&mut self, floor: u64) {
@@ -879,7 +883,7 @@ impl SuffixLog {
                 payload,
             });
             self.head += 1;
-            self.waited = false;
+            self.aged = false;
             let (cost, lead) = self.pace;
             let most = since
                 .saturating_add(lead)
@@ -910,14 +914,14 @@ impl SuffixLog {
         self.collect(self.opened.unwrap_or_default());
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
-    /// durability.
+    /// Seals the open block when its oldest record has waited the flush interval and the pace, and no sealed block
+    /// awaits durability. While sealed blocks await durability, OPEN-JOINS governs when a command carries the aged open
+    /// block.
     pub fn flush_due(&mut self, now: u64) {
-        if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
-            && self.sealed.is_empty()
-            && now.saturating_sub(opened) >= u64::from(limits.flush_ns)
-            && now >= self.paced(opened)
-        {
+        self.aged = (self.open.zip(self.opened)).is_some_and(|((limits, _), opened)| {
+            now.saturating_sub(opened) >= u64::from(limits.flush_ns) && now >= self.paced(opened)
+        });
+        if self.aged && self.sealed.is_empty() {
             self.seal_open();
         }
     }
@@ -947,11 +951,9 @@ impl SuffixLog {
         (self.take_within(&mut share, 0, unit)).map(|(lsn, _)| lsn)
     }
 
-    /// Whether the open block goes with a command that takes every sealed block: `rest_ns` is 0, so the log paces no
-    /// seal, and the block already held a record when the command before this one was taken (OPEN-JOINS).
-    fn joins(&self) -> bool {
-        let unpaced = self.open.is_some_and(|(limits, _)| limits.rest_ns == 0);
-        unpaced && self.opened.is_some() && self.waited
+    /// Sets whether a command that takes every sealed block carries the aged open block (OPEN-JOINS).
+    pub fn joins(&mut self, joined: bool) {
+        self.joined = joined;
     }
 
     /// `now` is the volume's poll tick, the clock the share's
@@ -989,7 +991,7 @@ impl SuffixLog {
         let mut taken = 0;
         for unit in units.iter_mut().take(most) {
             let opens = taken == self.sealed.len();
-            if opens && !self.joins() {
+            if opens && !(self.joined && self.aged) {
                 break;
             }
             let turns = taken > 0 && j > 0 && (first + taken as u64).is_multiple_of(j);
@@ -1017,7 +1019,6 @@ impl SuffixLog {
             return None;
         }
         (self.outstanding, self.sent) = (Some(first), taken as u32);
-        self.waited = self.opened.is_some();
         Some((first, taken))
     }
 
