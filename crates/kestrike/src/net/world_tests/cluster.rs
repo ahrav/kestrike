@@ -31,7 +31,9 @@
 //! phase that follows turns the faults off, drains every outstanding
 //! operation, then probes every owner: client 0 publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
-//! version. A
+//! version. An owner whose storage stopped its fills behind a failed write
+//! refuses that upload with `StoragePressure`, and the other client's read
+//! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, so once the owner's links hold none, no source slot or
 //! upload may remain held. A probe that fails three times, or a healed
@@ -123,6 +125,7 @@ use crate::storage::{
 use super::super::audit::{Audit, Class, Verdict};
 use super::super::client::SessionState;
 use super::super::fetch::Outcome as Fetched;
+use super::super::frame::Status;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
 use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
@@ -1113,6 +1116,8 @@ struct Checker {
     /// The owner, key and version the last decided GET read exactly, `None`
     /// when it missed, was refused or failed a check.
     last: Option<(u8, u8, u32)>,
+    /// Whether the last decided GET ended complete or with `Missing`.
+    answered: bool,
     first: FirstFailure,
     /// The most uploads the checker carried at once.
     carried: usize,
@@ -1540,9 +1545,11 @@ impl Checker {
 
     /// Judges a decided GET, and keeps what it read exactly as `last`.
     fn decided(&mut self, get: Judged, outcome: Fetched, bytes: &[u8]) {
+        let answered = matches!(outcome, Fetched::Complete | Fetched::Missing);
         self.last = self
             .judged(get, outcome, bytes)
             .map(|version| (get.owner, get.key, version));
+        self.answered = answered;
     }
 
     /// Whether `bytes` are a prefix of one upload of `key` its owner did
@@ -1895,6 +1902,7 @@ trait Cell {
     fn reclaimed(&self) -> bool;
     /// Takes a decided probe upload's outcome.
     fn take_probe(&mut self) -> Option<UploadOutcome>;
+    fn fills_stopped(&self) -> bool;
     /// Takes what the partition collected since the last call.
     fn take_collected(&mut self) -> Collected;
     fn audits(&mut self, out: &mut Vec<Event>);
@@ -2733,6 +2741,10 @@ impl Cell for Part<'_, '_> {
         Some(outcome)
     }
 
+    fn fills_stopped(&self) -> bool {
+        self.scene.owner.storage().kept_units() != 0
+    }
+
     fn take_collected(&mut self) -> Collected {
         std::mem::take(&mut self.collected)
     }
@@ -2873,10 +2885,11 @@ enum Probe {
     Start,
     /// The fresh upload of this version runs.
     Uploading(u32),
-    /// The upload of this version published; its read is not yet issued.
-    Published(u32),
-    /// The read of this version runs.
-    Reading(u32),
+    /// The upload of this version published, or a stopped owner refused it
+    /// (`None`); the read is not yet issued.
+    Decided(Option<u32>),
+    /// The read behind that upload runs.
+    Reading(Option<u32>),
 }
 
 /// Where a run stands in its phases.
@@ -3217,7 +3230,7 @@ impl Cluster<'_> {
         let cell = &self.cells[usize::from(owner)];
         let ready = match probe {
             Probe::Start => cell.active(0) && !cell.uploading(),
-            Probe::Published(_) => cell.active(READER) && cell.pending(READER) == 0,
+            Probe::Decided(_) => cell.active(READER) && cell.pending(READER) == 0,
             Probe::Uploading(_) | Probe::Reading(_) => false,
         };
         if ready && !self.stalled {
@@ -3331,7 +3344,7 @@ impl Cluster<'_> {
                 let outcome = self.upload(owner, key, self.shape.sizes[0], true, now);
                 (ActionKind::PutInvoke, outcome, Probe::Uploading(version))
             }
-            Probe::Published(version) => {
+            Probe::Decided(version) => {
                 let floor = (self.checker.floor(key), self.checker.windows);
                 let outcome = self.cells[cell].get(READER, key, floor, true, now);
                 (ActionKind::Get, outcome, Probe::Reading(version))
@@ -3402,23 +3415,34 @@ impl Cluster<'_> {
                     owner,
                     attempt,
                     probe: Probe::Uploading(version),
-                } => match self.cells[usize::from(owner)].take_probe() {
-                    Some(UploadOutcome::Published) => {
-                        self.phase = Phase::Probing {
-                            owner,
-                            attempt,
-                            probe: Probe::Published(version),
-                        };
-                    }
-                    Some(_) => self.retry(owner, attempt, now),
-                    None => return,
-                },
+                } => {
+                    let cell = &mut self.cells[usize::from(owner)];
+                    let refused = UploadOutcome::Failed(Status::StoragePressure);
+                    let decided = match cell.take_probe() {
+                        Some(UploadOutcome::Published) => Some(version),
+                        Some(outcome) if outcome == refused && cell.fills_stopped() => None,
+                        Some(_) => {
+                            self.retry(owner, attempt, now);
+                            continue;
+                        }
+                        None => return,
+                    };
+                    self.phase = Phase::Probing {
+                        owner,
+                        attempt,
+                        probe: Probe::Decided(decided),
+                    };
+                }
                 Phase::Probing {
                     owner,
                     attempt,
                     probe: Probe::Reading(version),
                 } if self.cells[usize::from(owner)].pending(READER) == 0 => {
-                    if self.checker.last != Some((owner, owner, version)) {
+                    let passed = match version {
+                        Some(version) => self.checker.last == Some((owner, owner, version)),
+                        None => self.checker.answered,
+                    };
+                    if !passed {
                         self.retry(owner, attempt, now);
                         continue;
                     }
@@ -4012,6 +4036,7 @@ pub(crate) fn run(
                     served: [0; CLIENTS].map(|_| vec![false; usize::from(topology.owners)]),
                     reached: Reached::default(),
                     last: None,
+                    answered: false,
                     first: first.clone(),
                     carried: 0,
                     windows: 0,

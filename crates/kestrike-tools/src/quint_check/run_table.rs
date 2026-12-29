@@ -42,6 +42,7 @@ pub const RUN_TABLE: &[&str] = &[
     "register",
     "reopen",
     "report",
+    "rewrite",
     "route",
     "saturation",
     "session",

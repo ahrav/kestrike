@@ -4255,7 +4255,7 @@ fn an_abandoned_action_frees_its_slot() {
 }
 
 #[test]
-fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
+fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_or_hold_alarm_bound_within_the_window() {
     assert_eq!(
         Bounds::new(0, 1, 1, 2, 1, 1, 0, u64::MAX),
         Err(BoundsError::Hosts)
@@ -4274,6 +4274,10 @@ fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window()
     );
     assert_eq!(
         Bounds::new(1, 1, 1, 2, 0, 1, 0, u64::MAX),
+        Err(BoundsError::HoldAlarm)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 2, 3, 1, 1, 0, u64::MAX),
         Err(BoundsError::HoldAlarm)
     );
     assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0, 0), Err(BoundsError::Retry));

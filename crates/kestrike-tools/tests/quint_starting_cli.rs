@@ -361,7 +361,11 @@ pub(super) fn declared(case: &Object) -> String {
         other => panic!("{key} is a text: {other:?}"),
     };
     if word("command") == "tlc" {
-        format!("{} {}", word("expected"), word("invariant"))
+        let property = match member(case, "invariant") {
+            Value::Null => "temporal",
+            _ => "invariant",
+        };
+        format!("{} {}", word("expected"), word(property))
     } else {
         word("expected")
     }
