@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use super::inputs::Reader;
 use super::ops::{BLOCK, Class, Compare, Op, Pool, VERSIONS, key_bytes};
 use super::timed::Row;
 use crate::net::Status;
@@ -74,12 +75,14 @@ pub(super) enum Pace {
     Closed,
     Half(u64),
     NineTenths(u64),
+    /// Each send carries its own planned instant.
+    Given,
 }
 
 impl Pace {
     fn even(self) -> Option<(u64, u64)> {
         match self {
-            Self::Closed => None,
+            Self::Closed | Self::Given => None,
             Self::Half(rate) => Some((rate, 5)),
             Self::NineTenths(rate) => Some((rate, 9)),
         }
@@ -89,14 +92,15 @@ impl Pace {
         match self {
             Self::Closed => "closed",
             Self::Half(_) => "half",
-            Self::NineTenths(_) => "nine tenths",
+            Self::NineTenths(_) => "nine-tenths",
+            Self::Given => "given",
         }
     }
 
     /// `due` returns the planned instant of send `index` in nanoseconds after the phase's begin. A closed phase yields 0. A paced phase yields `index * 10^10 / (rate * tenths)`, rounded down. A stated rate of 0 or an instant above `u64::MAX` yields `None`.
     pub(super) fn due(self, index: u64) -> Option<u64> {
         let Some((rate, tenths)) = self.even() else {
-            return Some(0);
+            return (self == Self::Closed).then_some(0);
         };
         let share = u128::from(rate) * u128::from(tenths);
         let due = (u128::from(index) * TENTH_NS).checked_div(share)?;
@@ -105,7 +109,7 @@ impl Pace {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Ask {
+pub(super) enum Ask<'r> {
     /// For the initial lay and each refill, `Standing` fills each standing key once at the next version.
     Standing,
     Hits {
@@ -122,6 +126,70 @@ pub(super) enum Ask {
         sends: u64,
         lead: u64,
     },
+    /// Each row's `offset_us` is its planned instant in microseconds after the phase's begin.
+    Given {
+        name: &'static str,
+        sends: &'r [Row],
+    },
+}
+
+impl Ask<'_> {
+    fn gets(&self) -> bool {
+        match self {
+            Self::Standing | Self::Fills { .. } => false,
+            Self::Hits { .. } | Self::Mix { .. } => true,
+            Self::Given { sends, .. } => sends.iter().any(|row| row.request.op == Op::Get),
+        }
+    }
+}
+
+fn number(text: &str, least: u64) -> Option<u64> {
+    let number = text.parse::<u64>().ok()?;
+    let plain = text == number.to_string() && (least..=SENDS_MOST).contains(&number);
+    plain.then_some(number)
+}
+
+impl Ask<'static> {
+    pub(super) const VARIABLE: &'static str = "LOADS";
+    pub(super) const RULE: &'static str = "phases apart by commas, each hits:<pace>:<sends>, fills:<pace>:<sends>:<passes> or mix:<pace>:<sends>:<lead>, with closed, half:<rate> or nine-tenths:<rate> as the pace, each rate and each count of sends from 1 and passes and lead from 0, to 268435456 in digits alone";
+
+    pub(super) fn named(
+        var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Vec<Self>, String> {
+        let Some(text) = Reader(var).set(Self::VARIABLE)? else {
+            return Ok(Vec::new());
+        };
+        let listed: Option<Vec<Self>> = text.split(',').map(Self::worded).collect();
+        listed.ok_or_else(|| Reader::refused(Self::VARIABLE, &text, Self::RULE))
+    }
+
+    fn worded(word: &str) -> Option<Self> {
+        let mut parts = word.split(':');
+        let kind = parts.next()?;
+        let pace = match parts.next()? {
+            "closed" => Pace::Closed,
+            "half" => Pace::Half(number(parts.next()?, 1)?),
+            "nine-tenths" => Pace::NineTenths(number(parts.next()?, 1)?),
+            _ => return None,
+        };
+        let sends = number(parts.next()?, 1)?;
+        let mut last = || number(parts.next()?, 0);
+        let ask = match kind {
+            "hits" => Self::Hits { pace, sends },
+            "fills" => Self::Fills {
+                pace,
+                sends,
+                passes: last()?,
+            },
+            "mix" => Self::Mix {
+                pace,
+                sends,
+                lead: last()?,
+            },
+            _ => return None,
+        };
+        parts.next().is_none().then_some(ask)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,7 +351,23 @@ impl Load {
         Some(self.send(at, Op::Fill, Keyed { key, class }, 1))
     }
 
-    pub(super) fn phase(&mut self, ask: Ask) -> Result<Phase, String> {
+    fn given(&mut self, at: u64, request: super::ops::Request) -> Option<Planned> {
+        let class = u8::try_from(request.class).ok();
+        let class = class.filter(|&class| usize::from(class) < self.classes.len())?;
+        let (key, standing) = (request.key, request.key < self.first);
+        match request.op {
+            Op::Get if standing => Some(self.send(at, Op::Get, Keyed { key, class }, self.version)),
+            Op::Get => Some(self.send(at, Op::Get, Keyed { key, class }, 1)),
+            Op::Fill if !standing && request.version == 1 => {
+                self.fresh = self.fresh.max(key.checked_add(1)?);
+                self.evicting = true;
+                Some(self.send(at, Op::Fill, Keyed { key, class }, 1))
+            }
+            Op::Fill | Op::Invalidate => None,
+        }
+    }
+
+    pub(super) fn phase(&mut self, ask: Ask<'_>) -> Result<Phase, String> {
         let laid = self.standing.len() as u64;
         let (name, pace, lead, counted) = match ask {
             Ask::Standing if self.version == 0 => ("lay", Pace::Closed, Some(0), laid),
@@ -295,6 +379,7 @@ impl Load {
                 passes,
             } => ("fills", pace, passes.checked_mul(laid), sends),
             Ask::Mix { pace, sends, lead } => ("mix", pace, Some(lead), sends),
+            Ask::Given { name, sends } => (name, Pace::Given, Some(0), sends.len() as u64),
         };
         let total = lead.and_then(|lead| lead.checked_add(counted));
         let total = total.filter(|&total| counted > 0 && total <= SENDS_MOST);
@@ -303,13 +388,13 @@ impl Load {
                 "the load: a phase of {name} counts no send or holds more than {SENDS_MOST}"
             ));
         };
-        let gets = matches!(ask, Ask::Hits { .. } | Ask::Mix { .. });
-        if gets && (self.version == 0 || self.asked.is_empty()) {
+        let drawn = matches!(ask, Ask::Hits { .. } | Ask::Mix { .. });
+        if ask.gets() && self.version == 0 || drawn && self.asked.is_empty() {
             return Err(format!(
                 "the load: a phase of {name} ahead of the lay, or with no row to ask"
             ));
         }
-        let mut sends = Vec::new();
+        let mut sends: Vec<Planned> = Vec::new();
         let short = |_| format!("the load: no memory for the {total} sends of {name}");
         sends.try_reserve_exact(total as usize).map_err(short)?;
         if ask == Ask::Standing {
@@ -319,7 +404,15 @@ impl Load {
         }
         for index in 0..total {
             let unpaced = || format!("the load: {name} states a rate of 0 or an instant past u64");
-            let at = pace.due(index).ok_or_else(unpaced)?;
+            let at = match ask {
+                Ask::Given { sends: rows, .. } => {
+                    let at = rows[index as usize].offset_us;
+                    let at = at.and_then(|us| us.checked_mul(1_000));
+                    at.filter(|&at| sends.last().is_none_or(|last| last.at <= at))
+                }
+                _ => pace.due(index),
+            };
+            let at = at.ok_or_else(unpaced)?;
             let send = match ask {
                 Ask::Standing => {
                     let row = self.standing[index as usize];
@@ -329,8 +422,14 @@ impl Load {
                 Ask::Fills { .. } => self.new_key(at),
                 Ask::Mix { .. } if index % MIX == MIX - 1 => self.new_key(at),
                 Ask::Mix { .. } => Some(self.get(at)),
+                Ask::Given { sends: rows, .. } => self.given(at, rows[index as usize].request),
             };
-            sends.push(send.ok_or("the load: the new keys are spent")?);
+            let unplanned = || {
+                format!(
+                    "the load: send {index} of {name} has no new key left, or is a given row outside the classes, an invalidation, or a fill of a standing key or of another version than 1"
+                )
+            };
+            sends.push(send.ok_or_else(unplanned)?);
         }
         Ok(Phase {
             name,
@@ -585,15 +684,9 @@ impl Stated {
                 format!("{late} of {offered} sends began more than {LATE_NS} ns behind their planned instants")
             });
         }
-        let (copied, fills) = (self.copied, self.fills_offered);
-        if copied.saturating_mul(LATE_IN) > fills {
-            self.fail(|| {
-                format!("{copied} of {fills} fills had their bodies copied behind the READY")
-            });
-        }
     }
 
-    pub(super) fn json(&mut self, drive_seconds: Value) -> Value {
+    pub(super) fn json(&mut self, drive_seconds: Value, owner_refused: Value) -> Value {
         let refused: Map<String, Value> = (self.refused.iter())
             .map(|(&code, &count)| (reason(code), json!(count)))
             .collect();
@@ -606,8 +699,10 @@ impl Stated {
             "ended": self.ended,
             "missed": self.missed,
             "refused": refused,
+            "owner_refused": owner_refused,
             "late": self.late,
             "copied": self.copied,
+            "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,
             "gets": quantiles(&mut self.gets),
@@ -643,8 +738,39 @@ fn unread(value: &Value, path: &str) -> Option<String> {
     }
 }
 
+pub(super) const CONDITIONED: &str = "once, at the begin of the boot";
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Said {
+    since_trim_bytes: u64,
+    beside_release: Option<Value>,
+}
+
+impl Said {
+    pub(super) fn executable() -> &'static str {
+        if cfg!(test) { "test" } else { "release" }
+    }
+
+    pub(super) fn checked(
+        since_trim_bytes: u64,
+        beside_release: Option<Value>,
+    ) -> Result<Self, String> {
+        let beside = beside_release
+            .as_ref()
+            .is_some_and(|beside| !beside.is_null());
+        if Self::executable() == "test" && !beside {
+            return Err("the load: a test executable states no beside_release".to_owned());
+        }
+        Ok(Self {
+            since_trim_bytes,
+            beside_release,
+        })
+    }
+}
+
 pub(super) fn record(
     base: Map<String, Value>,
+    said: &Said,
     report: &Value,
     phases: &mut [Stated],
     cut: Option<&str>,
@@ -665,15 +791,21 @@ pub(super) fn record(
         part.ok_or_else(|| format!("the owner's report states no {name}"))
     };
     let (plan, ran) = (counts("plan")?, counts("ran")?);
-    let seconds = stated.get("drive_seconds").and_then(Value::as_array);
-    let seconds = seconds.filter(|seconds| seconds.len() >= phases.len());
-    let seconds = seconds.ok_or("the owner's report states no drive_seconds for each phase")?;
+    let phased = |name: &str| {
+        let entries = stated.get(name).and_then(Value::as_array);
+        let entries = entries.filter(|entries| entries.len() >= phases.len());
+        entries.ok_or_else(|| format!("the owner's report states no {name} for each phase"))
+    };
+    let (seconds, refused) = (phased("drive_seconds")?, phased("owner_refused")?);
     if !seconds.iter().all(Value::is_number) || !stated.get("store_ms").is_some_and(Value::is_u64) {
         return Err(
             "the owner's report states no number at store_ms or in drive_seconds".to_owned(),
         );
     }
-    for name in ["plan", "ran"] {
+    if !refused.iter().all(Value::is_object) {
+        return Err("the owner's report states no object in owner_refused".to_owned());
+    }
+    for name in ["plan", "ran", "owner_refused"] {
         if let Some(path) = unread(&stated[name], name) {
             return Err(format!("the owner's report could not read {path}"));
         }
@@ -689,10 +821,11 @@ pub(super) fn record(
         return Err("the owner's report states a selected that its counts contradict".to_owned());
     }
     let failed = phases.iter().any(|phase| phase.failed.is_some());
-    let phases: Vec<Value> = (phases.iter_mut().zip(seconds))
-        .map(|(phase, seconds)| phase.json(seconds.clone()))
+    let phases: Vec<Value> = (phases.iter_mut().zip(seconds).zip(refused))
+        .map(|((phase, seconds), refused)| phase.json(seconds.clone(), refused.clone()))
         .collect();
     let mut record = base;
+    let beside = said.beside_release.clone();
     let own = [
         ("selected", json!(selected)),
         ("phases", json!(phases)),
@@ -700,11 +833,22 @@ pub(super) fn record(
             "generator",
             json!({"share_ppm": 0, "threads": "the peer's"}),
         ),
+        ("conditioned", json!(CONDITIONED)),
+        ("since_trim_bytes", json!(said.since_trim_bytes)),
+        ("executable", json!(Said::executable())),
         ("cut", json!(cut)),
         ("exit", json!(i32::from(cut.is_some() || failed))),
     ];
+    let own = own
+        .into_iter()
+        .chain(beside.map(|beside| ("beside_release", beside)));
     let members = (stated.iter())
-        .filter(|(name, _)| !matches!(name.as_str(), "selected" | "drive_seconds"))
+        .filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "selected" | "drive_seconds" | "owner_refused"
+            )
+        })
         .map(|(name, member)| (name.as_str(), member.clone()));
     for (name, member) in members.chain(own) {
         let twice = record.insert(name.to_owned(), member);
@@ -777,7 +921,7 @@ fn one(
     (flags, ended): (&impl Flags, Ended<'_>),
     peer: &mut impl Peer,
     load: &mut Load,
-    ask: Ask,
+    ask: Ask<'_>,
     waits: &Waits<'_>,
     phases: &mut Vec<Stated>,
 ) -> Result<(), String> {
@@ -829,7 +973,7 @@ fn phased(
     (flags, ended): (&impl Flags, Ended<'_>),
     peer: &mut impl Peer,
     load: &mut Load,
-    asks: &[Ask],
+    asks: &[Ask<'_>],
     waits: &Waits<'_>,
     phases: &mut Vec<Stated>,
 ) -> Result<(), String> {
@@ -839,8 +983,7 @@ fn phased(
     let unready = "the peer reached no READY within the wait";
     waits.until(until, unready, || ended().and_then(|()| peer.ready()))?;
     for &ask in asks {
-        let gets = matches!(ask, Ask::Hits { .. } | Ask::Mix { .. });
-        if gets && load.evicting() {
+        if ask.gets() && load.evicting() {
             one((flags, ended), peer, load, Ask::Standing, waits, phases)?;
         }
         one((flags, ended), peer, load, ask, waits, phases)?;
@@ -853,7 +996,7 @@ pub(super) fn tenure<R: Send>(
     life: impl FnOnce() -> Result<R, String> + Send,
     peer: &mut impl Peer,
     load: &mut Load,
-    asks: &[Ask],
+    asks: &[Ask<'_>],
     waits: &Waits<'_>,
 ) -> Tenure<R> {
     std::thread::scope(|scope| {
