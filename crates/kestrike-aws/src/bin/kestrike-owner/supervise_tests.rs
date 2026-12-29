@@ -1609,7 +1609,9 @@ type Short<'r> = (Stand<'r>, u8, &'r str, &'r str, &'r [&'r str], usize);
 /// whose line ends in a carriage return, and one that signal 9 ends, each end the word with status 3
 /// behind the line `bind status=...`, and the unit is neither read nor asked for; a bind command that does
 /// not start and a report that standard output refuses end it with status 1, the unit not asked for
-/// either; a start the service manager refuses ends it with status 1; so does a look that fails behind a
+/// either, and the refused report does so behind a bind that ended at status 75 as behind one that ended
+/// at 0, where a word that judged the bind's status ahead of its report would end at 3;
+/// a start the service manager refuses ends it with status 1; so does a look that fails behind a
 /// start the service manager took, at that look, where a word that read such a look as a unit that still
 /// starts would wait on; and so does a unit that reads
 /// `failed`, or `inactive`, while the record shows no child that serves, at the look that reads it, where
@@ -1638,7 +1640,7 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
     let (failed, inactive) = (reads("failed"), reads("inactive"));
     let refused =
         format!("kestrike-owner: start: the unit {OWNER_UNIT}: Failed to connect to bus\n");
-    let rows: [Short<'_>; 8] = [
+    let rows: [Short<'_>; 9] = [
         (
             Stand {
                 bind: Some((75 << 8, held)),
@@ -1674,6 +1676,18 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
         ),
         (
             Stand { taken: 0, ..BOUND },
+            1,
+            "",
+            "kestrike-owner: start: standard output refused the report: no storage space\n",
+            &[&bound],
+            0,
+        ),
+        (
+            Stand {
+                bind: Some((75 << 8, held)),
+                taken: 0,
+                ..BOUND
+            },
             1,
             "",
             "kestrike-owner: start: standard output refused the report: no storage space\n",
