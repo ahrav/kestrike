@@ -3355,7 +3355,7 @@ fn a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error() {
 
 /// Whether the binder's kernel saw no driver write and no neighbor change, and
 /// its state directory holds no record.
-fn without_effects(binder: &Binder<FakeKernel>) -> bool {
+pub(super) fn without_effects(binder: &Binder<FakeKernel>) -> bool {
     untouched(binder) && neighbors_untouched(binder) && !mappings_path(&binder.state_dir).exists()
 }
 
@@ -8288,7 +8288,7 @@ fn boot_id(fixture: &Fixture, boot: &str) {
     fixture.file("proc/sys/kernel/random/boot_id", &format!("{boot}\n"));
 }
 
-fn bind_beside(
+pub(super) fn bind_beside(
     binder: &Binder<FakeKernel>,
     (volume, eni): (bool, bool),
     others: &[std::path::PathBuf],
