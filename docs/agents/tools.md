@@ -4893,8 +4893,9 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   of fio and of each `kestrike-bind` ahead of their start, and refuses, ahead of its first write, a
   soft limit on a file's size below that figure.
 - A point of many drives and queues at depth 256 can ask for more than those 512 MiB, since SPDK keeps
-  memory of its own for each request in flight. fio then ends with an error: the drives are released,
-  and the record holds no figure.
+  memory of its own for each request in flight. fio then ends with an error and the record holds no
+  figure. The drives are released where fio's standard error reads and holds none of the lines that
+  leave its stop unproven; else they stay bound and `refusal` asks for a reboot.
 - A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
   them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
 - Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
@@ -4931,9 +4932,9 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   drive again: there is nothing to release.
 - A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
-  with `kestrike-measure-raw-`. A process that is gone does not show how it ended. Release the drive
-  once both are gone and fio is known to have ended by itself, or to have never started; else reboot the
-  host in place of the release.
+  with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard
+  error is gone with the command. Release the drive by hand only once both are gone and fio is known
+  never to have started; else reboot the host in place of the release.
 
 ## The tool measure-host
 
