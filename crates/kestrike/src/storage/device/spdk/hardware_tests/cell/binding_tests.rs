@@ -3505,7 +3505,7 @@ const REPLACEMENTS: [(&str, &str, &str); 84] = [
             "        .map_err(|error| format!(\"storage config: {error:?}\"))?;\n",
             "    let units = bare.geometry().payload_units();\n",
             "    let rest = AttachShape::rest(kind, units, bare.volume().slot_count);\n",
-            "    let rested = crate::host::plan::watermarked(config.clone(), keys, marked, share, rest);\n",
+            "    let rested = crate::host::plan::watermarked(config, keys, marked, share, rest);\n",
             "    let (rest, (_, config)) = match rested {\n",
             "        Ok(rested) => (rest, rested),\n",
             "        Err(_) => {\n",

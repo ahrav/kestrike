@@ -1398,7 +1398,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         match stage {
             Stage::Ready => {}
             Stage::Wrong => return ended.push((id, Outcome::Mismatched)),
-            Stage::Pending | Stage::Waiting | Stage::Failed => return ended.push((id, Outcome::Error)),
+            Stage::Pending | Stage::Waiting | Stage::Failed => {
+                return ended.push((id, Outcome::Error));
+            }
         }
         super::holds::ready(id);
         match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {

@@ -2544,7 +2544,7 @@ pub(crate) fn plan_marked(
         .map_err(|error| format!("storage config: {error:?}"))?;
     let units = bare.geometry().payload_units();
     let rest = AttachShape::rest(kind, units, bare.volume().slot_count);
-    let rested = crate::host::plan::watermarked(config.clone(), keys, marked, share, rest);
+    let rested = crate::host::plan::watermarked(config, keys, marked, share, rest);
     let (rest, (_, config)) = match rested {
         Ok(rested) => (rest, rested),
         Err(_) => {
