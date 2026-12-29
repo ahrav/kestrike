@@ -1,3 +1,5 @@
+//! `text` sets the record's `exit` from the judgment alone, so a figure's record reads 0 even when `run` exits 3 on a failed write of the `HOST` lines.
+
 use super::command::Call;
 use super::figure::{Burst, Figures, Latency, Requests, Shared};
 use super::unit::{Refusal, Unit, listed};
@@ -50,9 +52,11 @@ fn phase(shared: &Shared, figures: &Figures) -> String {
         let (serial, rate) = (unit.stated("serial"), shared.rate(*bytes));
         object(members! { "serial": serial, "bytes": bytes, "bytes_per_s": rate })
     });
+    let [_, hits, large, fills] = &figures.latencies;
     let split = (shared.name == PhaseName::Steady).then(|| {
-        let [_, hits, large, fills] = figures.latencies.each_ref().map(latency);
-        let split = members! { "hits": hits, "large_hits": large, "fills": fills };
+        let split = members! {
+            "hits": latency(hits), "large_hits": latency(large), "fills": latency(fills),
+        };
         ("latency".to_owned(), object(split))
     });
     let ((begin_us, end_us), total) = (shared.window(), shared.total());
@@ -94,7 +98,7 @@ pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
     let alike = ["class", "seed", "tools_sha256", "shape", "bytes"];
     let first = figures.map(|figures| &figures.owners[0].0);
     let alike = alike.map(|key| (key.to_owned(), or_null(first.map(|unit| unit.stated(key)))));
-    let run = ["compare", "phases", "clock", "journal"].map(|key| {
+    let run = ["compare", "phases", "clock", "fills_in_flight", "journal"].map(|key| {
         let held = first.map(|unit| Some(unit.stated(key)).filter(|held| held != "null"));
         let held = held.map(|held| held.unwrap_or(quoted("unstated")));
         (key.replace("phases", "run_phases"), or_null(held))

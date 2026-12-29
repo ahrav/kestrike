@@ -387,6 +387,15 @@ pub(crate) fn publication_stuck() -> Twin<Option<bool>> {
     }
 }
 
+/// Only the fault twin produces the one-report increase in `captures.refused` that the `replacement-refused` alarm
+/// requires.
+pub(crate) fn replacement_refused() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// Both twins have one abandoned pass so the capture-side-list alarm test isolates `captures.side_list`.
 pub(crate) fn capture_side_list() -> Twin<Captures> {
     let clean = Captures {
@@ -801,10 +810,52 @@ pub(crate) fn frames_other_version() -> Twin<[u64; 2]> {
     }
 }
 
+pub(crate) fn read_failed() -> Twin<[u8; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn write_failed() -> Twin<[u8; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn statuses_other_version() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [3, 4],
+        clean: [3, 3],
+    }
+}
+
 pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
     Twin {
         fault: Some(Metadata::Unformatted),
         clean: Some(Metadata::Open),
+    }
+}
+
+/// The recovery part of a restart that refused its shard record's named checkpoint, which the volume's layout
+/// cannot hold: it stops with no flip and no recovery hint, and the host parks that refusal and publishes its
+/// entry, whose part carries no age. The clean twin's is that of the restart the next incarnation completes
+/// behind the record's repair. A
+/// page cap below the encoded empty page is refused the same way and reads check `coverage` with next `hold`.
+pub(crate) fn record_uncompletable() -> Twin<Recovery> {
+    let fault = Recovery {
+        age_us: None,
+        ..refused(
+            RecoveryKind::Restart,
+            RecoveryCheck::Named,
+            RecoveryNext::Stop,
+            None,
+        )
+    };
+    Twin {
+        fault,
+        clean: completed(),
     }
 }
 
@@ -912,7 +963,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 95] = [
+    let rows: [(&'static str, Build); 100] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1088,6 +1139,17 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("publication_stuck", |row, f| {
             entries(span(row), |_, e| {
                 e.publication_due = publication_stuck().pick(f)
+            })
+        }),
+        ("replacement_refused", |row, f| {
+            let counts = replacement_refused().pick(f);
+            entries(span(row), |at, e| {
+                e.publication_due = Some(true);
+                e.retention = unit_disputed().clean;
+                e.captures = Captures {
+                    refused: Some(counts[(at as usize).min(1)]),
+                    ..capture_side_list().clean
+                }
             })
         }),
         ("capture_side_list", |row, f| {
@@ -1494,10 +1556,45 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 h.other_version_frames = Some(counts[(at as usize).min(1)])
             })
         }),
+        ("read_failed", |row, f| {
+            let counts = read_failed().pick(f);
+            entries(span(row), |at, e| {
+                e.read_errors = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("write_failed", |row, f| {
+            let counts = write_failed().pick(f);
+            entries(span(row), |at, e| {
+                e.write_errors = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("statuses_other_version", |row, f| {
+            let counts = statuses_other_version().pick(f);
+            hosts(span(row), |at, h| {
+                h.other_version_statuses = Some(counts[(at as usize).min(1)])
+            })
+        }),
         ("first_format_held", |row, f| {
             entries(span(row), |_, e| {
                 e.metadata = first_format_held().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("record_uncompletable", |row, f| {
+            // The control's entry is the park's, which observed no device: the role, the park's phase, the label
+            // of the refusal and the refusal's recovery part, with no tenure and every other field unobserved.
+            // The clean twin's is the serving entry of the tenure the repaired record gave.
+            entries(span(row), |_, e| {
+                e.recovery = record_uncompletable().pick(f);
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        recovery: e.recovery,
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Refused),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
             })
         }),
     ];

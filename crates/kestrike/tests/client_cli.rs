@@ -46,6 +46,12 @@ use file_size_limit::capped;
 )]
 mod version;
 
+#[path = "support/format_set_word.rs"]
+mod format_set_word;
+
+#[path = "support/format_set_refusal.rs"]
+mod format_set_refusal;
+
 #[test]
 fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_every_step() {
     use kestrike::failover::rollout::Family;
@@ -61,6 +67,7 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
         &["serve", "--state", "--version"],
         &["check", "--state", "/nonexistent", "-V"],
         &["bogus", "--version"],
+        &["format-set", "--version"],
         &["stop", "-V", "--", "true"],
     ] {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -585,6 +592,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         vec!["stop".as_ref(), "--".as_ref(), "true".as_ref()],
         vec!["check".as_ref()],
         vec!["check".as_ref(), "--state".as_ref(), "state".as_ref()],
+        vec!["format-set".as_ref(), "--state".as_ref(), state],
         vec![
             "check".as_ref(),
             "--state".as_ref(),
@@ -785,6 +793,38 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         }
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// `kestrike-client format-set` prints the set the program's build declares, under the SHA-256 of its own
+/// file, and exits 0, and the inspector's `format-compare` reads the set. The word addresses no client: the
+/// run is given no state directory and no mappings file, so it reads none and takes no lock. A copy that may
+/// not read its own file prints no set and ends 2. A word behind `format-set` other than `--version` and
+/// `-V`, which answer the version, ends 2 where the refusal's line cannot be written, on a device that takes
+/// no byte and at the process's file size limit. The word `build` names no step: status 2, the refusal of
+/// the first word and no set, where a client that answered it with its set would print one. The runs start
+/// while no other case of the target forks a child, as each start of the program here does, so no child of
+/// theirs inherits a sibling case's lock descriptor.
+#[test]
+fn format_set_prints_the_client_s_set_and_addresses_no_client() {
+    alone(|| {
+        let client: &Path = env!("CARGO_BIN_EXE_kestrike-client").as_ref();
+        let set = format_set_word::printed_set(client, "kestrike-client");
+        format_set_word::read_by_format_compare(
+            env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
+            &set,
+        );
+        format_set_word::an_unread_executable_prints_no_set(client, "kestrike-client");
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(client);
+        let unknown = self::client(&["build".as_ref()]);
+        assert_eq!(unknown.status.code(), Some(2));
+        assert_eq!(unknown.stdout, b"");
+        assert!(
+            String::from_utf8_lossy(&unknown.stderr).starts_with(
+                "kestrike-client: the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or format-set\n"
+            ),
+            "{unknown:?}"
+        );
+    });
 }
 
 /// `count` with one page fewer of the 2048 kB size, the pages an end
@@ -1472,11 +1512,11 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
 /// output, and `reason` on the error stream.
 fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     let output = client(&start(step, state, mappings));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = said(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
     assert!(stderr.contains(reason), "{step}: {stderr}");
     assert!(output.stdout.is_empty(), "{step}");
-    stderr.into_owned()
+    stderr
 }
 
 /// A start whose state directory holds a whole end record of a held
@@ -1608,12 +1648,12 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         refused(step, &state, &record, &rule);
         mode(&record, 0o644);
         let unversioned = format!(
-            "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
+            "kestrike-client: the mappings: {record:?}: the file holds no line of a format this build reads\n"
         );
         refused(step, &state, &record, &unversioned);
         written(&record, "format=3\nan earlier build's record\n");
         let other_build = format!(
-            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it\n"
+            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 4; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it\n"
         );
         refused(step, &state, &record, &other_build);
         let unformed = format!(
@@ -1719,8 +1759,48 @@ fn foreign_mappings(path: &Path) {
             net,
             next_hops: vec![([10, 0, 2, 7].into(), [0x0a, 0, 0, 0, 1, 1])],
         }),
+        marks: kestrike::bind::Marks::default(),
     };
     mappings.write(path).unwrap();
+}
+
+#[test]
+fn a_start_over_a_record_of_format_5_ends_as_over_the_same_record_of_format_4_and_refuses_one_with_no_mark()
+ {
+    let root = scratch("format-5");
+    let [state, bound] = ["state", "bound"].map(|name| root.join(name));
+    for made in [&state, &bound] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mappings = bound.join("mappings");
+    foreign_mappings(&mappings);
+    let failed = || {
+        let output = client(&start("start-fail", &state, &mappings));
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let line = stderr
+            .lines()
+            .find(|line| line.contains("the start failed: "));
+        (output.status.code(), line.map(str::to_owned))
+    };
+    let four = failed();
+    assert!(matches!(four, (Some(1), Some(_))), "{four:?}");
+    let text = fs::read_to_string(&mappings).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("the writer's format line");
+    fs::write(&mappings, format!("format=5\n{rest}eni.mark=4712\n")).unwrap();
+    assert_eq!(failed(), four, "the same record in format 5");
+    fs::write(&mappings, format!("format=5\n{rest}")).unwrap();
+    let output = client(&start("start-fail", &state, &mappings));
+    let stderr = said(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    let unmarked = format!(
+        "kestrike-client: the mappings: {mappings:?}: the file's `eni.mark` is missing, repeated, unknown \
+         or malformed\n"
+    );
+    assert_eq!(stderr, unmarked);
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// A start whose output streams are regular files and whose process stands
@@ -1960,7 +2040,7 @@ fn a_start_is_refused_once_a_holder_has_kept_the_state_directory_s_lock_for_two_
         assert!(back.is_ok(), "the mappings' lock has no holder");
         (ended, output, waited, stood)
     });
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = said(&output.stderr);
     assert_eq!(ended.and_then(|ended| ended.code()), Some(1), "{stderr}");
     let line = "kestrike-client: another holder has the lock of the state directory\n";
     assert_eq!(stderr, line);
@@ -1984,6 +2064,34 @@ fn only_the_default_action_of_sigchld_keeps_a_child_until_its_parent_waits() {
         !stays(handler, 0),
         "a handler, which can wait for the child"
     );
+}
+
+/// A start writes this line first when its hard core limit stays at zero.
+const CORE_AT_ZERO: &str = "kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may \
+                            not raise it: where the core pattern pipes to a collector, the kernel still hands \
+                            it this process's memory\n";
+
+fn hard_core_limit() -> libc::rlim_t {
+    let mut held = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `held` is a valid `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut held) },
+        0
+    );
+    held.rlim_max
+}
+
+/// When this process's hard core limit is zero, a child inherits that limit, and the text returned begins
+/// after a leading [`CORE_AT_ZERO`].
+fn said(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    match text.strip_prefix(CORE_AT_ZERO) {
+        Some(rest) if hard_core_limit() == 0 => rest.to_owned(),
+        _ => text.into_owned(),
+    }
 }
 
 /// Sets this process's soft core limit to the lesser of `soft` and its hard limit, and returns the limit it
@@ -2028,10 +2136,96 @@ fn a_start_bounds_its_core_at_one_byte_under_a_soft_limit_of_zero() {
         .lines()
         .find_map(|line| line.strip_prefix("Max core file size"))
         .unwrap();
+    if hard == 0 {
+        println!(
+            "skipped: the hard core limit of this process is zero, the state of the hard-zero case"
+        );
+        return;
+    }
     let read: Vec<&str> = line.split_whitespace().take(2).collect();
-    let bound = hard.min(1).to_string();
-    assert_eq!(read, [bound.as_str(), bound.as_str()], "{line}");
+    assert_eq!(read, ["1", "1"], "{line}");
     assert_eq!(output.status.code(), Some(1));
+}
+
+fn core_limited(command: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
+    use std::os::unix::process::CommandExt;
+    let limited = move || {
+        let limit = libc::rlimit {
+            rlim_cur: soft,
+            rlim_max: hard,
+        };
+        // SAFETY: `setrlimit` reads `limit`, which lives on this stack through the call.
+        match unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    };
+    // SAFETY: between `fork` and `exec` the closure calls `setrlimit`, which changes the child's core limit alone.
+    unsafe { command.pre_exec(limited) };
+}
+
+fn keeps_a_hard_core_limit_of_zero() -> bool {
+    let mut probe = Command::new("/bin/true");
+    core_limited(&mut probe, 0, 0);
+    core_limited(&mut probe, 1, 1);
+    let raised = alone(|| probe.status());
+    match raised {
+        Ok(status) => {
+            assert!(status.success(), "{status}");
+            println!("skipped: a child of this process may raise a hard core limit of zero");
+            false
+        }
+        Err(refused) => {
+            assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+            true
+        }
+    }
+}
+
+/// Another instance's mappings trigger a startup failure after the core-limit warning. The client records
+/// `failed=unstarted` in `end` and exits with status 1.
+#[test]
+fn a_start_says_that_a_hard_core_limit_of_zero_stays_and_goes_on() {
+    if !keeps_a_hard_core_limit_of_zero() {
+        return;
+    }
+    let root = scratch("core-zero");
+    let [state, bound] = ["state", "bound"].map(|name| root.join(name));
+    for made in [&state, &bound] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mappings = bound.join("mappings");
+    foreign_mappings(&mappings);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    command
+        .env_clear()
+        .args(start("serve", &state, &mappings))
+        .stdin(Stdio::null());
+    core_limited(&mut command, 0, 0);
+    let output = ran(&mut command);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with(CORE_AT_ZERO), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("the start failed: "), "{stderr}");
+    let end = fs::read_to_string(state.join("end")).unwrap();
+    assert!(end.contains("\nfailed=unstarted\n"), "{end}");
+    let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    limited
+        .env_clear()
+        .args(start("serve", &state, &mappings))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(root.join("err")).unwrap());
+    core_limited(&mut limited, 0, 0);
+    let limited = ran(capped(&mut limited, 0));
+    assert_eq!(
+        (limited.status.signal(), limited.status.code()),
+        (None, Some(1)),
+        "the line's write at the file size limit fails as a write"
+    );
+    assert_eq!(fs::read(root.join("err")).unwrap(), b"");
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Whether a child of this process stays, as a zombie once it has exited,
@@ -2123,7 +2317,7 @@ fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_s
         });
         assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{step}");
         assert!(output.stdout.is_empty(), "{step}");
-        assert!(output.stderr.is_empty(), "{step}");
+        assert!(said(&output.stderr).is_empty(), "{step}");
         assert_eq!(files(&client.state), stood, "{step}: the records stand");
         if !one {
             fs::remove_file(client.bound.join("bind.lock")).unwrap();
@@ -2304,7 +2498,8 @@ fn a_start_whose_error_stream_takes_no_byte_ends_at_one_two_seconds_behind_its_s
     assert_eq!(status, Some(1), "the start inside the case's bound");
     let end = fs::read_to_string(state.join("end")).unwrap();
     assert!(end.contains("\nfailed=unstarted\n"), "{end}");
-    held_to(STREAM_WAIT, waited);
+    let twice = hard_core_limit() == 0 && keeps_a_hard_core_limit_of_zero();
+    held_to(STREAM_WAIT * (1 + u32::from(twice)), waited);
     let printed = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
         printed, "",
@@ -2314,6 +2509,46 @@ fn a_start_whose_error_stream_takes_no_byte_ends_at_one_two_seconds_behind_its_s
     reader.read_to_end(&mut taken).unwrap();
     assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
     let _ = fs::remove_dir_all(&root);
+}
+
+/// The control inherits the parent's core limit. The second start holds a hard limit of zero that it may not
+/// raise, so it attempts to write the core-limit warning to the full stderr pipe.
+#[test]
+fn a_start_under_a_hard_core_limit_of_zero_whose_error_stream_takes_no_byte_goes_on() {
+    use std::io::Read;
+    if !keeps_a_hard_core_limit_of_zero() {
+        return;
+    }
+    let client = Locked::new("core-unheard");
+    let mappings = client.bound.join("mappings");
+    foreign_mappings(&mappings);
+    for zero in [false, true] {
+        let (mut reader, writer) = full_pipe();
+        let ended = alone(|| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(start("serve", &client.state, &mappings))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(writer);
+            if zero {
+                core_limited(&mut command, 0, 0);
+            }
+            let started = Started::spawn(&mut command);
+            // Dropping `command` closes the parent's writer so `reader` can reach EOF after the child exits.
+            drop(command);
+            ended_or_killed(started).0
+        });
+        let status = ended.and_then(|ended| ended.code());
+        assert_eq!(status, Some(1), "a hard limit of zero: {zero}");
+        let end = fs::read_to_string(client.state.join("end")).unwrap();
+        assert!(end.contains("\nfailed=unstarted\n"), "{zero}: {end}");
+        fs::remove_file(client.state.join("end")).unwrap();
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).unwrap();
+        assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
+    }
 }
 
 /// A state directory or a mappings' directory named through a

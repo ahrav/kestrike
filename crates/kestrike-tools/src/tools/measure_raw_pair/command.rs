@@ -69,6 +69,8 @@ docs/agents/tools.md, section The measurement road.
 plan prints the figures of the workload file that the raw cases of the cache crate's test build run by, one
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
+plan and lines refuse a workload file whose sizes.volume_gib is above 95 or whose rates.requests_per_second
+is above 13900, with exit 1.
 lines reads the raw samples file of the volume and of the wire, builds the tape of their seed again from the
 workload file, in memory and whole, about 30 bytes for each row of the tape, since the tape's digest is
 taken of all of it, and refuses a file unless: each of its lines is one value of the form, with its
@@ -462,15 +464,16 @@ impl Reference {
 }
 
 /// The workload `bytes` hold, where a raw case's file of it would be read: the workload reader takes the bytes,
-/// the open part holds no more rows than a part of a raw samples file may, and no section of the workload's
-/// tape holds more rows than that.
+/// the workload stands within the span's and the rate's ceiling, the open part holds no more rows than a part
+/// of a raw samples file may, and no section of the workload's tape holds more rows than that.
 ///
 /// # Errors
 ///
-/// The workload reader's refusal, the count of an open part above a part's rows and the count of a section of
-/// the tape above them, each as its sentence.
+/// The workload reader's refusal, the member above its ceiling, the count of an open part above a part's rows
+/// and the count of a section of the tape above them, each as its sentence.
 fn admitted(bytes: &[u8]) -> Result<Workload, String> {
     let workload = Workload::read(bytes).map_err(|refusal| refusal.to_string())?;
+    plan::within_ceilings(&workload)?;
     schedule::open_rows(&workload).map_err(|unbuilt| unbuilt.to_string())?;
     Ok(workload)
 }
@@ -716,8 +719,8 @@ pub type Written = (String, [Vec<String>; 2], Option<(PathBuf, String)>);
 /// # Errors
 ///
 /// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused,
-/// a workload whose open part holds more rows than a part may, a reference of another form and a
-/// reservation that finds no memory among them.
+/// a workload above the span's or the rate's ceiling, one whose open part holds more rows than a part may, a
+/// reference of another form and a reservation that finds no memory among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
     let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));

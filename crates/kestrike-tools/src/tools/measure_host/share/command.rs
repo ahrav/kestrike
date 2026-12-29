@@ -101,17 +101,14 @@ pub(in super::super) fn run(args: &[OsString]) -> u8 {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let (paths, record) = match input::admit(os, arch, args, arguments) {
         Ok(asked) => asked,
-        Err(why) => {
-            said(&format!("{why}\n{USAGE}"));
-            return 2;
-        }
+        Err(why) => return said(&format!("{why}\n{USAGE}"), 2),
     };
     let judged = read(&paths).and_then(|held| {
         let judged = held.into_iter().map(Series::judged);
         judged.collect::<Result<Vec<_>, _>>()
     });
     if let Err(refusal) = &judged {
-        said(&format!("{}: {}", refusal.word, refusal.why));
+        said(&format!("{}: {}", refusal.word, refusal.why), 1);
     }
     let refused = judged.as_ref().err().map(|refusal| {
         members([
@@ -130,9 +127,6 @@ pub(in super::super) fn run(args: &[OsString]) -> u8 {
     let written = published(&record, &format!("{text}\n"));
     match written {
         Ok(()) => u8::from(judged.is_err()),
-        Err(why) => {
-            said(&why);
-            3
-        }
+        Err(why) => said(&why, 3),
     }
 }

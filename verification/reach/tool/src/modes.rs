@@ -182,13 +182,6 @@ pub struct Synced {
     pub removed: Vec<String>,
 }
 
-/// `sync` preserves existing rows for `(enum_path, variant)` pairs returned
-/// by `variants(source, family)`, adds an `unmeasured` row for each pair
-/// that `variants(source, family)` returns and `register.rows` lacks, and
-/// drops rows whose keys fall outside the set returned by
-/// `variants(source, family)`. `sync` subtracts the number of dropped
-/// `unplaced` rows from `live.unplaced`, saturating at zero; `run` and
-/// `totals` stay as they are.
 pub fn sync(source: &Source, family: &str, register: &Register) -> Synced {
     let mut earlier: BTreeMap<(String, String), Row> = register
         .rows
@@ -198,7 +191,8 @@ pub fn sync(source: &Source, family: &str, register: &Register) -> Synced {
     let mut rows = Vec::new();
     let mut added = Vec::new();
     for (enum_path, variant, sites) in variants(source, family) {
-        if let Some(row) = earlier.remove(&(enum_path.clone(), variant.clone())) {
+        if let Some(mut row) = earlier.remove(&(enum_path.clone(), variant.clone())) {
+            row.sites = triples(&sites);
             rows.push(row);
             continue;
         }

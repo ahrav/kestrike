@@ -10,7 +10,6 @@ mod record;
 mod share;
 #[cfg(target_os = "linux")]
 mod unit;
-
 #[cfg(target_os = "linux")]
 pub use command::run;
 
