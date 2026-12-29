@@ -411,7 +411,7 @@ fn rated_run(
     (clocks.selected(), clocks.compared())
 }
 
-/// A volume of 256,000 operations and 4,194,304,000 bytes a second ends 16,000 commands of 262,144 bytes a second, 8,000 in half a Report deadline of 1,000,000 us, so the table is the driver's 192. Of the 189 slots beside one metadata and two reservation commands the reads take 128, a GET for each two of the 256 read buffers. With no shape record the run takes that shape, and its record reads `shape_selected` true and the two objects equal at a table of 192. A cell that derives without the rates selects the table of 16; a product's shape planned without the rates reads 16 beside a run of 192.
+/// A volume of 256,000 operations and 4,194,304,000 bytes a second ends 16,000 commands of 262,144 bytes a second, 7,920 in the 495,000 us that half a Report deadline of 1,000,000 us leaves beside a Report's own service, so the table is the driver's 192. Of the 189 slots beside one metadata and two reservation commands the reads take 128, a GET for each two of the 256 read buffers. With no shape record the run takes that shape, and its record reads `shape_selected` true and the two objects equal at a table of 192. A cell that derives without the rates selects the table of 16; a product's shape planned without the rates reads 16 beside a run of 192.
 #[test]
 fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_128_reads_that_the_product_selects()
  {
@@ -468,7 +468,7 @@ fn a_named_shape_record_at_stated_rates_keeps_its_own_bounds_and_reads_shape_sel
     }
 }
 
-/// Under a Report deadline of 10 us the same rates end 0 commands in half the deadline, under the 16 of the kind's table, and the selection the input check makes is refused in the plan's words with both numbers. A check that leaves the Report's share out derives the table of 192.
+/// Under a Report deadline of 10 us the same rates end 0 commands in half the deadline less a Report's own service, under the 16 of the kind's table, and the selection the input check makes is refused in the plan's words with both numbers. A check that leaves the Report's share out derives the table of 192.
 #[test]
 fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_and_the_table_of_16()
  {
@@ -477,7 +477,8 @@ fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_
     use super::shape::{Arena, Record};
     let late = rated_ebs(10);
     let words = "the rate stated of the volume ends 0 commands in half the Report deadline of 10 \
-                 microseconds, under the 16 commands of the kind's table";
+                 microseconds less the 5000 of a Report's own service, under the 16 commands of the \
+                 kind's table";
     for refused in [
         Record::selected("ebs", Some(&late)).map(drop),
         binding::selected("ebs", Some(&late)).map(drop),
@@ -499,10 +500,10 @@ fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_
     let refused = checked.err().expect("the input check refuses the table");
     assert!(refused.contains(words), "{refused}");
     assert!(!scratch.path().join("state").exists());
-    let in_time = rated_ebs(24_000);
+    let in_time = rated_ebs(34_000);
     let table = |rated| Record::selected("ebs", Some(rated)).unwrap().unwrap().values().table_depth;
-    assert_eq!(table(&in_time), 192, "192 commands in half of 24,000 us");
-    assert_eq!(table(&rated_ebs(23_999)), 191, "one command fewer in half of 23,999 us");
+    assert_eq!(table(&in_time), 192, "192 commands in the 12,000 us half of 34,000 us leaves");
+    assert_eq!(table(&rated_ebs(33_999)), 191, "one command fewer under 33,999 us");
 }
 
 #[test]

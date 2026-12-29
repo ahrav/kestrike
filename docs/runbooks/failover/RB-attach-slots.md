@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -555,8 +555,10 @@ named standby's live entry and that standby's host does not read lost, the entry
 
 A registrant under the key of an ended attach keeps the key present in the owner's Reports, so the pair is never
 dropped and stalls 1 and 2 follow for that entry. The owner reads such a registrant as `ended-registrant`. One
-reading is expected while a detached host's registration lapses; the row `registrant-ended` tickets the repeat: a
-serving owner whose `entries.registrants` reads `ended-registrant` over 6 reports (an assumed window).
+reading is expected behind a host's detach; whether the detach ends that host's registration is the device's
+behavior, unread for a host that holds no reservation beside another attached host
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The row `registrant-ended` tickets the
+repeat: a serving owner whose `entries.registrants` reads `ended-registrant` over 6 reports (an assumed window).
 
 ### Step K1: Find the registering host
 

@@ -47,7 +47,7 @@ use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::RefusedReports;
+use kestrike::failover::zone_loop::observe::{RefusedReports, Source};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::Client;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
@@ -132,7 +132,7 @@ pub fn wall_us() -> u64 {
         .map_or(0, micros)
 }
 
-fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, check::Unread> {
+fn read_directory(path: &Path, zone: Zone) -> (Option<String>, Result<Keyed, check::Unread>) {
     check::read(path, zone)
 }
 
@@ -346,6 +346,7 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
+    let mut held: Option<status::Held> = None;
     let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
@@ -385,11 +386,23 @@ where
             ));
         }
         let wall_us = wall();
-        let (read, keys, rejected) = match read_directory(&directory_path, zone) {
+        let (read_sha256, read) = read_directory(&directory_path, zone);
+        let (read, keys, rejected) = match read {
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
             Err(unread) => (Err(Unreachable), None, Some(unread)),
         };
+        let version = read.as_ref().ok().map(Directory::version);
         let tick = zone_loop.tick(read, sources, now_us);
+        // The loop admits the directory before reading the stores, so a store read failure still updates `held`
+        // with the admitted directory's version and SHA-256.
+        let unadmitted = matches!(
+            tick.survey.observation().zone,
+            Err(Source::Directory | Source::Succession(_))
+        );
+        if let (false, Some(version), Some(sha256)) = (unadmitted, version, &read_sha256) {
+            let sha256 = sha256.clone();
+            held = Some(status::Held { version, sha256 });
+        }
         let (failed, lost) = (sources.failures.take(), faults());
         let spans = marks.spans();
         let directory_read = match &rejected {
@@ -454,6 +467,8 @@ where
             alarm: tick.part.store.alarm,
             run: &facts,
             read: &directory_read,
+            read_sha256: read_sha256.as_deref(),
+            held: held.as_ref(),
             now_us,
             ended_us,
             tick_us,
