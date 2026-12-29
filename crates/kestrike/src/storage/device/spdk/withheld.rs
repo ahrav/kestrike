@@ -32,7 +32,8 @@
 //!   library sends the admin commands of its own initialization, which in the pinned release are the
 //!   Identifies, the Asynchronous Event Configuration with its outstanding event requests, the Number of
 //!   Queues, and Keep Alive where the controller asks for it; no case of this tree pins that list; and the
-//!   driver creates `AttachShape::queue_pairs(kind)` I/O queue pairs. Both host identifiers are zero in
+//!   driver requests `AttachShape::queue_pairs(kind)` I/O queue pairs and keeps those it is granted, one at the
+//!   least. Both host identifiers are zero in
 //!   the connect's options, so SPDK sends no Set Features Host Identifier, and the controller holds the
 //!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
 //!   a Report included, no read or write, and no command that formats, sanitizes or manages a namespace. It

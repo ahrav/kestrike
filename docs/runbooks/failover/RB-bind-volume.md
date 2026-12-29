@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 145 |
+| Revision | 146 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -918,7 +918,11 @@ What the read does not see:
   in the tool's write to a driver's `unbind` or `bind` file, another device can take the address, and no program
   holds the slot. Behind an exchange in that span the other device can end on no driver: `lspci -k -s <address>`
   then prints no `Kernel driver in use:` line for it, and `kestrike-inspect bind-record` prints
-  `function: another one than the bind moved` for the address where the record stands. The act that puts it
+  `function: another one than the bind moved` for the address where the record stands. A record of format 4 prints `unstated` there and
+  a mark that cannot be read `unread`, which name no exchange. Keep the exclusion of attachment changes until the
+  repair and its read-back have ended, since the write goes by the same address. First confirm at the provider
+  which volume or interface stands at the address, by its serial or its ID, and that its driver is the one named here;
+  where the identity, the mark or the exclusion is not shown, write nothing and escalate to `{escalation_owner}`. The act that puts it
   back is one write as root, of the address to the `bind` file of that device's kernel driver,
   `/sys/bus/pci/drivers/nvme/bind` for a volume's controller and `/sys/bus/pci/drivers/ena/bind` for an
   interface, read back by the same `lspci -k -s <address>`; where the write fails or the line stays absent,
@@ -1314,6 +1318,8 @@ What the read does not see:
     ([What has been run](#what-has-been-run)); with no other open file, the next open sets the size again, so no read shows what the tool left. Run no
     bind and no release on the record alone: take the Timeout's read, confirm that no `kestrike-bind` process of
     this owner runs, keep the services stopped and escalate to `{escalation_owner}` with both and the tool's output.
+    Where the command named an ENI, change no address, route, MTU or link state of its interface until the release
+    that the escalation orders has returned: that release writes the record's values back.
   - The Timeout's read, `kestrike-inspect bind-record`, is made from a second root shell on `{bind_host}`, over a
     connection of its own or in another window of the session, with no key sent to the tool's window. It is a word
     of the inspector and no word of `kestrike-bind`: it changes nothing, takes no lock, and runs beside a bind that
@@ -3361,8 +3367,10 @@ with `--other-state-dir {other_state_dir}` for each other owner's state director
   reads as a range is bound under a new name of 15 digits. A disk under a name of another length is not split into
   ranges until it is bound under a new name of 15 digits. A new name changes none of the disk's bytes: the soak
   store of the old name refuses the new one, and under a new store the start finds the old roots and ends
-  `other-device`, with no write. So a new name goes with a disk whose content may go: zero its root area ahead of
-  the first start, as the next item says for a split. A disk whose content has to stay keeps its name. The provider
+  `other-device`, with no write to the disk. A disk whose content has to stay keeps its name. A new name goes with a
+  disk whose content may go, and its root area is then zeroed ahead of the first start, as for the split in the next
+  item: that ends the old volume for good, so it is no act of this step and takes the approval of two persons for that
+  one disk, by its serial ([README](README.md)). The provider
   gives an instance's disk no volume ID, so the name stands for no object of the provider. The mappings record
   holds the name, and a soak names the volume of its shard record by it.
 - A disk that served whole and is then split has its root area zeroed first, its first 32,768 bytes, ahead of the
