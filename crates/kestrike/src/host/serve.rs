@@ -1587,6 +1587,7 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
 /// recovery g <g> a <a> <phase> <start>..<end> operations <n> rows <n> ... installed <n> omitted <n>
 /// failed-units <n> unread-units <n> suffix-damage <n> suffix-tails <n> suffix-dropped <n> suffix-unread <n>
 /// slot-superseded <n> slot-withheld <n> failed-reads <n> failed-read-units <unit>,<unit>...
+/// fills-held <units> <cause> fills-waiting <n> silent-asks <n> slow-store-calls <n> longest-store-call-us <n>
 /// ```
 ///
 /// on one line. `(g, a)` is the tenure. The phases follow in the order initialization, adoption, replay,
