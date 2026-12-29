@@ -417,7 +417,7 @@ fresh() {
     }
     [ -z "${STUB_LOCKS:-}" ] || {
         local answer=0
-        flock -s -n "$1.lock" true || answer=$?
+        flock -s -n "$1" true || answer=$?
         case $answer in 0) echo free ;; 1) echo held ;; *) echo "flock $answer" ;; esac >> "$STUB_LOCKS"
     }
     [ -z "${STUB_BUILDS:-}" ] || printf '%s\n' "${CARGO_BUILD_BUILD_DIR-}" >> "$STUB_BUILDS"
