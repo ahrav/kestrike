@@ -6904,25 +6904,27 @@ impl<'c> Fleet<'c> {
             };
             let beside =
                 (hosts.iter()).filter(|((host, of), _)| *of == key && Some(*host) != holder);
-            let (apart, written) = beside.fold((0, 0), |(reads, writes), (_, sent)| {
-                (reads + sent.0, writes + sent.1)
+            let apart = beside.fold(Sent::default(), |sum, (_, sent)| Sent {
+                reads: sum.reads + sent.reads,
+                writes: sum.writes + sent.writes,
+                drops: sum.drops + sent.drops,
             });
             // A volume-record write that is no drop of ended pairs counts with the shard-record and page writes.
-            let dropped = drops.get(&key).map_or(0, |drops| drops.0);
+            let dropped = drops.get(&key).map_or(0, |drops| drops.0) - apart.drops;
             let deposed = &mut views.deposed;
             let (read, read_apart) = match key {
                 Key::Volume(_) => (&mut views.volume, &mut deposed.volume),
                 Key::Shard(_) => (&mut views.shard, &mut deposed.shard),
                 _ => (&mut views.other, &mut deposed.other),
             };
-            *read += reads - apart;
-            *read_apart += apart;
+            *read += reads - apart.reads;
+            *read_apart += apart.reads;
             let moved = moves.count_beside(&key, holder);
             views.drops += dropped;
             views.moved += moves.count(&key) - moved;
-            views.writes += writes - written - dropped;
+            views.writes += writes - apart.writes - dropped;
             views.deposed.moved += moved;
-            views.deposed.writes += written;
+            views.deposed.writes += apart.writes;
         }
         views
     }
@@ -7870,9 +7872,17 @@ fn duties_acknowledged_each(
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
-/// `DutyHosts` counts duty-store reads and writes by key and by the host the store names.
+/// `DutyHosts` counts duty-store reads, writes and drops of ended pairs by key and by the host the store names.
+/// `Sent::writes` includes the drops.
 pub(crate) type DutyHosts =
-    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<(Host, Key), (u64, u64)>>>;
+    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<(Host, Key), Sent>>>;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Sent {
+    reads: u64,
+    writes: u64,
+    drops: u64,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Moves {
@@ -8020,7 +8030,11 @@ impl Store for DutyCounted {
         }
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
         if let Some(host) = self.host {
-            self.hosts.borrow_mut().entry((host, *key)).or_default().0 += 1;
+            self.hosts
+                .borrow_mut()
+                .entry((host, *key))
+                .or_default()
+                .reads += 1;
         }
         // An unavailable reply stands, and the aim waits for a read that returns a value.
         let read = Ok(self.inner.read(key)?);
@@ -8088,7 +8102,11 @@ impl Store for DutyCounted {
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.counts.borrow_mut().entry(*key).or_default().1 += 1;
         if let Some(host) = self.host {
-            self.hosts.borrow_mut().entry((host, *key)).or_default().1 += 1;
+            self.hosts
+                .borrow_mut()
+                .entry((host, *key))
+                .or_default()
+                .writes += 1;
         }
         let conditioned = match write {
             Write::Create(_) => None,
@@ -8104,6 +8122,13 @@ impl Store for DutyCounted {
         let drop = read.filter(|read| drops_ended_pairs(read, value));
         if drop.is_some() {
             self.drops.borrow_mut().entry(*key).or_default().0 += 1;
+            if let Some(host) = self.host {
+                self.hosts
+                    .borrow_mut()
+                    .entry((host, *key))
+                    .or_default()
+                    .drops += 1;
+            }
         }
         waves::end_before_transfer(&self.ends, &self.inner, key, write);
         if handoff_faults::dead(&self.fault, self.cell) {
