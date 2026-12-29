@@ -26729,7 +26729,8 @@
         "storage::volume::label_tests::a_labeled_volume_formats_only_under_a_read_of_its_tenure_s_pending_label",
         "storage::volume::label_tests::a_labeled_volume_begins_replay_only_under_a_read_of_its_tenure_s_committed_label_of_its_format",
         "host::serve::record_tests::label_tests::the_owner_of_a_held_bring_up_formats_only_under_a_read_of_its_tenure_s_pending_label",
-        "host::serve::record_tests::label_tests::the_owner_of_a_held_bring_up_begins_replay_only_under_a_read_of_its_tenure_s_committed_label"
+        "host::serve::record_tests::label_tests::the_owner_of_a_held_bring_up_begins_replay_only_under_a_read_of_its_tenure_s_committed_label",
+        "host::serve::record_tests::label_tests::an_unanswered_label_write_leaves_the_handle_no_enrolled_read"
       ],
       "controls": [
         {
