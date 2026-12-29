@@ -8213,8 +8213,8 @@ fn a_failed_or_short_journal_command_on_hdd_is_outstanding_until_its_terminal_an
         settle(&storage, &mut dev.volume, &dev.control);
         assert_eq!(
             delta_commands(&dev.control),
-            [(DELTA, 3), (DELTA, 4)],
-            "{fault:?}: the next command carries the failed one's blocks again"
+            [(DELTA, 3), (DELTA, 3), (DELTA + 3, 1)],
+            "{fault:?}: the next command is the failed one's three blocks, and the block sealed since follows it"
         );
         assert_eq!(log_ends(&storage), (4, 4), "{fault:?}");
     }

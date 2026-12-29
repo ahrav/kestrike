@@ -9031,6 +9031,7 @@
             "storage::recovery::suffix_tests::a_partly_filled_block_spills_a_fitting_record_and_the_lsn_limit_is_exhaustion",
             "storage::recovery::suffix_tests::a_record_wider_than_the_uncertified_bound_never_fits",
             "storage::recovery::suffix_tests::a_removed_slot_returns_its_units_only_after_its_last_block_is_durable",
+            "storage::recovery::suffix_tests::a_resend_is_the_failed_command_s_three_blocks_and_the_ten_sealed_since_go_in_the_command_behind_it",
             "storage::recovery::suffix_tests::a_required_log_stays_required_and_a_close_keeps_the_flush_interval",
             "storage::recovery::suffix_tests::a_sealed_block_is_pending_until_taken_at_its_prefix_unit",
             "storage::recovery::suffix_tests::a_stale_completion_leaves_the_outstanding_write_in_place",
