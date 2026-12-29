@@ -286,6 +286,7 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     kept: KeptTail,
     /// `bound` is zero while the reservation owns a filling slot. After a bind, the slot is resident and `bound` counts the credits the fill must return.
     pub(super) bound: u8,
+    pub(super) busy: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -656,6 +657,7 @@ fn revalidated<'s, 'a, P: Platform>(
                 refuted: false,
                 kept,
                 bound: 0,
+                busy: false,
             })
         }
         Err(error) => {
@@ -1786,6 +1788,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
     pub fn is_bound(&self) -> bool {
         self.bound != 0
+    }
+
+    pub fn returned(&self) -> bool {
+        self.busy
     }
 
     #[inline(always)]
