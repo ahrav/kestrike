@@ -5478,7 +5478,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
   bytes ahead of its settled count are under its part is refused as `unread`, a record of a `judge` that counted
   behind the first bytes of all owners together among them.
 - `share` holds the cache side's `settled` at `saturation` to the record's other members, and refuses it as `unread`
-  where they do not give it: the rate to its bytes over the time from its begin to the phase's end, and the begin to
+  where they do not give it: its bytes to the sum of its owners' settled bytes, the rate to its bytes over the time
+  from its begin to the phase's end, and the begin to
   the phase's begin and `burst_s`. Where bytes are left out no member gives the begin, so a record that states a
   later one beside the rate that follows from it passes.
 - `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, 1 percent itself

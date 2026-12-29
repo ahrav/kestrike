@@ -205,6 +205,15 @@ impl Series {
         let (name, settled) = (&record.name, format!("{phase}.settled"));
         let number = |of: &str, member: &str| record.number(&format!("{of}.{member}"));
         let (bytes, stated) = (number(&settled, "bytes")?, number(&settled, "bytes_per_s")?);
+        let owners = 0..record.count(&format!("{settled}.owners"))?;
+        let owners =
+            owners.map(|at| number(&settled, &format!("owners.{at}.bytes")).map(u128::from));
+        let owners = owners.sum::<Result<u128, _>>()?;
+        if u128::from(bytes) != owners {
+            return Err(format!(
+                "{name} states {bytes} settled bytes, and those of its owners sum to {owners}"
+            ));
+        }
         let rate = u128::from(bytes) * 1_000_000 / u128::from(span_us);
         if u128::from(stated) != rate {
             return Err(format!(

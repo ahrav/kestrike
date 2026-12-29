@@ -2381,6 +2381,19 @@ fn a_settled_rate_or_begin_that_the_record_s_other_members_do_not_give_is_unread
     let sum = "cache-3 states a settled begin of 1363001000, and its phases.2 began at 1341001000 and \
                leaves out 20 seconds";
     refused("unread", &[sum], &edited("hit", "saturation", begin));
+    let total: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"bytes\": 65536000000, \"begin_us\": 1361001000, \
+             \"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 6553600000}",
+            "\"bytes\": 131072000000, \"begin_us\": 1361001000, \
+             \"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 13107200000}",
+        ),
+        _ => text,
+    };
+    let sum =
+        "cache-3 states 131072000000 settled bytes, and those of its owners sum to 65536000000";
+    refused("unread", &[sum], &edited("hit", "saturation", total));
 }
 
 #[test]
