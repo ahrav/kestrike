@@ -3898,3 +3898,6 @@ fn negative_control_the_pair_a_former_owner_named_reads_conflict_under_another_h
         "an owner of the named pair under another host ID is refused, and the next pair's READY binds"
     );
 }
+
+#[path = "outside_next_process.rs"]
+mod outside_next_process;
