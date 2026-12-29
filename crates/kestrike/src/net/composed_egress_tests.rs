@@ -248,6 +248,16 @@ fn an_owner_makes_no_read_of_the_device_s_count_on_its_own_thread() {
     );
 }
 
+/// An owner that served three seconds under a held count makes its first cut within two control steps, 40 ms, of the first rise. A shaper that spaced its steps further apart while the count holds would make it later, with the owner's datagrams queued or dropped meanwhile.
+#[test]
+fn the_first_cut_comes_within_two_steps_of_the_first_rise() {
+    let storage = storage(8);
+    let mut held = Held::new(&storage, &payload(4_096, 41), Reads::Apart);
+    held.turns(3_000_000 / TURN_US, Some(READ));
+    assert_eq!(held.rate(), Shaper::UNSHAPED);
+    assert_eq!(held.risen(), Shaper::FLOOR);
+}
+
 /// One rise of the count cuts the rate once: the step of the rise acts on the count its own ask read, and the steps behind it find the count held. An owner whose step acted on the ask of the step before would leave the rise to a later step.
 #[test]
 fn a_step_acts_on_the_answer_of_its_own_ask() {
