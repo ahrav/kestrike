@@ -7,7 +7,9 @@
 //! maintainers remove the rows governed by that rule, identify each removed row and the reason for
 //! removal, and set `Family.rows` to the remaining row count; or they keep a row, name the
 //! difference under `in_source`, and have the case state each member that differs and compare
-//! every other member with the row.
+//! every other member with the row. The cases also state the device marker of a case that
+//! outlives its grace and the row the lane holds for that marker: neither is a member of a
+//! recorded row, so `in_source` names neither.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};

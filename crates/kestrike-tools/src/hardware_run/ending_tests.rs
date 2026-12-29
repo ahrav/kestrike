@@ -237,7 +237,8 @@ fn device_line(bench: &Bench, group: u32) -> String {
 
 /// `outliving` is the bench of a ready case that closes on SIGTERM with a grace of 0.2 s. The
 /// leader ignores SIGTERM, writes its pid, which is its group's ID, to the file `leader`, prints
-/// its readiness line and waits for a cue that no case gives, so its grace always runs out.
+/// its readiness line and waits for a cue that no case gives ahead of the grace's end, so its
+/// grace always runs out. A leader that is given the cue exits 0.
 fn outliving(label: &str) -> Bench {
     let closing = profile(
         r#"{"ready":"READY","closing":"CLOSING"}"#,
@@ -428,4 +429,94 @@ fn a_close_that_fails_behind_the_grace_leaves_the_host_held_for_the_unproven_dev
         ran.markers,
         [format!("{group}.json"), format!("device-e1-{group}.json")]
     );
+}
+
+/// The device marker cannot be written, since the boot path of the lane's marks names a file
+/// that holds no boot identity, and the controller answers `contained the::case` with exit 0.
+/// The acknowledgement leaves neither the row nor the failure of the write: the lane holds no
+/// row, no device marker stands, and the role's first failure is the sentence of the signal
+/// that stopped the case.
+///
+/// The case rejects a close that records the write's failure where the write fails, ahead of
+/// the containment, which fails the role of a contained case with the write's sentence though
+/// nothing is held.
+#[test]
+fn an_acknowledged_containment_leaves_no_failure_of_a_device_marker_that_cannot_be_written() {
+    let mut bench = outliving("ending-device-unmarked-contained");
+    bench.set("no-identity", "no identity\n");
+    let contains = r#"/bin/sh -c 'printf "contained the::case"'"#;
+    bench.args.controller = Some(Text::from(contains));
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let lane = execution.lane.as_mut().expect("the bench makes the lane");
+    lane.marks.boot = bench.at("no-identity");
+    let ran = closed(&mut execution, &bench);
+    let Value::Object(containment) = ran.get("containment") else {
+        panic!("the entry records the containment: {:?}", ran.entry);
+    };
+    assert_eq!(containment.get("acknowledged"), Some(&Value::Bool(true)));
+    ran.failed("the::case stopped by lane signal 15; its output is cut off");
+    assert!(ran.held.is_empty(), "{:?}", ran.held);
+    assert!(ran.markers.is_empty(), "{:?}", ran.markers);
+}
+
+/// `state` is the state of the process `pid` in the kernel's process table: the field behind
+/// the command of its `stat` record.
+fn state(pid: u32) -> char {
+    let record = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the record reads");
+    let (_, fields) = record
+        .rsplit_once(") ")
+        .expect("the record names its command");
+    fields.chars().next().expect("a state follows the command")
+}
+
+/// The boot path of the lane's marks names a FIFO, so the lane's write of the device marker
+/// waits in its read of the boot identity until a second thread writes it. That thread first
+/// reads the leader's state, which shows the leader neither stopped nor ended: the lane writes
+/// the marker ahead of the group's SIGSTOP, and so ahead of every step of the containment. The
+/// thread then gives the cue, on which the leader exits 0, waits until the leader reads as a
+/// zombie and writes the identity. So the leader exits 0 with an empty group behind its grace,
+/// and no controller acknowledges its containment: the row under group 0 stands, and the
+/// device marker stands alone.
+///
+/// The case rejects a close that writes the marker behind the group's stop or behind the
+/// containment's return, and a close that releases the hold where the leader has exited 0
+/// with an empty group.
+#[test]
+fn a_marker_written_ahead_of_the_stop_outlasts_a_leader_that_exits_0_behind_its_grace() {
+    let bench = outliving("ending-device-late-exit");
+    let boot = bench.at("boot-fifo");
+    fifo(&boot);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let lane = execution.lane.as_mut().expect("the bench makes the lane");
+    lane.marks.boot.clone_from(&boot);
+    let (log, written) = (log(&bench), bench.at("leader"));
+    let (interrupt, cue) = (&bench.interrupt, &bench.cue);
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
+            until("the lane records the readiness", || {
+                fs::read_to_string(&log).is_ok_and(|log| log.contains("\"ready\""))
+            });
+            interrupt.record(libc::SIGTERM);
+            let mut identity = writer(&boot);
+            let leader = fs::read_to_string(&written).expect("the leader wrote its pid");
+            let leader: u32 = leader.trim().parse().expect("the leader's pid is a number");
+            let found = state(leader);
+            assert!(
+                matches!(found, 'S' | 'R'),
+                "the leader is in state {found} while the lane writes the device marker"
+            );
+            cue.give();
+            until("the leader exits", || state(leader) == 'Z');
+            let line = format!("{BOOT}\n");
+            identity.write_all(line.as_bytes()).expect("the identity");
+        });
+        run(&mut execution, &bench)
+    });
+    let group = leader(&bench);
+    assert_eq!(ran.get("grace"), text("alive after grace"));
+    assert_eq!(ran.get("reaped"), Value::Integer(Integer::from(0_u64)));
+    assert_eq!(ran.held, [(0, Text::from(device_custody()))]);
+    assert_eq!(ran.markers, [format!("device-e1-{group}.json")]);
 }
