@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::super::run::RELEASE;
-use super::asked::MIB;
 use crate::measure::reader::{self, Value};
 
 pub(super) const ROUNDING_MS: u64 = 1;
@@ -179,9 +178,9 @@ impl Job {
     }
 
     fn passed(&self, bytes: u64) -> bool {
-        match self.whole() {
-            Some(whole) => bytes == whole,
-            None => bytes <= self.region && self.region - bytes < MIB,
+        match &self.block {
+            Block::One(_) => Some(bytes) == self.whole(),
+            Block::Drawn { sizes, .. } => bytes <= self.region && self.region - bytes < sizes.1,
         }
     }
 }

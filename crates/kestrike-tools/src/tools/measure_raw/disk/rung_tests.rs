@@ -397,6 +397,38 @@ fn a_drawn_side_moves_no_more_and_no_less_than_its_sizes_allow() {
 }
 
 #[test]
+fn a_drawn_pass_ends_within_one_of_its_largest_requests_of_its_region() {
+    for (most, region, short, whole) in [
+        (4_u64 << 20, 64_u64 << 20, (4 << 20) - 4_096, true),
+        (4 << 20, 64 << 20, 4 << 20, false),
+        (16_384, 8 << 20, 12_288, true),
+        (16_384, 8 << 20, 16_384, false),
+    ] {
+        let pass = Job {
+            timed: None,
+            region,
+            block: Block::Drawn {
+                options: vec![("bssplit", format!("4096/50:{most}/50"))],
+                sizes: (4_096, most),
+            },
+            ..job(Load::Write)
+        };
+        let moved = |bytes: u64| {
+            let text =
+                made(&pass).replace("\"io_bytes\": 4096000", &format!("\"io_bytes\": {bytes}"));
+            taken(&text, &pass).map(drop)
+        };
+        let ended = moved(region - short);
+        assert_eq!(ended.is_ok(), whole, "{short} of {most}: {ended:?}");
+        if let Err(refusal) = ended {
+            assert!(refusal.contains("and not its whole region"), "{refusal}");
+        }
+        let refusal = moved(region + 4_096).expect_err("past its region");
+        assert!(refusal.contains("and not its whole region"), "{refusal}");
+    }
+}
+
+#[test]
 fn a_paced_side_completes_no_more_than_its_rate_gives_from_fio_s_start() {
     let paced = |rate: u64| Job {
         rates: Some([rate, 0, 0]),

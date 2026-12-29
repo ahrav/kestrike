@@ -1836,6 +1836,10 @@ fn a_side_of_bytes_writes_the_burst_ahead_and_counts_the_rest_from_where_it_ende
     assert_eq!(*of(&record, "settled.bytes_per_s"), Value::Integer(counted));
     let rungs = items(of(&record, "rungs"));
     assert_eq!(rungs.len(), 1);
+    assert_eq!(
+        *of(&rungs[0], "region_bytes"),
+        Value::Integer(whole - ahead)
+    );
     fs::remove_file(cell.at("record")).expect("the record goes");
     let whole = line.replace("--queues 2", "--queues 1");
     for (from, to, reason) in [
@@ -1932,6 +1936,34 @@ fn two_drives_that_write_a_burst_ahead_are_each_held_to_their_own_two_jobs() {
     assert_eq!(rates, [Value::Integer(counted), Value::Integer(counted)]);
     let settled = of(&record, "settled.bytes_per_s");
     assert_eq!(*settled, Value::Integer(2 * counted));
+    let starts = cell.starts();
+    let one = line.replace("--burst-bytes 200000000", "--burst-bytes 1");
+    fs::remove_file(cell.at("record")).expect("the record goes");
+    let refusal = cell.run(Word::Point, &one).expect_err("one byte of burst");
+    let reason = "a queue 1048576 bytes of the burst, and its requests take 16777216 or more";
+    assert!(refusal.contains(reason), "{refusal}");
+    assert_eq!(cell.starts(), starts);
+    let paced = "runs=0\npaced() { runs=$((runs + 1)); \
+                 case $runs in 1) echo 5;; 2) echo 6;; 3) echo 10;; *) echo 9;; esac; }\n";
+    cell.write("behavior", paced);
+    cell.run(Word::Point, &line).expect("the side runs");
+    let record = cell.record();
+    let rates = [0, 1].map(|at| of(&record, &format!("rungs.{at}.bytes_per_s")).clone());
+    let counted = [10, 9].map(|seconds| 2 * ((196 << 20) - (49 << 20)) / seconds);
+    assert_eq!(rates, counted.map(Value::Integer));
+    let settled = of(&record, "settled.bytes_per_s");
+    assert_eq!(*settled, Value::Integer(counted[0] + counted[1]));
+    fs::remove_file(cell.at("record")).expect("the record goes");
+    let moved = "pass_s=7\neval \"plain_$(declare -f foreign)\"\n\
+                 foreign() { local sectors=$3; if [ \"$2\" = 6 ]; then \
+                 [ \"$1\" = 0 ] && sectors=$((sectors + 8)) || sectors=$((sectors - 8)); fi; \
+                 plain_foreign \"$1\" \"$2\" \"$sectors\"; }\n";
+    cell.write("behavior", moved);
+    let refusal = cell
+        .run(Word::Point, &line)
+        .expect_err("a drive short of its own sectors");
+    assert!(refusal.contains("sectors written on"), "{refusal}");
+    assert!(refusal.contains("drive1"), "{refusal}");
 }
 
 #[test]
