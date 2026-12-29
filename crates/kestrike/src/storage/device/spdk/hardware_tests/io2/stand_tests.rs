@@ -981,6 +981,26 @@ fn a_second_rig_behind_an_unproven_stop_is_refused_and_the_stop_state_stays_set(
     assert_eq!(volume.draw(), Err(unproven));
 }
 
+/// A rig that ends with a registration of the arena still standing sets the stop state though its own flag reads stopped: no stop took that registration back, so its driver may still reach the arena. The stand then refuses its next rig and its next draw. The registration is one over a fake port, and the stand drops it with the rig, so its hold on the case's arena stays to the case's end.
+#[test]
+fn a_rig_that_ends_with_a_registration_standing_sets_the_stop_state() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let flagged = volume.rigged(|rig| {
+        let registration = crate::native::registration_tests::registered(&env, &arena);
+        rig.registration = Some(registration);
+        rig.unstopped
+    });
+    assert_eq!(flagged, Ok(false), "premise: the rig's own flag is clear");
+    assert!(volume.unstopped(), "a registration left standing");
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    assert_eq!(volume.rigged(|_| ()), Err(unproven.clone()));
+    assert_eq!(volume.draw(), Err(unproven));
+}
+
 /// No member of the stand is open beyond the module, by its source: a caller outside it can build no rig of its own past the stop state, replace no lock and write no member, which no case can show by running.
 #[test]
 fn no_member_of_the_stand_is_open_beyond_the_module() {
