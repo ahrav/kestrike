@@ -821,6 +821,47 @@ fn failed_write(early: bool) {
 }
 
 #[test]
+fn the_longest_road_to_an_ended_range_s_proof_ends_inside_the_body_s_patience() {
+    use crate::host::owner_body::PATIENCE_US;
+    let mut drive = lender("longest-proof");
+    let (mut dead, mut slow) = (owner(&mut drive, 0), owner(&mut drive, 1));
+    stall();
+    assert_eq!(dead.submit(true, 0, 0), Ok(()));
+    drop(dead.disk);
+    let seen = 1_000;
+    assert_eq!(drive.turn(seen), Turn::Lending, "the first sight");
+    let closed = seen + DRAIN_BOUND_US;
+    assert_eq!(drive.turn(closed), Turn::Closing, "the range's bound");
+    let left = closed + 2 * DRAIN_BOUND_US - 1;
+    assert_eq!(
+        drive.turn(left),
+        Turn::Closing,
+        "ahead of the sibling's end"
+    );
+    assert_eq!(slow.disk.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(drive.turn(left), Turn::Closing, "the disable starts");
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back((1, 1)));
+    assert_eq!(
+        drive.turn(left + 1),
+        Turn::Closing,
+        "the enable still reads set"
+    );
+    assert!(
+        drive.ended_proof(0).is_none(),
+        "no proof ahead of the disable's"
+    );
+    let proven = left + DRAIN_BOUND_US - 1;
+    assert_eq!(drive.turn(proven), Turn::Stopped);
+    let proof = drive.ended_proof(0).expect("the ended range's proof");
+    dead.registration.device_stopped(proof).unwrap();
+    let took = proven - seen;
+    assert!(
+        took <= PROOF_BOUND_US && took < PATIENCE_US,
+        "a proof {took} us behind the first sight reaches a body that waits {PATIENCE_US} us"
+    );
+}
+
+#[test]
 fn a_thread_that_never_gives_up_its_calls_keeps_the_process_with_no_disable_until_it_ends() {
     let mut drive = lender("stuck");
     let (mut failing, mut stuck) = (owner(&mut drive, 0), owner(&mut drive, 1));

@@ -684,6 +684,10 @@ impl<'a> ArenaRegistration<'a> {
         self.devices
     }
 
+    pub(crate) fn range_leased(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
     /// Whether every page verified, the precondition for any arena command or descriptor.
     pub fn is_ready(&self) -> bool {
         self.verified.get()
