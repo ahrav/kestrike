@@ -4707,10 +4707,18 @@ supervisor the entry reads none.
    or by the kernel for memory, which the host's kernel log tells apart; 6 is an abort and 11 a bad memory access.
    `exit=N` with `label=fault` is the owner's own exit, whose text its output holds. The read of that record on a
    deployed host is `TBD - BLOCKS EXECUTION`.
+   Under the halt find the shards first, since `status.json` names neither of the two. An owner entry that reads
+   `entries.ended` `fault` names one. The label stands for one tenure, so behind a later roll it is gone: then compare
+   `attempts:` of each restarted shard's record with the tenure that the controller's log admitted its restart at. A
+   shard two or more above it with no planned roll that explains the rise is a candidate, and the `end` lines of its
+   host settle it. The halt names no time either, and the two ends can lie hours apart.
 2. Count the ends: read `attempts:` of the shard record twice, `{recovery_wait}` apart, and the `end` lines of the
    last hour. A roll and a rerun raise `attempts:` too, so a rise alone proves no end.
 3. One end, a named cause outside the build (a person's kill, another process that took the host's memory) and no
    further one within the hour: record it and close the ticket.
+   Two ends from outside, two kills by a person among them, halt a sound build. Where each of the two has a named
+   cause outside the build, the way on is the `Resume` of [RB-wave](RB-wave.md) step 6, behind which the count starts
+   at zero.
 4. Two ends or more within the hour, on one shard or on several that run one `build.digest`: treat the build as the
    cause. Under a wave of that build, or within a day of its last `Done`, open [RB-rollback](RB-rollback.md) with the
    record of the ends. On the build that the zone ran before, or with no earlier build to go to, escalate to
