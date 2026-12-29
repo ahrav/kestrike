@@ -21,9 +21,9 @@ const LARGE: usize = 200_000;
 const STEP_US: u64 = 250;
 const FIRST_US: u64 = 1_000_000_000;
 
-pub(super) struct Scratch(PathBuf);
+pub(super) struct StateDir(PathBuf);
 
-impl Scratch {
+impl StateDir {
     pub(super) fn new() -> Self {
         let base = crate::bind::fixture::temp_base();
         Self(crate::scratch::own_dir(&base, "siblings", 0o700))
@@ -34,7 +34,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for StateDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -78,7 +78,7 @@ pub(super) type Phases<'b> = Box<dyn FnOnce(&mut Step) -> Ran + Send + 'b>;
 pub(super) struct Bench {
     pub(super) tape: Tape,
     clock: Mutex<Turns>,
-    pub(super) dirs: Vec<Scratch>,
+    pub(super) dirs: Vec<StateDir>,
 }
 
 struct Turns {
@@ -103,7 +103,7 @@ impl Bench {
         Self {
             tape: Tape::parse(TAPE).unwrap(),
             clock: Mutex::new(turns),
-            dirs: (0..owners).map(|_| Scratch::new()).collect(),
+            dirs: (0..owners).map(|_| StateDir::new()).collect(),
         }
     }
 

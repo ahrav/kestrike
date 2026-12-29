@@ -549,6 +549,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/bind/owners_root.rs",
+     "symbol": "pub(super) fn check",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
      "symbol": "pub(crate) fn hold",
      "sha256": null
@@ -1269,6 +1274,16 @@
    "file": "docs/runbooks/failover/RB-hold-device.md",
    "kind": "procedure",
    "actions": [
+    {
+     "path": "crates/kestrike/src/host/owners.rs",
+     "symbol": "pub struct Ending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/quiet_port.rs",
+     "symbol": "pub(crate) fn admitted",
+     "sha256": null
+    },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Check",
