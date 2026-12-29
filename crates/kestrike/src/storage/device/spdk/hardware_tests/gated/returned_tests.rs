@@ -226,6 +226,10 @@ unsafe impl Disk for Conflicting {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.inner.attach_facts()
     }
+
+    fn ring(&mut self) -> u32 {
+        self.inner.ring()
+    }
 }
 
 struct Stood {

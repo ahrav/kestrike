@@ -380,6 +380,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
+    rung: Box<[u32]>,
     turn: usize,
     lane: Option<(u32, u64)>,
     held: Vec<HeldRead>,
@@ -1613,6 +1614,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             authority: None,
             ctrlr,
             ns: configured.ns,
+            rung: vec![0; configured.pairs.len()].into(),
             pairs: configured.pairs,
             turn: 0,
             lane: None,
@@ -2019,6 +2021,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             authority: None,
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
             ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
+            rung: vec![0; pairs as usize].into(),
             pairs: (0..pairs as usize)
                 .map(|pair| std::ptr::without_provenance_mut(SCRIPTED_QPAIR + pair))
                 .map(|handle| NonNull::new(handle).unwrap())
@@ -2875,6 +2878,23 @@ impl<N: Native> SpdkDisk<'_, N> {
         self.outside_poll(|| unsafe { N::read(ns, qpair, payload, lba, count, done, arg) })
     }
 
+    #[inline(always)]
+    fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool) {
+        // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
+        let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
+        // SAFETY: reads the controller's failure flag, which only a successful poll consults.
+        let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
+        self.latch_staged_event();
+        let healthy = certify::certifies(rc, failed);
+        if healthy {
+            self.staging().certify();
+        } else {
+            self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
+        }
+        self.rung[pair] = self.staging().out(pair);
+        (rc, healthy)
+    }
+
     /// Delivers certified staged terminals, at most the sink's remaining room.
     fn deliver(&mut self, sink: &mut CompletionSink<'_>) {
         let room = sink.remaining();
@@ -3256,17 +3276,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             let limit = u32::try_from(sink.remaining())
                 .unwrap_or(u32::MAX)
                 .min(self.limits.depth);
-            // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
-            let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
-            // SAFETY: reads the controller's failure flag, which only a successful poll consults.
-            let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
-            self.latch_staged_event();
-            let healthy = certify::certifies(rc, failed);
-            if healthy {
-                self.staging().certify();
-            } else {
-                self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
-            }
+            let (rc, healthy) = self.poll_pair(pair, limit);
             if self.staging().certified() > 0 {
                 self.deliver(sink);
             }
@@ -3285,6 +3295,22 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn service(&mut self) {
         self.serve_statistics();
+    }
+
+    fn ring(&mut self) -> u32 {
+        if self.state != State::Running {
+            return 0;
+        }
+        self.submit_held();
+        let mut sent = 0;
+        for pair in 0..self.pairs.len() {
+            let kept = self.staging().out(pair).saturating_sub(self.rung[pair]);
+            if kept > 0 && self.state == State::Running {
+                self.poll_pair(pair, self.limits.depth);
+                sent += kept;
+            }
+        }
+        sent
     }
 
     fn lost(&self) -> bool {
