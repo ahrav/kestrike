@@ -550,6 +550,7 @@ kind, the first failure stands.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
+file on a hugetlbfs mount, where a run's device memory is held, a
 FIFO with no reader, a regular file that another run holds as its receipt,
 a regular receipt beside which a partial receipt stands or whose name holds
 another entry than the opened one, a regular receipt of another user for a
