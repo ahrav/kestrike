@@ -605,7 +605,7 @@ fn a_second_whose_page_failed_or_came_late_gives_no_number() {
     assert!(!held_back.look(16_000_000), "no phase runs");
     let stated = held_back.stated();
     let counts = ["asked", "failed", "turns"].map(|name| stated[name].as_u64());
-    assert_eq!(counts, [Some(10), Some(2), Some(19)], "{stated}");
+    assert_eq!(counts, [Some(9), Some(2), Some(19)], "{stated}");
     let seconds = stated["seconds"].as_array().expect("a list").iter();
     let read = |second: &serde_json::Value| {
         ["index", "at_us", "span_us", "volume_iops_us"].map(|name| second[name].as_u64())
@@ -618,6 +618,54 @@ fn a_second_whose_page_failed_or_came_late_gives_no_number() {
         [2, 14_000_010, 1_000_000, 17],
     ];
     assert_eq!(seconds, expected.map(|second| second.map(Some)));
+}
+
+/// The volume ends a page at the later of its ask and 990 ms behind the last page's end. The second phase begins 400 ms
+/// behind a page, so its first ask is held for 590 ms. An ask on a fixed beat of a second would be held in each second
+/// that follows, for 10 ms less each time, and every turn under it would count as work.
+#[test]
+fn a_volume_that_holds_an_early_page_gives_each_second_and_no_later_ask_is_held() {
+    let page = StatisticsHandle(Arc::default());
+    let mut held_back = HeldBack::over(page.clone());
+    let (mut asked, mut ended) = (None, None::<u64>);
+    let mut held = 0;
+    for now in (0..12_000_000).step_by(1_000) {
+        match now {
+            0 => held_back.begins(1, now),
+            1_400_000 => held_back.begins(2, now),
+            _ => {}
+        }
+        if held_back.owed(now) {
+            asked = asked.or_else(|| page.0.take_request());
+            if ended.is_none_or(|end| now >= end + 990_000)
+                && let Some(asked) = asked.take()
+            {
+                held += 1_000;
+                answer(&page, asked, Some([held, 0, 0, 0]));
+                ended = Some(now);
+            }
+        }
+        held_back.look(now);
+    }
+    let stated = held_back.stated();
+    assert_eq!(stated["failed"], 0, "{stated}");
+    let seconds = stated["seconds"].as_array().expect("a list");
+    let of = |index: u64| {
+        seconds
+            .iter()
+            .filter(move |second| second["index"] == index)
+    };
+    assert_eq!((of(1).count(), of(2).count()), (1, 10), "{stated}");
+    for second in seconds {
+        assert_eq!(second["volume_iops_us"], 1_000, "{second}");
+        let span = second["span_us"].as_u64().expect("a count");
+        assert!((995_000..1_005_000).contains(&span), "{second}");
+    }
+    let turns = stated["turns"].as_u64().expect("a count");
+    assert!(
+        turns < 700,
+        "590 turns under the ask that was held: {stated}"
+    );
 }
 
 #[test]

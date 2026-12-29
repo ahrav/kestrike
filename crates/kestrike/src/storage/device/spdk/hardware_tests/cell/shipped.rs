@@ -869,18 +869,24 @@ fn limited(page: &EbsStatistics) -> Limited {
     ]
 }
 
+/// An EBS volume holds a page that is asked for within 990 ms of the last one's end until those 990 ms are over (read on
+/// a gp3 volume). So the next page is asked for this long behind the last one's end at the earliest.
+const REST_US: u64 = 995_000;
+
 /// The time that a turn gives the driver behind a page for its own read of the changed namespaces.
 const LIST_US: u64 = 2_000;
 
 /// The time for which its limits held a volume's commands back, second by second of each phase.
 ///
-/// Two readings of one phase that stand next to each other bound a second. A reading that failed, or that the
-/// driver still owed at the next ask, bounds none. The rest of a phase behind its last reading is not stated.
+/// Two readings of one phase that stand next to each other bound a second. A reading that failed, or that was owed for
+/// a whole second, bounds none with the one before it. One ask is out at a time, so an ask that the volume holds back
+/// delays the next one. The rest of a phase behind its last reading is not stated.
 pub(super) struct HeldBack {
     page: StatisticsHandle,
     phase: u32,
     due_us: u64,
-    open: Option<StatisticsReceipt>,
+    /// The page that the driver owes, and the instant from which it counts as late.
+    open: Option<(StatisticsReceipt, u64)>,
     /// Until this instant the driver may still wait for the list that it reads behind a page.
     lists_us: u64,
     last: Option<(u64, Limited)>,
@@ -906,10 +912,11 @@ impl HeldBack {
         }
     }
 
-    /// Begins `phase`, whose first reading falls due at once. Phase 0 asks for none.
+    /// Begins `phase`, whose first reading falls due at once. Phase 0 asks for none. A page that is still owed from the
+    /// phase before becomes the first reading of this one.
     pub(super) fn begins(&mut self, phase: u32, now: u64) {
-        (self.phase, self.due_us) = (phase, now);
-        (self.open, self.last) = (None, None);
+        (self.phase, self.due_us, self.last) = (phase, now, None);
+        self.open = self.open.map(|(asked, _)| (asked, now + SECOND_US));
     }
 
     /// Whether the driver owes a page, or the list behind one. The driver sends both commands and takes their ends
@@ -923,7 +930,7 @@ impl HeldBack {
     pub(super) fn look(&mut self, now: u64) -> bool {
         let mut works = self.owed(now);
         let page = &self.page;
-        if self.open.take_if(|asked| page.ended(*asked)).is_some() {
+        if let Some((_, late_us)) = self.open.take_if(|(asked, _)| page.ended(*asked)) {
             let read = page.latest().and_then(|read| read.outcome.ok());
             let read = read.map(|page| (now, limited(&page)));
             self.failed += u64::from(read.is_none());
@@ -933,15 +940,16 @@ impl HeldBack {
             }
             self.last = read;
             self.lists_us = now + LIST_US;
+            self.due_us = late_us.max(now + REST_US);
+        } else if let Some((_, late_us)) = self.open.as_mut().filter(|(_, late_us)| now >= *late_us)
+        {
+            *late_us += SECOND_US;
+            self.failed += 1;
+            self.last = None;
         }
-        if self.phase != 0 && now >= self.due_us {
-            if self.open.take().is_some() {
-                self.failed += 1;
-                self.last = None;
-            }
-            self.open = Some(self.page.request());
+        if self.phase != 0 && self.open.is_none() && now >= self.due_us {
+            self.open = Some((self.page.request(), now + SECOND_US));
             self.asked += 1;
-            self.due_us = now + SECOND_US;
             works = true;
         }
         self.turns += u64::from(works);
