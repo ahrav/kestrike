@@ -3108,3 +3108,56 @@ fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_w
         "the reset is still owed"
     );
 }
+
+/// The text of `source` between the bracket that ends `head`, at the one place where `source` holds `head`,
+/// and the bracket that closes it.
+fn inside<'s>(source: &'s str, head: &str) -> &'s str {
+    assert_eq!(source.matches(head).count(), 1, "{head} stands once");
+    let (open, close) = match head.chars().next_back() {
+        Some('(') => ('(', ')'),
+        Some('{') => ('{', '}'),
+        _ => panic!("{head} ends in no bracket"),
+    };
+    let (_, behind) = source.split_once(head).expect("the head stands");
+    let mut depth = 1_usize;
+    for (at, read) in behind.char_indices() {
+        if read == open {
+            depth += 1;
+        } else if read == close {
+            depth -= 1;
+            if depth == 0 {
+                return &behind[..at];
+            }
+        }
+    }
+    panic!("{head} is not closed");
+}
+
+/// The two places of an incarnation that read a physical clock, the judgment of a planned restart's next
+/// start and the volume's attachment, take theirs from the one function that builds both by the
+/// configuration's word. The body's file holds each of the function's two providers once, inside the call or
+/// the value that takes it, and the start's file reads the configuration's word once, as an argument of that
+/// function, so no start builds its clocks from a word of its own. Neither file names the fixture's
+/// constructor or the segment's reader, in code or in a comment: a third place that built a provider for
+/// itself would name one.
+#[test]
+fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word()
+ {
+    let (tenure, start) = (include_str!("tenure.rs"), include_str!("start.rs"));
+    let places = [
+        (tenure, "Hosted::read_at_once(", "clocks.restart"),
+        (tenure, "attachment: Attachment {", "clocks.attachment"),
+        (start, "clocks(", "config.clock"),
+    ];
+    for (source, head, taken) in places {
+        let stands = source.matches(taken).count();
+        assert_eq!(stands, 1, "{taken} stands once in its file");
+        let held = inside(source, head).matches(taken).count();
+        assert_eq!(held, 1, "{taken} stands inside {head}");
+    }
+    for (file, source) in [("tenure.rs", tenure), ("start.rs", start)] {
+        for name in ["lab_clock", "SegmentV2"] {
+            assert!(!source.contains(name), "{file} names {name}");
+        }
+    }
+}

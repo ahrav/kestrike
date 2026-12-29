@@ -684,6 +684,26 @@ fn the_two_rates_of_the_volume_are_stated_together_and_each_is_a_count_above_zer
     }
 }
 
+/// The key `clock` names the owner's clock provider by one of two words, matched byte for byte. A value that
+/// is neither word is refused by the key's name, the fixture's test name, an empty value, a word in another
+/// case and a word ahead of a space among them: a loader that read an unknown word as either clock would
+/// start an owner under a provider its file does not name. A second line is refused as a repeated key, also
+/// where both lines hold the same word.
+#[test]
+fn the_key_clock_takes_one_of_two_words_and_a_file_without_it_reads_the_fixture() {
+    let field = Key::Field;
+    for value in ["scripted", "", "Segment", "fixture "] {
+        let refused = parse(&and(&format!("clock={value}"))).err();
+        assert_eq!(
+            refused,
+            Some(ConfigError::Value(field("clock"))),
+            "clock={value}"
+        );
+    }
+    let twice = parse(&and("clock=segment\nclock=segment")).err();
+    assert_eq!(twice, Some(ConfigError::Repeated(field("clock"))));
+}
+
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so
 /// does the widest value of the type for the endpoint, the ports, the principals and the three sizing values,
 /// which the loader holds to their type alone. The four periods load at the widest values `Periods::new` takes
