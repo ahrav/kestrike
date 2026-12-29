@@ -151,7 +151,8 @@ fn recovery(e: &VolumeEntry) -> Value {
     })
 }
 
-/// The fields of an entry that count: its retention, its backlog, its recovery I/O and its store outcomes.
+/// The fields of an entry that count: its retention, its backlog, its recovery I/O, its store outcomes and its
+/// volume's holdings.
 fn counts(e: &VolumeEntry) -> Value {
     let retention = e.retention.map(|kept| {
         json!({
@@ -168,6 +169,7 @@ fn counts(e: &VolumeEntry) -> Value {
             "suffix_tails": kept.suffix_tails,
             "suffix_dropped": kept.suffix_dropped,
             "suffix_unread": kept.suffix_unread,
+            "suffix_wide": kept.suffix_wide,
             "slot_superseded": kept.slot_superseded,
             "slot_withheld": kept.slot_withheld,
         })
@@ -197,6 +199,15 @@ fn counts(e: &VolumeEntry) -> Value {
         "reports_late": e.reports_late,
         "read_errors": e.read_errors,
         "write_errors": e.write_errors,
+        "read_failed": e.read_failed,
+        "write_failed": e.write_failed,
+        "holds_refused": e.holds_refused,
+        "holdings": {
+            "members": e.holdings.members,
+            "free_slots": e.holdings.free_slots,
+            "free_units": gauge(e.holdings.free_units),
+            "slots_floor": e.holdings.slots_floor,
+        },
     })
 }
 
