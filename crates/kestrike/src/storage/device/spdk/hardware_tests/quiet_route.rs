@@ -22,12 +22,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::super::quiet::{Config, Controller, OnHost, QUEUE_ENTRIES, Registers};
+use super::super::quiet_port;
 use super::cell::binding::Host as CellHost;
 use super::cell::binding::proof::proved;
 use super::cell::measure::UNSTOPPED;
-use crate::bind::{Host, SysfsKernel};
+use crate::bind::{Host, InstanceMark, SysfsKernel};
 use crate::native::{
-    BUS_MASTER, DmaObserved, DmaPolicy, EnvConfig, Environment, MEMORY, NativeDma, Unopened,
+    BUS_MASTER, DeviceFile, DmaObserved, DmaPolicy, EnvConfig, Environment, MEMORY, NativeDma,
+    Unopened,
 };
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -235,5 +237,101 @@ fn the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_dr
     assert!(
         proof_took + environment_took + attach_took <= within,
         "the proof and the start behind it, inside what the restart grace leaves"
+    );
+}
+
+impl<P: quiet_port::Port> quiet_port::Port for Traced<P> {
+    type Config = Traced<P::Config>;
+    type Registers = Traced<P::Registers>;
+
+    fn config(&self) -> std::io::Result<Self::Config> {
+        let opened = self.0.config();
+        let _ = self.said("config: open", opened.as_ref().map(drop));
+        opened.map(|config| Traced(config, self.1))
+    }
+
+    fn registers(&self) -> Result<Self::Registers, Unopened> {
+        let opened = self.0.registers();
+        let _ = self.said("device file: open", opened.as_ref().map(drop));
+        opened.map(|registers| Traced(registers, self.1))
+    }
+
+    fn mark(&self) -> Option<InstanceMark> {
+        self.said("function: mark", self.0.mark())
+    }
+}
+
+impl<R: quiet_port::Registers> quiet_port::Registers for Traced<R> {
+    fn reset_flag(&self) -> std::io::Result<bool> {
+        self.said("device file: reset flag", self.0.reset_flag())
+    }
+
+    fn read(&self, register: quiet_port::Register) -> std::io::Result<u32> {
+        self.said(&format!("registers: {register:?}"), self.0.read(register))
+    }
+
+    fn control(&self, value: u32) -> std::io::Result<()> {
+        let _ = self.said("registers: DEV_CTL, to write", value);
+        self.said("registers: the write", self.0.control(value))
+    }
+
+    fn close(self) -> std::io::Result<()> {
+        let Self(registers, began) = self;
+        Traced((), began).said("device file: close", registers.close())
+    }
+}
+
+#[test]
+#[ignore = "needs a cell: root and a spare ENA function on vfio-pci with no IOMMU behind it and no holder, named by KESTRIKE_QUIET_PORT_FUNCTION; the case runs the network function's proof on it twice, then sets the device's reset with no write behind it, closes, and runs the proof once more; it writes DEV_CTL alone and prints each call behind its microseconds"]
+fn the_port_s_proof_resets_a_network_function_no_owner_holds_and_passes_again_behind_its_close() {
+    let bdf = std::env::var("KESTRIKE_QUIET_PORT_FUNCTION")
+        .expect("set KESTRIKE_QUIET_PORT_FUNCTION to the spare function's PCI address");
+    let (host, kernel) = (Host::system(), SysfsKernel);
+    let bound = host.instance_mark(&bdf);
+    let bound = bound.expect("the spare function's instance mark ahead of the first open");
+    let proved = |run: &str| {
+        let began = Instant::now();
+        let on_host = OnHost {
+            host: &host,
+            kernel: &kernel,
+            bdf: &bdf,
+        };
+        let mut certificate = None;
+        let keep = |proof: quiet_port::Certificate| {
+            certificate = Some(proof.to_string());
+            Ok(())
+        };
+        let port = Traced(on_host, began);
+        let proved = quiet_port::admitted(&port, bound, std::thread::sleep, keep);
+        eprintln!(
+            "{run}: {proved:?} in {} us; its certificate: {certificate:?}",
+            began.elapsed().as_micros()
+        );
+        proved.map(|()| assert!(certificate.is_some(), "{run} handed on its certificate"))
+    };
+    let written = |run: &str, value: u32| {
+        let device = DeviceFile::open(&host, &kernel, &bdf)
+            .unwrap_or_else(|unopened| panic!("{run}: the device file: {unopened}"));
+        let wrote = quiet_port::Registers::control(&device, value);
+        let closed = device.close();
+        eprintln!("{run}: DEV_CTL written {value}: {wrote:?}; the close: {closed:?}");
+        wrote.and(closed).unwrap();
+    };
+    for run in ["the first proof", "the proof behind the close"] {
+        proved(run).unwrap_or_else(|refusal| panic!("{run}: {refusal}"));
+    }
+    written("a proof cut between its two writes", quiet_port::DEV_RESET);
+    let Err(refusal) = proved("the proof behind the cut one") else {
+        eprintln!("the open behind a cut proof cleared the reset: the proof behind it passes");
+        return;
+    };
+    let refusal = refusal.to_string();
+    eprintln!("the open behind a cut proof left the reset set: {refusal}");
+    written("the reset taken back by the case", 0);
+    proved("the proof behind the case's own write")
+        .unwrap_or_else(|refusal| panic!("the function behind the case: {refusal}"));
+    assert!(
+        refusal.ends_with("reads a reset in progress ahead of the write"),
+        "the refusal behind a cut proof: {refusal}"
     );
 }

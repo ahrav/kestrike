@@ -268,15 +268,7 @@ fn certified(
         return Err(Refusal::at(Step::Certificate, why));
     }
     let command = quiet_command(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
-    config.no_request_pending().map_err(|error| {
-        let why = match error.kind() {
-            io::ErrorKind::TimedOut => {
-                "Transactions Pending stayed set through its wait".to_owned()
-            }
-            _ => format!("Transactions Pending: {error}"),
-        };
-        Refusal::at(Step::Certificate, why)
-    })?;
+    nothing_pending(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
     Ok(Certificate {
         configuration,
         status,
@@ -284,8 +276,8 @@ fn certified(
     })
 }
 
-/// The command register of a function that decodes its registers and cannot write memory: a valid read with memory decoding set and bus mastering clear.
-fn quiet_command(config: &impl Config) -> Result<u16, String> {
+/// `quiet_command` returns the command register when it reads valid with memory decoding set and bus mastering clear.
+pub(super) fn quiet_command(config: &impl Config) -> Result<u16, String> {
     let command = match config.command() {
         Ok(command) => command,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -303,6 +295,17 @@ fn quiet_command(config: &impl Config) -> Result<u16, String> {
         return Ok(command);
     };
     Err(why.to_owned())
+}
+
+pub(super) fn nothing_pending(config: &impl Config) -> Result<(), String> {
+    config
+        .no_request_pending()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::TimedOut => {
+                "Transactions Pending stayed set through its wait".to_owned()
+            }
+            _ => format!("Transactions Pending: {error}"),
+        })
 }
 
 /// The reads one wait takes: [`READS`], or as many as fit the controller's own timeout where that is shorter.
