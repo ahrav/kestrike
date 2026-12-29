@@ -684,6 +684,7 @@ impl Filled {
             Some(&mut b),
             &mut || Some(1),
             arm,
+            false,
         );
         (judged.map(|(result, _, _)| result), b.held)
     }

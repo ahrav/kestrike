@@ -567,7 +567,10 @@ record, an open record of the last start with no tenure record, and a warm or co
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
 boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
-own fill, with no pattern record and no ledger. fill and check exit 2 too where the
+own fill, with no pattern record and no ledger; and a check whose caller proves, from the records of the cycle's
+first start, that its owner was held ahead of its open and sent no fill judges the last start with no pattern
+record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key, while with
+any other ledger it exits 2 as with no proof. fill and check exit 2 too where the
 pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
@@ -2012,7 +2015,7 @@ pub(crate) fn judged(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(Value, u64), String> {
-    judged_under(scene, None, held, call, clock, Arm::Event)
+    judged_under(scene, None, held, call, clock, Arm::Event, false)
         .map(|(result, missed, _)| (result, missed))
 }
 
@@ -2022,7 +2025,8 @@ pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 /// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
 /// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
 /// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
-/// unread.
+/// unread. `unsent` states that the caller proved that the cycle sent no act: rule 1 then credits no version, so
+/// a hit of any key reads `check:1` ([`Case::verdict_unsent`]).
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,
@@ -2030,6 +2034,7 @@ pub(crate) fn judged_under(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
     arm: Arm,
+    unsent: bool,
 ) -> Result<Judgment, String> {
     let (pattern, open) = (scene.pattern, scene.open);
     let given = (scene.peer.is_some(), boundary.is_some());
@@ -2177,7 +2182,10 @@ pub(crate) fn judged_under(
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
     let replaced = (scene.event, arm) == (Event::Replace, Arm::Event);
-    let failed = case.verdict_under(arm)?;
+    let failed = match unsent {
+        true => case.verdict_unsent(arm)?,
+        false => case.verdict_under(arm)?,
+    };
     let failed = failed.or((unemptied || (replaced && !refilled)).then_some("4"));
     let timed = open.open == Opened::Warm || admitted;
     let since = |at: Option<u64>| {

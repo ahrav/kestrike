@@ -297,7 +297,7 @@ impl Cycle {
         };
         let (ledger, mut book) = self.ledger();
         let held = (ledger, &mut book);
-        super::exercise::judged_under(&scene, None, held, None, &mut || None, arm)
+        super::exercise::judged_under(&scene, None, held, None, &mut || None, arm, false)
             .map(|(result, ..)| result)
     }
 

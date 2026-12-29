@@ -1202,9 +1202,17 @@ fn checked(dir: &Path, open: &Opening, owner: &mut Restarted, clean: bool) -> (V
     };
     let clock = &mut super::super::cell::measure::clock_us;
     let held = (ledger, &mut book);
-    super::super::cell::exercise::judged_under(&scene, None, held, Some(owner), clock, Arm::Event)
-        .map(|(result, missed, _)| (result, missed))
-        .unwrap()
+    super::super::cell::exercise::judged_under(
+        &scene,
+        None,
+        held,
+        Some(owner),
+        clock,
+        Arm::Event,
+        false,
+    )
+    .map(|(result, missed, _)| (result, missed))
+    .unwrap()
 }
 
 #[test]

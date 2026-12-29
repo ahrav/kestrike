@@ -777,6 +777,8 @@ struct Judged<'j> {
     written: usize,
     next: Option<Act>,
     unwritten: Option<Act>,
+    /// The caller proved that the cycle sent no act, so rule 1 takes no version as issued.
+    unsent: bool,
 }
 
 /// `here` is `true` when this cell owns the former ledger.
@@ -1096,6 +1098,7 @@ impl Case<'_> {
             written,
             next,
             unwritten,
+            unsent: false,
         })
     }
 
@@ -1116,6 +1119,17 @@ impl Case<'_> {
 
     pub(crate) fn verdict_under(&self, arm: Arm) -> Result<Option<&'static str>, String> {
         Ok(self.judged(arm)?.verdict(arm))
+    }
+
+    /// `verdict_unsent` is [`Case::verdict_under`] for a cycle whose caller proved that no act was sent. Rule 1
+    /// credits a hit of the pattern's first unwritten act because that act's row may be lost; here no act
+    /// went out, so rule 1 credits no version and a hit of any key fails it.
+    pub(crate) fn verdict_unsent(&self, arm: Arm) -> Result<Option<&'static str>, String> {
+        let judged = Judged {
+            unsent: true,
+            ..self.judged(arm)?
+        };
+        Ok(judged.verdict(arm))
     }
 
     pub(crate) fn inherited_under(&self, arm: Arm) -> Result<Option<Inherited>, String> {
@@ -1171,8 +1185,8 @@ impl Judged<'_> {
                 self.next.filter(|_| started),
                 inherited.as_ref().and(self.unwritten),
             ];
-            let issued =
-                fills().any(|line| line.version == version) || credited.contains(&Some(lost));
+            let issued = !self.unsent
+                && (fills().any(|line| line.version == version) || credited.contains(&Some(lost)));
             issued && version >= last && intact
         })
     }
