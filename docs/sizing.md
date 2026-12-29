@@ -2136,8 +2136,8 @@ behind such a write:
   At a moderate rate a block carries one to five records, and a fill that evicts
   writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks
   a second on a device. Past the rate that the region carries it fills. A
-  PUT then waits for the room that a pass gives back, 60 ms at the most, and is
-  refused with none of its bytes sent where none comes. A refused PUT ends
+  PUT then waits for the room that a pass gives back, while its client asks, until
+  3 ms ahead of its own deadline, and is refused with none of its bytes sent where none comes. A refused PUT ends
   `ObjectPressure`, as it does where the table is full, and nothing acknowledged
   is lost: the caller sends it again. An owner of a build ahead of this one,
   whose pass keeps one share throughout, refused every PUT for 0.6 to 1.1
@@ -2233,8 +2233,8 @@ A PUT is granted, and its client sends its bytes, while the journal has room
 ahead of its reserved end for a record of the widest body, 5 blocks, for each
 PUT that holds a grant and for itself, and one block more. The last 5 blocks
 ahead of each end of a tenure's journal therefore record removals alone.
-A PUT that finds that room short waits for it up to 60 ms and then ends
-failed with none of its bytes sent; where one step of the store can record
+A PUT that finds that room short waits for it while its client asks, until 3 ms
+ahead of its own deadline, and then ends failed with none of its bytes sent; where one step of the store can record
 the room, the wait makes that step due. A step of 64 blocks holds 12 grants
 at once, a step of 256 blocks 51 and a step of 2,048 blocks 409, so an owner whose plan has more PUTs
 than its step holds grants keeps the others waiting for a publication ahead
@@ -2244,14 +2244,13 @@ A journal that is closed while its tenure requires it has no room for a
 PUT. A tenure that opens on a volume with no checkpoint requires its closed
 journal from the first unit write of its first checkpoint pass until the
 journal opens behind that pass's publication. A PUT that arrives in that
-span waits the same 60 ms: it is granted where the journal opens inside its
+span waits in the same way: it is granted where the journal opens inside its
 wait, and it ends failed with status 3 (`Contended`) and none of its bytes
 sent where the wait ends first. A PUT of several extents ends so at its
 PREPARE there. The span
 lasts the pass's unit writes and the store's calls for its publication and
 for the open. On the plan's simulated device a PUT that arrived at the
-span's start was published at a store call of 10 ms and ended failed at one
-of 20 ms
+span's start was published at a store call of 10 ms and at one of 20 ms
 (`host::plan::tests::a_put_behind_a_fresh_tenure_s_first_unit_write_waits_for_the_open_ahead_of_its_grant`).
 No device and no store ran for that case.
 

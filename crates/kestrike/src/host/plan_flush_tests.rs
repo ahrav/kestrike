@@ -1097,13 +1097,8 @@ fn puts_beside_fills_at_a_drive_s_rate(stands: (u64, u64), write: bool) -> Besid
     }
 }
 
-/// A store that stops for two seconds, 300 ms into the fills. The reserved end stands, the head reaches it inside
-/// 1,024 to 2,048 blocks, half a second at the most, and from then each PUT that asks a grant waits its run wait ahead of it
-/// and ends `ObjectPressure` with no byte sent. None is refused behind its bytes. The store returns, and a PUT is
-/// published within four jobs of the lane, 40 ms: the job that was out, the view and the step that came due
-/// through the stop, and the PUT's own upload.
 #[test]
-fn a_store_that_stops_for_two_seconds_refuses_puts_ahead_of_their_bytes_and_admits_them_again_within_a_step_of_its_return()
+fn a_store_that_stops_for_two_seconds_holds_puts_ahead_of_their_bytes_and_admits_them_within_a_step_of_its_return()
  {
     let beside = puts_beside_fills_at_a_drive_s_rate((300_000, 2_300_000), false);
     let (puts, refused) = (&beside.report, beside.refused);
@@ -1119,10 +1114,8 @@ fn a_store_that_stops_for_two_seconds_refuses_puts_ahead_of_their_bytes_and_admi
          clients' own 65 blocks: {beside:?}"
     );
     assert!(
-        puts.record_waits <= 1
-            && refused.abs_diff(26 * (2 - puts.record_waits)) <= 2
-            && puts.journal_waits >= refused,
-        "a client waits 60 ms a PUT through the 1.56 s that the end stands, except one whose fill waits at its \
+        puts.record_waits <= 1 && refused == 0 && puts.journal_waits >= 2 - puts.record_waits,
+        "each client's PUT waits through the 1.56 s that the end stands, except one whose fill waits at its \
          publication: {beside:?}"
     );
     assert!(
@@ -1134,11 +1127,6 @@ fn a_store_that_stops_for_two_seconds_refuses_puts_ahead_of_their_bytes_and_admi
     assert!(beside.published >= 2_000, "{beside:?}");
 }
 
-/// One block write that stands for 300 ms, 300 ms into the fills. The queue fills to its 128 blocks, and from the
-/// block that leaves no room for a record of the widest body each PUT waits ahead of its grant: those whose wait
-/// of 60 ms ends inside the stall end `ObjectPressure` with no byte sent, and none is refused behind its bytes.
-/// The write's end returns the room and a PUT is published within 10 ms. A count that reads the ends alone grants
-/// each PUT, and the log refuses its record `Queue` behind its bytes.
 #[test]
 fn a_block_write_that_stands_for_300_milliseconds_holds_puts_ahead_of_their_bytes_and_admits_them_at_its_end()
  {
@@ -1149,7 +1137,7 @@ fn a_block_write_that_stands_for_300_milliseconds_holds_puts_ahead_of_their_byte
         (0, puts.refused_journal),
         "each refused PUT ended ahead of its grant: {beside:?}"
     );
-    assert!(refused > 0 && puts.journal_waits >= refused, "{beside:?}");
+    assert!(refused == 0 && puts.journal_waits > 0, "{beside:?}");
     assert!(
         beside
             .first_after

@@ -5069,7 +5069,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         let refusals = refused_publications(&scene);
         let refused = scene.submit(key(2), put, &sent, 80_000);
         let mut seen = Vec::new();
-        let terminal = end_noting(&mut scene, refused, 700, &mut seen);
+        let terminal = end_noting(&mut scene, refused, 800, &mut seen);
         assert_eq!(
             (terminal.outcome, terminal.status, terminal.endpoint),
             (Outcome::Failed, Some(Status::Contended), Some(0)),

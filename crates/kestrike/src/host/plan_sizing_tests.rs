@@ -2645,10 +2645,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "A PUT is granted, and its client sends its bytes, while the journal has room ahead of its reserved end \
          for a record of the widest body, {span} blocks, for each PUT that holds a grant and for itself, and one \
          block more. The last {span} blocks ahead of each end of a tenure's journal therefore record removals \
-         alone. A PUT that finds that room short waits for it up to {} ms and then ends failed with none of its \
-         bytes sent; where one step of the store can record the room, the wait makes that step due. A step of \
+         alone. A PUT that finds that room short waits for it while its client asks, until 3 ms ahead of its own \
+         deadline, and then ends failed with none of its bytes sent; where one step of the store can record the room, the wait makes that step due. A step of \
          {} blocks holds {} grants at once, a step of {step} blocks {} and a step of {} blocks {}",
-        put.run_wait_us / 1_000,
         small.step,
         (small.step - 1) / span,
         (step - 1) / span,
@@ -3030,7 +3029,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(stated)
     ));
     page.states(
-        "A PUT then waits for the room that a pass gives back, 60 ms at the most, and is refused with none of its bytes \
+        "A PUT then waits for the room that a pass gives back, while its client asks, until 3 ms ahead of its own \
+         deadline, and is refused with none of its bytes \
          sent where none comes.",
     );
     assert_eq!(

@@ -1389,6 +1389,7 @@ fn a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publicat
     let _pace = super::BlockAChange::held();
     const UNIT_MS: u64 = 100;
     let (left, reach) = a_warm_tenure_whose_units_are_paced(UNIT_MS, 1);
+    let waits = super::PUTS.take().map_or(0, |puts| puts.journal_waits);
     assert_eq!(
         left.under_the_bound_at_the_open,
         Some(MARGIN),
@@ -1400,8 +1401,8 @@ fn a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publicat
          than twice the reach"
     );
     assert!(
-        left.refused_ahead_of_the_exit > 0,
-        "the premise: the pass outlasts the tenure's blocks, so the roll comes due while it runs"
+        left.refused_ahead_of_the_exit == 0 && waits > 0,
+        "the premise: the pass outlasts the tenure's blocks, so the roll comes due while it runs and a PUT waits"
     );
     assert_eq!(
         left.started,

@@ -676,15 +676,26 @@ impl SuffixLog {
         short
     }
 
+    fn holds_widest(&self, limits: SuffixLimits) -> bool {
+        self.widest_left() >= 1 && self.queue_holds_widest(limits)
+    }
+
     fn short(&self) -> bool {
         let Some((limits, j)) = self.open else {
             return false;
         };
-        if self.widest_left() >= 1 && self.queue_holds_widest(limits) {
+        if self.holds_widest(limits) {
             return false;
         }
         let below = self.reserved.saturating_sub(self.head).saturating_sub(1);
         self.reserved < self.exhausted(j) || below >= widest_span()
+    }
+
+    fn spent(&self) -> bool {
+        match self.open {
+            Some((limits, _)) => !self.short() && !self.holds_widest(limits),
+            None => self.session != 0,
+        }
     }
 
     /// `room_stamp` changes when a completed write frees queue blocks and raises the durable end, when the
@@ -694,8 +705,9 @@ impl SuffixLog {
         let ends = (self.durable)
             .wrapping_add(self.certified)
             .wrapping_add(self.reserved);
-        let word = ends.wrapping_mul(8)
-            | u64::from(self.required) << 2
+        let word = ends.wrapping_mul(16)
+            | u64::from(self.required) << 3
+            | u64::from(self.spent()) << 2
             | u64::from(self.open.is_none()) << 1
             | u64::from(self.short());
         word as u16
