@@ -1259,7 +1259,7 @@ fn control_a_core_that_drops_a_stop_request_in_a_backoff_fails_no_start_after_a_
     assert_eq!(judged(None, None, &script), Ok(()));
 }
 
-/// Rule 6: a child's end under each of the eight exit labels, the label of a stop and of a held end among
+/// Rule 6: a child's end under each of the exit labels, the label of a stop and of a held end among
 /// them, and by a signal is answered with a wake one first backoff past the end, leaves the core in a backoff,
 /// and the tick at the wake restarts the volume under that label. No end exits.
 #[test]
