@@ -6904,6 +6904,77 @@ fn a_canary_whose_first_copy_its_host_s_health_withholds_past_the_progress_bound
     assert_ne!(zone.fixture.zone.deployed().unwrap().state, State::Halted);
 }
 
+fn way_back(zone: &Zone) -> Command {
+    let mut command = rollback_of(zone.owner_color());
+    if let Command::Rollback { release, .. } = &mut command {
+        release.formats.push((NEW, FormatSet::current()));
+    }
+    command
+}
+
+#[test]
+fn a_rollback_under_a_hold_first_read_behind_an_admission_installs_and_that_restart_never_leaves() {
+    let (mut zone, id) = canary_admitted_under_a_short_bound();
+    zone.hold(true);
+    let held = |decisions| (0, decisions, State::Held, Some(Reason::OperatorHold));
+    for _ in 0..12 {
+        assert_eq!(zone.decided(Vec::new()), held(vec![]));
+    }
+    assert_eq!(zone.unreleased(), 1);
+    let back = zone.decided(vec![way_back(&zone)]);
+    assert_eq!(back, held(vec![Decision::Accepted]));
+    assert_eq!(zone.unreleased(), 0);
+    assert_eq!(zone.decided(Vec::new()), held(vec![]));
+    zone.hold(false);
+    let admitting = (0, vec![], State::Admitting, None);
+    assert_eq!(zone.decided(Vec::new()), admitting);
+    assert_eq!(
+        zone.decided(Vec::new()),
+        (1, vec![], State::Verifying, None)
+    );
+    let request = zone.requests()[0];
+    assert_eq!((request.kind, request.owner), (Kind::Restart, host(OWNER)));
+    assert_ne!(request.operation, id);
+}
+
+#[test]
+fn a_rollback_under_a_hold_set_behind_a_copy_waits_for_the_restart_s_evidence() {
+    for answer in [Delivery::Delivered, Delivery::Unknown] {
+        let (mut zone, id) = canary_admitted_under_a_short_bound();
+        zone.fixture.world.deliveries.extend([answer]);
+        let sent = (1, vec![], State::Verifying, None);
+        assert_eq!(zone.decided(Vec::new()), sent, "{answer:?}");
+        assert_eq!(zone.requests()[0].operation, id);
+        zone.hold(true);
+        let held = |decision| (1, vec![decision], State::Held, Some(Reason::OperatorHold));
+        for _ in 0..3 {
+            let back = zone.decided(vec![way_back(&zone)]);
+            assert_eq!(back, held(Decision::Refused(Reason::Busy)), "{answer:?}");
+            assert_eq!(zone.unreleased(), 1, "{answer:?}");
+        }
+        zone.restart_owner();
+        zone.step();
+        zone.step();
+        assert_eq!(zone.unreleased(), 0, "{answer:?}");
+        let back = zone.decided(vec![way_back(&zone)]);
+        assert_eq!(back, held(Decision::Accepted), "{answer:?}");
+    }
+}
+
+#[test]
+fn a_rollback_on_the_tick_a_restart_s_first_copy_would_leave_ends_it_ahead_of_the_send() {
+    let (mut zone, id) = canary_admitted_under_a_short_bound();
+    let back = zone.decided(vec![way_back(&zone)]);
+    let admitting = (0, vec![Decision::Accepted], State::Admitting, None);
+    assert_eq!(back, admitting);
+    for _ in 0..6 {
+        zone.step();
+    }
+    let sent = zone.requests();
+    assert!(!sent.is_empty());
+    assert!(sent.iter().all(|request| request.operation != id));
+}
+
 #[test]
 fn a_canary_whose_first_copy_its_host_s_health_withholds_seals_verifying_with_no_reason_up_to_the_halt()
  {
