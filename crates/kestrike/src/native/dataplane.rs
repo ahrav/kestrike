@@ -27,7 +27,8 @@
 //! - [`stop_allowed`] is the stop of a start that claimed no function and
 //!   attached no port: it shows stopped each function the environment was
 //!   allowed that stands on `vfio-pci` or on no driver. It clears one the
-//!   start is shown to control,
+//!   start is shown to control, resets the network function through the port
+//!   that holds it,
 //!   and reads one it is not shown to control, writing nothing; on either
 //!   arm the function counts as stopped only where it then shows no request
 //!   pending.
@@ -461,7 +462,8 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 ///   holds its device claim of that function
 ///   ([`CallerStage::holds`](super::bringup::CallerStage::holds)). A stage that claimed nothing
 ///   holds none. The stop takes no lock of its own.
-/// - A function with control shown is cleared.
+/// - A function with control shown is cleared. The network function is then reset through that port,
+///   and the reset read back is its proof (`reset_behind`).
 /// - A function with no control shown takes no write. It counts as stopped where its command
 ///   register reads bus mastering off and, read behind that, it shows no request pending, and makes the
 ///   stop unproven where the register reads on or cannot be read: another holder may drive it, and a

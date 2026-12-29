@@ -70,7 +70,8 @@
 //!   function by a port of the environment's ENA driver at its recorded
 //!   address, the volume's controller by the caller's stage, which says
 //!   that it holds its device claim of it ([`CallerStage::holds`]). Such a
-//!   function is cleared. A
+//!   function is cleared, and the network function is then reset through that
+//!   port. A
 //!   function with no control shown takes no write and counts as stopped
 //!   only where its bus mastering reads off and it then shows no request
 //!   pending. The
@@ -323,7 +324,8 @@ pub enum ReleaseStage {
     /// environment's stage with no port attached, stops here each function
     /// the environment was
     /// allowed that stands on `vfio-pci` or on no driver: it
-    /// clears the bus mastering of each that the start is shown to control; one with no
+    /// clears the bus mastering of each that the start is shown to control and
+    /// resets the network function through the port that holds it; one with no
     /// control shown takes no write and passes only where its bus mastering
     /// reads off and it then shows no request pending. A function on a UIO
     /// driver makes the stop unproven, with
@@ -934,7 +936,8 @@ pub(crate) trait Stages<P: Platform> {
     /// The stop of a start that claimed no function and attached no port:
     /// shows stopped each function the environment was
     /// allowed from `mappings` that stands on `vfio-pci` or on no driver.
-    /// It clears one the start is shown to control, and reads one it is not, writing nothing. The network
+    /// It clears one the start is shown to control, resets the network function through its port,
+    /// and reads one it is not shown to control, writing nothing. The network
     /// function's control is a port of the ENA driver that `env` holds at
     /// the recorded address, read here; the controller's is `controller`,
     /// the caller's stage's word that it holds its device claim of it. A

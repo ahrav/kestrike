@@ -41,7 +41,11 @@
 //!   receives and services in, so recovery runs before the next receive.
 //! - A stop clears the function's bus-master enable, confirms it on
 //!   read-back and waits until the function shows no request of its own
-//!   pending before the driver stops and frees its queues. A stop that cannot show that,
+//!   pending before the driver stops and frees its queues. An ENA function
+//!   writes on behind a clear that read back, so the proof is the function's own
+//!   reset behind the driver's stop (`reset_behind`), and a page that the
+//!   driver frees ahead of that reset keeps its pin until the reset is shown.
+//!   A stop that cannot show one of these,
 //!   or whose driver stop fails, asks the supervisor to contain the host and
 //!   keeps the device lease, so the arena stays registered and held.
 //!   The stop holds the polling thread while the function's Transactions
@@ -51,7 +55,7 @@
 //! - A restart after a proven stop resets the function, which clears the
 //!   device's queues, before bus mastering returns, then re-initializes,
 //!   reconfigures and starts the driver; it requires function-level reset
-//!   and the port's lease. Every stop clears bus mastering before it reports
+//!   and the port's lease. Every stop resets the function before it reports
 //!   proof, so a failed restart is followed by a fresh proof.
 //! - Where the log of a re-initialization goes is the choice of the
 //!   bring-up that attached the port. Where it lent the port a writer, each
@@ -857,6 +861,8 @@ impl<'e> EnaPort<'e> {
         // SAFETY: reads the calling thread's socket.
         let socket = unsafe { sys::rte_socket_id() };
         let (rx_ring, tx_ring) = (self.report.rx_ring, self.report.tx_ring);
+        // A start that fails frees the rings of a queue whose deletes the device answered. Their pages keep their pins until this port's stop has reset the function.
+        super::pin::keep();
         // SAFETY: the port is configured and stopped and holds its lease; the receive pool is the one `start` was given, which teardown releases only after this port's stop proof.
         unsafe {
             native(
@@ -869,6 +875,7 @@ impl<'e> EnaPort<'e> {
             )?;
             native("start", sys::rte_eth_dev_start(id))?;
         }
+        super::pin::give_back();
         self.state = State::Started;
         self.seen = self.read_causes().ok_or(PortError::Counters)?;
         // The first service after a start reads the reset-cause counters against this baseline; receives may reach the new ring at once.
@@ -1004,7 +1011,7 @@ impl<'e> EnaPort<'e> {
             // zero has ended the device's events: the driver closed, and the
             // library released the port. A non-zero status does not tell
             // what was released.
-            // SAFETY: `State::Stopped` proves bus mastering is off when the driver frees the queues. Each native close consumes its port, so this call is the first native close through this handle. The leaked reset flag remains allocated for every unregister status.
+            // SAFETY: `State::Stopped` proves that the function was reset behind the driver's stop, with its admin and event queue addresses read 0, when the driver frees those queues. Each native close consumes its port, so this call is the first native close through this handle. The leaked reset flag remains allocated for every unregister status.
             Driver::Native => unsafe {
                 sys::rte_eth_dev_callback_unregister(
                     self.id,
@@ -1049,7 +1056,7 @@ pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
 
 pub(crate) fn unstopped(mut lines: &Handoff, why: &str) {
     let line = format!(
-        "no stop is shown of {why}; this process keeps the memory that the function can write: end the process, and the next start of this owner proves the function quiet or asks for a reboot of the host\n"
+        "no stop is shown of {why}; this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset\n"
     );
     let _ = lines.write(line.as_bytes());
 }
