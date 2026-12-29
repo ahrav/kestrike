@@ -1668,7 +1668,8 @@ impl Host {
         // The address listing is a plain listing run, read once.
         // The three finishes follow one another, so the three
         // end within the latest program's deadline, one cleanup bound for
-        // each of the three and the start of a further run. The IPv6
+        // each of the three, the starts of their further runs and the last
+        // pass of each run's capture (`capture` in `tool.rs`). The IPv6
         // run's failure is judged where its listing is read: behind the
         // judgment of the address listing, of a line behind the first IPv4
         // rule that no index leads and of each route line of the IPv4 listing,
