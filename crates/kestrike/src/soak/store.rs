@@ -46,8 +46,9 @@
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
 //! record beside a watermark holding no mark for it, the state a first run leaves when it stops before its shard
 //! create. A shard record without its watermark, or a watermark that holds a mark for the absent shard record,
-//! refuses. Every record and the watermark must be a file of this user with mode 0600. A volume whose roots hold a session at or
-//! above the store's next one refuses its bootstrap `StaleSession`.
+//! refuses. Every record and the watermark must be a file of this user with mode 0600 and no other bit: a bit
+//! of the group or of others refuses the file, and so does a set-user-ID, a set-group-ID or a sticky bit. A
+//! volume whose roots hold a session at or above the store's next one refuses its bootstrap `StaleSession`.
 //!
 //! Before each cycle, the operator wipes the volume's entire metadata prefix.
 //!
@@ -474,8 +475,11 @@ impl LocalStore {
     /// # Errors
     ///
     /// `admits` propagates metadata errors and returns `InvalidData` when a file violates the record requirements:
-    /// regular file, UID `owner`, permission bits 0600, one hard link, and length at most
-    /// `SECOND + (SLOT_HEAD + ITEM_LIMIT)` bytes. For more than one hard link the error carries [`UnfitRecord::Linked`].
+    /// regular file, UID `owner`, mode 0600 and no other bit, one hard link, and length at most
+    /// `SECOND + (SLOT_HEAD + ITEM_LIMIT)` bytes. The owner and the mode are held to the watermark log's rule
+    /// ([`private`]), which reads the mode under `0o7777`: a bit of the group or of others refuses the file, and
+    /// so does a set-user-ID, a set-group-ID or a sticky bit. For more than one hard link the error carries
+    /// [`UnfitRecord::Linked`].
     fn admits(&self, name: &OsStr, file: &File) -> io::Result<()> {
         Self::admitted(self.owner, name, file)
     }
@@ -1171,6 +1175,9 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         .directory()
         .is(&meta)
         .map_err(|error| ruled(format_args!("{error}")))?;
+    // The two directory checks, this one and the store directory's below, read the permission bits and no
+    // special bit, where a record file's check reads both: a directory made in a set-group-ID directory
+    // inherits that bit, whatever mode its creation names.
     if !locked || meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
         return Err(ruled(format_args!("the opened directory differs")));
     }
