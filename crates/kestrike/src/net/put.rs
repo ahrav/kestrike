@@ -563,6 +563,8 @@ pub(super) struct PutCore<'m> {
     /// The peer and table slot of the PUT that holds each lane, written when the PUT takes the lane; read only for a lane marked in `holding`.
     holders: Box<[(PeerId, u16)]>,
     marked_waiters: Box<[u64]>,
+    parked: Box<[u64]>,
+    parked_count: u32,
     window_resting: bool,
     /// `wait_floor` is a lower bound on the marked PUTs' wait units and equals their minimum while `floor_stale` is false. A lower floor makes `proves_no_run` harder to satisfy.
     wait_floor: u64,
@@ -682,6 +684,7 @@ impl<'m> PutCore<'m> {
             .checked_add((config.puts as usize).checked_mul(size_of::<(PeerId, u16)>())?)?
             .checked_add((config.puts as usize).div_ceil(u64::BITS as usize) * size_of::<u64>())?
             .checked_add(4 * words * size_of::<u64>())?
+            .checked_add(words * size_of::<u64>())?
             .checked_add((slots as usize).checked_mul(size_of::<u32>())?)?
             .checked_add(ranks.checked_mul(size_of::<u32>())?)?
             .checked_add(2 * ranks.div_ceil(u64::BITS as usize) * size_of::<u64>())?
@@ -732,6 +735,8 @@ impl<'m> PutCore<'m> {
                 .into_boxed_slice(),
             holders: vec![(PeerId(0), 0); config.puts as usize].into_boxed_slice(),
             marked_waiters: vec![0; words].into_boxed_slice(),
+            parked: vec![0; words].into_boxed_slice(),
+            parked_count: 0,
             window_resting: false,
             wait_floor: u64::MAX,
             floor_stale: false,
@@ -1054,12 +1059,58 @@ impl<'m> PutCore<'m> {
     }
 
     fn wait(&mut self, slot: u16) {
+        self.unpark(slot);
         if !self.waiting(slot) {
             let rank = self.rank[usize::from(slot)] as usize;
             self.ranked_waiting[rank / 64] |= 1 << (rank % 64);
             let slot = usize::from(slot);
             self.waiting[slot / 64] |= 1 << (slot % 64);
             self.pending += 1;
+        }
+    }
+
+    fn is_parked(&self, slot: u16) -> bool {
+        let slot = usize::from(slot);
+        self.parked[slot / 64] & (1 << (slot % 64)) != 0
+    }
+
+    fn park(&mut self, slot: u16) {
+        if !self.is_parked(slot) {
+            self.parked[usize::from(slot) / 64] |= 1 << (slot % 64);
+            self.parked_count += 1;
+        }
+        self.settle(slot);
+    }
+
+    fn unpark(&mut self, slot: u16) {
+        if self.is_parked(slot) {
+            self.parked[usize::from(slot) / 64] &= !(1 << (slot % 64));
+            self.parked_count -= 1;
+        }
+    }
+
+    fn wake<P: Platform, D: Disk>(&mut self, volume: &mut Volume<'_, '_, P, D>) {
+        let slots = self.rank.len();
+        let over = volume.take_ended(|tag| {
+            if usize::from(tag) < slots && self.is_parked(tag) {
+                self.wait(tag);
+            }
+        });
+        if self.parked_count == 0 {
+            return;
+        }
+        let fill = crate::failover::serving::Operation::Fill;
+        let admitted = || {
+            volume
+                .admit_authority_at_sample(fill, volume.serving_token())
+                .is_ok()
+        };
+        if over || !admitted() {
+            let mut from = 0;
+            while let Some(slot) = next_set(&self.parked, from) {
+                from = slot + 1;
+                self.wait(slot as u16);
+            }
         }
     }
 
@@ -2066,6 +2117,7 @@ impl<'m> PutCore<'m> {
         let class = put.class;
         self.commands[usize::from(peer.0)] -= put.commands;
         if requests.release(table, peer, slot) {
+            self.unpark(table.slot());
             if let Some(class) = class {
                 self.classed[class as usize] -= 1;
                 self.peer_classed[usize::from(peer.0)][class as usize] -= 1;
@@ -2120,6 +2172,7 @@ impl<'m> PutCore<'m> {
         coverage: Option<&Fencing>,
         now_us: u64,
     ) {
+        self.wake(volume);
         if self.pending != 0 {
             self.progress_pending(requests, serve, volume, coverage, now_us);
         }
@@ -2240,6 +2293,9 @@ impl<'m> PutCore<'m> {
                                 .is_ok()
                         })
                     {
+                        if fill.tag_writes(volume, slot) {
+                            self.park(slot as u16);
+                        }
                         continue;
                     }
                     #[cfg(test)]
@@ -2258,6 +2314,9 @@ impl<'m> PutCore<'m> {
                         self.consume(requests, serve, volume, table, now_us);
                     } else {
                         put.quiet = progress.outstanding_commands;
+                        if fill.tag_writes(volume, slot) {
+                            self.park(slot as u16);
+                        }
                     }
                 }
                 Some(Stage::Ready(_)) => {

@@ -843,6 +843,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Some(ReceiveError::of_submit(refusal, volume.is_lost()))
     }
 
+    pub(crate) fn tag_writes<D: Disk>(&self, volume: &mut Volume<'s, 'a, P, D>, tag: u32) -> bool {
+        let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage));
+        let tagged = staging.zip(u16::try_from(tag).ok());
+        tagged.is_some_and(|(staging, tag)| volume.tag_write(staging.set, tag))
+    }
+
     /// Write commands of this fill awaiting their terminals on `volume`; zero
     /// before staging or on another volume.
     pub(crate) fn outstanding_commands<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> u32 {

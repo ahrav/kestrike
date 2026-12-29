@@ -38,6 +38,36 @@ use super::attach::{Owner, Volume, map_token};
 
 pub(super) const HOLD_WRITES: u32 = 2;
 
+pub(crate) const ENDED_SETS: usize = 256;
+
+const UNTAGGED: u16 = u16::MAX;
+
+pub(super) struct EndedSets {
+    tags: [u16; ENDED_SETS],
+    len: u16,
+    over: bool,
+}
+
+impl EndedSets {
+    pub(super) const fn new() -> Self {
+        Self {
+            tags: [0; ENDED_SETS],
+            len: 0,
+            over: false,
+        }
+    }
+
+    fn push(&mut self, tag: u16) {
+        match self.tags.get_mut(usize::from(self.len)) {
+            Some(entry) => {
+                *entry = tag;
+                self.len += 1;
+            }
+            None => self.over = true,
+        }
+    }
+}
+
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct WriteSet {
@@ -84,6 +114,7 @@ pub(super) struct WriteRecord<'s> {
     /// The fill's attempt record and serial: once the record departed or carries another serial, the fill has ended.
     pub(super) attempt: &'s AtomicU64,
     pub(super) serial: FillSerial,
+    pub(super) tag: u16,
 }
 
 impl WriteRecord<'_> {
@@ -478,6 +509,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             id,
             attempt,
             serial,
+            tag: UNTAGGED,
         };
         let record = match self.writes.insert(record) {
             Ok((slot, generation)) => return Some(WriteSet { slot, generation }),
@@ -1196,6 +1228,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.progress.outstanding_commands -= 1;
         record.progress.outstanding_units -= units;
         self.write_ends += 1;
+        if record.tag != UNTAGGED {
+            self.ended.push(record.tag);
+        }
         let last = record.progress.outstanding_commands == 0;
         if failed != 0 || last {
             end_write(self.storage, record.id, failed, last);
@@ -1301,6 +1336,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if record.progress.outstanding_commands > 0 {
                 self.write_held -= record.progress.outstanding_commands;
                 self.write_ends += u64::from(record.progress.outstanding_commands);
+                self.ended.over = true;
                 record.progress.outstanding_commands = 0;
                 record.progress.outstanding_units = 0;
                 record.progress.failed = true;
@@ -1311,6 +1347,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
         }
+    }
+
+    pub(crate) fn tag_write(&mut self, set: WriteSet, tag: u16) -> bool {
+        let record = self.writes.get_mut(set.slot, set.generation);
+        record.map(|record| record.tag = tag).is_some()
+    }
+
+    pub(crate) fn take_ended(&mut self, mut each: impl FnMut(u16)) -> bool {
+        let ended = &mut self.ended;
+        for tag in &ended.tags[..usize::from(ended.len)] {
+            each(*tag);
+        }
+        ended.len = 0;
+        std::mem::take(&mut ended.over)
     }
 
     /// Write sets the array holds.
