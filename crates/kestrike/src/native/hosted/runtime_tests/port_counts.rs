@@ -2,19 +2,22 @@
 //!
 //! The cases over the mock port run the runtime's body on the case's own thread, over the native transport on a mock port, so each turn is the body's own and the case reads the handle between two turns: which turn took a note, and which turn's look wrote, is the case's to say. Those cases that tell times script the runtime's clock on their thread, through the lock's script of it: a caller's instant and the reading a turn takes with a note are then the case's numbers, and no case sleeps to a time. The cases over the two other transports start a polling thread.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::super::handle::{Counters, Handle, Shell};
+use super::super::handle::{Counters, Handle, Shell, Taken};
 use super::super::lock::SCRIPTED_US;
 use super::super::runtime::{OnLoan, Parts, serve};
-use super::{Custody, Gate, Scripted, dark_start, link_config, link_up};
+use super::{Custody, Gate, KEY, SEED, Scripted, dark_start, kind_of, link_config, link_up};
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
 use crate::native::{Burst, BurstReport, Link, PortCounts, RecoveryWatch, Role, Wire};
 use crate::net::driver::Outcome;
-use crate::net::driver_tests::heap_arena;
-use crate::net::{PacketPool, Releases};
+use crate::net::driver_tests::{Linked, heap_arena, linked};
+use crate::net::{
+    DatagramError, Datagrams, Kind, Outgoing, PacketLease, PacketPool, Payload, Received, Releases,
+};
 use crate::storage::{EngineBudget, PoolKind, PoolSpec};
 
 /// The counts a case's mock port answers: six distinct numbers, so a count carried in another's place shows.
@@ -508,4 +511,258 @@ fn the_seven_read_absent_over_the_simulated_link() {
     let runtime = link_up(None, &gate, Custody::Lent);
     absent_at_each_look(&runtime.handle(), &gate, "the simulated link");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// What a case reads of the sends its [`Beside`] made.
+#[derive(Default)]
+struct Seen {
+    /// Whether the port's service has read the reset the case asked for.
+    read: Cell<bool>,
+    /// The GET frames the burst took.
+    gets: Cell<usize>,
+    /// The frames the burst took behind that reading, and the CANCEL frames among them.
+    behind: Cell<(usize, usize)>,
+    /// The CANCEL frames of the sends the burst answered `RecoveryDue`.
+    due: Cell<usize>,
+}
+
+/// A link's end beside the port's burst, for a case that needs a session over the native transport: each send is offered to the burst first, each frame by its header alone, and the burst's answer is the send's. The link carries the frames the burst took to the owner and hands in the owner's replies, and the burst's two halves are the transport's.
+struct Beside<'t, D> {
+    end: &'t mut D,
+    burst: Burst<'static, MockPort>,
+    seen: Rc<Seen>,
+}
+
+/// `frame` by its header alone, with no payload piece: what [`Beside`] offers the burst.
+fn bare<'h>(frame: &Outgoing<'h, '_>) -> Outgoing<'h, 'static> {
+    Outgoing {
+        peer: frame.peer,
+        header: frame.header,
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    }
+}
+
+impl<D> Beside<'_, D> {
+    /// The burst's cleanup half.
+    fn tx_returns(&mut self) {
+        self.burst.tx_returns();
+    }
+
+    /// The burst's recovery half, with the loan's word on whether the recovery is held back, and the link's own reclaim behind it.
+    fn recovery<'a>(&mut self, withheld: &dyn Fn() -> bool)
+    where
+        D: Datagrams<'a>,
+    {
+        self.burst.recover_owed(withheld);
+        self.end.reclaim();
+    }
+}
+
+impl<'a, D: Datagrams<'a>> Datagrams<'a> for Beside<'_, D> {
+    fn receive<'p>(
+        &mut self,
+        pool: &'p PacketPool<'a>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        self.end.receive(pool, into, meta)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        self.end.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.end.rx_drawn()
+    }
+
+    /// The whole reclaim, which the loan never calls: it calls the two halves apart.
+    fn reclaim(&mut self) {
+        self.recovery(&|| false);
+        self.tx_returns();
+    }
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        let of = |frames: &[Outgoing<'_, 'a>], kind: Kind| {
+            let is = |frame: &&Outgoing<'_, 'a>| kind_of(frame) == Some(kind);
+            frames.iter().filter(is).count()
+        };
+        // The burst's answer decides the send: it is offered each frame by its header alone, over an arena of its own.
+        let bare: Vec<Outgoing<'_, 'static>> = batch.iter().map(bare).collect();
+        let seen = &self.seen;
+        let taken = match Datagrams::send(&mut self.burst, &bare) {
+            Ok(taken) => taken,
+            Err(refused) => {
+                if refused == DatagramError::RecoveryDue {
+                    seen.due.set(seen.due.get() + of(batch, Kind::Cancel));
+                }
+                return Err(refused);
+            }
+        };
+        let took = &batch[..taken];
+        seen.gets.set(seen.gets.get() + of(took, Kind::Get));
+        if seen.read.get() {
+            let (frames, cancels) = seen.behind.get();
+            seen.behind
+                .set((frames + taken, cancels + of(took, Kind::Cancel)));
+        }
+        self.end.send(took)
+    }
+}
+
+/// NO RECOVERY BEHIND A CLOSED ADMISSION, at the driver's close: nothing is sent into a port whose reset the service has read and no recovery has answered. The body runs on this thread over the native transport on a mock port, beside a link that carries each frame the burst took to an owner, so a session stands. A get of a key nothing holds is answered, the owner then takes no turn, and a second get is admitted and stays undecided once the burst took its GET. The port then announces a reset, and admission closes inside the service that reads it, as a stop closes it inside a turn. The recovery half behind that turn reads admission closed and begins no recovery, and the reading stays latched. The turn behind it finds admission closed, so the body closes the driver, whose engine hands the transport the CANCEL of the undecided get: the burst answers it `RecoveryDue`, takes no frame behind the reading, and goes back with its link up, no recovery begun and its port neither stopped nor started.
+///
+/// The case rejects a recovery half that takes the reading where it holds the recovery back: the burst then takes the close's CANCEL and posts it to the port whose reset was read.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_close_behind_a_reset_whose_recovery_a_closed_admission_held_back_sends_no_cancel_into_the_port()
+ {
+    const RING: u32 = 8;
+    let mut config = link_config();
+    config.idle_sleep_us = 0;
+    let valid = config.validate().expect("the configuration is valid");
+    let (table, charged) = valid.table();
+    let shell = Shell::new(table, charged.config.clients.len());
+    let handle = shell.handle();
+    // The burst stands over an arena of its own, whose receive pool holds the port's ring beside the link's count.
+    let mut unlimited = EngineBudget::unlimited();
+    let mut pools = charged.config.dataplane.pools.clone();
+    let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+    (pools.iter_mut().find(receive))
+        .expect("the link's configuration has a receive pool")
+        .count += RING;
+    let arena = &*Box::leak(Box::new(heap_arena(&pools, &mut unlimited)));
+    arena.backing().base().as_ptr().expose_provenance();
+    let header = mock::arena_pool(arena, PoolKind::PacketHeader, Role::Header);
+    let payload = mock::payload_pool(arena, 8);
+    let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
+    let script = Rc::new(Counted::default());
+    script.counts.set(SIX);
+    let port = MockPort {
+        ring: RING,
+        receive: Some(receive.state),
+        counted: Some(Rc::clone(&script)),
+        ..MockPort::open()
+    };
+    let wire = Wire::new(LOCAL, &PEERS, &mut unlimited).expect("the wire");
+    let translation = &*Box::leak(Box::new(Forged(iova, || true)));
+    let batch = charged.config.clients[0].batch;
+    let burst = Burst::new(
+        port,
+        wire,
+        [header.state, payload.state, receive.state],
+        translation,
+        mock::watch(),
+        batch as usize,
+        &mut unlimited,
+    );
+    let burst = burst.expect("the burst stands over the mock port");
+    let seen = Rc::new(Seen::default());
+    let sizes = (charged.config.dataplane.reserve, batch);
+    let link_pools = &charged.config.dataplane.pools;
+    linked(SEED, link_pools, sizes, charged.config.body_cap, |link| {
+        let Linked {
+            mut end,
+            arena,
+            view,
+            releases,
+            mut owner,
+        } = link;
+        let mut beside = Beside {
+            end: &mut end,
+            burst,
+            seen: Rc::clone(&seen),
+        };
+        let nonce = |nonce: &mut [u8; 16]| {
+            *nonce = [0xC0; 16];
+            Ok(())
+        };
+        let parts = Parts {
+            view,
+            releases: std::slice::from_ref(releases),
+            arena,
+        };
+        let get = |key| {
+            let submitted = handle.get(key, 0, handle.now_us() + super::FAR_US);
+            submitted.expect("the table takes the get").ticket
+        };
+        // The steps between two turns: the session's first answer, the get that stays undecided, the reset with the close inside its reading, and the turn that read it.
+        let (mut turns, mut step, mut silent) = (0, 0, false);
+        let (mut asked, mut held, mut sent) = (None, None, 0);
+        let between = |_| {
+            turns += 1;
+            assert!(turns < 100_000, "step {step} ends within the case's turns");
+            if !silent {
+                owner.turn(shell.lock.now_us());
+            }
+            match step {
+                0 => match asked.map(|ticket| handle.take(ticket)) {
+                    None => asked = Some(get([0xEE; 32])),
+                    Some(Taken::Done(answer)) => match answer.outcome() {
+                        Outcome::OwnerUnavailable => asked = None,
+                        outcome => {
+                            assert_eq!(outcome, Outcome::Missing, "the session's first answer");
+                            (silent, sent, step) = (true, seen.gets.get(), 1);
+                            held = Some(get(KEY));
+                        }
+                    },
+                    Some(_) => {}
+                },
+                1 if seen.gets.get() > sent => {
+                    let (shell, seen) = (Arc::clone(&shell), Rc::clone(&seen));
+                    script.at_reset.set(Some(Box::new(move || {
+                        seen.read.set(true);
+                        shell.lock.close();
+                    })));
+                    script.reset.set(true);
+                    step = 2;
+                }
+                2 => {
+                    assert!(
+                        seen.read.get() && !script.reset.get(),
+                        "the premise: the turn's poll read the reset, and admission closed inside that reading"
+                    );
+                    let pending = held.map(|ticket| handle.take(ticket));
+                    assert!(
+                        matches!(pending, Some(Taken::Pending)),
+                        "the premise: the engine has not decided the get"
+                    );
+                    step = 3;
+                }
+                _ => {}
+            }
+        };
+        let loan = OnLoan::new(&mut beside).halved(Beside::tx_returns, Beside::recovery);
+        let mut budget = charged.budget;
+        let served = serve(
+            &charged,
+            &shell,
+            loan,
+            parts,
+            &mut budget,
+            nonce,
+            || {},
+            between,
+        );
+        assert_eq!(served, Ok(()), "the body ran to its close of the driver");
+        assert_eq!(
+            step, 3,
+            "the body ended behind the turn that read the reset"
+        );
+        assert_eq!(
+            (seen.due.get(), seen.behind.get()),
+            (1, (0, 0)),
+            "the close's CANCEL that the burst answered `RecoveryDue`, and the frames and the CANCELs among them that the burst took behind the reading of the reset"
+        );
+        let (report, link) = (beside.burst.report(), beside.burst.link());
+        let port = beside.burst.port();
+        assert_eq!(
+            (report.resets, link, port.stops, port.restarts),
+            (0, Link::Up, 0, 0),
+            "the recoveries begun, the link, and the port's stops and starts behind the close"
+        );
+    });
 }

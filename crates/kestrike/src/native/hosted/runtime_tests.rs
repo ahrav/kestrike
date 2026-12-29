@@ -4875,9 +4875,9 @@ fn the_loan_hands_the_driver_the_burst_s_count_behind_a_frame_set_aside() {
     );
 }
 
-/// NO RECOVERY BEHIND A CLOSED ADMISSION: the transport answers an INVALIDATE with an uncertain post and holds that send, inside its turn, until a stop has closed admission. The turn then publishes, and the recovery half behind it finds a frame set aside and admission closed, so it settles nothing: the transport goes back with its frame set aside, as the port's burst goes back to the one stop of its hand-back. The stop returns its report, and the invalidate, whose one frame the link took, ends `Stopped`.
+/// NO RECOVERY BEHIND A CLOSED ADMISSION: the transport answers an INVALIDATE with an uncertain post and holds that send, inside its turn, until a stop has closed admission. The turn then publishes, and the recovery half behind it finds a frame set aside and admission closed, so it settles nothing: the transport goes back with its frame set aside, as the port's burst goes back to the one stop of its hand-back. The stop returns its report, and the invalidate, whose one frame the link took, ends `Stopped`. A get is in flight through it all, the owner silent from ahead of its GET: the body's close of the driver hands the transport that get's CANCEL, which meets the frame set aside and is refused as a poisoned burst refuses it, so the link takes no CANCEL and the get ends `Stopped`.
 ///
-/// The case rejects a loop whose call behind such a turn recovers the port: the test transport's recovery half then settles the frame, where the port's burst would run a restart that the stop waits out.
+/// The case rejects a loop whose call behind such a turn recovers the port: the test transport's recovery half then settles the frame, where the port's burst would run a restart that the stop waits out, and the close behind it finds the frame settled, so the link takes the get's CANCEL.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4889,6 +4889,9 @@ fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_
     let handle = runtime.handle();
     // A session stands once a get of the link's owner has its answer.
     assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    // A get in flight at the stop, whose CANCEL the body's close hands the transport: the gate is shut from ahead of its submit until the INVALIDATE is submitted, so one turn starts the INVALIDATE behind it.
+    let shut = gate.stall();
+    let held = contained::get_in_flight(&handle, &gate);
     let (tell, told) = mpsc::channel();
     let probe = handle.clone();
     *gate.posted.lock().unwrap() = Some(Box::new(move || {
@@ -4903,9 +4906,16 @@ fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_
     gate.uncertain.store(true, Ordering::SeqCst);
     let submitted = handle.invalidate(KEY, 5, 5, 0, handle.now_us() + FAR_US);
     let ticket = submitted.expect("the table takes the invalidate").ticket;
+    drop(shut);
     (told.recv_timeout(PROMPT)).expect("the INVALIDATE met the uncertain post");
     // The polling thread stands inside the turn that made the post, so this stop closes admission inside that turn.
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    assert_eq!(
+        gate.cancels.load(Ordering::SeqCst),
+        0,
+        "the CANCELs the link took from the close of the driver behind the frame set aside"
+    );
+    assert_eq!(done(handle.take(held)).outcome(), Outcome::Stopped);
     assert_eq!(
         gate.invalidates.load(Ordering::SeqCst),
         1,

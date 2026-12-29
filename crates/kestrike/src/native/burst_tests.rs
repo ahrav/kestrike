@@ -2334,6 +2334,52 @@ fn the_port_s_loan_with_admission_closed_leaves_a_frame_set_aside_to_the_one_sto
     );
 }
 
+/// Nothing is sent into a port whose reset the service has read and no recovery has answered, behind the recovery half as between the two halves. The port announces a reset, the poll's ask through the port's loan reads it, and the recovery half behind the turn, handed the word that admission is closed, holds the recovery back. A send behind it, as the close of the loan's driver makes, is answered `RecoveryDue` and makes no call of the port, and a receive hands in no frame and makes none either: the port ran no stop and no start, the burst counts no recovery begun, and the link stays up. With admission open the same history recovers in place and the next send leaves.
+///
+/// The case rejects a recovery half that takes the reading of a reset where it holds the recovery back: the send behind it then reaches the port, which takes the frame.
+#[test]
+fn a_send_behind_a_reset_whose_recovery_was_held_back_is_answered_recovery_due_and_reaches_no_port()
+{
+    use crate::native::hosted::runtime::OnLoan;
+    let header = [0x59; 192];
+    let inline = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::Inline(b"c"), Payload::EMPTY],
+    };
+    for closed in [true, false] {
+        let mut f = fixture();
+        f.burst.port_mut().reset = true;
+        {
+            let loan = OnLoan::port(&mut f.burst);
+            let mut polled = &loan;
+            Datagrams::reclaim(&mut polled);
+            loan.reclaim_owed(|| closed);
+        }
+        let calls = f.burst.port().calls;
+        let sent = f.burst.send(&[inline]);
+        let mut leases: [Option<PacketLease<'_>>; 1] = [None];
+        let mut meta = [Received::default(); 1];
+        let received = f.burst.receive(f.receive, &mut leases, &mut meta);
+        let port = f.burst.port();
+        let stands = (port.stops, port.restarts, f.burst.report().resets);
+        if closed {
+            assert_eq!(
+                (sent, received, port.calls - calls),
+                (Err(DatagramError::RecoveryDue), Ok(0), 0),
+                "the send and the receive behind the held-back recovery, and the port's calls behind them"
+            );
+            assert_eq!((stands, f.burst.link()), ((0, 0, 0), Link::Up));
+        } else {
+            assert_eq!(
+                (sent, stands),
+                (Ok(1), (1, 1, 1)),
+                "the control: the send behind the recovery that answered the reset"
+            );
+        }
+    }
+}
+
 /// The port's loan over a healthy port, on the real burst: the pair the loan is built with is the burst's own. Two chains are out with the device. A poll's ask makes two calls of the port, the service and then the cleanup. A second ask ahead of the call behind the turn, as a second client's poll makes it, makes one cleanup more and no second service, and the call behind the turn makes no call of the port and asks nothing of admission: its word panics when asked. The next turn's ask services the device again.
 ///
 /// The case rejects a port's loan built without the burst's pair, whose ask makes no call of the port and leaves the whole reclaim to the call behind the turn, and a recovery half that asks whether admission is closed on a turn that owes no recovery.

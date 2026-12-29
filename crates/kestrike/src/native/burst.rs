@@ -108,9 +108,11 @@
 //!   latches what the service reported and makes the cleanup where no
 //!   recovery is due, and the recovery half, behind the turn's publication,
 //!   runs the recovery unless its caller holds it back.
-//!   Between a reset that the cleanup half read and the recovery half's call
-//!   the transport makes no cleanup and answers each send with
-//!   [`DatagramError::RecoveryDue`], as it does behind a quarantined chain.
+//!   Between a reset that the cleanup half read and the recovery that
+//!   answers it the transport makes no cleanup and answers each send with
+//!   [`DatagramError::RecoveryDue`], as it does behind a quarantined chain:
+//!   to the recovery half's call, and beyond it where that half holds the
+//!   recovery back, so its caller's close sends nothing into that port.
 //!   Recovery first proves the device
 //!   stopped its DMA, which returns every packet it held, then reconciles the
 //!   quarantined chain: a header token the device's return disarmed counts a
@@ -488,13 +490,13 @@ pub struct Burst<'a, P: Port> {
     posted: Box<[u32]>,
     /// The chain the last uncertain post quarantined, until a proven stop reconciles it; while it is set, the transport is poisoned.
     quarantine: Option<Quarantined>,
-    /// What the device's service reported to the hosted order's cleanup half, from that half until the recovery half acts on it: one turn's health decision, taken ahead of that turn's cleanup. While it holds a reset, the transport refuses sends.
+    /// What the device's service reported to the hosted order's cleanup half, from that half until the recovery half takes it: one turn's health decision, taken ahead of that turn's cleanup. A reset stays latched beyond that half where it holds the recovery back. While it holds a reset, the transport refuses sends and hands in no frame.
     ///
-    /// The two halves are paired by their caller's record of a poll that asked: the hosted loan calls the cleanup half only where it records the ask, and its loop calls the recovery half behind every turn with such a record, ahead of the next turn's sends. The recovery half takes the reading first, also where it then holds the recovery back. So no send of a later turn follows a reading that no recovery half took: a loop that leaves between the two halves leaves by an unwind, which sends no more and hands no burst back. Inside the turn, the sends behind the cleanup half leave where the reading is that the device runs and no frame stands set aside.
+    /// The two halves are paired by their caller's record of a poll that asked: the hosted loan calls the cleanup half only where it records the ask, and its loop calls the recovery half behind every turn with such a record, ahead of the next turn's sends. The recovery half takes the reading first, and puts a reset back where it then holds the recovery back: its caller holds one back only once admission is closed, behind which no turn of the driver follows, so the reading that stands meets the driver's close alone, whose sends it refuses. So no send follows a reset that the cleanup half read and no recovery answered, and no send of a later turn follows a reading that no recovery half took. A loop that leaves between the two halves leaves by a turn's unwind, which its caller catches: it makes no close and sends no more, and it hands the burst back, whose hand-back reads the quarantine and the watch and not this reading. Inside the turn, the sends behind the cleanup half leave where the reading is that the device runs and no frame stands set aside.
     latched: Option<Health>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
-    /// Whether the latest service, the reclaim's first half, ran a recovery that left the link up: true exactly where that service added one to the report's `recoveries`. Such a recovery held its caller for its pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
+    /// Whether the latest service of the whole reclaim ran a recovery that left the link up: true exactly where that service added one to the report's `recoveries`. The two halves of the hosted order leave it as it stands: a recovery that the recovery half runs raises the report's count and not this word. Such a recovery held its caller for its pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
     recovered: bool,
     report: BurstReport,
 }
@@ -775,7 +777,8 @@ impl<'a, P: Port> Burst<'a, P> {
     /// running and no frame stands set aside at this call, one that a send
     /// of the same poll set aside among them. Where the service reported a
     /// reset it makes no cleanup, and the transport refuses every send, as it
-    /// does behind a frame set aside, until the recovery half has acted. A
+    /// does behind a frame set aside, until a recovery has answered the
+    /// reset: the recovery half's, or none where that half holds it back. A
     /// send ahead of this half in the same poll can reach a port whose
     /// pending reset no service has read.
     pub(crate) fn tx_returns(&mut self) {
@@ -794,14 +797,23 @@ impl<'a, P: Port> Burst<'a, P> {
     /// answers that its caller holds the recovery back, which it is asked
     /// there alone. It makes no call of the device where no recovery is due,
     /// and does nothing where no cleanup half latched a reading.
-    /// A recovery held back changes nothing but the latch: the link stays up,
-    /// a frame set aside stays so, and the device is untouched.
+    /// A recovery held back changes nothing, the reading of a reset among
+    /// it: the link stays up, a frame set aside stays so, the device is
+    /// untouched, and a reset that the cleanup half read is latched again.
+    /// So nothing is sent into a port whose reset the service has read and
+    /// no recovery has answered, at its caller's close as in a turn: each
+    /// send behind it is answered [`DatagramError::RecoveryDue`], as behind
+    /// a frame set aside, and a receive hands in no frame.
     pub(crate) fn recover_owed(&mut self, withheld: impl FnOnce() -> bool) {
         let Some(health) = self.latched.take() else {
             return;
         };
-        if self.link == Link::Up && (health == Health::Reset || self.poisoned()) && !withheld() {
-            self.recover();
+        if self.link == Link::Up && (health == Health::Reset || self.poisoned()) {
+            if !withheld() {
+                self.recover();
+            } else if health == Health::Reset {
+                self.latched = Some(health);
+            }
         }
     }
 
@@ -903,7 +915,7 @@ impl<'a, P: Port> Burst<'a, P> {
             return Err(DatagramError::Closed);
         }
         if self.poisoned() || self.latched == Some(Health::Reset) {
-            // A recovery is due: the quarantined chain waits for the recovery of the next reclaim, and a reset that the cleanup half read waits for the recovery half; nothing of this call was taken or failed.
+            // A recovery is due: the quarantined chain waits for the recovery of the next reclaim, and a reset that the cleanup half read waits for the recovery that answers it, which the recovery half runs or holds back; nothing of this call was taken or failed.
             return Err(DatagramError::RecoveryDue);
         }
         // The cached translations are the registration's only while it is verified.
@@ -1281,7 +1293,7 @@ impl<'a, P: Port> Burst<'a, P> {
                 code: Some(libc::ESTALE),
             });
         }
-        // Between a reset that the cleanup half read and the recovery half's call no receive reaches the port, as no send does: a receive on that ring could repost a buffer the device still holds.
+        // Between a reset that the cleanup half read and the recovery that answers it no receive reaches the port, as no send does, also where the recovery half held that recovery back: a receive on that ring could repost a buffer the device still holds.
         if self.latched == Some(Health::Reset) {
             return Ok(0);
         }
