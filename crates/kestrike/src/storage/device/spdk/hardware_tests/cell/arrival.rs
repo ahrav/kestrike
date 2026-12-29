@@ -721,6 +721,7 @@ impl Arrival {
                 Pushed::Unread => self.judge(state, buffers, place, None),
             }
         }
+        buffers.checks.publish();
     }
 
     pub(crate) fn verdicts(&self, buffers: &mut Buffers<'_>) {
