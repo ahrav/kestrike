@@ -18107,6 +18107,74 @@ fn listed(fleet: &Fleet<'_>, at: usize) -> BTreeSet<u8> {
 }
 
 #[test]
+fn a_tenure_that_leaves_during_the_sweep_loses_its_volume_only_where_it_read_every_object() {
+    use super::handoff_faults::HandoffFault;
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    for (read, lost) in [(true, Ok(())), (false, Err(super::volumes::UNREAD_AT_LOSS))] {
+        let ran = settled_fleet(&config, |fleet, live, slots| {
+            let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+            if read {
+                fleet.send(live, AT, fill, Purpose::Sweep);
+                fleet.drain(live)?;
+            }
+            let (all, before) = (listed(fleet, AT), read_by(fleet, AT, tenure));
+            let unread: Vec<u8> = all.difference(&before).copied().collect();
+            let left: &[u8] = if read { &[] } else { &[fill] };
+            assert_eq!(unread, left, "premise: what the tenure has not read");
+            let host = fleet.topology.members[fleet.cells[AT].holder].host;
+            let shard = fleet.cells[AT].placement.shard;
+            let mut hook = fleet.waves.fault.borrow_mut();
+            hook.armed = Some((HandoffFault::TargetDies, AT, shard, host, host));
+            hook.crashed = true;
+            drop(hook);
+            let ended = lose_volume_at(fleet, live, slots, AT);
+            assert!(
+                fleet.waves.fault.borrow().dropped,
+                "premise: a turn of the sweep dropped the tenure"
+            );
+            fleet.waves.fault.borrow_mut().armed = None;
+            assert_eq!(read_by(fleet, AT, tenure), before, "premise: no later read");
+            assert_eq!(ended, lost, "read ahead: {read}");
+            Ok(())
+        });
+        ran.unwrap_or_else(|stopped| panic!("read ahead: {read}: {stopped:?}"));
+    }
+}
+
+#[test]
+fn a_volume_loss_behind_a_restart_goes_on_only_where_the_tenure_ahead_read_every_object() {
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    for (read, lost) in [(true, Ok(())), (false, Err(super::volumes::UNREAD_AT_LOSS))] {
+        let ran = settled_fleet(&config, |fleet, live, slots| {
+            let ahead = live[AT].as_ref().expect("the boot tenure").tenure;
+            if read {
+                fleet.send(live, AT, fill, Purpose::Sweep);
+                fleet.drain(live)?;
+            }
+            fleet.kill(live, AT)?;
+            fleet.run_hosts(live, slots)?;
+            let tenure = live[AT].as_ref().expect("the restart's tenure").tenure;
+            assert!(tenure > ahead, "premise: a later tenure serves");
+            let all = listed(fleet, AT);
+            assert_eq!(read_by(fleet, AT, ahead).contains(&fill), read);
+            let ended = lose_volume_at(fleet, live, slots, AT);
+            assert_eq!(
+                read_by(fleet, AT, tenure),
+                all,
+                "the sweep of the last tenure"
+            );
+            assert_eq!(ended, lost, "read ahead: {read}");
+            Ok(())
+        });
+        ran.unwrap_or_else(|stopped| panic!("read ahead: {read}: {stopped:?}"));
+    }
+}
+
+#[test]
 fn a_tenure_with_no_answered_read_is_asked_each_object_once_and_loses_its_volume() {
     use super::super::{Answer, Event};
     const AT: usize = 1;
