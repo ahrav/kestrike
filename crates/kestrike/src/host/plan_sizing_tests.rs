@@ -1442,33 +1442,101 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(low(&wide) * IO_UNIT as u64)
     ));
 
-    let crowd = |clients: u8| Config {
+    let listing = |config: &Config, clients: u8| Config {
         clients: (2..2 + clients).map(client).collect(),
-        ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
+        ..config.clone()
     };
-    let admitted =
-        (1..=8).take_while(|clients| Plan::of(&crowd(*clients), CpuSet::empty(), None).is_ok());
-    let admitted = admitted.count();
-    let third = Plan::of(&crowd(3), CpuSet::empty(), None).unwrap_err();
-    assert_eq!(third.keys, ["client"]);
+    let most_clients = |config: &Config, kind: Option<DeviceKind>| {
+        let entry = kind.map(crate::host::recover_reach_tests::mapped);
+        let plans = |clients: &u8| {
+            Plan::of(&listing(config, *clients), CpuSet::empty(), entry.as_ref()).ok()
+        };
+        let admitted = (1..=64).take_while(|clients| plans(clients).is_some());
+        let admitted = admitted.count() as u8;
+        (admitted, plans(&admitted).expect("the most clients plan"))
+    };
+    let stating = |operations| Config {
+        volume_iops: Some(operations),
+        volume_bytes_per_sec: Some(operations * 262_144),
+        ..unstated.clone()
+    };
+    for (name, config, kind) in [
+        ("`ebs` with no stated rate", unstated.clone(), None),
+        ("`ebs` at 16,000 operations a second", stating(16_000), None),
+        ("`ebs` at 64,000 operations a second", stating(64_000), None),
+        (
+            "`ebs` at 64,000 operations a second, from 98,304 slots on",
+            Config {
+                keys_max: 98_240,
+                ..stating(64_000)
+            },
+            None,
+        ),
+        ("`nvme`", unstated.clone(), Some(DeviceKind::Nvme)),
+        ("`hdd`", unstated.clone(), Some(DeviceKind::Hdd)),
+    ] {
+        let (clients, plan) = most_clients(&config, kind);
+        let shaped = plan.shaped();
+        page.states(&format!(
+            "| {name} | {} | {} | {clients} |",
+            shaped.gets, shaped.puts
+        ));
+    }
+    for (name, config, kind) in [
+        (
+            "On `ebs` at 16,000 operations a second",
+            stating(16_000),
+            None,
+        ),
+        ("On `nvme`", unstated.clone(), Some(DeviceKind::Nvme)),
+    ] {
+        let entry = kind.map(crate::host::recover_reach_tests::mapped);
+        let of = |clients| {
+            let plan = Plan::of(&listing(&config, clients), CpuSet::empty(), entry.as_ref());
+            let shaped = plan.expect("the clients plan").shaped();
+            (shaped.gets, shaped.puts)
+        };
+        let held = of(1);
+        assert_eq!(of(held.1 as u8), held);
+        assert_eq!(of(held.1 as u8 + 1), (held.0 - 1, held.1 + 1));
+        page.states(&format!(
+            "{name} an owner of up to {} clients holds {} gets and {} puts.",
+            held.1, held.0, held.1
+        ));
+    }
+    let five = Plan::of(&listing(&stating(64_000), 5), CpuSet::empty(), None);
+    let five = five.expect("five clients plan at the stated rate");
+    let (each, all) = (five.owner, five.shaped());
+    let each_gets = each.peer_requests - each.peer_put_reserve;
+    page.states(&format!(
+        "at 64,000 operations each of five clients holds {each_gets} gets and {} puts, and {} gets and {} puts \
+         belong to no client.",
+        each.put.peer_puts,
+        all.gets - 5 * each_gets,
+        all.puts - 5 * each.put.peer_puts
+    ));
+    let session = format!(
+        "five clients get {} slots each, {each_gets} of them for gets",
+        each.caps.slots
+    );
+    assert!(
+        flat(&client_page).contains(&session),
+        "the client host page states: {session}"
+    );
+    let crowd = |clients| listing(&unstated, clients);
+    let (admitted, fullest) = most_clients(&unstated, None);
+    let past = Plan::of(&crowd(admitted + 1), CpuSet::empty(), None).unwrap_err();
+    assert_eq!(past.keys, ["client"]);
     assert!(
         Sizing::of(GIB, 1024, 253_888, ENGINE_BYTES).is_ok(),
         "the three values plan"
     );
-    page.states(&format!(
-        "an owner's plan admits {admitted} clients, so at most {admitted} client processes read one owner"
-    ));
     let pair = Plan::of(&crowd(2), CpuSet::empty(), None).expect("two clients plan");
     let gets = |plan: &Plan| plan.owner.peer_requests - plan.owner.peer_put_reserve;
     page.states(&format!(
-                "the plan gives an owner with no stated rate a table of {} request slots and each of two clients a \
-         share of {}. No key of an owner's configuration states either",
-        pair.owner.request_slots, pair.owner.peer_requests
-    ));
-    page.states(&format!(
         "The owner file's loader takes {CLIENTS_MAX} `client.<n>` lines"
     ));
-    let refusal = third.to_string();
+    let refusal = past.to_string();
     assert!(
         page.raw.lines().any(|line| line == refusal),
         "the page quotes on one line: {refusal}"
@@ -1476,21 +1544,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "and no more than {admitted} hosts read a whole zone that way"
     ));
+    page.states(&format!(
+        "A zone of N owners with no stated rate is read by at most {admitted} client processes for each owner"
+    ));
     let (owner, put) = (&plan.owner, plan.owner.put);
     assert_eq!(pair.owner.peer_put_reserve, put.peer_puts);
+    assert_eq!(admitted, 4);
     page.states(&format!(
-        "A client's session gets {} request slots. The owner holds a client's gets and its puts on places of \
+        "A client's session gets {} request slots, and {} where the owner has four clients.",
+        owner.caps.slots, fullest.owner.caps.slots
+    ));
+    page.states(&format!(
+        "The owner holds a client's gets and its puts on places of \
          their own: {} places for the gets of each of two clients, {} for the gets of an owner's one client, \
          and {} for a client's puts. The owner holds {} puts in all, so two clients that each hold {} fill \
          that cap.",
-        owner.caps.slots,
         gets(&pair),
         gets(&plan),
         put.peer_puts,
         put.puts,
         put.peer_puts
     ));
-    assert_eq!(admitted as u32 * put.peer_puts, put.puts);
+    assert_eq!(2 * put.peer_puts, put.puts);
     let records = plan.index.fills();
     assert_eq!(records, [put.puts as usize]);
     assert_eq!(crate::net::Status::StoragePressure as u16, 9);
@@ -2079,9 +2154,35 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     assert_eq!(left(16 * GIB), left(1024 * GIB));
     page.states(&format!(
-        "A plan holds as many small puts as its engine budget leaves fill records for, and none where it \
-         leaves room for fewer than two, since each client holds half of them: {} on `ebs` at the most keys of the table's rows from 16 GiB on.",
+        "A plan holds as many small puts as its engine budget leaves fill records for: {} on `ebs` at the most \
+         keys of the table's rows from 16 GiB on. It holds none where they number fewer than its clients, or \
+         fewer than two, and the owner then starts without them and prints no refusal.",
         left(16 * GIB)
+    ));
+    let few_keys = Config {
+        keys_max: none + 1,
+        ..two.clone()
+    };
+    let rotating_small = |clients| {
+        let plan = Plan::of(&listing(&few_keys, clients), CpuSet::empty(), Some(&entry));
+        plan.expect("the clients plan on hdd").shaped().small_puts
+    };
+    assert_eq!((rotating_small(2), rotating_small(3)), (2, 0));
+    page.states(&format!(
+        "An owner on `hdd` with {} keys has places for {}, so it holds none from the third client on.",
+        grouped(none + 1),
+        rotating_small(2)
+    ));
+    let kept = |config: &Config, kind| most_clients(config, kind).1.shaped().small_puts;
+    let classed = |keys_max| Config {
+        keys_max,
+        ..two.clone()
+    };
+    page.states(&format!(
+        "The {} of an owner on `hdd` and the {} of one on `ebs` stand at every count of clients that those \
+         plans admit.",
+        kept(&classed(524_224), Some(DeviceKind::Hdd)),
+        kept(&classed(fewer + 1), None)
     ));
     let most = configured(16 * GIB, most_keys(16 * GIB, 20_000), 20_000, ENGINE_BYTES).unwrap();
     let bare = Plan::with_free(
@@ -2208,8 +2309,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         owner.batch
     ));
     page.states(&format!(
-        "Serve more than {admitted} client processes from one owner under this plan, so no more than \
-         {admitted} hosts read a whole zone."
+        "Serve more client processes from one owner than its plan admits, {admitted} on `ebs` with no stated \
+         rate, so no more than {admitted} hosts read a whole zone of such owners."
     ));
 
     let few = sized(GIB, 64, 4096).delta_blocks;
@@ -3172,7 +3273,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "At most {} client processes read the zone, {admitted} for each owner. A host that reads every \
          owner runs {owners} client processes, with {owners} network interfaces and {owners} polling \
          CPUs, and no more than {admitted} hosts do.",
-        admitted as u64 * owners
+        u64::from(admitted) * owners
     ));
     page.states(&format!(
         "so the first standbys of {owners} shards take at least {} such windows",
