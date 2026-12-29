@@ -2564,10 +2564,10 @@ fn the_start_s_wait_goes_on_only_while_the_segment_is_written_and_a_recorded_hos
 fn the_start_s_wait_ends_at_the_first_trusted_reading() {
     let (mut reader, pauses) = waited(
         |now| {
-            // Four readings of three segment reads each take a body dated before construction and read `NoWriterUpdate`; the fifth, at 40 ms, takes the update dated 35 ms.
-            let mut host = ticking(SYNCED, now);
-            let earlier = std::iter::repeat_n(Some(image(SYNCED)), 4 * 3);
-            host.then(earlier.chain([Some(image(update(6, MONO + 35 * MS)))]));
+            // Four readings of three segment reads each take generation 6, dated 35 ms ahead of the clock, and read `Malformed`; the fifth, at 40 ms, takes another snapshot, generation 8 with the same date.
+            let mut host = ticking(update(6, MONO + 35 * MS), now);
+            let ahead = std::iter::repeat_n(Some(image(update(6, MONO + 35 * MS))), 4 * 3);
+            host.then(ahead.chain([Some(image(update(8, MONO + 35 * MS)))]));
             host
         },
         Duration::from_secs(30),

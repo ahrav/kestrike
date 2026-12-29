@@ -239,7 +239,7 @@ pub(crate) struct Reader<H> {
     sampled_at: Option<u64>,
     /// The monotonic sample that precedes the opening `writer_stores_ordered` call of the latest attempt.
     began: Option<u64>,
-    /// The generation and body of the snapshot whose `as_of` a reading last found after its first monotonic sample; no later reading trusts that snapshot.
+    /// The generation and body of the last snapshot that a reading found ahead of the clock: an attempt yielded it, and the monotonic sample the attempt took behind its three reads lay before its `as_of`. No later reading trusts that generation and body, and nothing but a later snapshot found ahead replaces the pair.
     ahead: Option<(u16, Body)>,
 }
 
@@ -420,8 +420,16 @@ impl<H: Host> Reader<H> {
         match body(&payload) {
             Err(cause) => Attempt::Refused(cause),
             Ok(_) if !inside => Attempt::Retry { short: false },
-            Ok(body) if ordered => Attempt::Fresh(opened, body),
-            Ok(body) => Attempt::Unordered(opened, body),
+            Ok(body) => {
+                // `ended` was sampled behind the three reads, and the coarse clock that stamps `as_of` never leads it, so an `as_of` after it dates no write.
+                if ended.is_some_and(|ended| ended < body.as_of) {
+                    self.ahead = Some((opened, body));
+                }
+                match ordered {
+                    true => Attempt::Fresh(opened, body),
+                    false => Attempt::Unordered(opened, body),
+                }
+            }
         }
     }
 
@@ -457,7 +465,7 @@ impl<H: Host> Reader<H> {
         Some(clocks)
     }
 
-    /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states. A snapshot whose `as_of` lies after `clocks.mono` is kept in `ahead`, and no later call trusts a snapshot of that generation and body.
+    /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states. The writer-update check passes no snapshot whose generation and body `ahead` holds.
     fn verdict(&mut self, snapshot: (u16, Body, bool), clocks: &Clocks) -> Option<Untrusted> {
         let body = &snapshot.1;
         match body.status {
@@ -469,7 +477,6 @@ impl<H: Host> Reader<H> {
         }
         // The coarse clock `as_of` was read on lags the fine one, so a fine sample below it breaks causality.
         if clocks.mono < body.as_of {
-            self.ahead = Some((snapshot.0, *body));
             return Some(Untrusted::Malformed);
         }
         if clocks.mono > body.void_after {
