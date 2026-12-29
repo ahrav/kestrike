@@ -953,6 +953,34 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(mapped.slots as u64),
         grouped(slots as u64)
     ));
+    let full = Config {
+        volume_iops: Some(256_000),
+        volume_bytes_per_sec: Some(4_194_304_000),
+        ..configured(64 * GIB, 956_874, 241_059, ENGINE_BYTES).unwrap()
+    };
+    let full = Plan::of(&full, CpuSet::empty(), None).expect("the plan of a full table");
+    let full_marks = full.storage.volume().maintenance.expect("its watermarks");
+    let entries = 956_874 + 64 + 7_016_u64;
+    let (before, room) = (934 + 7_016_u64, 4_194_304_000_u64 / 4_096 * 40 / 1_000);
+    let payload = full.storage.geometry().payload_units();
+    let fewer = full_marks.min_free_slots as u64 - before;
+    let rested = entries - before;
+    let in_10_000 = |part: u64, whole: u64| (part * 10_000 + whole / 2) / whole;
+    assert_eq!(
+        (in_10_000(fewer, rested), in_10_000(room, payload)),
+        (62, 25)
+    );
+    page.states(&format!(
+        "That room has a cost and a limit. An owner of 956,874 keys that states 4,194,304,000 bytes a second \
+         rests {} fewer objects than with a room of 80 ms where its slots bind, 6.2 in 1,000. Where its units \
+         bind it has {} fewer, 2.5 in 1,000 of the payload of a volume of 64 GiB.",
+        grouped(fewer),
+        grouped(room)
+    ));
+    page.states(
+        "In a run on a simulated volume at 63,000 PUTs a second, with a store of 60 ms a call and a view each \
+         50 ms, 3,953 of 229,204 PUTs found no free slot in the 60 ms that a PUT waits for one, and were refused.",
+    );
     // The client host page states what such a session takes of a client: its slots, and its gets among them.
     let client_page = document("../../docs/client-host.md");
     let session = format!(
