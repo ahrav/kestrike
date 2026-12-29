@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::cap::Capped;
-use super::counted::{Seated, Several, asked as asked_of, late_ns, unattended};
+use super::counted::{Seated, Several, asked as asked_of, late_ns, unattended, unmarked};
 use super::lent::entered;
 use super::loads::{Answer, Ask, End, Load, Pace, Planned, Stated, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
+use super::owner_tests::Scratch;
 use super::owners::{
     Laid, Lease, Member, Offered, Ranges, Served, judged, lived, phase, record, run, seated,
 };
@@ -1018,5 +1019,36 @@ fn each_owner_s_state_directory_takes_its_range_s_entry_and_a_record_of_another_
     assert!(
         refused.contains("its host-local record names vol-0123456789abcde20"),
         "{refused}"
+    );
+}
+
+/// A start of several owners that took the route of one owner's proof under a standing mark passes no line here.
+#[test]
+fn several_owners_start_in_no_boot_whose_mark_of_an_unproven_stop_stands() {
+    const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    const EARLIER: &str = "fedcba98-7654-3210-fedc-ba9876543210";
+    let scratch = Scratch::new();
+    let state = scratch.path().to_str().unwrap();
+    let start = |pairs: &[(&str, &str)]| {
+        let words: std::collections::HashMap<String, std::ffi::OsString> = (pairs.iter())
+            .chain(&[("STATE", state)])
+            .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), (*word).into()))
+            .collect();
+        unmarked(&|name| words.get(name).cloned(), &|| Some(BOOT.to_owned()))
+    };
+    let mark = |boot: &str| std::fs::write(scratch.path().join("cell-unstopped"), boot).unwrap();
+    assert_eq!(start(&TWO), Ok(()), "no mark stands");
+    mark(EARLIER);
+    assert_eq!(start(&TWO), Ok(()), "the mark is an earlier boot's");
+    mark(BOOT);
+    let refused = start(&TWO).expect_err("the boot of a run without its word");
+    assert!(
+        refused.contains("a driver's stop was unproven in this boot: reboot the host"),
+        "{refused}"
+    );
+    assert_eq!(
+        start(&[]),
+        Ok(()),
+        "one owner's start reads the mark at its own proof"
     );
 }

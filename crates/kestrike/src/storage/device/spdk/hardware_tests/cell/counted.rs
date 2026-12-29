@@ -68,9 +68,23 @@ fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
     cpu.filter(|cpu| *cpu < limit).ok_or_else(rule).map(Some)
 }
 
+/// Refuses a run of several owners in the boot of a run on the same state directory that gave no word of its controller.
+/// One owner's start may lift that mark behind its own proof of a quiet controller. A start of several takes a reboot.
+pub(super) fn unmarked(var: Var<'_>, boot: &dyn Fn() -> Option<String>) -> Result<(), String> {
+    if Several::asked(var)?.is_none() {
+        return Ok(());
+    }
+    let state = Reader(var).path("STATE")?;
+    let boot = boot().ok_or("the host's boot is unread")?;
+    let refused = |why| format!("{}: {why}", state.display());
+    super::measure::marked(&state, &boot).map_err(refused)
+}
+
 /// Moves the calling thread to the processor that the run's words name for the owner's turn. The thread's permitted
 /// processors stay as they were.
 pub(crate) fn stand(var: Var<'_>) -> Result<(), String> {
+    let boot = || Some(crate::bind::Host::system().instance_and_boot()?.1);
+    unmarked(var, &boot)?;
     let Some(cpu) = turn_cpu(var)? else {
         return Ok(());
     };
