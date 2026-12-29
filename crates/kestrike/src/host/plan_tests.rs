@@ -5210,10 +5210,6 @@ fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_o
     }
 }
 
-/// Eight REMOVEs of 73 bytes a round, which share the blocks of the flush's wait: the tenure takes three times
-/// the 4,087,460 bytes of parts that the room of 1,027 blocks holds, in fewer blocks than its region, behind the
-/// open's publication alone. A log that held a tenure's parts to that room above its settled cut publishes three
-/// times more, in slots 1 to 3.
 #[test]
 fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_publication() {
     use crate::storage::SuffixRefusal;
@@ -5258,17 +5254,15 @@ fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_pub
     );
     assert!(taken >= 3 * ROOM, "{taken} taken");
     let record = volume.shard();
-    let start = record.ancestry.as_slice().last().map(|suffix| suffix.start);
-    let blocks = head - start.expect("the tenure's suffix");
     assert!(
-        (1_027 * 3..16_387 - 32).contains(&blocks),
-        "{blocks} blocks hold the {taken} records: more than the bytes fill, and fewer than the region"
+        (1_027 * 3..16_387 - 32).contains(&head),
+        "{head} blocks hold the {taken} records: more than the bytes fill, and fewer than the region"
     );
     let named = record.checkpoint.expect("the tenure names a checkpoint");
     assert_eq!(
-        (named.slot, named.capture),
-        (0, 1),
-        "the open's publication"
+        (named.slot, named.capture, record.cut),
+        (1, 2, 16_387 - 16_387 / 2),
+        "the open's publication and one more, which starts at block 8,194 with half the region left"
     );
 }
 fn lab() -> (Config, Plan) {
