@@ -903,13 +903,16 @@ const CASES_ADDED_SINCE_THE_RECORDING: [&str; 2] = [
 
 /// `manifest` with the one line of the case `id` taken out: the line that opens at the cases'
 /// indent with the case's `id` member and holds that one case whole, with at most the comma that
-/// parts it from the next case behind it.
+/// parts it from the next case behind it. A line with no such comma ends its role's list, and the
+/// comma that ends the line above leaves with it, so what remains is the list as it stood without
+/// the case.
 ///
 /// # Panics
 ///
 /// Where `manifest` holds no such line, or holds it twice, or the line holds anything beside that
 /// one case and its comma: a second case on the line would leave with it and reach no comparison
-/// with the recorded manifest.
+/// with the recorded manifest. Where the case ends a list and the line above ends with no comma,
+/// as the line that opens a role does: a role's one case leaves no list that stood without it.
 fn without_case(manifest: &str, id: &str) -> String {
     let opening = format!("        {{\"id\": \"{id}\", ");
     let lines: Vec<&str> = manifest.split_inclusive('\n').collect();
@@ -923,14 +926,48 @@ fn without_case(manifest: &str, id: &str) -> String {
     );
     let place = declared[0];
     let line = lines[place].trim_end_matches('\n');
-    let case = line.strip_suffix(',').unwrap_or(line);
+    let (case, ends_its_list) = match line.strip_suffix(',') {
+        Some(case) => (case, false),
+        None => (line, true),
+    };
     assert!(
         matches!(json::parse_unique(case), Ok(Value::Object(_))),
         "the line of the case {id} holds that one case and no more: {line}"
     );
-    let ahead = lines[..place].iter().copied();
-    let behind = lines[place + 1..].iter().copied();
-    ahead.chain(behind).collect()
+    let ahead = lines[..place].concat();
+    let behind = lines[place + 1..].concat();
+    if !ends_its_list {
+        return ahead + &behind;
+    }
+    let ahead = ahead.strip_suffix(",\n").unwrap_or_else(|| {
+        panic!("the case {id} ends a list behind another case, whose line ends with a comma")
+    });
+    format!("{ahead}\n{behind}")
+}
+
+/// [`without_case`] gives back a role's list byte for byte as it stood without the case: the
+/// case's line alone where another case follows it, and with it the comma of the line above where
+/// the case ends the list. Two cases added one behind the other leave in either order.
+#[test]
+fn a_case_taken_out_leaves_its_roles_list_as_it_stood() {
+    let role = |ids: &[&str]| {
+        let cases: Vec<String> = ids
+            .iter()
+            .map(|id| format!("        {{\"id\": \"{id}\", \"expected\": 1}}"))
+            .collect();
+        format!(
+            "      \"host\": {{\"cases\": [\n{}\n      ]}}\n",
+            cases.join(",\n")
+        )
+    };
+    let stood = role(&["first", "second"]);
+    let between = role(&["first", "added", "second"]);
+    assert_eq!(without_case(&between, "added"), stood);
+    let behind = role(&["first", "second", "added"]);
+    assert_eq!(without_case(&behind, "added"), stood);
+    let two = role(&["first", "second", "added", "last"]);
+    assert_eq!(without_case(&without_case(&two, "added"), "last"), stood);
+    assert_eq!(without_case(&without_case(&two, "last"), "added"), stood);
 }
 
 /// A line that holds a listed case and a second case behind it fails [`without_case`]. Taken out
