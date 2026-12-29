@@ -14,6 +14,7 @@ use super::binder::{
 };
 use super::eni::EniError;
 use super::fake_links::{self, Address, Link};
+use super::fake_routes::READ6;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, FakeKernel, FakeMetadata, Fixture, INSTANCE,
     LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
@@ -815,7 +816,7 @@ fn the_owner_lock_serializes_bind_release_and_the_owner() {
     assert!(locked(bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop)));
     drop(owner);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
-    let owner = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let owner = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
     assert!(
         locked(binder.release(&[])),
         "release waits for the application to stop"
@@ -1428,6 +1429,24 @@ fn a_failed_network_step_keeps_the_record_for_a_retry() {
     );
 }
 
+#[test]
+fn a_release_over_a_record_of_format_5_restores_each_recorded_device_and_removes_the_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let written = bind_eni(&binder, Some(VOLUME), &FakeMetadata::new()).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    let text = fs::read_to_string(&record).unwrap();
+    assert!(text.starts_with("format=5\n"), "the writer's format line");
+    let read = Mappings::read(&record).unwrap();
+    assert_eq!(read, written);
+    assert!(read.marks.nvme.is_some() && read.marks.eni.is_some());
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("vfio-pci"));
+    binder.release(&[]).unwrap();
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+    assert!(!record.exists());
+}
+
 /// Release waits through settling intervals for the ENI's device to return under its MAC before restoring its network state.
 #[test]
 fn release_waits_for_the_eni_device_to_return() {
@@ -1518,7 +1537,7 @@ fn two_owner_directories_bind_and_release_independently() {
     fixture.controller("nvme2", "0000:00:1e.0", "vol0bbbbbbbbbbbbbbbbb", 4096);
     let first = new_binder(&fixture);
     bind_eni(&first, Some(VOLUME), &metadata).unwrap();
-    let running = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let running = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
     let vfio = |bdf| {
         fixture
             .host
@@ -1869,8 +1888,9 @@ fn a_release_refuses_a_link_a_directory_a_fifo_and_a_non_utf8_file_at_another_ow
         let kept = bounded_record(&own).as_deref() == Some(record.as_slice());
         let logs = kernel_logs(&binder);
         let driver = observed(&fixture, ENI_BDF).0;
-        let device_lock_free = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok();
-        let owner_lock_free = OwnerLock::acquire(&fixture.state_dir()).is_ok();
+        let device_lock_free =
+            super::fixture::device_acquired_once_free(&fixture.device_locks(), ENI_BDF).is_ok();
+        let owner_lock_free = super::fixture::acquired_once_free(&fixture.state_dir()).is_ok();
         let meta = fs::symlink_metadata(&entry);
         let as_planted = match &planted {
             Planted::Link(target, live) => {
@@ -2024,8 +2044,8 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         refusal_of(&released),
         bounded_record(&own).as_deref() == Some(record.as_slice()),
         kernel_logs(&binder) == before,
-        DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok(),
-        OwnerLock::acquire(&fixture.state_dir()).is_ok(),
+        super::fixture::device_acquired_once_free(&fixture.device_locks(), ENI_BDF).is_ok(),
+        super::fixture::acquired_once_free(&fixture.state_dir()).is_ok(),
     );
     fs::remove_file(mappings_path(&other)).unwrap();
     let rerun = binder.release(&listed);
@@ -4766,8 +4786,9 @@ fn a_bind_on_a_host_without_ipv6_admits_the_eni() {
     let binder = new_binder(&fixture);
     assert!(!fixture.root.join("proc/thread-self/net/if_inet6").exists());
     let mut outputs = binder.kernel.outputs.borrow_mut();
-    outputs.insert("ip -6 -o route show table all dev ens6".into(), None);
-    outputs.insert("ip -6 -o rule show".into(), None);
+    for listing in READ6 {
+        outputs.insert(listing.into(), None);
+    }
     drop(outputs);
     let bound = bind_eni(&binder, Some(VOLUME), &FakeMetadata::new());
     assert!(bound.is_ok(), "{bound:?}");
@@ -7016,19 +7037,7 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
 /// release's route read prints, where the bind's captures listed no route
 /// of another device.
 fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
-    let fixture = Fixture::new(4096);
-    let binder = new_binder(&fixture);
-    let mut outputs = binder.kernel.outputs.borrow_mut();
-    outputs.insert(
-        SHOW_ADDR.into(),
-        Some(ens6_listing(&[
-            fake_links::ens6_address(),
-            Address::inet("10.0.3.5", 24, "ens6").broadcast("10.0.3.255"),
-        ])),
-    );
-    outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
-    drop(outputs);
-    bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    let (_fixture, binder) = bound_beside_a_second_address(routes);
     if !host.is_empty() {
         let mut outputs = binder.kernel.outputs.borrow_mut();
         outputs.insert(ROUTE_READ[1].into(), Some(host.to_owned()));
@@ -7044,6 +7053,25 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
         .zip(ends)
         .map(|(start, end)| runs[*start..end].to_vec())
         .collect()
+}
+
+/// The bind of [`released_processes`]: the fixture's ENI bound over `routes` as its IPv4 route listing and
+/// the second address, with the fixture that holds its record.
+fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let mut outputs = binder.kernel.outputs.borrow_mut();
+    outputs.insert(
+        SHOW_ADDR.into(),
+        Some(ens6_listing(&[
+            fake_links::ens6_address(),
+            Address::inet("10.0.3.5", 24, "ens6").broadcast("10.0.3.255"),
+        ])),
+    );
+    outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
+    drop(outputs);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    (fixture, binder)
 }
 
 /// The first route command, among the commands each `ip` process read, whose
@@ -7202,28 +7230,36 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
     );
 }
 
-/// The same hazard through a type of service that is hexadecimal digits
-/// alone. `ip` reads `c` in base 16 where the host's table holds no such
-/// name, so between two routes at `tos bulk` it leaves the number 12 behind
-/// the kept name, and the second `bulk` starts a process of its own.
+/// A type of service that is hexadecimal digits alone, where the host's
+/// table holds no such name. `ip` reads `c` in base 16 there and never
+/// prints one so: it prints a name, or `0x` and two digits. A record that
+/// holds `tos c` between two routes at `tos bulk` therefore comes from no
+/// bind of this tool, and a release refuses it ahead of any command: it
+/// starts no `ip` program, feeds none a command and writes no driver file,
+/// and the record stays byte for byte. The hazard of a number between two
+/// routes under one name stays with the case below, which replays `0x0c`
+/// between two routes at `tos bulk`.
 #[test]
-fn a_named_type_of_service_replayed_after_a_bare_hexadecimal_one_keeps_its_own_number() {
+fn a_record_with_an_unnamed_bare_hexadecimal_type_of_service_is_refused_ahead_of_any_command() {
     let [first, second] = TWO_PREFIX_ROUTES;
-    let processes = released_processes(&format!(
+    let (fixture, binder) = bound_beside_a_second_address(&format!(
         "{first}\n10.0.2.0/24 tos bulk scope link\n10.0.4.0/24 tos c scope link\n\
          10.0.5.0/24 tos bulk scope link\n{second}\n"
     ));
-    let split = processes.iter().any(|commands| {
-        (commands.first()).is_some_and(|command| command.contains("10.0.5.0/24 tos bulk"))
-    });
-    assert!(
-        split,
-        "the second `tos bulk` opens a process: {processes:#?}"
-    );
-    let misread = first_misread_name(&processes);
-    assert!(
-        misread.is_none(),
-        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    let record = fs::read(mappings_path(&fixture.state_dir())).unwrap();
+    let started = binder.kernel.starts.borrow().len();
+    binder.kernel.runs.borrow_mut().clear();
+    binder.kernel.processes.borrow_mut().clear();
+    binder.kernel.writes.borrow_mut().clear();
+    let answer = binder.release(&[]).map_err(|error| error.to_string());
+    assert_eq!(answer, Err("Mappings(Format(\"eni.routes\"))".to_owned()));
+    assert_eq!(*binder.kernel.runs.borrow(), Vec::<String>::new());
+    assert_eq!(binder.kernel.processes.borrow().len(), 0);
+    assert_eq!(binder.kernel.starts.borrow().len(), started);
+    assert!(binder.kernel.writes.borrow().is_empty());
+    assert_eq!(
+        fs::read(mappings_path(&fixture.state_dir())).unwrap(),
+        record
     );
 }
 
@@ -7767,7 +7803,7 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
     let locked = (kind(binder.release_found(&[]).0), entries());
-    let holder = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let holder = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
     let beside = binder.release_found(&[]).0;
     drop(holder);
     let mut away = new_binder(&fixture);
@@ -8571,7 +8607,7 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let record = rebooted(&fixture, &binder, (true, false));
-    let held = OwnerLock::acquire(&binder.state_dir).unwrap();
+    let held = super::fixture::acquired_once_free(&binder.state_dir).unwrap();
     assert_eq!(
         ended(binder.release_kept(&[]).0),
         Ended::Locked,
@@ -8934,14 +8970,15 @@ type Row = (
 #[derive(Debug, PartialEq)]
 enum BindEnd {
     Bound,
+    Exchanged,
     OverrideFailed,
-    BindFailed,
     Changed,
 }
 
 fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
     let unrestored = match bound {
         Ok(_) => return Ok(BindEnd::Bound),
+        Err(BindError::Exchanged { .. }) => return Ok(BindEnd::Exchanged),
         Err(BindError::Unrestored(pair)) => *pair,
         Err(other) => return Err(format!("{other}")),
     };
@@ -8954,14 +8991,6 @@ fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
             },
             BindError::Changed,
         ) if error.kind() == io::ErrorKind::NotFound => Ok(BindEnd::OverrideFailed),
-        (
-            BindError::Step {
-                step: "bind",
-                error: Some(_),
-                ..
-            },
-            BindError::Changed,
-        ) => Ok(BindEnd::BindFailed),
         (BindError::Changed, BindError::Changed) => Ok(BindEnd::Changed),
         (first, second) => Err(format!("Unrestored(({first}, {second}))")),
     }
@@ -8984,7 +9013,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
             "the controller, ahead of the count",
             CONTROLLER,
             Some((AT_THE_COUNT, ("nvme", "(null)"))),
-            BindEnd::OverrideFailed,
+            BindEnd::Exchanged,
         ),
         (
             "the controller, ahead of the override write",
@@ -9030,7 +9059,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
         ),
         (
             "the controller, between the override write and the unbind, by a function with no \
-             override, whose bind the kernel refuses",
+             override",
             CONTROLLER,
             Some((
                 |binder, act| {
@@ -9038,15 +9067,13 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                         .kernel
                         .before_write
                         .replace(Some(("nvme/unbind", act)));
-                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
                 },
                 ("nvme", "(null)"),
             )),
-            BindEnd::BindFailed,
+            BindEnd::Changed,
         ),
         (
-            "the ENI, between the override write and the unbind, by a function with no override, \
-             whose bind the kernel refuses",
+            "the ENI, between the override write and the unbind, by a function with no override",
             ENA,
             Some((
                 |binder, act| {
@@ -9054,11 +9081,10 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                         .kernel
                         .before_write
                         .replace(Some(("ena/unbind", act)));
-                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
                 },
                 ("ena", "(null)"),
             )),
-            BindEnd::BindFailed,
+            BindEnd::Changed,
         ),
         ("the ENI, no exchange", ENA, None, BindEnd::Bound),
         (
@@ -9146,17 +9172,17 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                 None,
                 (vfio.clone(), vfio.clone()),
             ),
-            (Some(_), BindEnd::OverrideFailed) => (
+            (Some(_), BindEnd::OverrideFailed | BindEnd::Exchanged) => (
                 Vec::new(),
-                true,
+                end == BindEnd::OverrideFailed,
                 Some("(null)\n"),
                 (Some(driver.to_owned()), None),
             ),
-            (Some(_), BindEnd::BindFailed) => (
-                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+            (Some((_, (on, stated))), BindEnd::Changed) if on == driver => (
+                vec![kernel_unbind.as_str()],
                 true,
                 Some("vfio-pci\n"),
-                (None, None),
+                (None, vfio.clone().filter(|_| stated == "vfio-pci")),
             ),
             (Some(_), _) => (
                 vec![kernel_unbind.as_str(), "vfio-pci/bind"],

@@ -164,7 +164,7 @@ impl Scene {
         let stands = fs::symlink_metadata(&self.state).is_ok_and(|entry| entry.is_dir());
         let stand_in = stands.then(|| probed(&self.state));
         drop(held);
-        let later = OwnerLock::acquire(given)
+        let later = super::fixture::acquired_once_free(given)
             .map(drop)
             .map_err(|error| error.kind());
         fs::remove_dir_all(&self.dir).unwrap();

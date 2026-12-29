@@ -17,6 +17,8 @@
 
 use std::io::{BufRead, Read};
 
+use crate::json::whole as number;
+
 /// The reader applies `LINE_LIMIT` to the bytes before each line feed.
 pub(crate) const LINE_LIMIT: usize = 4096;
 
@@ -207,12 +209,4 @@ fn item(line: &str) -> Option<Item> {
 
 fn quoted(field: &str) -> Option<&str> {
     field.strip_prefix('"')?.strip_suffix('"')
-}
-
-/// Reads a whole number as the measure writes it: decimal digits with no sign and no leading zero.
-fn number(text: &str) -> Option<u64> {
-    let canonical = text == "0" || (!text.starts_with('0') && !text.is_empty());
-    (canonical && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| text.parse().ok())
-        .flatten()
 }

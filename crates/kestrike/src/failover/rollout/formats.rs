@@ -29,6 +29,8 @@
 //! declared ceiling takes a new version, and a lower window ceiling keeps its version. A generation wait that no
 //! longer outlasts a version's ceiling leaves that version out of the reads, and for the build's own version that
 //! takes a new version at a lower ceiling.
+//!
+//! [`Family::SuffixBound`] identifies the build-specific limit on the suffix a tenure records above a settled cut.
 
 use crate::failover::rollout::grade;
 use crate::failover::{
@@ -90,11 +92,14 @@ pub enum Family {
     GenerationWait,
     /// The run form of a suffix log, which bounds the blocks one write command of the log carries.
     SuffixRun,
+    /// The limit on the suffix a tenure records above a settled cut. A warm start charges replay of that suffix
+    /// (HOST-RULES).
+    SuffixBound,
 }
 
 const CHECKPOINT_READS: (u32, u32) = (
     crate::storage::CHECKPOINT_LEAST_READ_FORM,
-    crate::storage::CHECKPOINT_KEYED_VERSION,
+    crate::storage::CHECKPOINT_MARKED_VERSION,
 );
 const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_VERSION;
 const CHECKPOINT_KEPT: u32 = {
@@ -111,7 +116,7 @@ const _: () = assert!(
 );
 
 impl Family {
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 26;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -140,6 +145,7 @@ impl Family {
         Self::WaveGrade,
         Self::GenerationWait,
         Self::SuffixRun,
+        Self::SuffixBound,
     ];
 
     /// Whether the family numbers a rule between the zone's loop and a host (LOOP-RULES).
@@ -178,6 +184,7 @@ impl Family {
             wave_grade,
             generation_wait,
             suffix_run,
+            suffix_bound,
         ] = report::status::positions::<{ Self::COUNT }>();
         match self {
             Self::ShardRecord => shard_record,
@@ -205,6 +212,7 @@ impl Family {
             Self::WaveGrade => wave_grade,
             Self::GenerationWait => generation_wait,
             Self::SuffixRun => suffix_run,
+            Self::SuffixBound => suffix_bound,
         }
     }
 }
@@ -286,15 +294,15 @@ impl FormatSet {
 
     /// This build's set, read from its codecs' version constants and, for the attachment era, from the era this build
     /// writes and the floor its decoder accepts. `FormatSet::current()` advertises `VolumeRecord` read formats 2
-    /// through 5 and write formats 2 through 4.
+    /// through 5 and write formats 2 through `records::LIMITS_VERSION`.
     /// [`compatible`] reads these ranges and no stored record, so it refuses a build that reads volume formats 2 and
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
     /// Each family reads every version it writes. The recovery block's reads and writes are one range. The watermark
-    /// log reads a version above its write range: this build writes format 2 and reads formats 2 to 3, so
-    /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
-    /// writes format 3.
+    /// log reads a version below its write range: this build writes format 3 and reads formats 2 to 3, so
+    /// [`compatible`] admits it beside a build that reads both and writes format 2, and refuses it, in both
+    /// directions, beside a build that reads and writes format 2 alone.
     ///
     /// The receipt's write range names the formats this build may introduce.
     pub fn current() -> Self {
@@ -317,7 +325,7 @@ impl FormatSet {
                 ),
                 writes: (
                     version(records::VOLUME_VERSION),
-                    version(records::STAMP_VERSION),
+                    version(records::LIMITS_VERSION),
                 ),
             },
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
@@ -357,7 +365,10 @@ impl FormatSet {
             Family::ClockContract => {
                 Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
             }
-            Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
+            Family::Mappings => Versions {
+                reads: crate::bind::MAPPINGS_READS,
+                writes: (crate::bind::MAPPINGS_VERSION, crate::bind::MAPPINGS_VERSION),
+            },
             Family::Link => Versions::ranged(crate::host::link::READS, crate::host::link::VERSION),
             Family::Report => Versions::ranged(report::READS, report::SCHEMA),
             Family::Request => Versions::one(version(planned::SCHEMA)),
@@ -382,6 +393,13 @@ impl FormatSet {
             Family::SuffixRun => Versions {
                 reads: AttachShape::RUN_FORMS_READ,
                 writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_WRITTEN),
+            },
+            Family::SuffixBound => Versions {
+                reads: crate::storage::SUFFIX_BOUNDS_CHARGED,
+                writes: (
+                    crate::storage::SUFFIX_BOUND_VERSION,
+                    crate::storage::SUFFIX_BOUND_VERSION,
+                ),
             },
         }))
     }
