@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, owner_dir};
 use super::host::Host;
 use super::owner_budgets::{BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seating, TABLE_LOCK};
 use super::replay_control;
@@ -1330,7 +1330,7 @@ fn the_file_beside_an_entry_holds_the_longest_directory_the_native_library_takes
     for length in lengths {
         pool.push(OsStr::from_bytes(&vec![0xff; length]));
     }
-    fs::create_dir_all(&pool).unwrap();
+    owner_dir(&pool).unwrap();
     let a = enter(&fixture.host, &locks, A, 1_000).expect("the first owner");
     let start = scratch.lock.held_start(&pool).unwrap();
     let dir = start.directory().expect("the longest directory");

@@ -148,30 +148,21 @@ fn pass_with(keeps: Keeps) -> Waits {
     })
 }
 
-/// Records that arrive in every block window keep a sealed block of the suffix ahead of the pass's unit command,
-/// which the journal cell then refuses `Busy`. The same records from the turn that write is outstanding keep its
-/// read-back. Either pass publishes once the records stop. The same records ahead of the pass leave it the cell at
-/// once: it publishes with the count at zero. A write the pass keeps because the capture mutex is held, with the
-/// cell free, counts none.
+/// Records that arrive in every block window leave the unit cell to the pass's write and to its read-back: each
+/// pass publishes with the count at zero. A write the pass keeps because the capture mutex is held counts none.
 #[test]
-fn a_pass_behind_the_suffix_s_blocks_counts_its_waiting_turns_and_one_that_gets_its_turn_counts_none()
- {
+fn a_pass_beside_the_suffix_s_blocks_is_refused_by_no_cell_and_publishes() {
     let write = pass_with(Keeps::Write);
-    assert!(
-        (1..=2).contains(&write.kept.0)
-            && write.kept.1 <= 2
-            && write.busy == write.kept.0 + write.kept.1,
-        "the cell is refused behind one block and then left for the command: {write:?}"
+    assert_eq!(
+        (write.busy, write.published),
+        (0, 1),
+        "the unit cell refuses no write beside the suffix's blocks: {write:?}"
     );
-    assert!(write.behind && write.published == 1, "{write:?}");
     let read_back = pass_with(Keeps::ReadBack);
-    assert!(
-        read_back.kept.1 >= 1 && read_back.busy == read_back.kept.0 + read_back.kept.1,
-        "the count reads the turns the read-back was kept: {read_back:?}"
-    );
-    assert!(
-        read_back.behind && read_back.published == 1,
-        "{read_back:?}"
+    assert_eq!(
+        (read_back.busy, read_back.published),
+        (0, 1),
+        "the unit cell refuses no read-back beside the suffix's blocks: {read_back:?}"
     );
     // `behind` reads the suffix only on a turn the count rose, and in these two arms no turn can raise it.
     let got = pass_with(Keeps::Nothing);
@@ -603,6 +594,6 @@ fn a_pass_starved_behind_idle_ceilings_fires_checkpoint_stale_once() {
     let aged = aged(true, false);
     assert_eq!(aged.fired, (0, 1), "{aged:?}");
     assert!(aged.bounded, "{aged:?}");
-    assert!(aged.busy.is_some_and(|busy| busy > 0), "{aged:?}");
+    assert_eq!(aged.busy, Some(0), "{aged:?}");
     assert_eq!(aged.published, 2, "{aged:?}");
 }
