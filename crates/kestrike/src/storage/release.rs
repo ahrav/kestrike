@@ -1619,12 +1619,17 @@ impl Funds for PassCohort<'_, '_, '_, '_> {
     }
 }
 
+/// Steps an unlink from the order pays beside its look. It writes the slot's own record, whose line is cold: on
+/// one aarch64 host an unlink took 260 to 277 ns where a step of a return took 11 to 12.
+const UNORDER: usize = 23;
+
 impl PassCohort<'_, '_, '_, '_> {
     /// Gives back from the order's head: takes out each first slot whose block lies below the call's bound, or
     /// every slot once admission is closed, and stops at the first that still waits. A slot the waiting set marked
     /// is visited as a member of the pass is, its bundle and its return work funded ahead of it, and the visit
-    /// returns it; a slot the set did not mark leaves the order alone, and the walk visits it in its turn. Each
-    /// look at a first slot is one probe. Returns `false` when the funds ended ahead of a slot that is due.
+    /// returns it; a slot the set did not mark leaves the order alone, for [`UNORDER`] probes or what the pass has
+    /// left, and the walk visits it in its turn. Each look at a first slot is one probe. Returns `false` when the
+    /// funds ended ahead of a slot that is due.
     #[inline(never)]
     fn give_back(&mut self) -> bool {
         while let Some(slot) = self.walk.tables.ordered() {
@@ -1648,6 +1653,8 @@ impl PassCohort<'_, '_, '_, '_> {
                 self.walk
                     .visit(Pass::Retired, slot, self.records, sighted, None, self.tally);
                 self.room = self.tally.room;
+            } else {
+                self.spend(UNORDER.min(self.room / self.cost));
             }
         }
         true
@@ -2334,6 +2341,41 @@ mod tests {
         assert_eq!(partition(&storage), before);
         assert!(storage.outstanding().is_clear());
         assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+    }
+
+    /// 1,000 retired slots stand in the order, each due and none marked by a walk, as behind fills that each evict
+    /// many small objects. A call of 613 steps takes 25 of them out of the order, at a look and 23 steps each, and
+    /// spends its last 10 on the 26th. The form that pays an unlink its look alone takes out over 600, some 160 microseconds
+    /// at the 270 ns that one was read to take. Calls of the least allowance still give every slot back.
+    #[test]
+    fn a_call_of_613_steps_takes_26_unmarked_slots_out_of_the_order_and_the_least_gives_all_1_000_back()
+     {
+        const DUE: usize = 1_000;
+        let storage = storage_with(DUE + 8, DUE);
+        let before = partition(&storage);
+        waiting_for_blocks(&storage, 0, DUE);
+        certify_to(&storage, DUE as u64);
+        let mut work = WorkBudget::new(613);
+        storage.service(&mut work).unwrap();
+        assert_eq!(
+            (DUE - order_of(&storage).len(), work.remaining()),
+            (26, 0),
+            "the slots that the call took out of the order, and the steps it left"
+        );
+        let least = storage.service_minimum();
+        for _ in 0..4 * DUE {
+            storage.service(&mut WorkBudget::new(least)).unwrap();
+        }
+        assert_eq!(
+            order_of(&storage),
+            [],
+            "calls of {least} steps empty the order"
+        );
+        assert_eq!(
+            partition(&storage),
+            before,
+            "every slot and unit is free again"
+        );
     }
 
     /// 1,700 retired slots wait, slot `n` for block `n`, in the order of those blocks. With the durable prefix and
