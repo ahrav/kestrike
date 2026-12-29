@@ -493,7 +493,7 @@ each takes:
 - one dataplane network interface, bound to that process;
 - one CPU that its thread polls on, and a second permitted CPU for its
   recovery helpers and its store lane; an owner of a local `nvme` drive
-  asks two permitted CPUs more, one for each of its body-check threads
+  asks three permitted CPUs more, one for each of its body-check threads
   ([On a local NVMe device](#on-a-local-nvme-device));
 - an attachment of the shard's volume, a Multi-Attach io2 volume that both
   hosts attach;
@@ -962,19 +962,23 @@ end. The same owner on `ebs` completed every GET of both. Each owner kept
 its tenure and its keys. No device and no provider's table ran, and no row
 held an owner of reach `Attached`.
 
-An owner of this kind checks the bodies of its uploads and of its hits on two
+An owner of this kind checks the bodies of its uploads and of its hits on three
 threads beside its own, each bound to a CPU of its own, on which it polls
-without rest. The kind asks the two (`AttachShape::body_checkers` in
+without rest. The kind asks the three (`AttachShape::body_checkers` in
 `crates/kestrike/src/storage/device/shape.rs`), and the plan takes them from
 the CPUs the owner is permitted beside the one it polls on: the lowest of
-those stays with the recovery helpers and the store lane, and the two highest
+those stays with the recovery helpers and the store lane, and the three highest
 take one body-check thread each (`checking` in
-`crates/kestrike/src/host/plan.rs`). So permit an owner of a local drive four
-CPUs: its own, one for recovery and two for the checks. An owner with three
-runs one body-check thread, and an owner with two runs none and checks each
-body on its own thread, as an owner of `ebs` or `hdd` does. Such an owner
+`crates/kestrike/src/host/plan.rs`). So permit an owner of a local drive five
+CPUs: its own, one for recovery and three for the checks. Three such owners on
+one host take nine CPUs for their checks. An owner with four CPUs runs two
+body-check threads, one with three runs one, and one with two runs none and
+checks each body on its own thread, as an owner of `ebs` or `hdd` does. By a count with
+real threads and no drive, at nine tenths of the kind's greatest rate, the last
+verdict of a fill stands 12 us behind the hand-over at the 99th percentile with
+three threads, 17 us with two and 40 to 48 us with one. An owner with fewer CPUs
 starts as before. Its plan names what it lacks, as
-`body checks: 1 of 2 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers number 1`
+`body checks: 2 of 3 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers number 2, so a fill's last verdict comes later`
 (`Plan::body_check_shortfall`), and each thread that runs carries the name
 `body-check`. Each fragment of an upload goes to
 the thread that owes fewer bytes of bodies, and the first thread checks the
@@ -982,7 +986,7 @@ hits as well, one part of a hit ahead of each fragment. The host's table of
 owner budgets names an owner's own CPU alone. Owners that start under one set
 of permitted CPUs therefore plan their body-check threads on the same CPUs,
 the highest of the set, and a later owner can take one of them as its own;
-give each owner of a local drive a set of four that no other owner is
+give each owner of a local drive a set of five that no other owner is
 permitted.
 
 Its low-unit mark is 20,468 units where the mark of an owner of 4 puts is 18,386,

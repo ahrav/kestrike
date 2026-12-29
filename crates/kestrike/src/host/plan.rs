@@ -1674,7 +1674,7 @@ impl Plan {
         (named < asked).then(|| {
             format!(
                 "body checks: {named} of {asked} threads: the CPUs the owner is permitted beside its \
-                 own and one for its recovery helpers number {named}"
+                 own and one for its recovery helpers number {named}, so a fill's last verdict comes later"
             )
         })
     }
