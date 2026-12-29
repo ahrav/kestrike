@@ -993,6 +993,13 @@ impl OwnerLock {
     /// directory, so the binding a driver attaches is the one this lock serializes. Each call reads the entry as
     /// it then stands.
     ///
+    /// The read judges neither the file's owner nor its mode: in the default build a caller stands behind an
+    /// admission of the locked directory, its own or its caller's (`check_authority_directory`, which admits a
+    /// directory of mode 0700 that the process's own user owns, where no other user can lay a file), or takes
+    /// from the record only a reason to refuse; the callers under the `measure` feature and in a lab build are
+    /// held to neither; and a read that decides from a file another user may have written is `mappings_where`
+    /// under a rule of owner and mode.
+    ///
     /// # Errors
     ///
     /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
