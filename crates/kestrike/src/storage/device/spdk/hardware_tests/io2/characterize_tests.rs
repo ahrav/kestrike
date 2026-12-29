@@ -1482,7 +1482,7 @@ fn a_limit_at_or_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable(
     assert_eq!(limit_admitted(u64::MAX, (u64::MAX / 3 - 1, 1)), Ok(()));
 }
 
-/// A refused value is shown with its control characters escaped, whole up to 200 bytes and above that cut to them at a character's start with the two lengths behind the cut, and a value outside UTF-8 is refused with its bytes replaced. The cut and both lengths are of the value as it was handed, ahead of the escapes. The start commit's cell holds none of these words, so its form states them itself, and the case holds each form over its own cell.
+/// A refused value is shown with its control characters escaped, whole up to 200 bytes and above that cut to them at a character's start with the two lengths behind the cut, and a value outside UTF-8 is refused with its bytes replaced. The cut and both lengths are of the value's UTF-8 text ahead of the escapes; for a value outside UTF-8 that is the text with its bytes already replaced. The start commit's cell holds none of these words, so its form states them itself, and the case holds each form over its own cell.
 #[test]
 fn a_refused_value_is_shown_escaped_and_cut_by_the_cell_s_form() {
     use std::os::unix::ffi::OsStringExt;
