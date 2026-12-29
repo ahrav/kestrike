@@ -436,6 +436,7 @@ pub(super) struct Report {
     pub owner_refused: Vec<serde_json::Value>,
     pub phase_work: Vec<serde_json::Value>,
     pub hits_hashed: Vec<serde_json::Value>,
+    pub evicted: Vec<serde_json::Value>,
     pub arena_bytes: u64,
     pub engine_bytes: u64,
     pub keys_max: u64,
@@ -919,6 +920,8 @@ where
     let mut span = [0_u64; 5];
     let hashed = RefCell::new(Vec::new());
     let mut hashed_before = (0_u64, 0_u64);
+    let evictions = RefCell::new(Vec::new());
+    let mut evicted_before = 0_u64;
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -1000,6 +1003,14 @@ where
                             "crc": crc.saturating_sub(hashed_before.1),
                         });
                         placed(phase as usize - 1, share, &mut hashed.borrow_mut());
+                        let evicted = owner.report().maintenance_evicted;
+                        let share = evicted.saturating_sub(evicted_before);
+                        placed(
+                            phase as usize - 1,
+                            share.into(),
+                            &mut evictions.borrow_mut(),
+                        );
+                        evicted_before = evicted;
                     }
                     hashed_before = (tag, crc);
                     if asked != 0 {
@@ -1157,6 +1168,7 @@ where
         owner_refused: refused.take(),
         phase_work,
         hits_hashed: hashed.take(),
+        evicted: evictions.take(),
         arena_bytes: product.backing()?,
         engine_bytes: plan.config.engine_bytes,
         keys_max: plan.config.keys_max,

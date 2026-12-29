@@ -144,6 +144,7 @@ fn send(op: Op, key: u8, class: u8) -> Planned {
         body: [(0, LARGE), (u64::from(LARGE), SMALL)][usize::from(class)],
         compare: Compare::Whole,
         behind: false,
+        laid: false,
     }
 }
 

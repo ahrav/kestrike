@@ -8,7 +8,7 @@ use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::Reader;
 use super::loads::{
-    self, Answer, Ask, Beside, Flags, Load, Pace, Planned, Said, Stated, Tenure, Waits,
+    self, Answer, Ask, Beside, Flags, Life, Load, Pace, Planned, Said, Stated, Tenure, Waits,
 };
 use super::loads_tape::{Marked, Played, Plays, Round, Sections, samples};
 use super::memory::{Far, PEERS};
@@ -117,6 +117,10 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         None => serde_json::json!("not measured"),
         Some(text) => serde_json::from_str(&text).map_err(|_| refused(BESIDE, "a JSON value"))?,
     };
+    let plays = (word(PLAYS))
+        .map(|said| Plays::worded(&said).ok_or_else(|| refused(PLAYS, Plays::RULE)))
+        .transpose()?;
+    let life = plays.map_or(Life::Asked, |_| Life::Fresh);
     Ok(Some(Turned {
         store_ms: count(STORE)?.unwrap_or(STORE_MS),
         sends: count(SENDS)?.unwrap_or(20_000),
@@ -126,10 +130,8 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         keys_above: count(ABOVE)?.unwrap_or(0),
         zeroed: count(ZEROED)?,
         answers: word(ANSWERS).map(PathBuf::from),
-        said: Said::checked(trimmed, Some(beside))?,
-        plays: (word(PLAYS))
-            .map(|said| Plays::worded(&said).ok_or_else(|| refused(PLAYS, Plays::RULE)))
-            .transpose()?,
+        said: Said::checked(trimmed, Some(beside))?.of(life),
+        plays,
         ahead: match word(PEER).as_deref() {
             None | Some("ahead") => true,
             Some("client") => false,

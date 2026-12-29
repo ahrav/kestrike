@@ -336,8 +336,9 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.owner_refused,
             &report.drive_seconds,
             &report.journal,
+            &report.evicted,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 4], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 5], "{report:?}");
         let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
         assert!(passed, "{record}");
         records.push(record);
@@ -379,6 +380,14 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         ("owner_record", "cell-shipped".into()),
         ("late_ns", 1_000.into()),
         ("gets_left_out", 7.into()),
+        (
+            "owner_phases",
+            serde_json::json!([
+                {"life": 1, "phase": "lay", "evicted": 0, "standing_missed": 0},
+                {"life": 1, "phase": "hits", "evicted": 0, "standing_missed": 0},
+                {"life": 2, "phase": "hits", "evicted": 0, "standing_missed": 0},
+            ]),
+        ),
     ];
     for (name, word) in words {
         assert_eq!(of(name), Some(word), "{name}");
