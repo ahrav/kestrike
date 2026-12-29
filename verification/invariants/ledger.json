@@ -591,6 +591,45 @@
       "status": "open"
     },
     {
+      "id": "i3-nvme-released-volume-refuses-reads",
+      "property": {
+        "text": "a first release_driver whose stop is unproven, called with one read outstanding, returns the volume with the progress Draining, and the volume is not lost, refuses a read as Closed before and behind a further naming read while its serving authority still admits one, reads Closed as its storage's readiness and keeps the device lock from another taker",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "no-admission-behind-detach",
+          "path": "verification/obligations.json",
+          "commit": "40c3207ddc536ee917a5680a4e455c82221250ec",
+          "quote": "at step b the first release_driver returns the volume with the progress Draining and one command outstanding, the volume is not lost, its read refuses Closed before and behind a further naming read, the storage's readiness reads Closed and the lock refuses"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_tests.rs",
+        "text": "fn a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i3-nvme-released-volume-refuses-reads --job workspace --package kestrike --target storage_unit --test storage::device::spdk::reach_tests::a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock",
+      "bounds": "One exact test, storage::device::spdk::reach_tests::a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock, in the target storage_unit of the package kestrike. The row is held by this one test: the control of the record no-admission-behind-detach is no part of its credit. The quote is the record's sentence on step b; the baseline commit states the clause in other words, over another test. The text adds what the test asserts at that step and the record states of its later steps: the serving authority admits a read at both readings, so each refusal is the close's and none an expiry. The record's steps c and d, the release behind the proven stop and the two detaches, run in the same test and are no part of the row's text. One volume of the kind nvme on one thread, with one raw read whose command no scripted poll completes, a clock that the test sets to 10, 20 and 30 microseconds ahead of the clause's readings, and a window of 1,000 microseconds. Under the mutant the test fails at the assertion that prints `step b: behind the first release the volume refuses a read as closed`; the mutant's expected text is that message. The mutant takes the first release away, as the record's control does, so the volume comes to the reading with its admission open, which is what a release that closes nothing would hand back. It plants no fault in the product: the record's plant i3-release-close-remake does, and the record states that the test fails under it at the same assertion.",
+      "assumptions": [
+        "The native driver is the scripted one and no controller runs. The test selects the assumed supplies of nvme, which accept S1, S2 and S4 unjudged.",
+        "The other taker of the device lock is the same lock entry, taken in the test's own process under the same host root and address. No other process and no successor asks for it."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "Ahead of the release the open volume admits a read, and its command stays outstanding across the table's poll. Behind the release the serving authority admits a read at 30 and again behind the further naming read, which renews the window.",
+        "expect": "storage::device::spdk::reach_tests::a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_tests.rs",
+        "old": "    relock(\"0000:5d:1b.4\", StepB::Releases);",
+        "new": "    relock(\"0000:5d:1b.4\", StepB::SkipsRelease);",
+        "expect": "step b: behind the first release the volume refuses a read as closed"
+      },
+      "oracle": "Each expected value is a literal of the test: the refusal, the count of outstanding commands, the readiness and the lock's error kind. The lock is asked through its own directory, and the window is read from the authority, apart from the volume's read path.",
+      "status": "open"
+    },
+    {
       "id": "i3-nvme-mint-requires-own-ack",
       "property": {
         "text": "  /// Each fencing value is minted behind the same incarnation's acknowledged bound bump: the store committed the\n  /// bump of that pre-bump value `n` for that slot, and that slot accepted its acknowledgment. The epoch `2n + 2`\n  /// stands here apart from `epoch`, so an error in that helper fails this property.\n  val MintAfterBump = st.mints.forall(m =>\n    st.commits.exists(c => c._1 == m._1 and 2 * c._2 + 2 == m._2) and\n    st.acks.exists(a => a._1 == m._1 and 2 * a._2 + 2 == m._2))",
@@ -1609,24 +1648,9 @@
   ],
   "excluded": [
     {
-      "property": "a release whose stop is unproven, with one read outstanding, returns the volume closed and not lost, whose reads refuse Closed while the serving authority's read admission still passes at the reading, its window unexpired, also behind a further naming read, with the storage's readiness Closed and the device lock held",
-      "reason": "hypothesis",
-      "detail": "I3 nvme workspace, record no-admission-behind-detach. The record and its test were rewritten after H: at H the record names a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution, which the tree no longer holds at the enrollment, and its text there no longer states the clause the row quotes; the judged test checks authority admission only before the further naming read. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
-    },
-    {
       "property": "On AArch64, a healthy device opens warm when its saved state verifies after a crash or power cut.",
       "reason": "hypothesis",
-      "detail": "I6 on AArch64; the candidate names no kind and no lane. The owner held the native AArch64 warm half at H. The controller-reset and process-kill hardware profiles have pending dispositions, the platform envelopes are unsupported, and the simulated cycles carry fixture authority and harness-built coverage. That evidence cannot close the native hold. Auditors: claude-fable-5-2 accept: A candidate on a held clause is never a row, and this one is offered as the hypothesis the rule asks for. claude-opus-5-5 accept: Both alternatives hold as written (proposers openai and xai). Arbiter: claude-sonnet-5-5 hypothesis: I6's warm half on AArch64 is held for the owner at H, so the candidate is a hypothesis and never a row."
-    },
-    {
-      "property": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism",
-      "reason": "hypothesis",
-      "detail": "S4 nvme workspace, record single-reach-label-decides-every-open. The record and its test were rewritten after H: the device table gives S4 of nvme on 1d0f:cd01 the label at open in every build, so the clause the row quotes no longer holds on nvme and the record no longer states it; at H the record names storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies, which the tree no longer holds. The record now states for nvme that S4 reads the label at open with no selection of the test build and that an attach authority is admitted for a single-reach row only under a crate test's selection of its kind, which storage::device::acceptance_tests::the_table_accepts_the_nvme_row_with_no_selection_and_serves_kind_refuses_it_there checks. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
-    },
-    {
-      "property": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism",
-      "reason": "hypothesis",
-      "detail": "S4 hdd workspace, record single-reach-label-decides-every-open. The record and its test were rewritten after H: the record's clause now names the hdd row on 1d0f:cd02 alone, since S4 of the nvme row and of the hdd row on 1d0f:8061 reads the label at open in every build, and the property the row quotes speaks of three single-reach rows; at H the record names storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies, which the tree no longer holds. The test that checks the hdd row on 1d0f:cd02 is storage::device::acceptance_tests::no_mechanism_is_s4_of_the_hdd_row_on_1d0f_cd02_outside_the_assumed_supplies. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
+      "detail": "I6 on AArch64; the candidate names no kind and no lane. No lane of the repository shows this, and the repository holds no result of a device run that shows it. Every profile of scripts/hardware-profiles.json reads pending or excluded on both AArch64 platforms, and the two that restart an owner warm on a device, cr1-controller-reset and pk1-process-kill, read pending on the x86-64 platform as well. The workspace lane on an AArch64 host runs the warm rows of I6 there, over a simulated disk or a scripted native layer and over no device. The cases of storage::device::spdk::hardware_tests::gated::crash kill an owner on a device; an operator of a device cell starts them, and no profile and no obligation record names them. It becomes a row once a device run on AArch64 has a job that the row judge reads. The owner held the native AArch64 warm half at H. The controller-reset and process-kill hardware profiles have pending dispositions, the platform envelopes are unsupported, and the simulated cycles carry fixture authority and harness-built coverage. That evidence cannot close the native hold. Auditors: claude-fable-5-2 accept: A candidate on a held clause is never a row, and this one is offered as the hypothesis the rule asks for. claude-opus-5-5 accept: Both alternatives hold as written (proposers openai and xai). Arbiter: claude-sonnet-5-5 hypothesis: I6's warm half on AArch64 is held for the owner at H, so the candidate is a hypothesis and never a row."
     }
   ]
 }

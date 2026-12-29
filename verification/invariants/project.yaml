@@ -34,6 +34,7 @@ trusted_base:
   - 'the supply S1 (a completed write is durable) on ebs, nvme and hdd rests on the backend service contract, in the words "A profile claims eligibility and geometry only. Its persistence claim rests on the backend service contract: that a successful write completion on a device with no volatile write cache means the backend stored the bytes. Identify data cannot show that, and the claim stays an assumption until the backend owner accepts it." of crates/kestrike/src/storage/device/profile.rs:72-76 at the baseline commit'
   - 'the supply S3 on ebs through its mechanism, in the words "S3: NVMe reservations under extended host identifiers." of crates/kestrike/src/storage/device/acceptance.rs'
   - "the supply S4 on ebs through its mechanism, in the words 'S4: the control plane's listing of the volume.' of crates/kestrike/src/storage/device/acceptance.rs"
+  - 'the supply S4 on nvme and on hdd through its mechanism, in the words "S4 reads the label at open on `nvme` and `hdd`." of crates/kestrike/src/storage/device/acceptance.rs; outside the test build''s assumed supplies and an assumed label the table gives the hdd row on 1d0f:cd02 no mechanism, its S4 reads NoMechanism and its attach ends unsupplied, as the record single-reach-label-decides-every-open states and storage::device::acceptance_tests::no_mechanism_is_s4_of_the_hdd_row_on_1d0f_cd02_outside_the_assumed_supplies checks'
   - the claim covers neither the relation between a shipped binary and its source nor a physical device of the nvme or hdd kind, as out_of_scope states
   - H in the texts of this claim is the baseline commit 7f901c208b3e67ff15b8c29eb15bc25b3a170441 of the scope, the commit whose records of verification/obligations.json, Safety conjuncts of tla/*.tla and named invariants of quint/*.qnt are the sources
 frozen_paths:
@@ -65,6 +66,7 @@ frozen_paths:
   - crates/kestrike/src/storage/device/identify_fixture.rs
   - crates/kestrike/src/storage/cache/coverage/crash_tests.rs
   - crates/kestrike/src/storage/device/spdk/reach_history_tests.rs
+  - crates/kestrike/src/storage/device/spdk/reach_tests.rs
   - crates/kestrike/src/storage/lookup_model.rs
   - crates/kestrike/src/storage/recovery/capture_tests.rs
   - crates/kestrike/src/storage/recovery/checkpoint_tests.rs
