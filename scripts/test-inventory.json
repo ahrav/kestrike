@@ -9824,6 +9824,8 @@
             "storage::volume::reclaim_tests::negative_control_dropping_on_the_preempts_success_status_drops_a_listed_pair",
             "storage::volume::reclaim_tests::the_owner_withdraws_when_the_report_after_a_refused_preempt_shows_a_successor_holding",
             "storage::volume::reclaim_tests::two_registered_ended_keys_take_one_preempt_per_poll",
+            "storage::volume::removed_slot_tests::a_full_pool_returns_each_removal_behind_its_certified_end_and_its_rest_keeps_100_of_100_fills",
+            "storage::volume::removed_slot_tests::a_slot_removed_under_an_open_suffix_returns_only_behind_a_certified_end_past_its_block",
             "storage::volume::report_tests::a_reset_attach_reports_no_retained_phase",
             "storage::volume::report_tests::a_write_after_a_withdrawal_leaves_fill_readiness_pending",
             "storage::volume::report_tests::milestones_count_only_events_while_the_word_holds_live",
