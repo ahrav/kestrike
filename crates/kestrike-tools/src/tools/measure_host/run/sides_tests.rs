@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::super::super::share::{self, Load, Metric};
 use super::super::super::start::{Asked as Owners, Ended, Owner, Ran};
 use super::super::plan::{Asked, Ceiling, Plan};
-use super::{Host, REST_US, Run, kept};
+use super::{Host, Run, kept};
 use crate::environ::{self, Environ};
 use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
@@ -711,8 +711,7 @@ fn each_side_is_released_60_seconds_behind_its_condition_and_a_late_one_is_void(
         .into_iter()
         .zip(instants("conditioned_us"));
     let rests: Vec<u64> = rests.map(|(released, made)| released - made).collect();
-    let late = REST_US + 1_000_001;
-    assert_eq!(rests, [REST_US + 400, late].repeat(10));
+    assert_eq!(rests, [60_000_400, 61_000_001].repeat(10));
     let (status, record) = judged(&scratch.0);
     let record = format!("{record:?}");
     assert_eq!(status, 0);
@@ -803,6 +802,11 @@ fn a_drive_whose_release_is_not_proven_is_written_no_more_and_its_side_is_kept()
         let conditions = log.iter().filter(|line| line.starts_with("condition"));
         assert_eq!(conditions.count(), 4, "{fault}: {log:?}");
         assert_eq!(pairs(&scratch.0), 2, "{fault}");
+        let series = fs::read_to_string(scratch.0.join("series")).expect("the series");
+        for file in ["cache-2", "cache-2-condition"] {
+            let named = series.contains(&format!("\"file\": \"{file}\""));
+            assert_eq!(named, fault != "running", "{fault}: {file}: {series}");
+        }
     }
     let scratch = Scratch::new("measure-host-run-held");
     let host = StandIn::faulty("cache-2", "unbound");
