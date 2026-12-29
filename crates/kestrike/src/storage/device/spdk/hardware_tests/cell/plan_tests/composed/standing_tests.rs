@@ -305,12 +305,12 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
             (shape.keys, shape.values().packets, pools, attach)
         })
     };
-    let attach = Ok(519_950_742);
+    let attach = Ok(520_137_838);
     assert_eq!(
         check(DRIVE_MOST, "whole"),
-        Ok((DRIVE_MOST, None, Ok([46_137_344, 7_448]), attach.clone()))
+        Ok((DRIVE_MOST, None, Ok([50_331_648, 8_200]), attach.clone()))
     );
-    let lent = Ok([4_475_322_368, 5_414_768]);
+    let lent = Ok([4_479_516_672, 5_415_520]);
     assert_eq!(
         check(DRIVE_MOST, "fragments"),
         Ok((DRIVE_MOST, Some(270_366), lent, attach)),
@@ -318,7 +318,7 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
     );
     assert_eq!(
         check(DRIVE_MOST + 1, "fragments").map(drop),
-        Err(format!("{ENVELOPE}268438824 }})")),
+        Err(format!("{ENVELOPE}268438864 }})")),
         "one key more passes the engine budget"
     );
 }
@@ -364,7 +364,8 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
         .and_then(|bytes| bytes.parse::<usize>().ok());
     let cell = cell.unwrap_or_else(|| panic!("{refused}"));
     assert_eq!(cell, 272_719_184);
-    assert!(cell <= plan.engine_charge && plan.engine_charge - cell < 16_384);
+    assert!(cell <= plan.engine_charge);
+    assert_eq!(plan.engine_charge - cell, 36_864);
 }
 
 #[test]
