@@ -31,7 +31,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
 use crate::host::config::{Client as Peer, Config};
-use crate::host::duties::{Open, Periods, STATUS_US};
+use crate::host::duties::{Open, PassAt, Periods, STATUS_US};
 use crate::host::fencer::{Admit, Admitted, Kept};
 use crate::host::incarnation::{
     Announce, Composition, Device as Fenced, Ending, Held, Opening, Serving, Single, Stopped,
@@ -64,7 +64,7 @@ use crate::storage::{
 pub(super) use super::record::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 pub(super) const STORE_MS: u64 = 20;
-const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or a pass is under way";
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or the journal's pass or its store step moved on";
 const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const PATIENCE_US: u64 = 30_000_000;
@@ -626,6 +626,23 @@ pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
     pub incarnation: u64,
 }
 
+#[derive(Default)]
+pub(super) struct Sign {
+    moved: (u64, u64),
+    pass: PassAt,
+}
+
+impl Sign {
+    pub(super) fn works<S: Store, L: WatermarkLog, P: Platform>(
+        &mut self,
+        duties: &Duties<'_, S, L, P>,
+        moved: (u64, u64),
+    ) -> bool {
+        let stepped = duties.pass_stepped(&mut self.pass);
+        std::mem::replace(&mut self.moved, moved) != moved || stepped
+    }
+}
+
 fn monotonic_ns() -> u64 {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).unwrap_or(0)
 }
@@ -931,7 +948,11 @@ where
     let seconds = RefCell::new(Vec::new());
     let journals = RefCell::new(Vec::new());
     let mut journal_began = serde_json::Value::Null;
-    let (mut mark, mut seen, mut told, mut looked) = (began, (moved(), commands()), 0_u64, 0_u64);
+    let mut sign = Sign {
+        moved: (moved(), commands()),
+        ..Sign::default()
+    };
+    let (mut mark, mut told, mut looked) = (began, 0_u64, 0_u64);
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
@@ -962,9 +983,7 @@ where
                     checkers.set(owner.body_check_threads());
                     control.live.store(true, Ordering::Release);
                 }
-                let at = (moved(), commands());
-                let works = at != seen || duties.passing();
-                seen = at;
+                let works = sign.works(duties, (moved(), commands()));
                 counted.turns += 1;
                 if works {
                     counted.worked += 1;

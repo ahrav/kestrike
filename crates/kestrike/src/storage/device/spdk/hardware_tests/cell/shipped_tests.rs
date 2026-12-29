@@ -13,7 +13,7 @@ use super::peer::Form;
 use super::phases::Ran;
 use super::record::{Attached, Provenance, Shipped, cell_ended};
 use super::shipped::{
-    Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sizes, life,
+    Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sign, Sizes, life,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -23,6 +23,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
+use crate::host::duties::capture_tests::waiting_for_its_write;
 use crate::host::fencer::Kept;
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{Media, SimDisk};
@@ -503,6 +504,24 @@ fn no_body_is_laid_ahead_over_a_rotating_disk() {
     assert_eq!(form_of(false, DeviceKind::Hdd), Form::Client);
 }
 
+#[test]
+fn a_turn_in_which_a_pass_waits_for_its_write_is_no_work() {
+    let mut sign = Sign::default();
+    let (mut waited, mut counted, mut stepped) = (0, 0, 0);
+    waiting_for_its_write(500, |duties, waits| {
+        let works = u64::from(sign.works(duties, (0, 0)));
+        match waits {
+            true => (waited, counted) = (waited + 1, counted + works),
+            false => stepped += works,
+        }
+    });
+    assert_eq!((waited, counted), (500, 0));
+    assert!(
+        stepped >= 4,
+        "the walk, the encode's start, its end and the write each count: {stepped}"
+    );
+}
+
 /// Names of the functions by which the product's turn, its duties, its store lane, its volume or its checks take a
 /// step. `with_suffix` hands out the log itself.
 const STEPS: [&str; 23] = [
@@ -532,7 +551,12 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 30] = [
+const REACHES: [(&str, &str, &str); 31] = [
+    (
+        "shipped.rs",
+        "works(duties",
+        "a reader over a shared borrow",
+    ),
     ("shipped.rs", "Ok(owner", "a processor's number"),
     (
         "peer.rs",
@@ -605,8 +629,8 @@ const REACHES: [(&str, &str, &str); 30] = [
     ("shipped.rs", "owner.body_check_threads", "reads a count"),
     (
         "shipped.rs",
-        "duties.passing",
-        "reads whether a pass is under way",
+        "duties.pass_stepped",
+        "compares where the pass stands with where it stood a turn before",
     ),
     ("shipped.rs", "owner.hits_hashed", "reads a count"),
     ("shipped.rs", "owner.put_report", "reads counters"),
