@@ -2115,10 +2115,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    pub fn ring(&mut self) -> u32 {
-        Self::with_arm(&mut *self, |volume| volume.table.ring_disk())
-    }
-
     /// The volume's counters and its clock report, copied without a clock read.
     pub fn report(&self) -> VolumeReport {
         VolumeReport {

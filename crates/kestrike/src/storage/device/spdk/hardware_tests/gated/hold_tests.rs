@@ -1199,10 +1199,6 @@ unsafe impl Disk for Unwinding {
     fn quiesce(&mut self) -> QuiesceStatus {
         self.disk.quiesce()
     }
-
-    fn ring(&mut self) -> u32 {
-        Disk::ring(&mut self.disk)
-    }
 }
 
 /// `Unwinding` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.

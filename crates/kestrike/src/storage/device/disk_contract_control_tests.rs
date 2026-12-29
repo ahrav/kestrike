@@ -318,10 +318,6 @@ unsafe impl Disk for Broken {
             _ => self.disk.loss_word(),
         }
     }
-
-    fn ring(&mut self) -> u32 {
-        Disk::ring(&mut self.disk)
-    }
 }
 
 fn broken(plant: Plant) -> (Broken, SimControl) {

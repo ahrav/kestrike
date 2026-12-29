@@ -136,12 +136,6 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         self.sample();
     }
 
-    fn ring(&mut self) -> u32 {
-        let sent = self.disk.ring();
-        self.sample();
-        sent
-    }
-
     fn lost(&self) -> bool {
         self.disk.lost()
     }
@@ -272,10 +266,6 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
 
     fn service(&mut self) {
         self.disk.service();
-    }
-
-    fn ring(&mut self) -> u32 {
-        self.disk.ring()
     }
 
     /// `lost` triggers a sample through the cap's forwarded `geometry` call and returns `true` if any sample observed loss or the inner loss query unwound.

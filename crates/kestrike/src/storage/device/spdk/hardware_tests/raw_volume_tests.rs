@@ -2446,10 +2446,6 @@ unsafe impl Disk for Factless {
     fn quiesce(&mut self) -> QuiesceStatus {
         QuiesceStatus::Stopped
     }
-
-    fn ring(&mut self) -> u32 {
-        0
-    }
 }
 
 /// FLUSH: a driver that captured no facts of its volume is refused by that name, since the case reads from the

@@ -379,10 +379,6 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         self.disk.service();
     }
 
-    fn ring(&mut self) -> u32 {
-        self.disk.ring()
-    }
-
     fn lost(&self) -> bool {
         self.disk.lost()
     }

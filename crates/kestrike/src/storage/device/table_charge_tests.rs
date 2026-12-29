@@ -122,10 +122,6 @@ unsafe impl Disk for Reserving {
     fn quiesce(&mut self) -> QuiesceStatus {
         QuiesceStatus::Pending
     }
-
-    fn ring(&mut self) -> u32 {
-        0
-    }
 }
 
 /// What one construction showed.

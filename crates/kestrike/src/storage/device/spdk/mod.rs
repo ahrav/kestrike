@@ -124,8 +124,6 @@ mod report_share_tests;
 #[cfg(test)]
 mod reservation_tests;
 #[cfg(test)]
-mod ring_tests;
-#[cfg(test)]
 mod rollback_tests;
 mod staging;
 #[cfg(test)]

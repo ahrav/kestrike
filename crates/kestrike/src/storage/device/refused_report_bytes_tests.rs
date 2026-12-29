@@ -145,10 +145,6 @@ unsafe impl Disk for Reporting {
     fn quiesce(&mut self) -> QuiesceStatus {
         QuiesceStatus::Pending
     }
-
-    fn ring(&mut self) -> u32 {
-        0
-    }
 }
 
 /// What one completed Report left behind.

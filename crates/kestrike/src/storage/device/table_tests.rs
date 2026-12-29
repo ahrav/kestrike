@@ -1007,10 +1007,6 @@ fn a_panicking_driver_submit_leaves_the_record_pending_and_admission_lost() {
         fn quiesce(&mut self) -> super::QuiesceStatus {
             super::QuiesceStatus::Pending
         }
-
-        fn ring(&mut self) -> u32 {
-            0
-        }
     }
     let (arena, log) = arena();
     super::loss_pairing::unlatched::<Panics>(&Panics);
@@ -1937,7 +1933,6 @@ fn the_stopped_drain_allocates_nothing() {
 fn an_open_table_services_its_driver() {
     struct Services {
         calls: usize,
-        rings: usize,
     }
     // SAFETY: every submit is refused, so no command is ever accepted or reported.
     unsafe impl super::Disk for Services {
@@ -1978,16 +1973,11 @@ fn an_open_table_services_its_driver() {
         fn service(&mut self) {
             self.calls += 1;
         }
-
-        fn ring(&mut self) -> u32 {
-            self.rings += 1;
-            3
-        }
     }
     let (arena, _log) = arena();
-    super::loss_pairing::unlatched::<Services>(&Services { calls: 0, rings: 0 });
+    super::loss_pairing::unlatched::<Services>(&Services { calls: 0 });
     let mut table = CommandTable::new(
-        Services { calls: 0, rings: 0 },
+        Services { calls: 0 },
         &arena,
         4,
         &mut EngineBudget::new(usize::MAX),
@@ -1996,14 +1986,8 @@ fn an_open_table_services_its_driver() {
     .unwrap();
     assert!(table.disk_mut().is_none());
     table.service_disk();
-    assert_eq!(
-        table.ring_disk(),
-        3,
-        "the table hands its driver's count on"
-    );
     table.close();
-    let seen = table.disk_mut().map(|disk| (disk.calls, disk.rings));
-    assert_eq!(seen, Some((1, 1)));
+    assert_eq!(table.disk_mut().map(|disk| disk.calls), Some(1));
 }
 
 /// A reserved command whose driver call never returned matches no completion, even one carrying its exact token.
@@ -2049,10 +2033,6 @@ fn a_reserved_command_ignores_a_completion_with_its_token() {
         }
         fn quiesce(&mut self) -> super::QuiesceStatus {
             super::QuiesceStatus::Pending
-        }
-
-        fn ring(&mut self) -> u32 {
-            0
         }
     }
     let (arena, _log) = arena();
@@ -2376,10 +2356,6 @@ fn a_driver_without_a_report_check_has_every_report_withheld() {
         fn pick_completions(&mut self, _: &mut super::CompletionSink<'_>) {}
         fn quiesce(&mut self) -> super::QuiesceStatus {
             super::QuiesceStatus::Pending
-        }
-
-        fn ring(&mut self) -> u32 {
-            0
         }
     }
     super::loss_pairing::unlatched::<Declares>(&Declares);
@@ -2963,10 +2939,6 @@ unsafe impl super::Disk for Recording {
     fn loss_word(&self) -> Option<super::LossWord> {
         self.0.loss_word()
     }
-
-    fn ring(&mut self) -> u32 {
-        super::Disk::ring(&mut self.0)
-    }
 }
 
 struct Silent(SimDisk);
@@ -3011,10 +2983,6 @@ unsafe impl super::Disk for Silent {
 
     fn loss_word(&self) -> Option<super::LossWord> {
         self.0.loss_word()
-    }
-
-    fn ring(&mut self) -> u32 {
-        super::Disk::ring(&mut self.0)
     }
 }
 

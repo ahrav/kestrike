@@ -142,10 +142,6 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.service();
     }
 
-    fn ring(&mut self) -> u32 {
-        self.disk.ring()
-    }
-
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }

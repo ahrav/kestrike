@@ -35,29 +35,6 @@ fn relayed() -> (Relayed<SimDisk>, SimControl) {
 }
 
 #[test]
-fn a_ring_through_the_relay_the_sampling_wrapper_and_the_cap_polls_the_driver_s_pair() {
-    use super::super::super::disk_tests::{Call, Kind, calls};
-    use super::super::super::pairs_tests::{driver, limits_of, named_from, submit_at};
-    let mut pages = vec![0u8; 4 * BLOCK as usize];
-    let mut disk = driver("scripted:ring-relayed", limits_of(8, 10, 2), 2, &mut pages);
-    assert_eq!(
-        submit_at(&mut disk, Kind::Write, (0, 3), &mut pages),
-        Ok(())
-    );
-    let cap = disk.geometry().capacity;
-    let capped = Capped::new(disk, cap)
-        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
-    let mut relayed = Relayed::over(capped);
-    let mark = calls().len();
-    assert_eq!(relayed.ring(), 1);
-    assert_eq!(
-        named_from(Call::Poll, mark),
-        [0],
-        "the driver polls the pair that took the write"
-    );
-}
-
-#[test]
 fn the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word() {
     reports::<Sampled<SimDisk>>(|| {
         let (disk, control) = simulated();

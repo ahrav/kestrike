@@ -228,9 +228,6 @@ impl LossWord {
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
 ///     }
-///     fn ring(&mut self) -> u32 {
-///         0
-///     }
 /// }
 /// ```
 ///
@@ -258,9 +255,6 @@ impl LossWord {
 ///     fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
-///     }
-///     fn ring(&mut self) -> u32 {
-///         0
 ///     }
 /// }
 /// ```
@@ -395,8 +389,6 @@ pub unsafe trait Disk {
     /// The owner schedules `service` separately from latency-sensitive `pick_completions` calls.
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
-
-    fn ring(&mut self) -> u32;
 
     /// `lost()` returns `true` while the driver runs with a latched device loss.
     /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
