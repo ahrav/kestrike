@@ -7597,6 +7597,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -9442,6 +9443,7 @@ fn a_sealed_account_keeps_its_counts_and_grades_its_omitted_entry_as_load_damage
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -9493,6 +9495,7 @@ fn a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -9618,7 +9621,7 @@ fn an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role
         other => panic!("{other:?}"),
     };
     let own = taken(&bytes);
-    bytes[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+    bytes[..2].copy_from_slice(&(crate::host::link::READS.1 + 1).to_be_bytes());
     let later = taken(&bytes);
     assert_eq!((own.as_slice(), later.len()), ([serving].as_slice(), 0));
     let now = RESTART_GRACE_US + REPORT_US;

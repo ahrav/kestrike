@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-single-reach-tenure-takes-its-journal-and-slots-again-a-bad-end-keeps-the-room-granted-ahead-of-it",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-tenure-takes-its-journal-and-slots-again states three things anew. First, the end of a log's turns: behind a block's failed write or a stray of the metadata area the log takes the blocks up to the capacity its last settled floor gave and none past it under any later floor, each on the unit of a block below that floor, where the invariant stated that every later append is refused Exhausted. SuffixLog::exhausted now keeps that capacity as the bound of a log whose turns ended, and SuffixLog::covered counts a settled floor to the durable prefix. Second, the cases: storage::recovery::suffix_tests::one_bad_end_stops_every_later_grant_and_leaves_the_room_granted_ahead_of_it_usable and a_block_whose_write_ended_badly_takes_no_other_bytes_in_its_tenure stand where a_block_s_failed_write_and_a_stray_of_the_metadata_area_each_end_the_ring_at_the_tenure_s_first_region stood, so the record's reference counts twelve cases. Third, the duties' case of shared reach: the duties give a tenure of every reach a drained set of slots, so the sentence on a tenure that stages each slot once names the undrained set that the case plants on a record of shared reach, and the reference's last sentence states that a tenure on a volume that a second host can reach takes its blocks and its slots again. The other sentences of the invariant stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-tenure-takes-its-journal-and-slots-again"
+  }
+}

@@ -438,6 +438,7 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
             suffix_tails: 5,
             suffix_dropped: 6,
             suffix_unread: 8,
+            suffix_wide: None,
             slot_superseded: 9,
             slot_withheld: 10,
         }
