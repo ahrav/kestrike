@@ -62,7 +62,8 @@
 //!   unwind of the caller's code inside a standby's wait, which [`stand_by`] calls outside its unwind boundary
 //!   and only while its fencer holds no disk: the view period, which is the driver's `park`, the witness
 //!   clock, the step that persists the local record, a store request of the wait's enrollment, and the lookup
-//!   of a peer's instance that a takeover asks. A vetting step
+//!   of a peer's instance that a takeover asks. A standby retains the vetting step until the driver drops it.
+//!   A vetting step
 //!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
 //!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported. Behind an unwind
 //!   that leaves through [`begin`] the driver drops the uncalled step inside that boundary too and resumes
@@ -156,7 +157,7 @@ use super::recover::{
 use super::renewal::Renewal;
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
-    ended, serve, teardown, wait_seen,
+    ended, progress_until, serve, teardown, wait_seen,
 };
 use super::time_namespace;
 use crate::bind::{NvmeBinding, identity_reach};
@@ -181,11 +182,12 @@ use crate::failover::restart::{self, LocalSource};
 use crate::failover::single_reach::{self, HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::net::{Blockers, Datagrams, Owner, Shutdown};
-use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::checkpoint::{Cut, SuffixBounds};
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
-    Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource, contain,
+    BufferArena, CaptureConfig, CaptureError, CapturePolicy, CommandTable, Disk, EngineBudget,
+    OpenReason, Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource,
+    contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -1038,7 +1040,9 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// stands still never ends one. `refused` is the caller's value, which the fallback takes as [`fall_back`]
 /// states: the checkpoint the bring-up's load was given, from a source other than the read the fallback's drop
 /// conditions on, and `None` for a load that was given none. A fallback that unwinds ends [`Rerun::Unwound`]
-/// and hands nothing over. The
+/// and hands nothing over. A
+/// drain that an unwind ends inside a volume's wait for its terminals leaves the controller enabled, with no
+/// stop asked of its driver and every buffer held. The
 /// release's last driver call, the one that consumes a quiesced volume or shuts the owner down, runs inside an
 /// unwind boundary too: an unwind there ends [`Rerun::Unwound`] with [`Held::Unwound`], the custody dropped in
 /// the frame that unwound. A caller
@@ -1136,7 +1140,7 @@ where
             let drained = contain(|| {
                 let closed_at = now_us();
                 loop {
-                    let progress = volume.close();
+                    let progress = volume.close_for_terminals();
                     let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
                     closed = Some(progress);
                     if quiesced {
@@ -1167,6 +1171,28 @@ where
     }
 }
 
+/// What the capture policy of a tenure takes beside its configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassShape {
+    /// The most units of one pass command ([`CapturePolicy::in_runs`]).
+    pub run_units: u32,
+    /// The slots that one walk turn visits ([`CapturePolicy::walking`]).
+    pub walk_slots: u32,
+    /// [`CapturePolicy::deferring`].
+    pub defer_blocks: u64,
+    /// The most journal blocks a second that the volume's stated rates carry, 0 for a volume that states none
+    /// ([`CapturePolicy::carrying`]).
+    pub stated_blocks: u64,
+}
+
+impl PassShape {
+    pub(super) fn shapes(self, policy: CapturePolicy) -> Result<CapturePolicy, CaptureError> {
+        let policy = policy.in_runs(self.run_units)?.walking(self.walk_slots)?;
+        let policy = policy.deferring(self.defer_blocks);
+        Ok(policy.carrying(self.stated_blocks))
+    }
+}
+
 /// What a serving tenure's duties are built from. Each builder's inputs are an option: the duties take a builder
 /// exactly where the caller gave its inputs.
 pub struct Serving {
@@ -1174,15 +1200,15 @@ pub struct Serving {
     pub plane: Option<Plane>,
     pub bounds: SuffixBounds,
     pub periods: Periods,
-    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`), and the most units
-    /// one unit command of a pass carries with the slots one walk turn visits. The policy's side
-    /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
-    /// clock's reading behind the lane's start.
-    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32))>,
+    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`) and the shape of the
+    /// tenure's passes. The policy's side list is charged to the engine budget ([`Composition::budget`]), and its
+    /// time ceiling starts at the turn clock's reading behind the lane's start.
+    pub capture: Option<(CaptureConfig, EngineBudget, PassShape)>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
     pub roll: Option<(Deadline, u64)>,
+    pub spaced: bool,
     /// The key planned requests are sealed under and the cap of each requested exit (`Duties::requesting`). A
     /// request drains only under a capture policy: without `capture` an accepted request resumes before any
     /// drain stage.
@@ -1225,13 +1251,12 @@ fn unserved(
     if serving.next_start.is_none() && serving.requests.is_some() {
         return Err(Exit::Fault(UNCOMPOSED.to_owned()));
     }
-    let Some((config, headroom, (run_units, walk_slots))) = serving.capture else {
+    let Some((config, headroom, shape)) = serving.capture else {
         return CaptureRefusal::of_arena(arena).map_or(Ok(0), |refused| Err(uncaptured(refused)));
     };
     let ahead = engine.used();
     let policy = CapturePolicy::new(config, 0, &mut engine)
-        .and_then(|policy| policy.in_runs(run_units))
-        .and_then(|policy| policy.walking(walk_slots))
+        .and_then(|policy| shape.shapes(policy))
         .map_err(uncaptured)?;
     let refused = CaptureRefusal::of(&policy, headroom, (arena, indexed));
     refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
@@ -1258,7 +1283,7 @@ fn dutied<'l, S, L, P>(
     records: Records<'l>,
     serving: Serving,
     (link, run, recovery, ended): (&'l Link, Run, RecoveryStatus, Option<Label>),
-    (budget, now_us): (&mut EngineBudget, u64),
+    (budget, spare, now_us): (&mut EngineBudget, Cut, u64),
 ) -> Result<(), Exit>
 where
     S: Store,
@@ -1271,6 +1296,7 @@ where
         periods,
         capture,
         roll,
+        spaced,
         requests,
         status_us,
         next_start,
@@ -1278,18 +1304,22 @@ where
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));
-    if let Some((config, headroom, (run_units, walk_slots))) = capture {
+    if let Some((config, headroom, shape)) = capture {
         // The engine budget retains its original value if policy creation or installation fails.
         let mut charged = *budget;
         let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
-            .and_then(|policy| policy.in_runs(run_units))
-            .and_then(|policy| policy.walking(walk_slots))
+            .and_then(|policy| shape.shapes(policy))
             .map_err(uncaptured)?;
-        duties.set_capturing(policy, headroom).map_err(uncaptured)?;
+        duties
+            .set_capturing(policy, headroom, spare)
+            .map_err(uncaptured)?;
         *budget = charged;
     }
     if let Some((deadline, least_us)) = roll {
         duties.set_rolling(deadline, least_us);
+        if spaced {
+            duties.set_spaced();
+        }
     }
     if let Some((key, deadline)) = requests {
         duties.set_requesting(key, deadline);
@@ -1575,10 +1605,9 @@ pub enum Stopped<Z, T> {
 /// [`begin`] calls as it states: once, for a restart or fresh role, with the store client and the records of the
 /// role read, ahead of every write of the sequence. A step that [`begin`] did not call, and the step of an
 /// incarnation whose periods were refused ahead of [`begin`], is dropped uncalled inside an unwind boundary.
-/// Every path of a restart or a fresh role that reaches a device step called the step first, so such an end of
-/// those roles holds no custody of a disk; a standby role's step is never called, and its takeover reaches the
-/// device. Where the drop unwinds, the incarnation ends
-/// [`Rerun::Unwound`] in the place of the exit its phases named: the refused open keeps its cause and `opened`
+/// A standby retains the vetting step until the driver drops it.
+/// If the drop unwinds, [`Rerun::Unwound`] overrides the exit selected by the incarnation's phases:
+/// the refused open keeps its cause and `opened`
 /// is told of it once, and no park runs, since that exit does not park. The serving clock
 /// ([`Composition::clock`]) that no authority took is dropped the same way by the phase that holds it at that
 /// end: ahead of [`begin`] for refused periods, in [`begin`] ahead of its sequence, and in [`recover`] and
@@ -1809,6 +1838,9 @@ where
                 parking: None,
             };
         }
+        let spare = (serving.capture.as_ref()).map_or_else(Cut::new, |(config, headroom, _)| {
+            Cut::provided(attachment.storage.most_members(config.n_max), headroom)
+        });
         let sources = Sources {
             client: &mut client,
             local,
@@ -1867,8 +1899,7 @@ where
                 resume_unwind(payload)
             }
         };
-        // A vetting step `begin` did not call is dropped here, inside an unwind boundary, whatever `begin`
-        // returned: a restart's and a fresh role's sequence called theirs, and a standby's is never called.
+        // A standby retains the vetting step until the driver drops it.
         let burst = unvetted(&mut vet);
         let (mut tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
@@ -1918,7 +1949,8 @@ where
                     Release::Outstanding(table) => Ok(Held::Table { table, transport }),
                     Release::Unconnected => Err(transport),
                 };
-                let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
+                let fresh = role == Some(Role::Fresh) || matches!(cause, Cause::Fresh(_));
+                let retiring = matches!(exit, Exit::Retire(_)) && fresh;
                 let parks_named = (!retiring && unheld.is_none()).then_some(starting);
                 let parks_on = unheld.or((retiring || foreign).then_some(starting));
                 // A shared-reach restart refused on a record that no host can complete on parks on the status of
@@ -1943,7 +1975,8 @@ where
         };
         read = Some(role);
         let accepted = Opening::accepted(&tenure, role);
-        tenure.capturing(serving.capture.is_some());
+        let until = progress_until(recovery.started_us());
+        tenure.capturing(until.filter(|_| serving.capture.is_some()));
         // The checkpoint the tenure's load is given, for the fallback of a bring-up that ends short: the warm
         // source's own value, read ahead of the bring-up that consumes the tenure, and no reading of the
         // tenure's read, which the fallback's drop conditions on.
@@ -2046,7 +2079,7 @@ where
                     Err((fault, Kept::Lane(Box::new(lane))))
                 }
                 Ok(at) => {
-                    let charged = (&mut *budget, at);
+                    let charged = (&mut *budget, spare, at);
                     let gates = (gate, standby);
                     let (mut started, mut duties) = (Some(lane), None);
                     let building = (&mut started, &mut duties);
@@ -2122,8 +2155,11 @@ where
                 owner.withhold(),
             )
         };
+        // The serving loop's sample and the duties' readings behind it are readings of the one turn clock. Each
+        // borrows the clock for its one call, and neither reads inside the other.
+        let clock = std::cell::RefCell::new(&mut now_us);
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
-            let duty = duties.turn(owner, now);
+            let duty = duties.turn_reading(owner, now, &mut || (*clock.borrow_mut())());
             #[cfg(test)]
             if duty.is_some() {
                 at(Point::DutyEnds);
@@ -2162,8 +2198,8 @@ where
         // The serving loop ends in the owner's teardown, whose last shutdown makes the one driver call it leaves
         // unguarded: an unwind there drops the owner in its frame, and the tenure ends through its one exit with
         // nothing of the disk side left to hand over.
-        let served =
-            contain(|| serve(gate, owner, &stops, &mut now_us, turns, record, patience_us));
+        let sample = || (*clock.borrow_mut())();
+        let served = contain(|| serve(gate, owner, &stops, sample, turns, record, patience_us));
         let (exit, held) = match served {
             Ok(Served::Ended { exit, shutdown }) => (exit, Held::shut(*shutdown)),
             Ok(Served::Kept { ending, kept }) => (ending, Held::Owner(kept)),

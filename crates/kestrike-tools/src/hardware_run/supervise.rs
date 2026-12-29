@@ -33,6 +33,19 @@ use crate::text::{Text, text};
 /// [`Lane::end`] measures the reap timeout `REAP` on the lane's clock.
 const REAP: Duration = Duration::from_secs(10);
 
+/// The words that end the line of a custody notice, the notice of a case's thread that parks for
+/// good and keeps its process's memory and its lock until the host is contained from outside.
+/// Each attempt of a park through `hold` or `hold_once` of
+/// `crates/kestrike/src/storage/device/spdk/connect.rs` writes them behind `kestrike: ` and the
+/// park's cause and ahead of a line feed (`noticed` of that file), whatever the cause, so the lane
+/// reads these words and no cause. A cause of two lines carries them at the end of its second
+/// line. Two parks of the cache crate behind a stop that is not shown go through neither and write
+/// no such line, so the lane does not read them: the lost channel of
+/// `crates/kestrike/src/native/containment.rs`, which parks its callers with no line printed, and
+/// the stop-fault case of `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`, which
+/// prints an `observe: ` line and parks.
+pub(super) const NOTICE_END: &str = "custody stays held until the host is contained";
+
 /// The shared start truncates `stdout` before `stderr`.
 #[derive(Clone, Copy, Debug)]
 pub struct Start<'c> {
@@ -51,7 +64,8 @@ pub enum Ended {
     Exited { status: i32, descendants: bool },
     /// The caller uses [`Lane::close`] for the entry's `stop` before [`Lane::end`].
     Stopped(Text),
-    /// The role reached its kill point after becoming ready.
+    /// The role reached its kill point after becoming ready, and the lane's one read of the case's
+    /// output there gave the text of both streams and no custody notice in either.
     Kill,
     /// At a deadline, lane signal or kill point, `watch` sends SIGSTOP if the kernel dumps the
     /// leader's core, and returns `Dumped` with the entry's `stop` if the leader still runs
@@ -147,6 +161,17 @@ impl<C: Clocks> Lane<'_, C> {
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
     /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point.
+    /// On the turn that point falls due, behind the deadline, the signal and the dump check, it reads
+    /// the case's output once, ahead of the kill marker's write, for a custody notice, a line that
+    /// ends with the words of `NOTICE_END`. Where both streams gave their text and neither holds
+    /// one, it returns [`Ended::Kill`]. Otherwise it withholds the kill, since SIGKILL would free
+    /// the memory that a parked case keeps with no containment asked. The entry's `stop` then reads
+    /// `kill withheld: the case's output holds a custody notice`,
+    /// or, where a stream gave no text and the other holds no notice,
+    /// `kill withheld: the case's output cannot be read`.
+    /// `supervise` fails the role with that sentence behind the case's id and returns the sentence
+    /// as a stop. A notice written behind that read does not withhold the kill, and the lane reads
+    /// no other sign, so a case that has met a fault and has not yet written its notice is killed.
     /// Before [`Lane::end`], the caller uses [`Lane::close`] for a stop or withheld kill and
     /// [`Lane::contain_or_hold`] for an exit with descendants. On exit, `supervise` checks readiness
     /// and relays observations once more, then checks whether another group member remains. Every
@@ -423,6 +448,15 @@ impl<C: Clocks> Lane<'_, C> {
                 return Ok(Ended::Stopped(reason));
             }
             if due {
+                // A parked case keeps the memory its device may still reach, and SIGKILL would free
+                // it with no containment asked. An output that gives no text shows nothing of a
+                // park. The caller closes either case in the kill's place.
+                if let Some(withheld) = withheld(start) {
+                    let withheld = Text::from(withheld);
+                    self.fail(text!(&case.id, ": ", &withheld));
+                    entry.insert("stop", Value::String(withheld.clone()));
+                    return Ok(Ended::Stopped(withheld));
+                }
                 return Ok(Ended::Kill);
             }
             self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
@@ -735,6 +769,32 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
         std::mem::forget(payload);
     }
     Error::Panicked(Text::from(message.unwrap_or_default()))
+}
+
+/// The sentence under which the kill point withholds the kill, from one read of the case's
+/// output, or `None` where the kill goes out. Standard output and standard error are each read
+/// whole as [`Lane::note_ready`] reads them, and the lines of each apart, so the last line of
+/// standard output and the first of standard error are never one line. A custody notice is a line
+/// of either that ends with [`NOTICE_END`], and it gives the notice's sentence, also where the
+/// other stream gave no text. With no notice, a stream that gave no text gives the sentence of an
+/// output that cannot be read: the lane knows nothing of what such a case wrote, and the kill
+/// would free its memory.
+///
+/// The read is one read, on the turn the kill point falls due and ahead of the kill marker's
+/// write. A notice written behind it does not withhold the kill, and neither does a notice that
+/// the case's stream refused, which is in no file. The lane reads no other sign, so a case that
+/// has met a fault and has not yet written its notice is killed.
+fn withheld(start: &Start<'_>) -> Option<&'static str> {
+    let end = Text::from(NOTICE_END);
+    let streams = [start.stdout, start.stderr].map(read);
+    let noticed = |text: &Text| text.splitlines().iter().any(|line| line.ends_with(&end));
+    if streams.iter().flatten().any(noticed) {
+        Some("kill withheld: the case's output holds a custody notice")
+    } else if streams.iter().any(Option::is_none) {
+        Some("kill withheld: the case's output cannot be read")
+    } else {
+        None
+    }
 }
 
 fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {

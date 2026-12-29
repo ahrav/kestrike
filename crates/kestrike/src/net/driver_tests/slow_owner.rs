@@ -48,13 +48,7 @@ const HEALED_US: u64 = 2 * HEAL_US;
 const STORED_LEN: usize = 100;
 
 /// The kinds of an owner's frames that answer a get; the link delays these and passes every other at once.
-const ANSWERS: [Kind; 5] = [
-    Kind::Start,
-    Kind::Data,
-    Kind::Complete,
-    Kind::Error,
-    Kind::Parked,
-];
+const ANSWERS: [Kind; 3] = [Kind::Data, Kind::Error, Kind::Parked];
 
 /// One caller's request as it ended: its times, its terminal's outcome and status, and whether its bytes were the caller's stored object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

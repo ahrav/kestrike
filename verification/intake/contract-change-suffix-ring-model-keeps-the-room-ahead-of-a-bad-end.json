@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-ring-model-keeps-the-room-ahead-of-a-bad-end",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-ring-model says that a tenure keeps the room that it got ahead of a made-up completion and gets no more behind it, and that room over a block comes once a settled cut lies above the block and its write ended in a posted completion. It said that a publication raises no capacity past the tenure's first J blocks behind such an end, while the model cut the room that the tenure had, so no append in that room was searched.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-ring-model",
+    "reason": "The record gains the runs roomFollowsTheCompletion and roomAheadOfABadEndStays and the control room-over-a-pending-block, which gives room over a block whose write is out and breaks HistoryNotReused."
+  }
+}

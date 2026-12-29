@@ -140,13 +140,12 @@ fn a_segment_past_the_newest_run_s_room_is_cut_at_the_join_and_each_part_lands_a
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Short {
     Room,
-    Claim,
     Records,
 }
 
 #[test]
 fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed() {
-    for short in [Short::Room, Short::Claim, Short::Records] {
+    for short in [Short::Room, Short::Records] {
         let storage = storage_changed(4, |volume| {
             volume.write_join = JOIN;
             volume.slot_count = 16;
@@ -156,36 +155,21 @@ fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed()
         let (mut volume, _control) = attach(&storage, &arena, TICK);
         let runs = match short {
             Short::Room => volume.write_room() as usize,
-            Short::Claim | Short::Records => 1,
+            Short::Records => 1,
         };
         let mut units = vec![2; runs];
-        units.extend([4, 1]);
+        units.push(4);
         let sets = adjacent(&storage, &mut volume, &units);
-        if short == Short::Claim {
-            volume.begin_write_turn(1);
-        }
         for (index, (_, set)) in sets.iter().enumerate().take(runs) {
             assert_eq!(last_unit(&mut volume, &arena, *set, index, 1), Ok(()));
         }
         let parked: Vec<u32> = match short {
             Short::Room => Vec::new(),
-            Short::Claim => {
-                volume.opening_claim = Some(sets[runs + 1].1);
-                Vec::new()
-            }
             Short::Records => std::mem::take(&mut volume.idle_runs),
         };
         assert_eq!(
-            (
-                volume.write_room() == 0,
-                volume.turn_write_room() == 0 && volume.opening_claim.is_some(),
-                volume.idle_runs.is_empty()
-            ),
-            (
-                short == Short::Room,
-                short == Short::Claim,
-                short == Short::Records
-            ),
+            (volume.write_room() == 0, volume.idle_runs.is_empty()),
+            (short == Short::Room, short == Short::Records),
             "{short:?}: premise: one reason alone keeps a run from opening"
         );
         let cut = sets[runs].1;
@@ -196,7 +180,6 @@ fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed()
             volume.write_progress(cut),
             slot_refs(&storage, &sets[runs].0),
             arena.report(PoolKind::ReceiveWrite).free,
-            volume.opening_claim,
         );
         assert_eq!(
             (before.1.0, before.1.2),
@@ -215,7 +198,6 @@ fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed()
             volume.write_progress(cut),
             slot_refs(&storage, &sets[runs].0),
             arena.report(PoolKind::ReceiveWrite).free,
-            volume.opening_claim,
         );
         assert_eq!(after, before, "{short:?}: the refusal changes nothing");
         let newest = volume.open_runs[runs - 1] as usize;
@@ -226,7 +208,6 @@ fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed()
         );
         held_matches_census(&volume, "the refused cut");
 
-        volume.opening_claim = None;
         volume.idle_runs.extend(parked);
         if short != Short::Room {
             assert_eq!(
@@ -406,7 +387,7 @@ fn a_segment_at_the_end_of_a_sealed_run_or_of_a_run_in_a_short_buffer_opens_its_
         let sets = adjacent(&storage, &mut volume, &units);
         if sealed {
             assert_eq!(offer(&mut volume, &arena, sets[0].1, 3, 0x10), Ok(()));
-            volume.begin_write_turn(0);
+            volume.begin_write_turn(0, 0);
             volume.flush_writes();
         } else {
             let mut short = arena.acquire(PoolKind::Maintenance).expect("a free buffer");

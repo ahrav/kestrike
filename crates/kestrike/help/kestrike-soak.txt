@@ -1,18 +1,26 @@
 kestrike-soak
 kestrike-soak --help
 kestrike-soak --version
+kestrike-soak format-set
 
 Runs the bound soak of the volume the state directory's mappings record, or,
-with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The program
-reads its inputs from the environment. Its command line takes one word,
---help or -h, which prints this text, or --version or -V at any place among
-its words, which answers ahead of the help and of every refusal, or
-`clock-reading` alone, which prints one reading of the owner reader's clock
-and ends. On a command line with neither --version nor -V, any other word,
-and a second word, ends the program with exit status 2 and one line on
-standard error that names the first word it refuses. The program reads its
-command line ahead of either mode and ahead of `clock-reading`: ahead of the
-mappings, the receipt, the state directory's lock and any device step.
+with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The two
+modes read their inputs from the environment. The command line takes one
+word: --help or -h, which prints this text, or format-set, which prints the
+format set this build declares under the SHA-256 of the regular file at
+/proc/self/exe, which on the kernel's own /proc is the file the kernel
+started, the program's own executable where the program is started
+by its path, in the form `kestrike-inspect format-set` prints its own, or
+--version or -V at any place among its words, which answers ahead of the
+help, of format-set and of every refusal, or `clock-reading` alone, which
+prints one reading of the owner reader's clock and ends. For format-set the
+program reads no variable of the environment and no mappings file and
+reaches no device. On a command line with neither --version nor -V, any
+other word, and a second word, ends the program with exit status 2 and one
+line on standard error that names the first word it refuses. The program
+reads its command line ahead of either mode and ahead of `clock-reading`:
+ahead of the mappings, the receipt, the state directory's lock and any
+device step.
 
 `clock-reading` constructs the reader the soak's start constructs, from the
 same paths, scale, read attempts, suspend-bracket limit and clock contract,
@@ -194,11 +202,24 @@ session tokens (IMDSv2) and a response hop limit that reaches this process
 (HttpPutResponseHopLimit). An attach refused behind a metadata read names no
 answer, a refused session token and another instance apart.
 
+A run claims the recorded device ahead of its environment. Where the
+record states a mark, the function at its address has the recorded PCI
+pair, and that function shows another mark or none that can be read, the
+claim refuses and the run ends
+`kestrike-soak: attach: SpdkAttachError::Identity part=instance` and exits
+2. A second line, which starts `kestrike-soak: attach: `, gives the act:
+keep the record as it is, release nothing by address, and compare the
+attachment with the record by `kestrike-inspect bind-record`.
+
 One host and one state directory serve a volume: a second start's Register
 can end the first soak. The store stays with the volume for its whole life:
 copy `soak-store` with `cp -a` behind each run, and restore only the last
 copy, whole, into an absent `soak-store`. Make and restore a copy with no
 run, bind or owner at work on the state directory.
+
+The store's lock (`bind.lock`) holds only programs that take it: a program that
+ignores the lock, or one that replaces the file, can write the store beside a
+run, and no check of the soak shows it.
 
 A first soak formats the volume and so destroys what the volume holds, and
 `kestrike-bind` checks a volume's use and not its contents. Identify the
@@ -343,7 +364,10 @@ left it, ahead of any run on that run's volume: where that run was killed
 or parked, or ended on an error or on a failure whose act keeps the
 volume, start no run and escalate with the entry; where its act was a
 rerun, or the entry is no run's, move it to another name, which keeps
-what it holds, before the next run at the path. Ahead of its first byte
+what it holds, before the next run at the path. The open refuses such a
+receipt, and one that does not stand yet, whose name ends in `.partial`,
+and makes or changes no entry: a file of such a name can hold the lines of
+another run, which a receipt published there would replace. Ahead of its first byte
 the partial receipt takes the owner, the group, the access ACL and the permission bits of the receipt
 that stood, and no other attribute of that file. A run that is neither root
 nor the receipt's owner cannot give a file that owner and is refused at the
@@ -487,7 +511,9 @@ cut, and judges each read as every read of the run. It releases the leases
 the workload holds ahead of that read-back, so the read-back's lookups have
 the rights those leases held. A pass therefore states
 that the run recorded no failure, that every record the soak held at its
-close read back whole, and that the teardown ended. A pass leaves unshown
+close read back whole, and that the teardown ended. On a shared reach a
+pass also states that a Report behind the run's unregister listed no
+registration of the run's host ID. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
 earlier run on the volume. A run's storage spans the first 64 MiB of the
@@ -567,9 +593,14 @@ a first write that then fails is a failed receipt write.
 The bound of a receipt line does not cover the open or this check. The open
 refuses a receipt that names or links a record of the state directory or an
 entry of its `soak-store`, and a new receipt at such a record's name in any
-ASCII case. The open preserves the contents of an existing regular file and
-of a partial receipt beside it. A run refused before its first receipt
-write therefore keeps the
+ASCII case. The open also refuses every name in a directory where
+`watermark` or `shard-1` names anything but a directory, which it reads as
+a soak store of any owner or a copy of one, and such a record's name in a
+directory where `bind.lock` does. The refusal of a store names
+`soak-store/<name>` whatever the directory is called: give the receipt
+another directory. The open preserves the contents of an existing regular
+file and of a partial receipt beside it. A run refused before its first
+receipt write therefore keeps the
 receipt of an earlier run, and what an earlier run left in its partial
 receipt. When the path names no entry,
 the open creates the receipt with `O_TMPFILE` and links it at the name after
@@ -590,6 +621,17 @@ registration requires a memlock limit of at least the arena's extent,
 running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.
+
+On a host with no guest IOMMU both modes need a kernel that moves no huge
+page by itself, since the volume's controller keeps each page's physical
+address: `CmaTotal` of /proc/meminfo at 0 kB, or no such line, and
+`vm.enable_soft_offline` at 0. To get there take `numa_cma=` off the kernel's
+command line, add `cma=0` there, boot the host, and set
+`vm.enable_soft_offline=0`. Without them a run that allows no IOMMU ends at
+exit status 2 ahead of its environment, on a line that starts `kestrike-soak:
+registration: Frames: no IOMMU pins a huge page here` and names what stood. A
+reading that fails refuses the run as well. On a host with a guest IOMMU
+neither is read.
 
 The device acceptance mode:
 
@@ -623,7 +665,8 @@ Exit status, each with what stands behind it:
      output. For --help or -h, this text stands on standard output. For
      --version or -V, the answer of a build that recorded a revision stands
      on standard output. For `clock-reading`, the reading's line stands on
-     standard output and a warm load would take that reading.
+     standard output and a warm load would take that reading. For
+     format-set, the set stands on standard output.
   1  The soak run recorded a failure, a failed receipt write included, or
      ended inconclusive. Standard error holds three lines: the failure,
      `kestrike-soak: cause:` with the sentence that states why the run
@@ -657,7 +700,10 @@ Exit status, each with what stands behind it:
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
      drain, environment finish or arena release error of a run that
-     recorded no failure. What stands behind it follows the place of the
+     recorded no failure. A run on a shared reach that recorded no failure
+     and could not show its reservation registration removed ends with
+     this status as well, behind one line that starts `kestrike-soak:
+     release: `. What stands behind it follows the place of the
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
@@ -686,14 +732,64 @@ Exit status, each with what stands behind it:
      acceptance mode the status is a usage or composition error, or a stop
      or teardown error behind a printed record or refusal; the mode opens
      no receipt, and what standard output holds is used only under status
-     0 or 1.
+     0 or 1. For format-set, the executable could not be read, and standard
+     output holds no set, or the set could not be written; one line on
+     standard error, `kestrike-soak: format-set: ` and the cause, says
+     which. That line is a best effort, as each line on standard error
+     is: where the program cannot prepare the writer of the line, or
+     standard error does not take it, it prints none and the status
+     stands. The disposition of `SIGXFSZ`, which the program sets ahead of
+     its command line, is neither of those two causes: where it cannot be
+     set, the program ends with this status ahead of any word and of any
+     read of its executable, and the line on standard error is
+     `kestrike-soak: SIGXFSZ: ` and the error.
   3  Standard output did not take what the program printed: in the device
      acceptance mode the write or the flush of the record or the refusal,
      and for --help or -h the write of this text, returned an error or
      outlasted its bound of 30 seconds, or the stream could not be
      prepared for the write. The record, the refusal or the text is not
      known to stand whole on standard output. For `clock-reading`, the same
-     holds for the write of the reading's line.
+     holds for the write of the reading's line. The set of format-set is not
+     among these: a standard output that does not take it ends the program
+     with status 2, and the bound of 30 seconds does not cover its write.
+
+On a shared reach, a run that recorded no failure removes its own
+reservation registration ahead of its stop. Ahead of the volume's close it
+polls until each of its commands returned, a renewal Report among them, for
+at most KESTRIKE_T_REPORT. Behind the close it
+reads a Report, sends one Reservation Register with the action Unregister
+under its own key, and reads a second Report; the stop and the detach
+follow once that Report lists no registration of the run's host ID. The
+run holds the state directory's lock from ahead of its Register until
+behind that second Report. The pair of the state directory is the measure:
+a clean end also takes away the registration that an earlier run from the
+same state directory left, and it ends no registration under another host
+ID or another key. A run from a new state directory removes the old pair
+in no end, and the old pair then stays until the steps of RB-bind-volume
+remove it. Any other answer leaves the stop and the teardown as they are
+and ends the run with exit status 2 behind one line that names the host ID
+and the key and says what this run sent and read. The line starts
+`kestrike-soak: release: the run sent no unregister: ` where the
+run's close had stopped the controller with a command outstanding, or the
+first Report had no answer within KESTRIKE_T_REPORT, failed, did not pass
+the driver's check or showed another state than this registration as the
+one holder of a type-2 reservation, a second row marked as holder and
+another reservation type among them. A close stops the controller where a
+command stayed out through the wait ahead of it: one that had no answer
+within KESTRIKE_T_REPORT, or renewal Reports that each take longer than
+KESTRIKE_REPORT_PERIOD_US. The line starts
+`kestrike-soak: release: the run sent its unregister, and no Report shows
+its registration removed: ` where the unregister failed or had no answer
+within KESTRIKE_T_PA, or the second Report failed, had no answer, names a
+reservation type that NVMe reserves or still lists the host ID. A run that
+recorded a failure ahead of the release, a signal that ended it and a last
+write with no answer among them, sends none of these commands and leaves
+what it registered, and a run on a single reach sends none. A failure
+behind the second Report leaves the registration removed: a refused stop,
+unregistration or detach then ends with exit status 2 and says so in its
+error, and a receipt that refuses its last line ends with exit status 1
+behind a line that says so. RB-bind-volume states
+the steps under "What the run leaves on the volume".
 
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. A proven stop
@@ -721,6 +817,15 @@ not end it, and it takes SIGTERM without closing. While the process is
 parked, send it no signal and start no release, bind, zeroing or run on
 the host: the park holds the
 custody of commands the device still owns.
+
+A run that SIGKILL or another fatal signal ends with commands open, at
+work or parked, leaves the volume's controller enabled, and nothing stops
+those commands until a later start's connect disables it. On a host
+without an IOMMU they go on over the memory that the run held, which the
+kernel gives to other processes: an open read overwrites that memory, and
+an open write puts its bytes on the volume. Run the soak on a host that
+serves nothing else, and restart the host behind such an end ahead of any
+other use of it.
 
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and

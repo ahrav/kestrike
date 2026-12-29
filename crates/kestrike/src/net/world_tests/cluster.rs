@@ -42,7 +42,9 @@
 //! phase that follows turns the faults off, drains every outstanding
 //! operation, then probes every owner: client 0 publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
-//! version. A
+//! version. An owner whose storage stopped its fills behind a failed write
+//! refuses that upload with `StoragePressure`, and the other client's read
+//! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, so once the owner's links hold none, no source slot or
 //! upload may remain held. A probe that fails three times, or a healed
@@ -566,7 +568,10 @@ const PRESSURE: Shape = Shape {
 const EXTENT: Shape = Shape {
     name: "cluster-extent",
     sizes: &[EXTENT_PAYLOAD as u32],
-    attach: Some(AttachShape::EBS),
+    attach: Some(AttachShape {
+        write_join: 262_144,
+        ..AttachShape::EBS
+    }),
     minima: Minima {
         published: 6,
         hits: 8,
@@ -1198,6 +1203,8 @@ struct Checker {
     /// The owner, key and version the last decided GET read exactly, `None`
     /// when it missed, was refused or failed a check.
     last: Option<(u8, u8, u32)>,
+    /// Whether the last decided GET ended complete or with `Missing`.
+    answered: bool,
     first: FirstFailure,
     /// The most uploads the checker carried at once.
     carried: usize,
@@ -1625,9 +1632,11 @@ impl Checker {
 
     /// Judges a decided GET, and keeps what it read exactly as `last`.
     fn decided(&mut self, get: Judged, outcome: Fetched, bytes: &[u8]) {
+        let answered = matches!(outcome, Fetched::Complete | Fetched::Missing);
         self.last = self
             .judged(get, outcome, bytes)
             .map(|version| (get.owner, get.key, version));
+        self.answered = answered;
     }
 
     /// Whether `bytes` are a prefix of one upload of `key` its owner did
@@ -1842,13 +1851,6 @@ struct Put {
     probe: bool,
 }
 
-/// The first byte of the buffer a GET is submitted with, the rest being
-/// zero. A driver clears, from the buffer's first byte, the fragments it
-/// copied for a get that names no object, so behind such a terminal a
-/// first byte that reads zero says that an engine handed the GET a
-/// fragment, whether or not the record of the fragments' bytes was armed.
-const UNTOUCHED: u8 = 0xFF;
-
 /// The outcome the engine classifies a GET under whose driver ended it
 /// `outcome` with `status`, `exposed` being whether an engine handed the
 /// GET a fragment: the engine's own classifier over the terminal's status,
@@ -2049,6 +2051,7 @@ trait Cell {
     fn reclaimed(&self) -> bool;
     /// Takes a decided probe upload's outcome.
     fn take_probe(&mut self) -> Option<UploadOutcome>;
+    fn fills_stopped(&self) -> bool;
     /// Takes what the partition collected since the last call.
     fn take_collected(&mut self) -> Collected;
     fn audits(&mut self, out: &mut Vec<Event>);
@@ -2365,33 +2368,39 @@ impl<'s, 'm> Part<'s, 'm> {
     /// checker reads a complete object from the terminal, and for a GET
     /// that did not complete the bytes an engine handed it, from the
     /// driver's record of its own takes; whether an engine handed it any
-    /// is read from the buffer the terminal returns, whose first byte the
-    /// driver cleared if it copied a fragment ([`UNTOUCHED`]). The owner
-    /// that served the GET is the endpoint whose reply decided it, as the
-    /// terminal names it; with none, the endpoint whose engine handed it
-    /// bytes; and with neither, a GET that reached no reply and exposed no
-    /// byte, this partition's owner, which the drivers' key function names
-    /// for its key.
+    /// is read from the driver's mark of a get whose step took a fragment,
+    /// which stands whether or not the record of the bytes was armed. The
+    /// buffer the terminal returns says nothing of it: a driver lends an
+    /// engine the buffer for the fragments that arrive, in any order, and
+    /// clears what it lent where the get fails, though no step took a
+    /// fragment. The owner that served the GET is the endpoint whose reply
+    /// decided it, as the terminal names it; with none, the endpoint whose
+    /// engine handed it bytes; and with neither, a GET that reached no
+    /// reply and exposed no byte, this partition's owner, which the
+    /// drivers' key function names for its key.
     fn read(&mut self, client: usize, at: usize, checker: &mut Checker, plant: Plant) -> u64 {
         let id = self.gets[client][at].id;
-        let Some(Decided { terminal, exposed }) = self.clients.borrow_mut().collect(client, id)
-        else {
+        let Some(decided) = self.clients.borrow_mut().collect(client, id) else {
             return REFUSED;
         };
+        let Decided {
+            terminal,
+            handed,
+            exposed,
+        } = decided;
         let get = self.gets[client].remove(at);
         self.retiring[client].push(id);
-        let handed = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
+        let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
         let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))
-            .or(handed)
+            .or(handing)
             .unwrap_or(self.cell);
         let (ended, status) = (terminal.outcome, terminal.status);
         let complete = ended == Outcome::Complete;
         let (outcome, mut bytes) = if complete {
             (Fetched::Complete, terminal.bytes().to_vec())
         } else {
-            let cleared = terminal.into_buffer().first() != Some(&UNTOUCHED);
             let bytes = exposed.map_or_else(Vec::new, |exposed| exposed.bytes);
-            (fetched(ended, status, cleared), bytes)
+            (fetched(ended, status, handed), bytes)
         };
         let logical = u16::try_from(client).expect("a client index");
         self.collected
@@ -2699,8 +2708,7 @@ impl Cell for Part<'_, '_> {
         probe: bool,
         now: u64,
     ) -> u64 {
-        let mut buffer = vec![0; BODY_CAP as usize].into_boxed_slice();
-        buffer[0] = UNTOUCHED;
+        let buffer = vec![0; BODY_CAP as usize].into_boxed_slice();
         let submit = Submit {
             key: key_bytes(key),
             request: Request::Get,
@@ -2870,6 +2878,10 @@ impl Cell for Part<'_, '_> {
         Some(outcome)
     }
 
+    fn fills_stopped(&self) -> bool {
+        self.stand.owner.storage().kept_units() != 0
+    }
+
     fn take_collected(&mut self) -> Collected {
         std::mem::take(&mut self.collected)
     }
@@ -3008,10 +3020,11 @@ enum Probe {
     Start,
     /// The fresh upload of this version runs.
     Uploading(u32),
-    /// The upload of this version published; its read is not yet issued.
-    Published(u32),
-    /// The read of this version runs.
-    Reading(u32),
+    /// The upload of this version published, or a stopped owner refused it
+    /// (`None`); the read is not yet issued.
+    Decided(Option<u32>),
+    /// The read behind that upload runs.
+    Reading(Option<u32>),
 }
 
 /// Where a run stands in its phases.
@@ -3372,7 +3385,7 @@ impl Cluster<'_> {
         let cell = &self.cells[usize::from(self.destination(owner))];
         let ready = match probe {
             Probe::Start => cell.active(0) && !cell.uploading(),
-            Probe::Published(_) => cell.active(READER) && cell.pending(READER) == 0,
+            Probe::Decided(_) => cell.active(READER) && cell.pending(READER) == 0,
             Probe::Uploading(_) | Probe::Reading(_) => false,
         };
         if ready && !self.stalled {
@@ -3488,7 +3501,7 @@ impl Cluster<'_> {
                 let outcome = self.upload(owner, key, self.shape.sizes[0], true, now);
                 (ActionKind::PutInvoke, outcome, Probe::Uploading(version))
             }
-            Probe::Published(version) => {
+            Probe::Decided(version) => {
                 let floor = (self.checker.floor(key), self.checker.windows);
                 let outcome = self.cells[cell].get(READER, key, floor, true, now);
                 (ActionKind::Get, outcome, Probe::Reading(version))
@@ -3568,24 +3581,33 @@ impl Cluster<'_> {
                     probe: Probe::Uploading(version),
                 } => {
                     let home = usize::from(self.destination(owner));
-                    match self.cells[home].take_probe() {
-                        Some(UploadOutcome::Published) => {
-                            self.phase = Phase::Probing {
-                                owner,
-                                attempt,
-                                probe: Probe::Published(version),
-                            };
+                    let cell = &mut self.cells[home];
+                    let refused = UploadOutcome::Failed(Status::StoragePressure);
+                    let decided = match cell.take_probe() {
+                        Some(UploadOutcome::Published) => Some(version),
+                        Some(outcome) if outcome == refused && cell.fills_stopped() => None,
+                        Some(_) => {
+                            self.retry(owner, attempt, now);
+                            continue;
                         }
-                        Some(_) => self.retry(owner, attempt, now),
                         None => return,
-                    }
+                    };
+                    self.phase = Phase::Probing {
+                        owner,
+                        attempt,
+                        probe: Probe::Decided(decided),
+                    };
                 }
                 Phase::Probing {
                     owner,
                     attempt,
                     probe: Probe::Reading(version),
                 } if self.cells[usize::from(self.destination(owner))].pending(READER) == 0 => {
-                    if self.checker.last != Some((owner, owner, version)) {
+                    let passed = match version {
+                        Some(version) => self.checker.last == Some((owner, owner, version)),
+                        None => self.checker.answered,
+                    };
+                    if !passed {
                         self.retry(owner, attempt, now);
                         continue;
                     }
@@ -4227,6 +4249,7 @@ pub(crate) fn run(
                     served: [0; CLIENTS].map(|_| vec![false; usize::from(topology.owners)]),
                     reached: Reached::default(),
                     last: None,
+                    answered: false,
                     first: first.clone(),
                     carried: 0,
                     windows: 0,

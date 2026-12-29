@@ -260,7 +260,12 @@ fn a_busy_pool_gate_behind_the_second_victim_ends_the_stage_unfinished() {
         (2, 1, false, true),
         "{report:?}"
     );
-    assert_eq!(open(storage, &mut generous()).evicted, 3);
+    let behind = [(); 2].map(|()| open(storage, &mut generous()).evicted);
+    assert_eq!(
+        behind,
+        [2, 1],
+        "three free units are half of the mark, so the three victims the mark lacks leave two a call"
+    );
 }
 
 #[test]
@@ -283,7 +288,12 @@ fn a_busy_capture_mutex_behind_the_second_victim_ends_the_stage_with_no_third_se
         (2, 1, 2, false, true),
         "{report:?}"
     );
-    assert_eq!(open(storage, &mut generous()).evicted, 3);
+    let behind = [(); 2].map(|()| open(storage, &mut generous()).evicted);
+    assert_eq!(
+        behind,
+        [2, 1],
+        "three free units are half of the mark, so the three victims the mark lacks leave two a call"
+    );
 }
 
 #[test]
@@ -733,6 +743,7 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
         queue_blocks: QUEUE,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let own = Suffix {
         session,
@@ -1068,6 +1079,104 @@ fn a_commit_a_poisoned_shard_refuses_behind_a_passed_over_member_leaves_the_hand
     );
     let domain = storage.domain_report().unwrap();
     assert_eq!(domain.members, oldest.len(), "{domain:?}");
+}
+
+#[test]
+fn members_that_the_log_or_a_busy_shard_refuses_behind_passed_over_ones_go_in_their_order_later() {
+    let marks = VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: 3,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let two_units = crate::storage::IO_UNIT + 1;
+    for (by_the_log, refusals) in [true, false]
+        .into_iter()
+        .flat_map(|by| [0, 1, 3, 5].map(|refusals| (by, refusals)))
+    {
+        let storage = &storage_arena(24, Some(marks), two_units, 1, 0, 40);
+        for pair in 0..4 {
+            publish(storage, key(WIDE + pair), u64::MAX, &vec![0; two_units]);
+            publish(storage, key(100 + pair), u64::MAX, &[0; 1]);
+        }
+        let keys = fill_big(storage);
+        let oldest = oldest_first(storage);
+        let mut reader = storage.register().unwrap();
+        let newest = *keys.last().unwrap();
+        let lease = lookup(&mut reader, &key(newest), RETRIES).unwrap();
+        invalidate(storage, &key(newest)).unwrap();
+        let shard = super::attempt_tests::gate(storage);
+        for refusal in 0..refusals {
+            let guard = (!by_the_log).then(|| shard.try_lock().unwrap());
+            storage.with_suffix(|log| log.hold(by_the_log)).unwrap();
+            let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+            storage.with_suffix(|log| log.hold(false)).unwrap();
+            drop(guard);
+            let refused = match by_the_log {
+                true => Commit::History,
+                false => Commit::Contended,
+            };
+            assert_eq!(
+                (step.commit, step.hand_gate),
+                (Some(refused), None),
+                "premise: refusal {refusal} meets a free pool gate: {step:?}"
+            );
+        }
+        let victims: Vec<Option<usize>> = (0..4)
+            .map(|_| {
+                let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+                drain(storage);
+                match step.commit {
+                    Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
+                    _ => None,
+                }
+            })
+            .collect();
+        assert_eq!(
+            victims,
+            [1, 3, 5, 7].map(|at| Some(oldest[at])),
+            "{refusals} refusals, by the log: {by_the_log}. The queue begins with four two-unit members, each \
+             with a one-unit member behind it, and one retired unit of an allowance of 3 leaves room for one \
+             unit. Such a refusal can pass at the next step, so the one-unit members go in their order. The \
+             form that puts the hand past a refused member takes one that many places newer first"
+        );
+        drop(lease);
+    }
+}
+
+#[test]
+fn a_refused_candidate_that_a_busy_pool_gate_keeps_the_hand_from_is_the_next_step_s_victim() {
+    let storage: Leaked = Box::leak(Box::new(ready(LOW)));
+    fill_big(storage);
+    let oldest = oldest_first(storage);
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    REFUSING.set(Some(storage));
+    OBSERVE_COMMIT.set(Some(|_, commit| {
+        if commit.is_some() {
+            hold_pool_gate(REFUSING.take().unwrap());
+        }
+    }));
+    let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    OBSERVE_COMMIT.set(None);
+    release_holder();
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    assert_eq!(
+        (step.commit, step.hand_gate, hand(storage)),
+        (
+            Some(Commit::History),
+            Some(GateError::Contended),
+            oldest[1] as u32
+        ),
+        "premise: the log refuses the oldest member, and the busy pool gate leaves the hand past it"
+    );
+    let next = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    assert!(
+        matches!(next.commit, Some(Commit::Evicted { victim, .. }) if victim.slot_index() == oldest[0]),
+        "a step whose hand finds the pool gate busy names the refused member for the next step, which takes it. \
+         The form that names none takes the second oldest: {next:?}"
+    );
 }
 
 #[test]
@@ -1767,8 +1876,8 @@ fn the_newest_member_that_alone_fits_the_room_stays_and_each_call_names_the_allo
 }
 
 #[test]
-fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_two_slots() {
-    let mut scene = sized_members_under(2, &[2, 2, 1, 1], &[2], 4, 2);
+fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_three_slots() {
+    let mut scene = sized_members_under(3, &[2, 2, 1, 1], &[2], 4, 2);
     let storage = scene.storage;
     let round = open(storage, &mut generous());
     assert_eq!(
@@ -1780,7 +1889,7 @@ fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_two_
         ),
         (0, 4, true, true),
         "one unit of room refuses the two two-unit members, and the two one-unit members fit and are \
-         the two newest of five objects bound with no met reading, so the round takes none: {round:?}"
+         among the three objects bound last with no met reading, so the round takes none: {round:?}"
     );
     for call in 0..4 {
         let report = open(storage, &mut generous());

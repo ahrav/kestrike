@@ -40,10 +40,12 @@ pub(super) struct Handle {
     id: OperationId,
 }
 
-/// A collected operation: its terminal and, for a get whose steps took a
-/// fragment, what its endpoint's engine handed it.
+/// A collected operation: its terminal, whether a step of a get took a
+/// fragment from its endpoint's engine, by the driver's mark, and what
+/// that engine handed the get, by the driver's record of the bytes.
 pub(super) struct Decided {
     pub(super) terminal: Terminal,
+    pub(super) handed: bool,
     pub(super) exposed: Option<Exposed>,
 }
 
@@ -91,14 +93,16 @@ pub(super) struct Clients<'m> {
     /// The terminals taken from the drivers that no partition has
     /// collected, in the order the turns wrote them.
     decided: Vec<(Handle, Terminal)>,
-    /// The record of the engines' fragments, armed while the clients live
-    /// unless a control planted its absence.
-    _exposing: Option<driver::Exposing>,
+    /// The driver's marks of the gets whose steps take a fragment, armed
+    /// while the clients live, with its record of the fragments' bytes
+    /// unless a control planted that record's absence.
+    _exposing: driver::Exposing,
 }
 
 thread_local! {
     /// A negative control's planted defect: the clients arm no record of
-    /// the engines' fragments, so no GET's exposed bytes reach the checker.
+    /// the bytes of the engines' fragments, so no GET's exposed bytes reach
+    /// the checker, while the marks still say which GETs took a fragment.
     static UNARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -112,7 +116,8 @@ impl Drop for Unarmed {
 }
 
 /// Plants, for the clients built on this thread while the returned guard
-/// lives, clients that arm no record of the engines' fragments.
+/// lives, clients that arm no record of the bytes of the engines'
+/// fragments.
 pub(super) fn unarmed() -> Unarmed {
     UNARMED.set(true);
     Unarmed
@@ -120,8 +125,8 @@ pub(super) fn unarmed() -> Unarmed {
 
 impl<'m> Clients<'m> {
     /// The clients over `drivers`, whose links to the owners are `nets`.
-    /// They arm the driver's record of the fragments its gets take, for
-    /// their life.
+    /// They arm the driver's marks of the gets whose steps take a fragment
+    /// and its record of the fragments' bytes, for their life.
     pub(super) fn new(
         drivers: [Driver<'m, Mux<'m>>; CLIENTS],
         nets: [Vec<Rc<RefCell<Net<'m>>>>; CLIENTS],
@@ -133,7 +138,11 @@ impl<'m> Clients<'m> {
             turned: [None; CLIENTS],
             pending: [Vec::new(), Vec::new()],
             decided: Vec::new(),
-            _exposing: (!UNARMED.get()).then(driver::expose),
+            _exposing: if UNARMED.get() {
+                driver::mark()
+            } else {
+                driver::expose()
+            },
         }
     }
 
@@ -190,8 +199,13 @@ impl<'m> Clients<'m> {
         }
         let at = self.decided.iter().position(|(held, _)| *held == handle)?;
         let (_, terminal) = self.decided.remove(at);
+        let handed = driver::take_handed(&terminal);
         let exposed = driver::take_exposed(&terminal);
-        Some(Decided { terminal, exposed })
+        Some(Decided {
+            terminal,
+            handed,
+            exposed,
+        })
     }
 
     /// Whether `client`'s collected operation `handle` has left its

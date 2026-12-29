@@ -64,23 +64,23 @@ fn texts(items: Vec<Text>) -> Value {
 /// with a `stated` of `unassigned`.
 const WRITTEN: [(usize, &str, &str); 5] = [
     (
-        176,
+        175,
         r"['a', '\u0378', '\udcff']",
         "['a', '\u{378}', '\\udcff']",
     ),
-    (197, r"kernel '\u0378\udcff'", "kernel '\u{378}\\udcff'"),
+    (196, r"kernel '\u0378\udcff'", "kernel '\u{378}\\udcff'"),
     (
-        271,
+        270,
         r"names machine aarch64, not the host's '\u0378'",
         "names machine aarch64, not the host's '\u{378}'",
     ),
     (
-        309,
+        308,
         r"devices ['0000:00:1f.0', '\u0378', '\udcff']",
         "devices ['0000:00:1f.0', '\u{378}', '\\udcff']",
     ),
     (
-        331,
+        330,
         r"names machine \u0378, not the host's '\u0378'",
         "names machine \\u0378, not the host's '\u{378}'",
     ),
@@ -142,7 +142,7 @@ const COUNTS: [(&str, [usize; 2]); 12] = [
     ("envelope_gaps", [63, 15]),
     ("function_gap", [40, 12]),
     ("manifest_refusal", [16, 6]),
-    ("mappings_identity", [27, 5]),
+    ("mappings_identity", [26, 5]),
     ("mappings_path", [16, 3]),
     ("ordinal", [11, 0]),
     ("platform_defect", [19, 5]),
@@ -221,11 +221,7 @@ fn the_recorded_file_names_the_commit_and_the_blobs_of_its_recording() {
 }
 
 #[test]
-fn the_constants_are_the_recorded_values() {
-    assert_eq!(
-        RECORDED.get("MAPPINGS_FORMAT").map(text),
-        Some(&Text::from(MAPPINGS_FORMAT))
-    );
+fn the_path_inputs_are_the_recorded_values() {
     let paths = Value::Array(
         PATH_INPUTS
             .iter()
@@ -235,18 +231,20 @@ fn the_constants_are_the_recorded_values() {
     assert_eq!(RECORDED.get("PATH_INPUTS"), Some(&paths));
 }
 
-/// `MAPPINGS_FORMAT` is the `FORMAT` that the binder's mappings reader declares, read from its source
-/// in place, so a format change there fails here.
 #[test]
-fn the_judge_accepts_the_format_the_binder_reads() {
+fn the_judge_accepts_each_format_the_binder_reads() {
     let source =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/bind/mappings.rs");
     let source = std::fs::read_to_string(&source).expect("the binder's mappings source reads");
-    let declared = regex::Regex::new(r#"(?m)^const FORMAT: &str = "(\d+)";$"#)
+    let declared = regex::Regex::new(r"(?m)^pub const READS: \(u32, u32\) = \((\d+), (\d+)\);$")
         .expect("the pattern compiles")
         .captures(&source)
-        .expect("mappings.rs declares FORMAT");
-    assert_eq!(MAPPINGS_FORMAT, &declared[1]);
+        .expect("mappings.rs declares READS");
+    let bound = |at: usize| declared[at].parse::<u32>().expect("a bound is a number");
+    let read: Vec<String> = (bound(1)..=bound(2))
+        .map(|format| format.to_string())
+        .collect();
+    assert_eq!(MAPPINGS_FORMAT.as_slice(), read);
 }
 
 /// An envelope whose observed fields read `approved <field>`, with one CPU feature, one PCI function
@@ -611,6 +609,7 @@ fn each_conjunct_of_the_mappings_identity_fails_alone() {
     let digest = "0000000000000000000000000000000000000000000000000000000000000000";
     let hex = "0123456789abcdef".repeat(4);
     assert!(identified("sha256", &format!(r#""{hex}""#)));
+    assert!(identified("format", r#""5""#));
     for (member, recorded) in [
         ("path", r#""/n""#.to_owned()),
         ("sha256", format!(r#""{digest}\n""#)),
@@ -618,7 +617,8 @@ fn each_conjunct_of_the_mappings_identity_fails_alone() {
         ("sha256", format!(r#""{digest}0""#)),
         ("sha256", format!(r#""{}""#, "g".repeat(64))),
         ("format", r#""3""#.to_owned()),
-        ("format", r#""5""#.to_owned()),
+        ("format", r#""6""#.to_owned()),
+        ("format", r#""45""#.to_owned()),
         ("format", "4".to_owned()),
     ] {
         assert!(!identified(member, &recorded), "{member} {recorded}");

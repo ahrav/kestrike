@@ -3,19 +3,21 @@
 //! arena.
 
 use std::cell::RefCell;
+use std::io;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode};
+use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode, PosturePort};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
     ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
     RegistrationStep, Unregistered,
 };
 use super::watchdog::{Shared, Supervisor, Timer, Watchdog};
+use crate::bind::Host;
 use crate::storage::device::Pools;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -112,6 +114,10 @@ struct State {
     /// `None` reports an IOMMU class that cannot be read.
     guest_iommu: Option<bool>,
     no_iommu: Option<bool>,
+    /// The host whose kernel files the two readings of FRAME-HELD take; `None` gives no contiguous memory and no soft offlining.
+    kernel: Option<Host>,
+    /// The count of those readings.
+    asked: u32,
     free_lists: u32,
     memlock: u64,
     /// Physical address offset per page in no-IOMMU mode; `None` reports no address.
@@ -144,6 +150,35 @@ struct State {
     /// The address and length each SPDK call and the external memory's unregister named, in call order.
     ranges: Vec<(Call, usize, usize)>,
     spdk: bool,
+    /// A case's pin of a range, its unpin, and its record of a frame read; with `None` each range reads as pinned by another holder and nothing is recorded.
+    pins: Option<PinScript>,
+    table: Option<Arc<TableCalls>>,
+}
+
+/// A case's pin of a range, its unpin of one, and its record of the range of each frame read.
+pub(super) struct PinScript {
+    /// Whether the call pinned the range, or the pin's error number.
+    pub(super) pin: Box<dyn Fn(usize, usize) -> Result<bool, i32>>,
+    pub(super) unpin: Box<dyn Fn(usize, usize)>,
+    pub(super) read: Box<dyn Fn(usize, usize)>,
+}
+
+/// Fakes on different threads can share `TableCalls` to detect overlapping external-memory table calls.
+#[derive(Default)]
+pub(super) struct TableCalls {
+    open: AtomicU32,
+    pub(super) ran: AtomicU32,
+    pub(super) overlapped: AtomicBool,
+}
+
+struct Noted(Option<Arc<TableCalls>>);
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        if let Some(calls) = &self.0 {
+            calls.open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -155,6 +190,8 @@ impl Fake {
             iova: IovaMode::Va,
             guest_iommu: Some(true),
             no_iommu: Some(false),
+            kernel: None,
+            asked: 0,
             free_lists: 1,
             memlock: u64::MAX,
             physical: None,
@@ -174,10 +211,39 @@ impl Fake {
             unmaps: Vec::new(),
             ranges: Vec::new(),
             spdk: false,
+            pins: None,
+            table: None,
         })))
     }
 
-    fn no_iommu() -> Self {
+    /// Leaves the port with no physical address for a page, as a page map that shows none.
+    pub(super) fn frameless(&self) {
+        self.0.borrow_mut().physical = None;
+    }
+
+    /// Gives the port a case's pin, unpin and record of frame reads.
+    pub(super) fn pins(&self, script: PinScript) {
+        self.0.borrow_mut().pins = Some(script);
+    }
+
+    pub(super) fn noting(&self, calls: &Arc<TableCalls>) {
+        self.0.borrow_mut().table = Some(calls.clone());
+    }
+
+    /// The one-millisecond sleep widens the window for another thread's table call to overlap.
+    fn table_call(&self) -> Noted {
+        let calls = self.0.borrow().table.clone();
+        if let Some(calls) = &calls {
+            if calls.open.fetch_add(1, Ordering::SeqCst) != 0 {
+                calls.overlapped.store(true, Ordering::SeqCst);
+            }
+            calls.ran.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Noted(calls)
+    }
+
+    pub(super) fn no_iommu() -> Self {
         let fake = Self::iommu();
         fake.physical();
         fake
@@ -205,12 +271,21 @@ impl Fake {
         (s.iova, s.guest_iommu, s.no_iommu) = (iova, guest_iommu, no_iommu);
     }
 
+    /// Has this fake judge the kernel files of `host`.
+    pub(super) fn over(&self, host: &Host) {
+        self.0.borrow_mut().kernel = Some(host.clone());
+    }
+
+    pub(super) fn asked(&self) -> u32 {
+        self.0.borrow().asked
+    }
+
     pub(super) fn fail(&self, call: Call, code: i32) -> &Self {
         self.0.borrow_mut().fail.push((call, code));
         self
     }
 
-    fn calls(&self) -> Vec<Call> {
+    pub(super) fn calls(&self) -> Vec<Call> {
         self.0.borrow().calls.clone()
     }
 
@@ -261,25 +336,53 @@ impl Fake {
     }
 }
 
-impl DmaPort for Fake {
-    fn iova_mode(&self) -> IovaMode {
-        self.0.borrow().iova
-    }
+impl PosturePort for Fake {
     fn guest_iommu(&self) -> Option<bool> {
         self.0.borrow().guest_iommu
     }
     fn vfio_no_iommu(&self) -> Option<bool> {
         self.0.borrow().no_iommu
     }
+    fn contiguous_memory(&self) -> io::Result<u64> {
+        let mut s = self.0.borrow_mut();
+        s.asked += 1;
+        s.kernel.as_ref().map_or(Ok(0), Host::contiguous_memory)
+    }
+    fn soft_offline(&self) -> io::Result<Option<bool>> {
+        let mut s = self.0.borrow_mut();
+        s.asked += 1;
+        (s.kernel.as_ref()).map_or(Ok(Some(false)), Host::soft_offline)
+    }
+}
+
+impl DmaPort for Fake {
+    fn iova_mode(&self) -> IovaMode {
+        self.0.borrow().iova
+    }
     fn free_memseg_lists(&self) -> u32 {
+        let _noted = self.table_call();
         self.0.borrow().free_lists
     }
     fn memlock_limit(&self) -> u64 {
         self.0.borrow().memlock
     }
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
+        let s = self.0.borrow();
+        s.pins
+            .as_ref()
+            .map_or(Ok(false), |script| (script.pin)(va, len))
+    }
+    fn unpin(&mut self, va: usize, len: usize) {
+        if let Some(script) = self.0.borrow().pins.as_ref() {
+            (script.unpin)(va, len);
+        }
+    }
     fn physical_addresses(&self, va: usize, page: usize, pages: usize) -> Result<Vec<u64>, usize> {
         let (offset, reversed) = {
             let s = self.0.borrow();
+            if let Some(script) = s.pins.as_ref() {
+                (script.read)(va, page * pages);
+            }
             (s.physical.ok_or(0usize)?, s.reversed)
         };
         Ok((0..pages)
@@ -295,6 +398,7 @@ impl DmaPort for Fake {
         page: usize,
     ) -> Result<(), i32> {
         assert_eq!(page, PAGE);
+        let _noted = self.table_call();
         let result = self.run(Call::ExtmemRegister { pages: iovas.len() });
         if result.is_ok() {
             let mut s = self.0.borrow_mut();
@@ -309,6 +413,7 @@ impl DmaPort for Fake {
             "SPDK must unregister while the external memory exists"
         );
         self.named(Call::ExtmemUnregister, va, len);
+        let _noted = self.table_call();
         let result = self.run(Call::ExtmemUnregister);
         if result.is_ok() {
             let mut s = self.0.borrow_mut();
@@ -325,6 +430,7 @@ impl DmaPort for Fake {
         self.named(Call::SpdkRegister, va, len);
         // SPDK records the region even when a later map callback fails, but
         // not when it refuses a busy or malformed range.
+        let _noted = self.table_call();
         let result = self.run(Call::SpdkRegister);
         self.0.borrow_mut().spdk = !matches!(result, Err(libc::EBUSY));
         result
@@ -335,6 +441,7 @@ impl DmaPort for Fake {
             "SPDK unregisters while the external memory exists"
         );
         self.named(Call::SpdkUnregister, va, len);
+        let _noted = self.table_call();
         let result = self.run(Call::SpdkUnregister);
         if result.is_ok() {
             self.0.borrow_mut().spdk = false;
@@ -356,6 +463,7 @@ impl DmaPort for Fake {
     /// page continues the length when its translation follows this one's by
     /// a page.
     fn spdk_translate(&self, va: usize, len: usize) -> Option<(u64, usize)> {
+        let _noted = self.table_call();
         let s = self.0.borrow();
         if !s.spdk {
             return None;
@@ -390,6 +498,7 @@ impl DmaPort for Fake {
         Some((iova + (va - start) as u64, size.min(len)))
     }
     fn dpdk_translations(&self, va: usize, page: usize, out: &mut [Option<u64>]) {
+        let _noted = self.table_call();
         let s = self.0.borrow();
         for (at, slot) in out.iter_mut().enumerate() {
             *slot = self
@@ -414,10 +523,10 @@ impl Fake {
     }
 }
 
-const IOMMU: DmaPolicy = DmaPolicy {
+pub(super) const IOMMU: DmaPolicy = DmaPolicy {
     allow_no_iommu: false,
 };
-const ALLOWLISTED: DmaPolicy = DmaPolicy {
+pub(super) const ALLOWLISTED: DmaPolicy = DmaPolicy {
     allow_no_iommu: true,
 };
 
@@ -428,7 +537,7 @@ pub(super) fn register<'a>(
     policy: DmaPolicy,
 ) -> Result<ArenaRegistration<'a>, RegistrationError> {
     ArenaRegistration::register_with(
-        env,
+        env.registrations(),
         arena.hold_registration(),
         policy,
         Box::new(fake.clone()),
@@ -579,7 +688,7 @@ pub(crate) fn undoing_behind<'a>(
 }
 
 /// The arena's release outcome: `Ok` when it unmapped, else the outstanding registration holds.
-fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32> {
+pub(super) fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32> {
     arena.release().map_err(|blocked| blocked.registrations)
 }
 
@@ -1591,6 +1700,7 @@ fn posture_selection_admits_exactly_the_two_supported_combinations() {
                     let observed = DmaObserved {
                         guest_iommu: Some(guest_iommu),
                         vfio_no_iommu: no_iommu,
+                        movable: None,
                     };
                     assert!(
                         expected.is_none() || observed.admitted(policy),
@@ -1618,7 +1728,10 @@ fn posture_selection_admits_exactly_the_two_supported_combinations() {
 /// What a start reads ahead of its environment is its port's two readings,
 /// each as the port gives it: every pair of the three readings of each,
 /// the unreadable one among them, comes back as it was set. The port's
-/// address mode stays undecided, as ahead of an environment.
+/// address mode stays undecided, as ahead of an environment. The port is
+/// asked for the kernel's moves of huge pages under the no-IOMMU posture
+/// alone, the one pair of an IOMMU class that lists no unit and VFIO in
+/// no-IOMMU mode.
 ///
 /// The case rejects a read that gives an unreadable observation as a
 /// definite one, or one observation in the other's place.
@@ -1629,11 +1742,14 @@ fn the_start_s_first_read_gives_each_of_the_port_s_two_readings_as_read() {
         for vfio_no_iommu in readings {
             let fake = Fake::iommu();
             fake.observe(IovaMode::Undecided, guest_iommu, vfio_no_iommu);
+            let no_iommu = (guest_iommu, vfio_no_iommu) == (Some(false), Some(true));
             let set = DmaObserved {
                 guest_iommu,
                 vfio_no_iommu,
+                movable: None,
             };
             assert_eq!(DmaObserved::read(&fake), set);
+            assert_eq!(fake.asked(), 2 * u32::from(no_iommu), "{set:?}");
         }
     }
 }
@@ -2304,7 +2420,8 @@ fn mapping_covers(pages: usize) {
 
     let fake = Fake::iommu();
     let mut registration =
-        ArenaRegistration::register_with(&env, hold, IOMMU, Box::new(fake.clone())).unwrap();
+        ArenaRegistration::register_with(env.registrations(), hold, IOMMU, Box::new(fake.clone()))
+            .unwrap();
     assert_eq!(registration.report().mode, DmaMode::Iommu);
     assert_eq!(
         fake.0.borrow().registered,

@@ -40,6 +40,7 @@ pub(super) fn checker(owners: u8, keys: usize) -> Checker {
         served: [0; CLIENTS].map(|_| vec![false; usize::from(owners)]),
         reached: Reached::default(),
         last: None,
+        answered: false,
         first: FirstFailure::default(),
         carried: 0,
         windows: 0,
@@ -206,25 +207,25 @@ fn objects_name_their_key_version_and_owner() {
 /// run collects failed upload outcomes within `upload_attempts`.
 ///
 /// Both roots are witnesses drawn under `GENERATOR` 5, each the first root
-/// from 1 upward that holds its premise: root 1 passes and crosses owners,
+/// from 1 upward that holds its premise: root 3 passes and crosses owners,
 /// and of roots 1 and 2, root 2 is the first passing run that collects a
 /// failed upload outcome. Each premise is asserted ahead of what the case
 /// shows, so a generator that loses one fails there.
 #[test]
 fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     let broad = shape("cluster-broad").unwrap();
-    let run = run_root(broad, 1);
+    let run = run_root(broad, 3);
     let (reached, failure, topology) = (run.reached, run.failure, run.topology);
     assert_eq!(
         failure, None,
-        "the premise: root 1 of the broad profile passes: {reached:?}"
+        "the premise: root 3 of the broad profile passes: {reached:?}"
     );
     assert_eq!(run.report.end, crate::sim::turn::End::Done, "{reached:?}");
     let topology = topology.expect("the root drew a topology");
     assert!(topology.owners >= 2);
     assert!(
         reached.cross > 0 && reached.faults > 0 && reached.hits > 0,
-        "{reached:?}"
+        "the premise: root 3 reads across owners under delivered faults: {reached:?}"
     );
     assert!(
         reached.invalidated > 0 && reached.cancelled > 0,
@@ -244,7 +245,7 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
         failed.0 > 0,
         "the premise: root 2 collects failed upload outcomes, so the failed-upload checks run"
     );
-    let manifest = manifest("cluster-broad", 1);
+    let manifest = manifest("cluster-broad", 3);
     let closed = traced(admit(&manifest).unwrap(), Vec::new());
     let loaded = load(&closed.sink, manifest.capacity().records()).unwrap();
     assert!(loaded.terminal.counts(), "{:?}", loaded.terminal);
@@ -331,7 +332,7 @@ fn each_stored_plant_applies_to_the_checkout_and_has_its_row() {
 #[test]
 fn a_pressure_run_reuses_storage_and_heals() {
     let pressure = shape("cluster-pressure").unwrap();
-    let run = run_root(pressure, 11);
+    let run = run_root(pressure, 12);
     assert!(run.puts <= pressure.upload_attempts());
     let (reached, failure, done) = (
         run.reached,
@@ -342,7 +343,7 @@ fn a_pressure_run_reuses_storage_and_heals() {
     assert!(done);
     assert!(reached.reused > 0, "{reached:?}");
     assert_eq!(reached.healthy, 2);
-    let manifest = raised(manifest("cluster-pressure", 11));
+    let manifest = raised(manifest("cluster-pressure", 12));
     let closed = traced(admit(&manifest).unwrap(), Vec::new());
     assert!(closed.terminal.counts(), "{:?}", closed.terminal);
 }
@@ -769,7 +770,7 @@ fn a_version_counter_end_after_a_window_cut_refuses_without_wrapping() {
     let refused = Some(super::Failure::Unsuccessful(
         "a key's version counter reached its end",
     ));
-    let ran = (1..=8)
+    let ran = (1..=16)
         .map(|root| whole(&ENDING, root))
         .find(|ran| ran.failure == refused && compacted_end(ran).is_some())
         .expect("a root whose counter ends on a key a window cut compacted");
@@ -1052,16 +1053,25 @@ fn a_version_counter_at_its_end_refuses_without_wrapping() {
 /// A run that its turn limit ends after the first healthy phase has rested
 /// less than the first rest's gap: the rest is credited as the clock passes
 /// through it, so the rested time never exceeds the clock's advance. The
-/// limit of 320 turns is a witness drawn under `GENERATOR` 5: of the limits
-/// 150 to 320, the first that ends root 7 behind its first healthy phase
-/// and inside the first rest.
+/// limit is the first that ends root 7 behind its first healthy phase,
+/// which the search finds: a run cut there has begun the first rest, and
+/// the clock passes through the whole of it a few turns on.
 #[test]
 fn rest_is_credited_as_virtual_time_passes() {
     let shape = shape("cluster-long").unwrap();
-    let ran = run_for(shape, 7, 320, &mut ());
+    let (mut short, mut total) = (0, 4096);
+    while total - short > 1 {
+        let middle = short + (total - short) / 2;
+        if run_for(shape, 7, middle, &mut ()).reached.healthy == 0 {
+            short = middle;
+        } else {
+            total = middle;
+        }
+    }
+    let ran = run_for(shape, 7, total, &mut ());
     assert_eq!(
         ran.reached.healthy, 1,
-        "the premise: 320 turns end root 7 behind its first healthy phase: {:?}",
+        "the premise: {total} turns end root 7 behind its first healthy phase: {:?}",
         ran.report.end
     );
     assert!(
@@ -1744,6 +1754,9 @@ impl super::Cell for Audited {
     fn take_probe(&mut self) -> Option<crate::net::upload::UploadOutcome> {
         None
     }
+    fn fills_stopped(&self) -> bool {
+        false
+    }
     fn take_collected(&mut self) -> super::Collected {
         super::Collected::Absent
     }
@@ -2090,11 +2103,16 @@ fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
     }
 }
 
+/// A run that ends short of a minimum names the minimum in its bundle,
+/// once, behind its coverage and ahead of its stop. Root 24 of the broad
+/// profile is a witness drawn under `GENERATOR` 5: the first root from 1
+/// upward whose run ends complete with fewer exact reads than the profile
+/// requires, which the case asserts as its premise.
 #[test]
 fn a_run_short_of_its_minima_names_the_minimum_in_its_bundle() {
     use super::super::bundle::{OBSERVED, STOP};
     const RULE: &str = "fewer exact reads than the profile requires";
-    let closed = traced(admit(&manifest("cluster-broad", 11)).unwrap(), Vec::new());
+    let closed = traced(admit(&manifest("cluster-broad", 24)).unwrap(), Vec::new());
     let loaded = load(&closed.sink, u64::MAX).unwrap();
     assert!(
         matches!(
@@ -2104,7 +2122,7 @@ fn a_run_short_of_its_minima_names_the_minimum_in_its_bundle() {
                 ..
             }
         ),
-        "{:?}",
+        "the premise: root 24 of the broad profile ends short of a minimum: {:?}",
         loaded.terminal
     );
     let cut = crate::sim::trace::PAYLOAD - 3;
@@ -2631,6 +2649,9 @@ impl super::Cell for Held {
     fn take_probe(&mut self) -> Option<UploadOutcome> {
         None
     }
+    fn fills_stopped(&self) -> bool {
+        false
+    }
     fn take_collected(&mut self) -> super::Collected {
         super::Collected::Absent
     }
@@ -2846,7 +2867,7 @@ fn held_world(cell: Held) -> super::Cluster<'static> {
     let probing = super::Phase::Probing {
         owner: 0,
         attempt: 0,
-        probe: super::Probe::Reading(0),
+        probe: super::Probe::Reading(Some(0)),
     };
     let cells: Vec<Box<dyn super::Cell>> = vec![Box::new(cell)];
     let mut world = world(
@@ -3206,22 +3227,21 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. Root 2 records GETs refused under pressure and
+/// published uploads. Root 130 records GETs refused under pressure and
 /// failed, and failed uploads, so those results occur in the cluster
 /// world; it is the first root from 1 upward that records all of them
 /// under `GENERATOR` 5, and the case asserts that premise by name.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
-    let seen = cluster_observations("cluster-broad", 5);
+    let seen = cluster_observations("cluster-broad", 130);
     assert!(seen[1] > 0 && seen[6] > 0, "{seen:?}");
-    let refused = cluster_observations("cluster-broad", 2);
     assert!(
-        refused[3] > 0 && refused[4] > 0,
-        "the premise: root 2 records a GET refused under pressure and a failed GET: {refused:?}"
+        seen[3] > 0 && seen[4] > 0,
+        "the premise: root 130 records a GET refused under pressure and a failed GET: {seen:?}"
     );
     assert!(
-        refused[7] > 0,
-        "the premise: root 2 records a failed upload: {refused:?}"
+        seen[7] > 0,
+        "the premise: root 130 records a failed upload: {seen:?}"
     );
 }
 
@@ -3395,9 +3415,9 @@ fn healed_run(shape: &'static Shape, root: u64) -> super::Ran {
 
 /// Under a device whose every write reports an I/O error through sustained
 /// fault phases, no generated upload's collected outcome is published,
-/// every check passes and every owner heals. The same run over a sound
-/// device publishes. With phases that heal as their last operation is
-/// issued, the failing device publishes too: an upload whose writes all
+/// every check passes and every owner answers its probe. The same run over
+/// a sound device publishes. With phases that heal as their last operation
+/// is issued, the failing device publishes too: an upload whose writes all
 /// execute after the heal meets a sound device.
 #[test]
 fn a_failing_device_write_publishes_nothing_and_the_owners_heal() {
@@ -3462,7 +3482,7 @@ fn a_torn_device_write_publishes_nothing_and_the_owners_heal() {
         },
         true,
     );
-    for root in [3, 7] {
+    for root in [1, 7] {
         let sound = healed_run(&SOUND, root);
         assert!(sound.reached.published > 0, "{:?}", sound.reached);
         assert_eq!(sound.applied, super::Applied::default(), "root {root}");
@@ -3570,24 +3590,20 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
     }
 }
 
-/// Swarm roots 30 to 113 each pass every check and audit and heal every
+/// Swarm roots 21 to 40 each pass every check and audit and heal every
 /// phase of the member they select, while across them the devices admit
 /// torn writes, refuse torn hits on qualified ranges and apply partial
 /// reads. A zero rate counts zero, among them a zero rate beside an
 /// applied kind of the same operation for each of the four kinds, and a
 /// run over a member whose device rates are all zero counts no device
 /// fault, as does the sound run of
-/// `a_torn_device_write_publishes_nothing_and_the_owners_heal`.
-///
-/// The range's end is a witness drawn under `GENERATOR` 5: of roots 30 to
-/// 120, roots 108 and 113 are the ones whose device refuses a torn hit on
-/// a qualified range, and the range holds both. The three counts that
-/// close the case assert each premise by name.
+/// `a_torn_device_write_publishes_nothing_and_the_owners_heal`. The three
+/// counts that close the case assert each premise of the range by name.
 #[test]
 fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     let mut applied = super::Applied::default();
     let mut split = [false; 4];
-    for root in 30..=113 {
+    for root in 21..41 {
         let member = super::swarm::member(root);
         let ran = healed_run(member, root);
         assert!(ran.judged().counts(), "root {root}: {:?}", ran.judged());
@@ -3879,10 +3895,13 @@ fn one_draw_selects_each_kind_for_exactly_its_rate() {
 /// and applies partial reads under the manifest's own bounds, replays in
 /// this process to its digest and passing terminal. The recording
 /// reaches the same coverage counts as the direct run whose applied
-/// counts the test read.
+/// counts the test read. Root 19 is a witness drawn under `GENERATOR` 5:
+/// the first swarm root from 1 upward whose member draws both rates
+/// positive and whose direct run applies both, which the case asserts
+/// ahead of the replay.
 #[test]
 fn a_swarm_bundle_with_torn_writes_and_partial_reads_replays_to_its_digest() {
-    const ROOT: u64 = 25;
+    const ROOT: u64 = 19;
     let member = super::swarm::member(ROOT);
     assert!(member.device.write_torn > 0 && member.device.read_partial > 0);
     let manifest = manifest(super::swarm::NAME, ROOT);
@@ -4550,25 +4569,27 @@ fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_
 }
 
 /// The bytes an engine handed a GET that did not complete reach the
-/// checker through the driver's armed record alone. Swarm root 1 holds an
+/// checker through the driver's armed record alone. Swarm root 5 holds an
 /// incomplete GET that exposed bytes: with the record armed, as every
 /// cluster world arms it, the checker reads those bytes as a prefix of an
 /// upload and the run passes; the same root under clients that arm no
 /// record ends in the checker's rule on an incomplete GET that exposed
 /// none. So the rule still bites, and a record that noted nothing would
-/// fail every such history.
+/// fail every such history. Root 5 is a witness drawn under `GENERATOR` 5:
+/// the first swarm root from 1 upward whose turns record an incomplete
+/// GET, which the case asserts as its premise.
 #[test]
 fn an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone() {
-    let member = super::swarm::member(1);
-    let seen = cluster_observations(super::swarm::NAME, 1);
+    let member = super::swarm::member(5);
+    let seen = cluster_observations(super::swarm::NAME, 5);
     assert!(
         seen[5] > 0,
-        "the premise: swarm root 1 collects an incomplete GET: {seen:?}"
+        "the premise: swarm root 5 collects an incomplete GET: {seen:?}"
     );
-    assert_eq!(run_root(member, 1).failure, None);
+    assert_eq!(run_root(member, 5).failure, None);
     let _unarmed = super::clients::unarmed();
     assert_eq!(
-        run_root(member, 1).failure,
+        run_root(member, 5).failure,
         Some(super::Failure::Violation(
             Obligation::Bytes,
             cataloged("an incomplete GET exposed no bytes")

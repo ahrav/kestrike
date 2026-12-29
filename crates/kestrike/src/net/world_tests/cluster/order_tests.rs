@@ -822,15 +822,15 @@ fn caught_as_drawn_and_idle_once_diverted(depth: u8, root: u64) {
 
 #[test]
 fn the_depth_1_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(1, 13);
+    caught_as_drawn_and_idle_once_diverted(1, 25);
 }
 
 #[test]
 fn the_depth_2_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(2, 13);
+    caught_as_drawn_and_idle_once_diverted(2, 34);
 }
 
 #[test]
 fn the_depth_3_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(3, 13);
+    caught_as_drawn_and_idle_once_diverted(3, 34);
 }

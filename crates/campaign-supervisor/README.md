@@ -602,8 +602,8 @@ included. Link draws and the turn controller's clock rule decide when a
 read or the publication report becomes ready. A GET accepted before P
 completes with version 0 when the owner serves its read after the
 publication, as when the links delay the read past it. In one probe of these three controls, roots 1 to 300 of each
-at generator version 5 and the default counts, the plant acted in 30, 12
-and 6 runs, and each of those runs was caught under the rule; at
+at generator version 5 and the default counts, the plant acted in 44, 22
+and 13 runs, and each of those runs was caught under the rule; at
 generator version 4 it acted in 14, 5 and 3.
 
 One order of the cache code was observed in no run of this controller: a
