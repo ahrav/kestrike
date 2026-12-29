@@ -2235,10 +2235,27 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let ends = delta - margin;
     let paced_s = ends / 6;
     page.states(&format!(
-        "**The changes that end a tenure:** {}, one for each delta block ahead of the roll's {margin}, where each \
-         change takes a block of its own.",
+        "**The changes that end a tenure that takes each block once:** {}, one for each delta block ahead of the \
+         roll's {margin}, where each change takes a block of its own.",
         grouped(ends)
     ));
+    page.states(
+        "A rate of changes adds no owner to that count by an owner's restarts: a tenure takes each delta block and \
+         each checkpoint slot again, so an owner ends no tenure under its own load",
+    );
+    page.states(
+        "the session store's owners of 28 and of 56 below, each with a standby named, ran one tenure to the run's \
+         stop, 678 s and 738 s, with no roll, and published each 60.0 s.",
+    );
+    page.states(
+        "It is of an owner whose every tenure meets one at its open and so takes each block once, on a shard on an \
+         EBS volume whose record names a standby.",
+    );
+    page.states(
+        "A rate that a document of this tree gives for small hits on `nvme` holds for objects on a unit of 16 GiB of \
+         the drive, in writing order, that has not been read past some 60 million blocks of 64 KiB since it was \
+         written. Past some 118 million such blocks the drive itself reads that unit slower, in a raw read as well.",
+    );
     page.states("The capture ceiling starts a pass once a quarter of the delta blocks stands above the tenure's checkpoint");
     page.states(&format!(
         "**The read of a warm start:** one command for each {} units of the checkpoint slot, at {UNIT_ENTRIES} \
