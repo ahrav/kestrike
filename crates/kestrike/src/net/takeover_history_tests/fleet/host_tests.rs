@@ -6252,12 +6252,90 @@ fn a_kept_command_and_its_rerun() -> Vec<Episode> {
     script
 }
 
+/// The script of [`a_kept_command_and_its_rerun`] with its rerun in the round of the hold: the rerun fires where the
+/// cell holds H1's activation hold of s3, ahead of any report of H1 that carries it. So the retry's bump of the
+/// record's attempt stands in the round the first activation held in, and no report period stands between them.
+fn a_kept_command_and_its_rerun_at_the_hold() -> Vec<Episode> {
+    let mut script = Scenario::LostAlone.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
+        scope: Vec::new(),
+        action: Action::KeepCommand(hosts::FAULTED),
+        heal: None,
+    });
+    script.push(Episode {
+        trigger: Trigger::When(|fleet| {
+            let mut held = fleet.cells[hosts::FAULTED].held.iter();
+            held.any(|(of, held)| *of == 1 && held.activation)
+        }),
+        scope: Vec::new(),
+        action: Action::Rerun(hosts::FAULTED),
+        heal: None,
+    });
+    script
+}
+
+/// The attempt named by the first witness that H0's agent addressed for s3 with H1 as the target's owner. H0's agent
+/// reads s3's record again at each commit a loop's actuation makes to it (`Fleet::reread_hosts`), and the commit
+/// that names H0 the shard's standby is the loop's last ahead of that witness. So the witness names the attempt the
+/// record held at that naming: the retry's where the retry's bump stands ahead of it, and the attempt the retry
+/// superseded where it stands behind.
+fn h0_s_first_witness_against_h1(report: &Report) -> Option<u32> {
+    let shard = hosts::FAULTED as u32 + 1;
+    let mut addressed = report.hosts.addressed_witnesses.iter();
+    let first = addressed
+        .find(|(_, from, of, target)| (*from, *of) == (H0, shard) && target.owner.get() == H1);
+    first.map(|(.., target)| target.attempts)
+}
+
+/// The rows of H0's standby periods over s3 that read a witness whose target names H1 owner: each row's refusal
+/// and the count of reservation commands its period logged.
+fn h0_s_periods_against_h1(report: &Report) -> Vec<(Option<&str>, usize)> {
+    let shard = hosts::FAULTED as u32 + 1;
+    let rows = (report.hosts.takeovers.iter()).filter(|row| (row.host, row.shard) == (H0, shard));
+    rows.filter(|row| {
+        (row.consumed.as_ref()).is_some_and(|read| read.nomination.3.owner.get() == H1)
+    })
+    .map(|row| (row.refused.as_deref(), row.commands.len()))
+    .collect()
+}
+
+/// A first format of a replacement that still runs when its standby takes a witness for the format's own attempt
+/// hands the replacement to that standby. H1's fresh activation of s3 holds at a kept command, and its retry starts
+/// in the round of the hold (`a_kept_command_and_its_rerun_at_the_hold`), so the retry's bump to `E = 2` stands in
+/// that round, ahead of the commit by which the loop names H0 the shard's standby and of the read H0 makes at it.
+/// H0's witnesses then name the retry's attempt. From the retry's `Starting` status H1 reads unhealthy, H0's
+/// detector declares it, and a period of H0's wait takes the shard over at `E = 3` while H1's format of the
+/// replacement runs: H1 never serves s3. The hand-over is H0's own, by its detector and its witness: the loop's
+/// count of a host's unhealthy reports (`UNHEALTHY_REPORTS`) judges the host of a standby or of a census slot and
+/// takes no shard from its owner.
 #[test]
-fn a_first_format_that_outlasts_the_loop_s_unhealthy_bound_hands_the_replacement_to_its_standby() {
-    let report = scripted(&Config::lost_alone(1), a_kept_command_and_its_rerun());
+fn a_first_format_that_runs_past_its_standby_s_witness_hands_the_replacement_to_its_standby() {
+    let report = scripted(
+        &Config::lost_alone(1),
+        a_kept_command_and_its_rerun_at_the_hold(),
+    );
     assert_eq!(report.recon.restarts, 0);
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     let s3 = &report.shards[hosts::FAULTED];
+    assert_eq!(
+        h0_s_first_witness_against_h1(&report),
+        Some(2),
+        "the retry's bump stands ahead of the read H0 makes at its naming"
+    );
+    let periods = h0_s_periods_against_h1(&report);
+    let (acquired, stopped) = periods.split_last().expect("H0's periods over s3");
+    assert_eq!(acquired.0, None, "the last period acquires: {periods:?}");
+    assert!(
+        !stopped.is_empty() && stopped.iter().all(|row| *row == (Some("Stopped"), 0)),
+        "each period ahead of it stops with no command: {periods:?}"
+    );
+    let formatted = (s3.recoveries.iter()).any(|served| served.host.get() == H1);
+    assert!(
+        !formatted,
+        "H1's format runs past the hand-over and serves nothing: {:?}",
+        s3.recoveries
+    );
     let served = s3.recoveries.last().map(|served| served.host);
     assert_eq!(
         (last.owner.get(), last.attempts, served, report.credit()),
@@ -6335,8 +6413,19 @@ fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
 /// at least twice behind held ends; no start of H0, the shard's standby, stands behind a held end; and behind the
 /// replacement H1's fresh activation holds at a kept command. The next incarnation of each named held process starts
 /// under the arm, so the activation's retry serves s3 cold at `E = 2`, as the scripted rerun's does, and the lone
-/// loss earns its credit. Each start behind a `Held` end
-/// stands [`HELD_RERUN_ROUNDS`] rounds or more behind the round the held run ended: the queue holds the entry to
+/// loss earns its credit.
+///
+/// The arm's count here is `ARM_ROUNDS`, a report period and the count the arm's other cases state
+/// ([`HELD_RERUN_ROUNDS`]). By the runs of this script the loop names H0 standby of s3 at most one report period
+/// behind the loss flip: eight rounds behind it, or at the first tick at H1's next report where no report of H1
+/// falls inside those rounds. H0 reads the record at that naming. The retry starts `ARM_ROUNDS` behind the hold,
+/// so its bump to `E = 2` stands behind that read: H0's witnesses name `E = 1`, the attempt the retry superseded,
+/// and each period that reads one stops with no command, while H1's format runs and serves. What the case does
+/// not show: at the product's own ratio, eight rounds to a report period of ten, the retry's bump and the standby's
+/// read fall within one round of each other, and the phase of the replacement's report decides which host serves;
+/// both ends pass every rule.
+/// Each start behind a `Held` end
+/// stands `ARM_ROUNDS` rounds or more behind the round the held run ended: the queue holds the entry to
 /// that round, which is the earliest the host loop runs it. The host log's count of reruns reads those starts
 /// and the starts behind a `Refused` end together, less one, the activation's retry, which the activation's own
 /// turn runs outside the queue of refused processes. The case prints the shard's attempts beside the count and
@@ -6346,6 +6435,7 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
  {
     use super::supervised::Supervised;
     use crate::failover::report::Ended;
+    const ARM_ROUNDS: u64 = hosts::REPORT_ROUNDS + HELD_RERUN_ROUNDS;
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
@@ -6353,8 +6443,18 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
         action: Action::KeepCommand(hosts::FAULTED),
         heal: None,
     });
-    let ran = played_rerunning(&Config::lost_alone(1), script, Some(HELD_RERUN_ROUNDS));
+    let ran = played_rerunning(&Config::lost_alone(1), script, Some(ARM_ROUNDS));
     let report = ran.expect("a run inside the limits");
+    assert_eq!(
+        h0_s_first_witness_against_h1(&report),
+        Some(1),
+        "the read H0 makes at its naming stands ahead of the retry's bump"
+    );
+    let periods = h0_s_periods_against_h1(&report);
+    assert!(
+        !periods.is_empty() && periods.iter().all(|row| *row == (Some("Stopped"), 0)),
+        "each period that reads a witness for the superseded attempt stops with no command: {periods:?}"
+    );
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
     assert_eq!(
@@ -6368,7 +6468,7 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     let behind = starts_behind_a_hold(s3);
-    let early = |&&(_, held, next): &&(u64, u64, u64)| next < held + HELD_RERUN_ROUNDS;
+    let early = |&&(_, held, next): &&(u64, u64, u64)| next < held + ARM_ROUNDS;
     assert_eq!(behind.iter().find(early), None, "{behind:?}");
     let hosts: BTreeSet<u64> = behind.iter().map(|&(host, ..)| host).collect();
     assert_eq!(hosts, BTreeSet::from([H1, H3]), "{behind:?}");
