@@ -233,7 +233,7 @@ fn operator_serving(
     })
 }
 
-pub(super) const SHAPE: AttachShape = AttachShape::EBS;
+pub(super) const SHAPE: AttachShape = AttachShape::expected(AttachShape::UNMAPPED, CHUNK);
 
 pub(super) const CHUNK: u32 = 8192;
 
@@ -591,10 +591,13 @@ pub(super) fn storage_config(
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
         payload_parts: 1,
+        best_fit: false,
+        hold_full: false,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
         block_roots: 0,
+        kept_tails: 0,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
         nodes,
@@ -1178,6 +1181,10 @@ impl crate::bind::Metadata for Asked<'_> {
             });
         }
         got
+    }
+
+    fn cover(&self, until: Instant) -> std::io::Result<()> {
+        self.metadata.cover(until)
     }
 }
 
@@ -2301,6 +2308,10 @@ mod attach_refusal_tests {
                 _ => Ok("answered".to_owned()),
             }
         }
+
+        fn cover(&self, _: std::time::Instant) -> io::Result<()> {
+            Err(io::ErrorKind::InvalidInput.into())
+        }
     }
 
     #[test]
@@ -2498,6 +2509,12 @@ mod attach_refusal_tests {
                 Ok("answered".to_owned())
             ],
             "two reads fail, then one answers, each reply as the service gave it"
+        );
+        let covered = first.cover(std::time::Instant::now());
+        assert_eq!(
+            covered.map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidInput),
+            "the service's own answer on its session"
         );
         assert_eq!(
             attach_refusal(&az, first.failed()),

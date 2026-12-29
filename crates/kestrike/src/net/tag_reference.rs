@@ -64,6 +64,32 @@ pub fn put_data_tag(key: &[u8], endpoint: u32, header: &[u8], body: &[u8]) -> [u
     tag(key, endpoint, 1, header, &digest)
 }
 
+/// The header tag's MAC input is 116 bytes.
+///
+/// # Panics
+///
+/// - If `header` holds fewer than 192 bytes.
+pub fn header_tag_input(endpoint: u32, direction: u8, header: &[u8]) -> Vec<u8> {
+    let mut input = Vec::new();
+    input.extend_from_slice(&endpoint.to_be_bytes());
+    input.push(direction);
+    input.extend_from_slice(&header[168..176]);
+    input.extend_from_slice(&[0x48, 0, 0]);
+    input.extend_from_slice(&header[8..72]);
+    input.extend_from_slice(&header[88..96]);
+    input.extend_from_slice(&header[104..112]);
+    input.extend_from_slice(&header[164..168]);
+    input.extend_from_slice(&header[176..192]);
+    input
+}
+
+pub fn header_tag(key: &[u8], endpoint: u32, direction: u8, header: &[u8]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let input = header_tag_input(endpoint, direction, header);
+    out.copy_from_slice(&hmac_sha256(key, &input)[..16]);
+    out
+}
+
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {

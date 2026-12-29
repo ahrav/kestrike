@@ -301,6 +301,13 @@ impl RunningCrc {
 
     #[cfg(target_arch = "aarch64")]
     #[inline]
+    #[target_feature(enable = "crc")]
+    pub(crate) fn through_instructions(register: u32, bytes: &[u8]) -> u32 {
+        crc_words(register, bytes)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
     pub(crate) fn word_shift(words: usize) -> u32 {
         WORD_SHIFT[words]
     }

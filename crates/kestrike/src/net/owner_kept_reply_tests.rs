@@ -80,7 +80,7 @@ fn scene<R>(authority: ServingAuthority, loaded: bool, body: impl FnOnce(Scene<'
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 61, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 61, [Faults::default(); 2]);
     let stand = (authority, loaded);
     let scoped = controls.scope(&buffers);
     let (owner, control) = started(OWNER, &storage, scoped, &receive, stand, vec![owner_end]);
@@ -732,7 +732,7 @@ fn a_kept_challenge_that_reaches_a_client_in_its_backoff_yields_one_activation()
     let mut budget = EngineBudget::new(1 << 24);
     let view = PacketPool::new(&packets, crate::storage::PoolKind::PacketReceive, 8).unwrap();
     let releases = Releases::new(shape.request_slots, &mut budget).unwrap();
-    let (end, owner_end, net) = network(64, 8384, 62, [Faults::default(); 2]);
+    let (end, owner_end, net) = network(64, 8400, 62, [Faults::default(); 2]);
     let stand = (ServingAuthority::fixture(), true);
     let scoped = controls.scope(&buffers);
     let (mut owner, control) = started(OWNER, &storage, scoped, &receive, stand, vec![owner_end]);
@@ -906,9 +906,9 @@ fn each_peer_s_slot_is_judged_against_its_own_pending_handshake() {
         let receive = pool();
         let pools = [pool(), pool()];
         let releases = [(); 2].map(|()| Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap());
-        let (first_end, first_owner_end, first_net) = network(64, 8384, 63, [Faults::default(); 2]);
+        let (first_end, first_owner_end, first_net) = network(64, 8400, 63, [Faults::default(); 2]);
         let (second_end, second_owner_end, second_net) =
-            network(64, 8384, 64, [Faults::default(); 2]);
+            network(64, 8400, 64, [Faults::default(); 2]);
         let stand = (ServingAuthority::fixture(), true);
         let ends = vec![first_owner_end, second_owner_end];
         let scoped = controls.scope(&buffers);

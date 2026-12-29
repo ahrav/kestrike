@@ -170,7 +170,7 @@ fn owners_with(
     let mut cells = Vec::new();
     for (at, receive) in pools.iter().enumerate() {
         let link = seed.rotate_left(at as u32 + 1);
-        let (end, owner_end, net) = network(64, 8384, link, Default::default());
+        let (end, owner_end, net) = network(64, 8400, link, Default::default());
         ends.push(end);
         cells.push(Cell {
             owner: None,
@@ -187,7 +187,7 @@ fn owners_with(
             hellos: BTreeSet::new(),
         });
     }
-    let (stray, _far, stranger) = network(64, 8384, seed.rotate_left(40), Default::default());
+    let (stray, _far, stranger) = network(64, 8400, seed.rotate_left(40), Default::default());
     let memory = DriverMemory {
         receive: &receive,
         endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
@@ -3073,8 +3073,8 @@ fn the_hub_behind_its_turns() {
     let packets = test_arena(16, 16384);
     let kind = crate::storage::PoolKind::PacketReceive;
     let receive = PacketPool::new(&packets, kind, 8).unwrap();
-    let (first, _far, a) = network(64, 8384, 1, Default::default());
-    let (second, _other, b) = network(64, 8384, 2, Default::default());
+    let (first, _far, a) = network(64, 8400, 1, Default::default());
+    let (second, _other, b) = network(64, 8400, 2, Default::default());
     let hub = Hub::new(Mux::new(vec![first, second]), &receive, 8, 2);
     let mut ports = [0, 1].map(|at| Port::new(&hub, PeerId(at)));
     fn polled<'m>(
