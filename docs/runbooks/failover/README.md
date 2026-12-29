@@ -270,7 +270,9 @@ The entry of a recorded rehearsal then takes these members:
   a gap. `NOT_MET`: the rehearsal did not reach the outcome. `INVALID`: the
   rehearsal does not count, as where its environment was not the one its rung
   names. A run by the runbook's author is no rehearsal and enters no entry:
-  `check` refuses an entry whose executor is its author.
+  `check` refuses an entry whose executor is its author. It compares the two
+  handles as texts, with letter case, blanks around them and one leading `@`
+  set aside, and knows no person: a full name beside a handle goes in.
 - The `sha256` of each action is the SHA-256 of the file its `path` names.
 
 A page can be the file of more than one entry: `RB-blocker.md` is the file of
