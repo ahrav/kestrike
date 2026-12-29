@@ -321,7 +321,12 @@ traffic and that the rehearsal alone uses. At `game-day` the executor runs
 each step as written in staging, inside a run of a package of the game-day
 catalog and against the fault that package injects. An entry lists the rungs
 its rehearsal reached; `check` takes the list as the recorder's word and reads
-no rehearsal record.
+no rehearsal record. It holds the word to two facts of the tree, and each keeps
+the `runbooks` gate open. A `game-day` rung stands only where a package of the
+game-day catalog lists the runbook, injects a fault (its `mode` is no
+`tabletop`) and is not blocked. A plain `VERIFIED` at a live rung stands only
+where no Action of the page opens with `TBD - BLOCKS EXECUTION`. Nobody checks
+an `isolated-live` rung of another page, nor the members of `rehearsal`.
 
 `bash scripts/tool.sh readiness pin` then writes `runbooks_sha256` from the
 changed index. `check` refuses the first member it cannot take and names it.
@@ -329,6 +334,14 @@ Behind the refusal of a `verified_revision` that is no commit, such as the
 runbook's `Revision` number, and of a `rehearsal` of other keys, such as one
 without `record_sha256`, a second line, `readiness: the runbook index: `,
 names the member at fault as a path from the index's top.
+
+Close the recording with one read: `.runbooks[<id>]` in the document that
+`readiness check` prints is the `status` you wrote. Where it reads `STALE`,
+the recorded digests cover other bytes than the tree holds. `check` ends at
+exit 0 for that too, with an empty standard error, and the runbook's header
+keeps its word. So a header that reads `VERIFIED` says what the last recorder
+wrote; whether it still holds is this one read, and a reader who relies on the
+word takes it first.
 
 ## Changing a runbook or the rows it answers
 
