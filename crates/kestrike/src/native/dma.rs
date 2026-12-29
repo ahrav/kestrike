@@ -200,6 +200,20 @@ impl DmaObserved {
         }
     }
 
+    pub fn of_host() -> Self {
+        Self::read(&NativeDma)
+    }
+
+    /// `contained` returns `true` for a guest IOMMU unit with VFIO in its IOMMU mode, and `false` where either
+    /// observation is unreadable.
+    pub(crate) fn contained(self) -> bool {
+        (self.guest_iommu, self.vfio_no_iommu) == (Some(true), Some(false))
+    }
+
+    pub fn listed(self, policy: DmaPolicy) -> bool {
+        policy.allow_no_iommu && !self.contained()
+    }
+
     /// Whether a registration on this posture can give a device a page's
     /// frame as its address, by the rule's one no-IOMMU row: `Some(true)`
     /// for no guest IOMMU unit with VFIO in its no-IOMMU mode, on which the
