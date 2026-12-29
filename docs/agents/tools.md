@@ -3423,8 +3423,8 @@ bash scripts/tool.sh peak-rss own RECORD NAME BOUND_MIB TREE_BOUND_MIB
 bash scripts/tool.sh peak-rss holds DIRECTORY
 ```
 
-`run` starts BINARY with ARGS and the caller's environment less `PEAK_RSS_RECORD`, `PEAK_RSS_HOLD` and
-`PEAK_RSS_OUTCOMES`,
+`run` starts BINARY with ARGS and the caller's environment less `PEAK_RSS_RECORD`, `PEAK_RSS_HOLD`,
+`PEAK_RSS_OUTCOMES` and `PEAK_RSS_THREADS`,
 in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and appends
 `<basename>\t<exit N | signal N>\t<peak KiB>` to the file `PEAK_RSS_RECORD` names. That peak is the
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
@@ -3500,7 +3500,10 @@ each leave no record, and `run` then says
 `peak-rss: no outcome record of <basename> in PEAK_RSS_OUTCOMES=<directory>: <cause>` on standard
 error. A temporary directory that takes no file and a basename outside UTF-8 leave no record without
 that line. Each of the five leaves the tool's end as stated above. A manifest that cannot be read or parsed ends
-`run` with exit 1 ahead of the start. The cases stand in
+`run` with exit 1 ahead of the start. Where `PEAK_RSS_THREADS` holds `<target>=<count>` and such a BINARY
+is that target's, `run` gives it the words `--test-threads` and the count behind the log's, and libtest
+refuses a count that is no positive number. Every other BINARY keeps the thread count of its environment
+and ARGS. The cases stand in
 `crates/kestrike-tools/tests/peak_rss/outcomes.rs` and in
 `crates/kestrike-tools/src/peak_rss/peak_rss_tests.rs`.
 
