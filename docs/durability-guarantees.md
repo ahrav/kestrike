@@ -13,7 +13,9 @@ citation of one of the three resolves in the tree that holds the citing text. Th
 next tenure, which this record names and does not quote, are later than the commit above and resolve in that
 tree as well. So does the wait of a planned transfer for its writes, `Planned::wrote_out` of
 `crates/kestrike/src/failover/planned/machine.rs`. So do the places of the count of the inserts that a replay
-leaves out for their extents, which the row of that loss names and does not quote.
+leaves out for their extents, which the row of that loss names and does not quote. So does the second use of
+a checkpoint slot by a tenure of every reach, which the section on the limit of a tenure's captures names in
+`Duties::begin` of `crates/kestrike/src/host/duties.rs` and does not quote.
 Every other place resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
@@ -1216,18 +1218,28 @@ assumptions are that row's lists, with what the grid's rules give beside every l
 
 ## The limit of a tenure's captures
 
-A tenure of `Shared` reach publishes at most as many captures as the volume's recorded layout has checkpoint
-slots, and every point of this section speaks of that reach. A tenure whose shard only its own host reaches
-takes a slot again behind its own settled publications (`docs/DECISIONS.md`, the entry of 2026-12-28 on such a
-tenure: "a tenure of `Shared` reach keeps each block and each slot once"). Refusing a
+A tenure of every reach takes a checkpoint slot again once its settled set names that slot no more, so its
+slots bound the count of its captures only once that second use has ended (`docs/DECISIONS.md`, the entry of
+2026-12-28 that opens "What one bad end of a write leaves a tenure.":
+"A tenure of every reach writes its journal's units and its checkpoint slots a second time behind its own completions").
+The first write of the tenure's metadata area that ends without a success that the device posted ends the
+second use for the rest of the tenure (the same entry:
+"behind one bad end a written slot is taken no more, and a stage in such a slot is not published."). From that
+write on the tenure publishes at most as many captures as the volume's recorded layout has checkpoint slots
+that the tenure has not written, and every point of this section speaks of a tenure whose second use has
+ended. The places of the second use are `PossiblyNamed::reuses` of
+`crates/kestrike/src/storage/checkpoint.rs`, the set that `Duties::begin` of
+`crates/kestrike/src/host/duties.rs` builds for a tenure of every reach, and the call of
+`PossiblyNamed::stray` in `Duties::turn`, which this record names and does not quote. Refusing a
 capture at the limit changes no member and is no loss: the section on losses holds no row for it, and no
 object's absence is accounted to it.
 
 - **The limit.** K is the count of checkpoint slots of the volume's recorded layout
   (`crates/kestrike/src/failover/records.rs`, `Layout`:
   "The volume's prefix layout: `M` metadata units, `K` checkpoint slots of `S` units, and the entry cap `N_max`."),
-  and a tenure of `Shared` reach over K slots publishes at most K captures (`crates/kestrike/src/storage/checkpoint.rs`, the
-  module's invariants, `QuarantineUntilBarrier`: "a tenure of `K` slots publishes at most `K` captures").
+  and a tenure whose second use ended ahead of its first stage publishes at most K captures over K slots: a
+  reservation of such a tenure takes no quarantined slot (`crates/kestrike/src/storage/checkpoint.rs`,
+  `PossiblyNamed::free_slot` over the slots that no new reservation may take, named with no quotation).
   A tenure can publish fewer. A stage is one capture's staged checkpoint. It reserves a slot outside the
   possibly named set and outside the quarantine (`ReservedBeforeWrite`:
   "reserves one slot outside the set and the quarantine for one"), and a stage that
@@ -1277,8 +1289,8 @@ object's absence is accounted to it.
   a later own exact-version write of the shard record (`crates/kestrike/src/storage/checkpoint.rs`, `publish`:
   "storage from running between that read and the settlement of this Publish's write: the store's acknowledged"
   "outcome for it, or the acknowledged success of a later own exact-version write, after which it cannot commit. A").
-  On `Shared` reach K is reached only where each stage that wrote a unit reaches its Publish and that Publish commits
-  (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure"). Under
+  Such a tenure reaches K only where each stage that wrote a unit reaches its Publish and that Publish commits,
+  since each slot then takes at most one reservation whose stage wrote a unit. Under
   the owner's duties, K is reached only where every capture's Publish settles, except the tenure's last, which
   can commit with its reply lost and stay unsettled (`publish`:
   "write whose outcome is unknown stays unsettled when this call returns."). After a Publish's store error
@@ -1301,7 +1313,7 @@ object's absence is accounted to it.
   "withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next").
   The rules of the set alone ask less, since a later write's success settles the set over an earlier write,
   in the words of `PossiblyNamed::succeeded` above.
-- **The reason.** On `Shared` reach a slot that the tenure wrote and that leaves the possibly named set is quarantined for the
+- **The reason.** A slot that the tenure wrote and that leaves the possibly named set is quarantined for the
   rest of the tenure, because an earlier attempt may still land on it
   (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`:
   "a slot this tenure wrote that leaves the set" and "an earlier attempt may still land on it,"). The slot
@@ -1316,10 +1328,9 @@ object's absence is accounted to it.
   "on the END premise that the tenure's fence ended every earlier attempt."). The start's slot goes free once.
   The set holds it as the start's slot only while it stays in the set, and once it has left, a capture that
   writes a unit to it makes it a slot that the tenure wrote (`crates/kestrike/src/storage/checkpoint.rs`,
-  `PossiblyNamed`, the field `fenced`: "The slot named at the tenure's start while it stays in the set."). On
-  `Shared` reach each slot takes at most one reservation whose stage wrote a unit, so the start's slot counts among the K
-  (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure";
-  `PossiblyNamed::release_stage`: "quarantining its slot when a unit write exposed it.").
+  `PossiblyNamed`, the field `fenced`: "The slot named at the tenure's start while it stays in the set."). Once
+  the second use has ended each slot takes at most one reservation whose stage wrote a unit, so the start's slot counts among the K
+  (`PossiblyNamed::release_stage`: "quarantining its slot when a unit write exposed it.").
 - **At the limit.** A capture start with no free slot is refused before its pass starts, and so before any
   unit is submitted: the capture start asks the set for a free slot and refuses when it has none
   (`crates/kestrike/src/storage/checkpoint.rs`, `PossiblyNamed::free_slot`:
@@ -1408,7 +1419,7 @@ object's absence is accounted to it.
   "With either builder missing no bound roll starts").
 - **What it costs.** Once every slot but the one that the store names, if it names one, is quarantined, the
   tenure publishes no later capture: a quarantined slot stays so for the rest of the tenure, in the words of
-  `QuarantineUntilBarrier` that the point on the limit quotes. A capture's Publish writes its cut into the
+  `QuarantineUntilBarrier` that the point on the reason quotes. A capture's Publish writes its cut into the
   shard record (`crates/kestrike/src/storage/checkpoint.rs`, `VerifiedBeforePublish`:
   "It writes the proof's suffix cut"), so no later capture of the tenure moves the cut. A suffix that still
   admits mutations can grow toward its bound in that time
@@ -1440,11 +1451,10 @@ object's absence is accounted to it.
   starts cold and does not restore that fill (`crates/kestrike/src/net/put.rs`, `publish`:
   "put.reply(serve, None, Kind::PutResult, None, 0);"; `crates/kestrike/src/storage/volume/warm.rs`,
   `WarmSource::new`: "record naming no checkpoint, whose tenure starts cold").
-- **What would lift it.** An in-tenure barrier that ends the tenure's earlier attempts on a slot
-  (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`: "a longer tenure needs"
-  "an in-tenure barrier that frees the quarantine."). Production runs no such barrier (the same rule:
+- **What lifts it.** Nothing inside the tenure: behind a write that ended without a posted success an earlier
+  attempt may still land on a slot (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`:
   "and no in-tenure barrier ends such attempts."). The start of the next tenure ends those attempts by the step
-  of its road, so a tenure's set starts with no slot quarantined (`PossiblyNamed::new` of the same file). At a
+  of its road, so a tenure's set starts with no slot quarantined and with its second use (`PossiblyNamed::new` of the same file). At a
   same-host restart the step is the disable of the controller in the start's connect behind a killed process and the
   ended owner's own drain behind an orderly end (STOPPED-ENDS-LANDING for both), at a
   takeover the detach of the lost host's instance (FENCE-EXCLUSION, with END-foreign beside it), at a planned
@@ -1502,8 +1512,8 @@ object's absence is accounted to it.
   mutex defers, or that is refused, leaves the publication due, and the pass captures the membership at its
   later start; a start refused on every try leaves no pass. Under a ceiling that is already due as the open
   settles, the ceiling would start a pass on that turn as well, and the rule brings no start forward. Where it
-  publishes, the pass at the open is one of the tenure's K
-  captures, in the words of `QuarantineUntilBarrier` that the point on the limit quotes. A pass at the open
+  publishes, the pass at the open is one of the K
+  captures of a tenure whose second use has ended, by the point on the limit. A pass at the open
   that ends unpublished behind a unit write of its stage leaves that stage's slot quarantined for the rest of
   the tenure, and one that ends ahead of its first unit write leaves the slot free
   (`crates/kestrike/src/host/duties_capture.rs`, the module's documentation:
