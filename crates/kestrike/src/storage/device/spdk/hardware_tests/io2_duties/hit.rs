@@ -64,6 +64,7 @@ pub(super) struct HitSpan<'r> {
     /// The span's requests that ended, by their ends.
     counts: Counted,
     waits: bool,
+    load_refused: u64,
     cut: Option<Cut>,
 }
 
@@ -88,6 +89,8 @@ pub(super) struct Left {
     pub(super) used: u32,
     /// Whether a poll of the thread's helpers' pools waits for a running job, read at the span's opening.
     pub(super) waits: bool,
+    /// The load's fills that the owner refused, each of which was sent again.
+    pub(super) load_refused: u64,
 }
 
 impl<'r> HitSpan<'r> {
@@ -111,6 +114,7 @@ impl<'r> HitSpan<'r> {
             samples,
             counts: Counted::default(),
             waits: true,
+            load_refused: 0,
             cut: None,
         })
     }
@@ -163,6 +167,7 @@ impl<'r> HitSpan<'r> {
         self.passes.turn(at_us, turn);
         self.stage = match self.stage {
             Stage::Loads if ended => {
+                self.load_refused = self.front.counts().fills_refused;
                 self.samples.end(at_us)?;
                 Stage::Loaded
             }
@@ -221,6 +226,7 @@ impl<'r> HitSpan<'r> {
             samples: self.samples,
             used: self.passes.named(),
             waits: self.waits,
+            load_refused: self.load_refused,
         };
         (left, self.passes)
     }

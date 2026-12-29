@@ -406,6 +406,7 @@ fn left() -> (Left, Plan) {
         samples,
         used: 5,
         waits: false,
+        load_refused: 3,
     };
     (left, Plan::new(&shape(), &[24], 24, 8).unwrap())
 }
