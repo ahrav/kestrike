@@ -1515,6 +1515,7 @@ where
         });
         match owed {
             Ok(true) | Err(CaptureError::Unavailable) => {}
+            Ok(false) if owner.fills_unrecorded() => {}
             Ok(false) | Err(_) => break,
         }
         owner.drain(DrainStage::Mutations, at);

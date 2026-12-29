@@ -4028,7 +4028,7 @@ impl<'m> PutCore<'m> {
         );
         match published {
             Ok(lease) => {
-                volume.keep_pending(lease);
+                drop(lease);
                 self.report.published += 1;
                 self.report.ready_to_published_us += now_us.saturating_sub(put.ready_us);
                 put.reply(serve, None, Kind::PutResult, None, 0);

@@ -70,6 +70,7 @@ impl TailPlace {
 const SET: u64 = 1 << 40;
 const PENDING: u64 = 1 << 41;
 const ANSWERS: u64 = 1 << 42;
+const LOST: u64 = 1 << 43;
 const _: () = assert!(LOCATOR_START_LIMIT <= SET);
 
 /// One word a slot, which names the tail unit the slot's object joined.
@@ -104,9 +105,16 @@ impl TailPlaces<'_> {
         self.0[slot].fetch_or(ANSWERS, Ordering::Relaxed);
     }
 
-    /// The page's end came ahead of the fill's publication, which then records its INSERT itself.
-    pub(super) fn unanswer(&self, slot: usize) {
-        self.0[slot].fetch_and(!ANSWERS, Ordering::Relaxed);
+    pub(super) fn end_row(&self, slot: usize, place: TailPlace, landed: bool) {
+        let answers = SET | ANSWERS | place.0;
+        if self.0[slot].load(Ordering::Relaxed) == answers {
+            let lost = if landed { 0 } else { LOST };
+            self.0[slot].store(SET | place.0 | lost, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn is_lost(&self, slot: usize) -> bool {
+        (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & LOST != 0)
     }
 
     pub(super) fn is_answering(&self, slot: usize) -> bool {

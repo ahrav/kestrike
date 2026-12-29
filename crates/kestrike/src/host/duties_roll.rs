@@ -1778,7 +1778,7 @@ fn results_owed<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             return false;
         }
     }
-    owner.put_results_queued()
+    owner.put_results_queued() || owner.fills_unrecorded()
 }
 
 fn holds(record: &ShardRecord, session: u64) -> bool {

@@ -7072,6 +7072,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Admission::Lost | Admission::Closed => return,
         };
         self.admission = Admission::Draining(stage);
+        self.volume.page_waits(false);
         if open {
             #[cfg(test)]
             super::owner_drain_tests::left_open();
@@ -7127,6 +7128,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if reopen {
             self.admission = Admission::Open;
+            self.volume.page_waits(true);
             self.maintain_rest_until_us = None;
         }
         if let Some(exit) = self.exit.as_mut() {
@@ -7152,6 +7154,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// yet to be sent the result. A replay of a retained terminal stays out of the count. Reads one counter.
     pub fn put_results_queued(&self) -> bool {
         self.serve.put_results_queued()
+    }
+
+    pub(crate) fn fills_unrecorded(&self) -> bool {
+        self.volume.pages_stand()
     }
 
     /// Records the planned transfer to `target` the driver submitted, while [`Owner::close`] has closed admission,

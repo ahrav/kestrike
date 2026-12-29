@@ -2369,7 +2369,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .is_none_or(|(_, set)| set.progress.outstanding_commands == 0)),
             "a write set outstanding after a proven stop"
         );
-        self.settle_tails(true);
+        self.settle_released();
         let Ok(disk) = self.table.release_idle() else {
             unreachable!("a quiesced table holds no pending or abandoned record")
         };

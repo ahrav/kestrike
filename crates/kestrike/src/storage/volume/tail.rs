@@ -1,8 +1,14 @@
+use std::sync::atomic::Ordering;
+
+use super::super::Storage;
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
+use super::super::capture::PoisonOnUnwind;
 use super::super::device::{Buffer, DeviceRange, Disk, IO_UNIT, Refusal};
-use super::super::lease::{ExtentLease, release_right};
+use super::super::fill;
+use super::super::lease::{ReadRight, release_right};
 use super::super::os::Platform;
+use super::super::owner::Pool;
 use super::super::remove::RemoveError;
 use super::super::reserve::ReserveError;
 use super::super::tail_page::{
@@ -13,8 +19,8 @@ use super::attach::Volume;
 use super::write::{Ending, Member, Run, RunState, WriteSet};
 use crate::failover::serving::Token;
 
-/// The most objects answered ahead of their pages at one time.
-const PENDING_ROOM: usize = 4 * TAIL_ROWS as usize;
+const ANSWERED_ROOM: usize = 4 * TAIL_ROWS as usize;
+pub(super) const RECORD_WAIT_US: u64 = 50_000;
 const LEAVE_WORK: usize = 1 << 12;
 const UNIT: u32 = IO_UNIT as u32;
 
@@ -34,20 +40,26 @@ struct Settle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fate {
-    Written,
-    Landed,
+    Open,
+    Landed { until_us: u64 },
     Lost,
 }
 
-struct Pending<'s, P: Platform> {
+struct Answered<'s, P: Platform> {
     place: TailPlace,
     id: AllocationId,
-    lease: Option<ExtentLease<'s, P>>,
+    held: Option<Held<'s, P>>,
     fate: Fate,
 }
 
+struct Held<'s, P: Platform> {
+    right: ReadRight<'s, P>,
+    fingerprint: u64,
+}
+
 pub(super) struct Tails<'s, P: Platform> {
-    pending: Vec<Pending<'s, P>>,
+    answered: Vec<Answered<'s, P>>,
+    ended: usize,
     newest: Option<u32>,
     live: usize,
     settles: Vec<Settle>,
@@ -59,10 +71,11 @@ pub(super) struct Tails<'s, P: Platform> {
 impl<P: Platform> Tails<'_, P> {
     pub(super) fn new(runs: usize) -> Self {
         Self {
-            pending: Vec::with_capacity(match runs {
+            answered: Vec::with_capacity(match runs {
                 0 => 0,
-                _ => PENDING_ROOM,
+                _ => ANSWERED_ROOM,
             }),
+            ended: 0,
             newest: None,
             live: 0,
             settles: Vec::with_capacity(runs),
@@ -73,12 +86,29 @@ impl<P: Platform> Tails<'_, P> {
     }
 
     pub(super) fn bytes(runs: usize) -> usize {
-        let pending = match runs {
+        let answered = match runs {
             0 => 0,
-            _ => PENDING_ROOM * size_of::<Pending<'_, P>>(),
+            _ => ANSWERED_ROOM * size_of::<Answered<'_, P>>(),
         };
         runs.saturating_mul(size_of::<Settle>())
-            .saturating_add(pending)
+            .saturating_add(answered)
+    }
+}
+
+fn leave_index<P: Platform>(storage: &Storage<P>, entry: &Answered<'_, P>) -> bool {
+    let Some(Held { right, fingerprint }) = &entry.held else {
+        return true;
+    };
+    let mut budget = WorkBudget::new(LEAVE_WORK);
+    match storage.remove_exact(*fingerprint, right.id(), false, 1, &mut budget) {
+        Ok(retirement) => {
+            retirement.record();
+            true
+        }
+        Err(refused) => !matches!(
+            refused,
+            RemoveError::Contended | RemoveError::BudgetExhausted | RemoveError::History
+        ),
     }
 }
 
@@ -141,6 +171,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         });
         self.storage.pool().tail_places().join(id, page.place);
         drop(promise.take());
+        self.answer_row(set);
         Ok(())
     }
 
@@ -283,13 +314,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.tails.now_us = now_us;
     }
 
-    pub(crate) fn end_page_waits(&mut self) {
-        self.tails.leaves = true;
+    pub(crate) fn page_waits(&mut self, waits: bool) {
+        self.tails.leaves = !waits;
     }
 
     pub(super) fn turn_of_tails(&mut self) {
         self.tails.refused = false;
-        self.settle_pending();
+        self.settle_answered();
         self.settle_tails(false);
     }
 
@@ -301,30 +332,34 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Takes the row of a fill whose own units have ended out of its write set, so the page's end is the volume's to
-    /// wait for. Returns whether the fill is answered ahead of its page.
-    pub(crate) fn answer_row(&mut self, set: WriteSet) -> bool {
+    pub(super) fn answer_row(&mut self, set: WriteSet) {
         let Some(record) = self.writes.get(set.slot, set.generation) else {
-            return false;
+            return;
         };
         let (id, progress) = (record.id, record.progress);
-        let own = progress.completed_units + 1 == progress.len_units
+        let row_alone = progress.completed_units + 1 == progress.len_units
             && progress.outstanding_commands == 1
             && !progress.failed;
-        let room = self.tails.pending.len() < self.tails.pending.capacity();
-        if self.page_wait_us == 0 || !own || !room {
-            return false;
+        let departed = fill::ended(record.attempt.load(Ordering::Relaxed), record.serial);
+        if self.page_wait_us == 0
+            || !row_alone
+            || departed
+            || self.tails.answered.len() >= ANSWERED_ROOM
+            || !self.storage.pool().kept().has_place(id.slot_index())
+        {
+            return;
         }
-        let held = self.runs.iter_mut().find_map(|run| {
+        let row = |run: &mut Run<'a>| {
             let page = run.page.as_ref()?;
             let at = (run.members.iter())
                 .position(|member| member.set == set && member.start == page.start)?;
             let place = page.place;
             run.members.swap_remove(at);
             Some(place)
-        });
-        let Some(place) = held else {
-            return false;
+        };
+        let newest = (self.tails.newest).and_then(|index| row(&mut self.runs[index as usize]));
+        let Some(place) = newest.or_else(|| self.runs.iter_mut().find_map(row)) else {
+            return;
         };
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             unreachable!("the set was read above")
@@ -336,101 +371,117 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_ends += 1;
         release_right(self.storage, id);
         self.storage.pool().tail_places().answer(id.slot_index());
-        self.tails.pending.push(Pending {
+        self.tails.answered.push(Answered {
             place,
             id,
-            lease: None,
-            fate: Fate::Written,
+            held: None,
+            fate: Fate::Open,
         });
-        true
     }
 
-    /// Holds the slot of an object answered ahead of its page until the page's end is settled.
-    pub(crate) fn keep_pending(&mut self, lease: ExtentLease<'s, P>) {
-        let id = lease.id();
-        let held = (self.tails.pending.iter_mut()).find(|pending| pending.id == id);
-        if let Some(pending) = held {
-            pending.lease = Some(lease);
-        }
+    pub(in crate::storage) fn hold_answered(&mut self, right: ReadRight<'s, P>, fingerprint: u64) {
+        let mut waiting = self.tails.answered.iter_mut().rev();
+        let entry = (waiting.find(|entry| entry.id == right.id()))
+            .expect("a slot marked as answered has an entry until its page ends");
+        entry.held = Some(Held { right, fingerprint });
+    }
+
+    pub(in crate::storage) fn answered(&self) -> usize {
+        self.tails.answered.len()
     }
 
     pub(crate) fn pages_stand(&self) -> bool {
-        self.tails.live > 0 || !self.tails.pending.is_empty()
+        self.tails.live > 0 || !self.tails.answered.is_empty()
     }
 
-    fn settle_pending(&mut self) {
-        let ended = |pending: &Pending<'_, P>| pending.fate != Fate::Written;
-        if !self.tails.pending.iter().any(ended) {
+    pub(super) fn carries_answered(&self, index: u32) -> bool {
+        let page = self.runs[index as usize].page.as_ref();
+        page.is_some_and(|page| (self.tails.answered.iter()).any(|entry| entry.place == page.place))
+    }
+
+    fn settle_answered(&mut self) {
+        if self.tails.ended == 0 {
             return;
         }
-        let (Some(pool), Some(index)) = (self.storage.live_pool(), self.storage.index()) else {
+        let Some(pool) = self.storage.live_pool() else {
             return;
         };
-        for at in (0..self.tails.pending.len()).rev() {
-            let pending = &self.tails.pending[at];
-            let id = pending.id;
-            let settled = match (pending.fate, &pending.lease) {
-                (Fate::Written, _) => false,
-                (fate, None) => {
-                    let slot = id.slot_index();
-                    let places = pool.tail_places();
-                    let waits = self.storage.identity_is_current(id) && places.is_answering(slot);
-                    if waits && fate == Fate::Landed {
-                        places.unanswer(slot);
-                    }
-                    !waits || fate == Fate::Landed
-                }
-                (Fate::Landed, Some(_)) => {
-                    let Some(now) = self.storage.platform.now_ticks() else {
-                        return;
-                    };
-                    let Ok(mut capture) = pool.capture_membership_guard() else {
-                        return;
-                    };
-                    let Ok(access) = pool.try_lock_quiet() else {
-                        return;
-                    };
-                    let mut access = access.poison_on_unwind();
-                    let recorded = pool.record_pending(&mut capture, &mut access, (id, now));
-                    access.release();
-                    recorded.is_ok()
-                }
-                (Fate::Lost, Some(lease)) => {
-                    let route = (index.hasher).route_unpaid(
-                        lease.key(),
-                        &index.geometry,
-                        crate::index::Prefetch::NONE,
-                    );
-                    let mut budget = WorkBudget::new(LEAVE_WORK);
-                    
-                    route.is_some_and(|route| {
-                        let print = route.fingerprint();
-                        match self.storage.remove_exact(print, id, false, 1, &mut budget) {
-                            Ok(retirement) => {
-                                retirement.record();
-                                true
-                            }
-                            Err(refused) => refused == RemoveError::Absent,
-                        }
-                    })
-                }
-            };
-            if settled {
-                self.tails.pending.swap_remove(at);
-            }
+        let records = !self.closed && !self.lost;
+        if records {
+            self.record_landed(pool);
         }
+        let storage = self.storage;
+        let Tails {
+            answered,
+            ended,
+            now_us,
+            ..
+        } = &mut self.tails;
+        answered.retain(|entry| {
+            let leaves = match entry.fate {
+                Fate::Open => false,
+                Fate::Landed { until_us } => !records || *now_us >= until_us,
+                Fate::Lost => true,
+            };
+            let left = leaves && leave_index(storage, entry);
+            *ended -= usize::from(left);
+            !left
+        });
+    }
+
+    fn record_landed(&mut self, pool: &Pool) {
+        let Some(now) = self.storage.platform.now_ticks() else {
+            return;
+        };
+        let Ok(mut capture) = pool.capture_membership_guard() else {
+            return;
+        };
+        let Ok(access) = pool.try_lock_quiet() else {
+            return;
+        };
+        let mut access = access.poison_on_unwind();
+        let walk = PoisonOnUnwind(&mut capture);
+        let Tails {
+            answered, ended, ..
+        } = &mut self.tails;
+        answered.retain(|entry| {
+            let landed = matches!(entry.fate, Fate::Landed { .. });
+            let settled =
+                landed && (pool.record_pending(walk.0, &mut access, (entry.id, now))).is_ok();
+            *ended -= usize::from(settled);
+            !settled
+        });
+        walk.returned();
+        access.release();
     }
 
     pub(super) fn end_page(&mut self, page: Page, ending: Ending) {
-        let fate = match ending {
-            Ending::Written => Fate::Landed,
-            _ => Fate::Lost,
+        let landed = ending == Ending::Written;
+        let places = self.storage.pool().tail_places();
+        let Tails {
+            answered,
+            ended,
+            now_us,
+            ..
+        } = &mut self.tails;
+        let fate = match landed {
+            true => Fate::Landed {
+                until_us: now_us.saturating_add(RECORD_WAIT_US),
+            },
+            false => Fate::Lost,
         };
-        for pending in &mut self.tails.pending {
-            if pending.place == page.place {
-                pending.fate = fate;
+        answered.retain_mut(|entry| {
+            if entry.place != page.place || entry.fate != Fate::Open {
+                return true;
             }
-        }
+            if entry.held.is_none() {
+                places.end_row(entry.id.slot_index(), page.place, landed);
+                return false;
+            }
+            entry.fate = fate;
+            *ended += 1;
+            true
+        });
         self.tails.settles.push(Settle {
             place: page.place,
             unjoined: TAIL_ROWS - page.rows.rows(),
@@ -438,7 +489,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         });
     }
 
-    pub(super) fn settle_tails(&mut self, waits: bool) {
+    pub(super) fn settle_released(&mut self) {
+        self.settle_answered();
+        self.settle_tails(true);
+    }
+
+    fn settle_tails(&mut self, waits: bool) {
         if self.tails.settles.is_empty() {
             return;
         }

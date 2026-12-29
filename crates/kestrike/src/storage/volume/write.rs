@@ -1350,7 +1350,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             })
         };
         let run = &self.runs[index as usize];
-        if !run.members.iter().any(refused) {
+        if !run.members.iter().any(refused) || self.carries_answered(index) {
             return true;
         }
         // The first byte of the first live member and the byte past the last.
@@ -1455,7 +1455,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(crate) fn refuse_open_runs(&mut self) {
-        while let Some(index) = self.open_runs.pop_front() {
+        for _ in 0..self.open_runs.len() {
+            let Some(index) = self.open_runs.pop_front() else {
+                return;
+            };
+            if self.carries_answered(index) {
+                self.open_runs.push_back(index);
+                continue;
+            }
             self.refuse_members(index, Refusal::Closed);
             self.end_run(index, Ending::Refused);
         }
@@ -1484,6 +1491,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `end_run` releases the write share and returns `index` to `idle_runs` even for a stale member. It returns `true` exactly when every `end_member` call returns `Some(true)`.
     fn end_run(&mut self, index: u32, ending: Ending) -> bool {
         let mut all = true;
+        let page = self.runs[index as usize].page.take();
         for at in 0..self.runs[index as usize].members.len() {
             let member = self.runs[index as usize].members[at];
             let identity = (member.set.generation, member.incarnation);
@@ -1502,7 +1510,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         run.buffer = None;
         run.token = None;
         run.members.clear();
-        let page = run.page.take();
         self.idle_runs.push(index);
         if let Some(page) = page {
             self.end_page(page, ending);
@@ -1560,10 +1567,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             record.progress.failed = true;
         }
+        let apart = record.apart;
         if record.progress.outstanding_commands == 0
             && fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
         {
             self.writes.remove(slot);
+        }
+        if apart && written {
+            self.answer_row(WriteSet { slot, generation });
         }
         Some(written)
     }
