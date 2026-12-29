@@ -5375,7 +5375,9 @@ bash scripts/tool.sh measure-host run --kind KIND --drive DEVICE=SERIAL@CPUS --c
 data of each drive it names.
 
 - Make each ceiling first: `measure-raw sweep` with `--workload` naming the sealed file of the kind and a `--span` of
-  whole GiB, which is the owner's volume. One sweep serves the three loads and both builds of a comparison.
+  whole GiB, which is the owner's volume. One sweep serves the three loads and both builds of a comparison. The raw
+  sides run on the kernel's road, so the command refuses a ceiling on SPDK's road by that road's name. A sweep of
+  `--road both` serves the loads whose `ceilings` entry over the workload's sizes names the kernel's road.
 - Compare two builds on one drive in one boot: run each build's series there and name both to `share`. Drives of one
   instance type differ from host to host by more than the bars.
 - A pair takes the length of both sides, twice the 60 seconds of rest and the condition's refresh twice. While the
@@ -5474,8 +5476,9 @@ without words prints the rows, the states, the words of a void pair and of a ref
   first request. They hold the order that the series states, and no record is named by two sides. A side that was
   cut states a planned release and first request, so the side behind it is held to the end of its condition alone.
 - A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
-  so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves. Without a raw point
-  its held rung stands `burst_s` seconds or more into the load, as `load_ahead_s` counts them over separate runs.
+  so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves. Of a sweep on both
+  roads it is the climb on the road that `ceilings` names, and a load without such a road is refused. Without a raw
+  point its held rung stands `burst_s` seconds or more into the load, as `load_ahead_s` counts them over separate runs.
 - `write_cache` is the kernel's reading of the drive's queue. It proves no state of the drive's own cache, so leave it
   as the driver set it: `volatile` refuses what the kernel reports, and no more.
 - A rung of the same depth and queues can reach half a drive where its device queues are of one parity. The ceiling
@@ -5512,9 +5515,9 @@ without words prints the rows, the states, the words of a void pair and of a ref
   fast ones. The other refusals of `judge` are faults of the call or of the harness.
 - A latency reads `no verdict` over a ceiling on the kernel's road, with `kernel road` in `unjudged`. That road adds
   its own time to the raw side's figure, and by how much is unknown on a given drive, so a low ratio says nothing of
-  the drive. `measure-raw` writes every sweep on that road, so today no latency has a verdict. It also reads `no
-  verdict` where the bound of `delivered` is under 0.95, with `load not served`: the tail is then that of a drive at
-  a lower load than the raw side carried. Rates keep their verdicts.
+  the drive. A raw side is a point of a stated length, which the road through SPDK takes none of, so today no latency
+  has a verdict. It also reads `no verdict` where the bound of `delivered` is under 0.95, with `load not served`: the
+  tail is then that of a drive at a lower load than the raw side carried. Rates keep their verdicts.
 - A cache side is held to the first begin and the last end of any owner, `extent` of its record. A record without
   that member is held to the owners' shared windows, which are the same instants for one owner and hide a part of
   the run for several. A raw side is held to its own start, `fio_start_us`, and the ceiling's raw point to its own as

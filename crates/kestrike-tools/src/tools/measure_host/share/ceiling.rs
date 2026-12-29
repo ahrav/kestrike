@@ -4,6 +4,7 @@ use super::super::unit::{Refusal, refusal};
 use super::pairs::{cut, off_time, unread};
 use super::series::{Doc, Load, Metric, Series, Side};
 use super::settings::{self, Settings};
+use crate::measure::reader::Value;
 use crate::measure::workload::Workload;
 
 const REST_US: u64 = 60_000_000;
@@ -109,18 +110,42 @@ pub(in super::super) struct Climbed {
     pub(in super::super) payload_per_s: f64,
 }
 
+/// `climb` selects the `climbs` entry of the load and of size `workload` whose road the record's
+/// `ceilings` names. When a record omits `ceilings`, `climb` selects the first entry of that load
+/// and size.
 pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Refusal> {
     let load = settings::pattern(metric);
-    let count = sweep.count("climbs").map_err(unread)?;
-    let own = (0..count).map(|at| format!("climbs.{at}")).find(|climb| {
-        sweep.text(&format!("{climb}.load")) == Ok(load)
-            && sweep.text(&format!("{climb}.size")) == Ok("workload")
-    });
+    let own = |list: &str, road: Option<&str>| -> Result<Option<String>, Refusal> {
+        let count = sweep.count(list).map_err(unread)?;
+        let mut entries = (0..count).map(|at| format!("{list}.{at}"));
+        Ok(entries.find(|entry| {
+            let reads = |member: &str, text| sweep.text(&format!("{entry}.{member}")) == Ok(text);
+            reads("load", load)
+                && reads("size", "workload")
+                && road.is_none_or(|road| reads("road", road))
+        }))
+    };
+    let named = match sweep.at("ceilings") {
+        Ok(_) => own("ceilings", None)?.map(|entry| format!("{entry}.road")),
+        Err(_) => None,
+    };
+    let road = match &named {
+        Some(named) if *sweep.at(named).map_err(unread)? != Value::Null => {
+            Some(sweep.text(named).map_err(unread)?)
+        }
+        _ => None,
+    };
     let refused = |why: String| refusal("ceiling", format!("{}: {why}", sweep.name));
-    let path = own.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
+    let path = own("climbs", road)?;
+    let path = path.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
     let bound = sweep.text(&format!("{path}.bound")).map_err(unread)?;
     if bound != "drive" {
         return Err(refused(format!("its {load} climb reads {bound}")));
+    }
+    if named.is_some() && road.is_none() {
+        return Err(refused(format!(
+            "its roads together give no {load} ceiling"
+        )));
     }
     let held = sweep.number(&format!("{path}.held_rung"));
     let rung = format!("{path}.rungs.{}", held.map_err(unread)?);

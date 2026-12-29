@@ -71,6 +71,67 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
 }
 
 #[test]
+fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
+    let scratch = Scratch::new("measure-host-roads");
+    let path = scratch.0.join("ceiling");
+    let sizes = sha256::hex(b"sizes");
+    let climb = |road: &str, load: &str, bound: &str, per_s: u64| {
+        format!(
+            "{{\"road\": \"{road}\", \"load\": \"{load}\", \"size\": \"workload\", \
+             \"bound\": \"{bound}\", \"held_rung\": 0, \"least_in_flight\": 8, \
+             \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}, \"rungs\": [{{\"road\": \"{road}\", \
+             \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 38, \"payload_bytes_per_s\": {per_s}}}]}}"
+        )
+    };
+    let read = |road: &str, kernel: &str| {
+        let ceiling = |load: &str, road: &str| {
+            format!("{{\"load\": \"{load}\", \"size\": \"workload\", \"road\": {road}}}")
+        };
+        let record = format!(
+            "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \
+             \"write_cache\": \"write through\", \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \
+             \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
+             \"ceilings\": [{}, {}], \"climbs\": [{}, {}, {}, {}]}}",
+            ceiling("random-read", "\"spdk\""),
+            ceiling("sequential-write", road),
+            climb("kernel", "random-read", "drive", 3),
+            climb("spdk", "random-read", "drive", 4),
+            climb("kernel", "sequential-write", kernel, 5),
+            climb("spdk", "sequential-write", "unsettled", 7),
+        );
+        fs::write(&path, record).expect("the ceiling");
+        swept(&path, "A", Metric::Fill, &sizes).map(|own| (own.per_s, own.ahead_s))
+    };
+    assert_eq!(read("\"kernel\"", "drive"), Ok((5.0, 38)));
+    for (road, kernel, reason) in [
+        (
+            "null",
+            "drive",
+            "its roads together give no sequential-write ceiling",
+        ),
+        (
+            "null",
+            "unsettled",
+            "its sequential-write climb reads unsettled",
+        ),
+        (
+            "\"spdk\"",
+            "drive",
+            "its sequential-write climb reads unsettled",
+        ),
+        ("7", "drive", "holds no text at ceilings.1.road"),
+    ] {
+        let refused = read(road, kernel).expect_err(reason);
+        assert!(refused.contains(reason), "{road}, {kernel}: {refused}");
+    }
+    let hit = swept(&path, "A", Metric::Hit, &sizes)
+        .err()
+        .expect("SPDK's ceiling");
+    let reason = "its road is spdk, and this command drives the kernel's alone";
+    assert!(hit.contains(reason), "{hit}");
+}
+
+#[test]
 fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
     let scratch = Scratch::secluded("measure-host-admitted");
     let at = |name: &str| scratch.0.join(name);
