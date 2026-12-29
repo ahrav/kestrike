@@ -111,6 +111,52 @@ fn a_receipt_of_a_second_run_with_no_observer_is_refused_beside_the_first_run_s_
     );
 }
 
+/// The role runs whole and is then started again under the same episode, where the registry
+/// check refuses it: the lane opens no run for the second start and appends the role's `end`
+/// event of the status 2 behind the whole run's events, with no start and no exit event. The
+/// whole run's receipt, judged alone, keeps its credit: its own `end` event of the status 0
+/// stands first behind its last exit event, and a receipt alone is not asked whether the log
+/// holds more than one attempt of its role. A judge that takes the role's last `end` event
+/// refuses here, and so does one that holds a receipt alone to one `end` event of its role.
+#[test]
+fn a_whole_run_s_receipt_judged_alone_keeps_its_credit_beside_a_later_refusal_s_end_event() {
+    let (mut state, profile, _, receipt) = credited();
+    let observer = state.observer();
+    let refusal = "the registry was refused: a fixed answer";
+    fs::write(state.at("refusal"), refusal).expect("the refusal is written");
+    let ran = state.lane(profile, &["--observer", &observer]);
+    let line = format!("{profile}/owner: not credited: {refusal}\n");
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (2, line.as_str()),
+        "{}",
+        ran.err
+    );
+    let events = fs::read_to_string(log_of(&receipt)).expect("the observer's log reads");
+    let events: Vec<Object> = events.lines().map(parsed).collect();
+    let ends = events
+        .iter()
+        .filter(|event| member(event, "kind") == text("end"));
+    let statuses: Vec<Value> = ends.map(|end| member(end, "status")).collect();
+    assert_eq!(
+        statuses,
+        [integer(0), integer(2)],
+        "the two attempts' end events"
+    );
+    let last = events.last().expect("the log holds an event");
+    assert_eq!(
+        member(last, "status"),
+        integer(2),
+        "the refusal's event stands last"
+    );
+    let line = format!("{profile}: credited on platform row {ROW}\n");
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        (0, line),
+        "the whole run's receipt alone, beside the refused attempt's end event"
+    );
+}
+
 #[test]
 fn a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused() {
     let (mut state, profile, case, receipt) = credited();

@@ -3368,6 +3368,188 @@ fn a_log_that_holds_another_attempt_s_start_alone_credits_no_pair() {
     );
 }
 
+/// The judge's reason for the receipt `receipt` of the role `role`, whose log holds `end` events
+/// of the role `other` that do not equal each other.
+fn ended_twice(role: &str, receipt: &Path, other: &str) -> String {
+    let log = shown(&log_beside(receipt));
+    format!(
+        "role {role} uncredited by its run's files: the observer's log {log} holds more than one \
+         attempt: end events of role {other} that do not equal each other"
+    )
+}
+
+/// The event of the line `line` as a line of the log with the stamp the lane's observer gives
+/// an event: the host of the recorded run, the reading `reading` of the monotonic clock and a
+/// diagnostic wall reading of as many seconds. Two such lines of one event differ in their two
+/// clock readings alone.
+fn stamped_at(line: &str, reading: u32) -> String {
+    let Value::Object(mut event) = parsed(line) else {
+        panic!("an event is an object")
+    };
+    event.insert("host", Value::String(Text::from("node.recorded")));
+    event.insert("monotonic_ns", Value::Integer(u64::from(reading).into()));
+    event.insert("wall_diagnostic", Value::Float(f64::from(reading)));
+    json::line_sorted(&Value::Object(event))
+}
+
+/// The `end` event that the lane appends for the role `role` of the paired profile where it
+/// refuses the role ahead of its first start, as a line of the log: the observer's eight
+/// members under the episode `e1`, stamped by [`stamped_at`] at `reading`, and the status 2.
+fn refused_end(role: &str, reading: u32) -> String {
+    let mut end = Object::new();
+    let named = [
+        ("episode", "e1"),
+        ("kind", "end"),
+        ("profile", "host-pair"),
+        ("role", role),
+    ];
+    for (key, value) in named {
+        end.insert(key, Value::String(Text::from(value)));
+    }
+    end.insert("ordinal", Value::Integer(30_u64.into()));
+    end.insert("status", Value::Integer(2_u64.into()));
+    stamped_at(&json::line_sorted(&Value::Object(end)), reading)
+}
+
+/// `lines`, each with a line feed, behind the last byte of the log `log`, which is made with its
+/// directory where it does not stand.
+fn appended(log: &Path, lines: &[String]) {
+    let observer = log.parent().expect("a log stands in a directory");
+    fs::create_dir_all(observer).expect("the observer directory is made");
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .expect("the observer's log opens");
+    for line in lines {
+        writeln!(log, "{line}").expect("the line is written");
+    }
+}
+
+/// Two sweeps under the episode `e1` append to one log. In the first the owner runs whole and
+/// the client is refused ahead of its first start, and in the second, a second later and ten
+/// ordinals on, the owner is refused so and the client runs whole. Each refusal leaves the
+/// role's `end` event of the status 2 and no start and no exit event, so the log holds one exit
+/// event for each case and the files of each whole receipt leave no defect. The first sweep's
+/// owner beside the second sweep's client is refused, in both orders of the receipts, by the
+/// client's two `end` events, the first role in the order of the roles' names of which the log
+/// holds two that do not equal each other: no attempt ran both roles. With the client's standard
+/// error transcript gone, the client's own defect is the whole line: the owner's receipt is
+/// then the one whose files leave no defect, and a receipt alone is asked nothing of the log's
+/// `end` events. One run's whole pair credits with each role's `end` line written twice: an
+/// `end` event that equals another is no second attempt. That pair is refused where its client
+/// was refused once ahead of its run, by the refusal's `end` event alone; where the client was
+/// refused twice, the two refusals equal in every member but their two clock readings; and
+/// where the log holds, behind the owner's own `end` event, one that equals it in every member
+/// but the two clock readings, by the owner's two. A judge that compares the exit and the start
+/// events alone credits the first pair and the last three; one that counts a role's `end` lines
+/// refuses the repeated lines; one that passes over an `end` event of another status than 0
+/// credits beside each refusal; one that compares the `end` events of a role by their status
+/// alone, or by every member but the clock readings, credits the last pair; and one that asks a
+/// receipt alone for one attempt gives the owner a reason beside the client's defect.
+#[test]
+fn end_events_of_two_attempts_of_a_judged_role_credit_no_pair() {
+    let [owner, client] = pair();
+    let credited = || {
+        let credited = (0, CREDITED.to_owned(), String::new());
+        [credited.clone(), credited]
+    };
+    let both = |head: &[OsString], owner: &Path, client: &Path| {
+        [
+            judged_over(head, [owner, client]),
+            judged_over(head, [client, owner]),
+        ]
+    };
+    let twice = |owner: &Path, client: &Path, role: &str| {
+        let refused = refused_by(&[
+            ended_twice("client", client, role),
+            ended_twice("owner", owner, role),
+        ]);
+        [refused.clone(), refused]
+    };
+    let mut written = Written::new();
+    let head = paired_head(&mut written);
+    let first = lay_run(&written, "owner", &owner);
+    let log = log_beside(&first);
+    appended(&log, &[refused_end("client", 1), refused_end("owner", 2)]);
+    let second = lay_run(&written, "client-again", &a_later_attempt(&client));
+    let exits = |events: &str| events.matches(r#""kind": "exit""#).count();
+    assert_eq!(exits(&planted_log(&log)), 2, "one exit event for each case");
+    assert_eq!(
+        both(&head, &first, &second),
+        twice(&first, &second, "client"),
+        "the first sweep's owner beside the second sweep's client"
+    );
+    let stem = CLIENT_CASE.replace("::", "-");
+    let lost = second.with_file_name(format!("{stem}.stderr"));
+    fs::remove_file(&lost).expect("the planted transcript stood");
+    let defect = format!(
+        "has no standard error transcript at {}: {GONE}",
+        shown(&lost)
+    );
+    let alone = refused_by(&[uncredited("client", CLIENT_CASE, &defect)]);
+    assert_eq!(
+        both(&head, &first, &second),
+        [alone.clone(), alone],
+        "the owner's receipt alone leaves no defect beside the two sweeps' end events"
+    );
+    let (_written, head, [first, second]) = laid_once(&pair());
+    let log = log_beside(&first);
+    let ends = |events: &str, role: &str| -> Vec<String> {
+        let role = format!(r#""role": "{role}""#);
+        let ended = |line: &&str| line.contains(r#""kind": "end""#) && line.contains(&role);
+        events.lines().filter(ended).map(str::to_owned).collect()
+    };
+    let events = planted_log(&log);
+    let [own, peer] = ["owner", "client"].map(|role| ends(&events, role));
+    assert_eq!((own.len(), peer.len()), (1, 1), "one end event a role");
+    appended(&log, &[own[0].clone(), peer[0].clone()]);
+    assert_eq!(
+        both(&head, &first, &second),
+        credited(),
+        "each role's end line stands twice"
+    );
+    for (what, refusals) in [
+        ("one refusal of the client", &[refused_end("client", 1)][..]),
+        (
+            "two refusals of the client that differ in their clock readings alone",
+            &[refused_end("client", 1), refused_end("client", 2)],
+        ),
+    ] {
+        let mut written = Written::new();
+        let head = paired_head(&mut written);
+        let log = resolved(&written.holder.0).join("observer/e1.jsonl");
+        appended(&log, refusals);
+        let places = [
+            lay_run(&written, "owner", &owner),
+            lay_run(&written, "client", &client),
+        ];
+        assert_eq!(
+            both(&head, &places[0], &places[1]),
+            twice(&places[0], &places[1], "client"),
+            "{what}, ahead of the pair's run"
+        );
+    }
+    let (_written, head, [first, second]) = laid_once(&pair());
+    let log = log_beside(&first);
+    let events = planted_log(&log);
+    let own = ends(&events, "owner").remove(0);
+    let stamped = events.replacen(&own, &stamped_at(&own, 1), 1);
+    assert_ne!(stamped, events, "the log holds the owner's end line");
+    fs::write(&log, stamped).expect("the log is written");
+    assert_eq!(
+        both(&head, &first, &second),
+        credited(),
+        "the owner's end event holds its stamp"
+    );
+    appended(&log, &[stamped_at(&own, 2)]);
+    assert_eq!(
+        both(&head, &first, &second),
+        twice(&first, &second, "owner"),
+        "a second end event of the owner that differs in its clock readings alone"
+    );
+}
+
 /// Two runs of the profile under one episode, the second a second later, each in an artifacts
 /// directory of its own. The first directory holds the first run's owner and a client's receipt
 /// of the second run that is given the first run's exit event as its `end`; the second holds the
