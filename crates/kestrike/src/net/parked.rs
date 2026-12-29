@@ -76,7 +76,8 @@
 //!   answer alike change neither the request, its deadline nor its
 //!   follower. A
 //!   request's wake or end empties its queued answer, so no stale answer
-//!   spends a pacing token ahead of its START or ERROR. Each GET frame the
+//!   spends a pacing token ahead of its first DATA frame or ERROR. Each GET
+//!   frame the
 //!   owner takes for a request it holds parked ahead of its deadline counts
 //!   once: in [`ParkedReport::answers`] when it queued an answer, in
 //!   [`answers_shared`](ParkedReport::answers_shared) when it found one
@@ -124,7 +125,7 @@
 //!   that stages replies first, except where an answer stands aside for a
 //!   request frame as stated below. A poll that the one before it left with
 //!   requests waiting stages requests first
-//!   ([`ServeCore::poll`](super::ServeCore::poll)), and a ready START or
+//!   ([`ServeCore::poll`](super::ServeCore::poll)), and a ready DATA frame or
 //!   ERROR of the peer then takes the peer's pacing token ahead of a queued
 //!   answer. With `p` GETs of one peer
 //!   parked and `d` of the peer's replies leaving in a resend round, an
