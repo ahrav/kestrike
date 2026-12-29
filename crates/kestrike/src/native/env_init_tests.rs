@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
+use super::super::pin::{PinError, PinStep};
+use super::super::watchdog::Watchdog;
 use super::{
     EnvConfig, EnvError, EnvSteps, Environment, Files, Finalizer, PciAddress, Reservation, placed,
 };
@@ -47,6 +49,14 @@ struct Script {
     replayed: Vec<String>,
     captures: bool,
     hook: Option<Box<dyn FnMut(Step)>>,
+    /// What the host's posture reads: whether a registration gives a device frames.
+    posture: Option<bool>,
+    /// What the pin's step answers ahead of the init: whether its call made the ring.
+    pin: Result<bool, PinError>,
+    /// The calls of the pin's step.
+    pinned: usize,
+    /// The page hold the pin refused, as it reads behind the init.
+    unpinned: Option<PinError>,
 }
 
 impl Script {
@@ -62,6 +72,10 @@ impl Script {
             replayed: Vec::new(),
             captures: true,
             hook: None,
+            posture: Some(false),
+            pin: Ok(false),
+            pinned: 0,
+            unpinned: None,
         }
     }
 
@@ -93,6 +107,19 @@ impl EnvSteps for Script {
     fn pre_init(&mut self) -> Result<(), i32> {
         self.step(Step::PreInit);
         self.pre_init
+    }
+
+    fn posture(&mut self) -> Option<bool> {
+        self.posture
+    }
+
+    fn pin(&mut self) -> Result<bool, PinError> {
+        self.pinned += 1;
+        self.pin
+    }
+
+    fn unpinned(&mut self) -> Option<PinError> {
+        self.unpinned
     }
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
@@ -221,6 +248,24 @@ struct Case {
 
 const THROUGH_CORE: &[Step] = &[Step::PreInit, Step::Init, Step::Timers, Step::Core];
 
+/// The pin's refusal of a posture it cannot read.
+const UNREAD: PinError = PinError {
+    step: PinStep::Posture,
+    code: 0,
+};
+
+/// The pin's refusal where the kernel makes no ring.
+const RINGLESS: PinError = PinError {
+    step: PinStep::Ring,
+    code: libc::EPERM,
+};
+
+/// The pin's refusal of a page the library mapped, at a full table.
+const FULL: PinError = PinError {
+    step: PinStep::Page,
+    code: libc::ENOSPC,
+};
+
 fn cases() -> Vec<Case> {
     let with = |change: fn(&mut Script)| {
         let mut script = Script::healthy(CORE);
@@ -278,6 +323,41 @@ fn cases() -> Vec<Case> {
             script: Script::healthy(CORE),
             result: Ok(()),
             steps: THROUGH_CORE,
+        },
+        // The pin's step stands behind the pre-init hooks and ahead of the init: a ring the kernel refuses ends the initialization there, by name.
+        Case {
+            name: "a ring the pin cannot make",
+            script: with(|s| (s.posture, s.pin) = (Some(true), Err(RINGLESS))),
+            result: Err(EnvError::Pin(RINGLESS)),
+            steps: &[Step::PreInit],
+        },
+        // The library fails a page whose hold the pin refused and can go on with another, so an init that returned 0 is refused by the kept name. The hold is taken at the init's return: no later step runs, so no timer's or core's failure stands in its place, and no finalizer runs with no stop of a probed device proven.
+        Case {
+            name: "a page hold refused inside an init that returned 0",
+            script: with(|s| s.unpinned = Some(FULL)),
+            result: Err(EnvError::Pin(FULL)),
+            steps: &[Step::PreInit, Step::Init],
+        },
+        Case {
+            name: "a page hold refused ahead of a timer failure",
+            script: with(|s| (s.unpinned, s.timers) = (Some(FULL), -libc::ENOMEM)),
+            result: Err(EnvError::Pin(FULL)),
+            steps: &[Step::PreInit, Step::Init],
+        },
+        Case {
+            name: "a page hold refused ahead of a wrong core",
+            script: with(|s| (s.unpinned, s.core) = (Some(FULL), CORE + 1)),
+            result: Err(EnvError::Pin(FULL)),
+            steps: &[Step::PreInit, Step::Init],
+        },
+        Case {
+            name: "a page hold refused inside an init that failed",
+            script: with(|s| {
+                s.init = -libc::ENOMEM;
+                s.unpinned = Some(FULL);
+            }),
+            result: Err(EnvError::Pin(FULL)),
+            steps: &[Step::PreInit, Step::Init],
         },
     ]
 }
@@ -351,6 +431,122 @@ fn every_initialization_branch_latches_once_and_finalizes_in_reverse() {
             assert_eq!(judge_retry(&again), Ok(()), "{}", case.name);
         }
     }
+}
+
+/// THE POSTURE IS READ AHEAD OF THE LATCH. A posture that cannot be read
+/// refuses an environment that is allowed a device, by name, with no step
+/// called, the latch clear and a caller's reservation left in its slot.
+/// The same latch then admits the initialization once the posture reads,
+/// as on a host that was put right. An environment that is allowed no
+/// device gives no device a frame: over the unread posture it starts, with
+/// the pin's step not called. The pin's step is called exactly on a posture
+/// that gives frames.
+///
+/// The case rejects a refusal behind the latch, which a process spends
+/// once, and a refusal of an environment with no device.
+#[test]
+fn an_unread_posture_refuses_ahead_of_the_latch_and_only_an_environment_that_is_allowed_a_device() {
+    let latch = Arc::new(AtomicBool::new(false));
+    let unread = |latch: &Arc<AtomicBool>| {
+        let mut script = Script::healthy(CORE);
+        (script.posture, script.latch) = (None, Arc::clone(latch));
+        script
+    };
+    let mut script = unread(&latch);
+    let refused = Environment::initialize_with(&config(&ALLOWED), &mut script, None, None);
+    assert_eq!(refused.err(), Some(EnvError::Pin(UNREAD)));
+    assert!(!EnvError::Pin(UNREAD).probed());
+    assert_eq!((script.steps.len(), script.pinned), (0, 0));
+    assert!(!latch.load(Ordering::Acquire), "the refusal spends nothing");
+
+    let mut reserved = Reservation::of(&latch);
+    let refused =
+        Environment::initialize_with(&config(&ALLOWED), &mut script, Some(&mut reserved), None);
+    assert_eq!(refused.err(), Some(EnvError::Pin(UNREAD)));
+    assert!(reserved.is_some(), "the reservation stays with its holder");
+    assert!(script.steps.is_empty());
+    script.posture = Some(true);
+    let started =
+        Environment::initialize_with(&config(&ALLOWED), &mut script, Some(&mut reserved), None);
+    assert!(started.is_ok(), "{started:?}");
+    assert_eq!((script.steps.as_slice(), script.pinned), (THROUGH_CORE, 1));
+
+    let mut deviceless = unread(&Arc::new(AtomicBool::new(false)));
+    let started = Environment::initialize_with(&config(&[]), &mut deviceless, None, None);
+    assert!(started.is_ok(), "{started:?}");
+    assert_eq!(
+        (deviceless.steps.as_slice(), deviceless.pinned),
+        (THROUGH_CORE, 0)
+    );
+    let mut frameless = Script::healthy(CORE);
+    let started = Environment::initialize_with(&config(&ALLOWED), &mut frameless, None, None);
+    assert!(started.is_ok(), "{started:?}");
+    assert_eq!(frameless.pinned, 0);
+}
+
+/// The finalizers a finish of `env` runs, in order, under a watchdog that does not expire.
+fn finalizers(env: Environment) -> Vec<Finalizer> {
+    let mut ran = Vec::new();
+    let finished = env.finish_with(&Watchdog::standing(), |finalizer| ran.push(finalizer));
+    assert!(finished.is_ok(), "{finished:?}");
+    ran
+}
+
+/// WHO LAID THE RING ENDS IT, for an environment that is started and
+/// finished directly. Where its own pin's step made the ring, its finish
+/// ends the ring behind the environment's finalizer. Where that step met a
+/// ring that stood, and on a posture that asked for none, its finish ends
+/// none: that ring is its maker's.
+///
+/// The case rejects a finish that never ends the ring, which leaves the
+/// pins of a finalized library standing, and one that ends a ring another
+/// caller made.
+#[test]
+fn a_finish_ends_the_ring_its_own_initialization_made_and_no_other() {
+    let finished = |posture: Option<bool>, pin: Result<bool, PinError>| {
+        let mut script = Script::healthy(CORE);
+        (script.posture, script.pin) = (posture, pin);
+        let env = Environment::initialize_with(&config(&ALLOWED), &mut script, None, None);
+        finalizers(env.expect("the environment starts"))
+    };
+    let down = [Finalizer::Timers, Finalizer::Environment];
+    assert_eq!(
+        finished(Some(true), Ok(true)),
+        [down[0], down[1], Finalizer::Ring]
+    );
+    assert_eq!(finished(Some(true), Ok(false)), down);
+    assert_eq!(finished(Some(false), Ok(true)), down);
+}
+
+/// A page hold refused inside an initialization that returned 0, on the
+/// road a start takes: the probe ran, so the initialization runs no
+/// finalizer and hands back the environment live and not ready, which
+/// names the hold. Its timers were not initialized, so the finish its
+/// holder makes, behind the stop of the devices it was allowed, runs the
+/// environment's finalizer and no timer's, and then ends the ring that
+/// initialization made.
+///
+/// The case rejects an initialization that finalizes the library itself,
+/// with no stop of a probed device proven: its steps then hold a finalizer.
+#[test]
+fn a_hold_refused_inside_an_init_that_returned_0_leaves_the_environment_live_for_its_holder_s_stop()
+{
+    let mut script = Script::healthy(CORE);
+    (script.posture, script.pin, script.unpinned) = (Some(true), Ok(true), Some(FULL));
+    let config = config(&ALLOWED);
+    let env = Environment::initialize_files(&config, &mut script, None, None, Files::Unlinked);
+    let env = env.expect("the environment comes back live");
+    assert_eq!(env.unheld(), Some(FULL));
+    assert_eq!(script.steps, [Step::PreInit, Step::Init]);
+    assert_eq!(finalizers(env), [Finalizer::Environment, Finalizer::Ring]);
+    let ready = Environment::initialize_files(
+        &config,
+        &mut Script::healthy(CORE),
+        None,
+        None,
+        Files::Unlinked,
+    );
+    assert_eq!(ready.expect("a ready environment").unheld(), None);
 }
 
 /// Entrants that race on one latch elect one winner: exactly one runs the
