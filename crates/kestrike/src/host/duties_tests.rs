@@ -254,14 +254,18 @@ pub(super) fn fill_bytes_until<'w, D: Disk>(
     expires_at_ticks: u64,
 ) -> Option<Result<(), FillPublishError>> {
     if filling.is_none() {
-        let fill = reserve_at(
+        let reserved = reserve_at(
             storage,
             &object_key(n),
             CacheVersion(0),
             4,
             payload.len() - 4,
-        )
-        .expect("a FILL reserves while the log is closed");
+        );
+        let fill = match reserved {
+            Ok(fill) => fill,
+            Err(crate::storage::FillReserveError::Bootstrapping) => return None,
+            Err(refusal) => panic!("a FILL reserves at Live: {refusal:?}"),
+        };
         *filling = Some((fill, 0));
     }
     let (fill, taken) = filling.as_mut()?;
@@ -320,7 +324,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
                 match duties.open {
                     Open::Confirming if inline.held() == 1 && closed.is_none() => {
                         assert!(!log_open(storage));
-                        closed = fill_step(owner, storage, &mut filling, 9);
+                        let held = reserve_at(storage, &object_key(9), CacheVersion(0), 4, 40);
+                        closed = Some(held.map(drop).err());
                     }
                     Open::Opened if opened.get().is_none() => {
                         assert!(log_open(storage));
@@ -351,8 +356,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         );
         assert_eq!(
             closed,
-            Some(Err(FillPublishError::History)),
-            "a fill before the log opens"
+            Some(Some(crate::storage::FillReserveError::Bootstrapping)),
+            "a fill before the log opens is refused its reservation"
         );
         assert_eq!(opened.get(), Some(Ok(())), "a fill after the log opens");
         assert_eq!(
@@ -933,13 +938,16 @@ fn a_stored_layout_of_five_delta_blocks_stops_the_open_before_any_write_and_one_
     }
 }
 
+/// The recorded suffix ends three blocks under the capacity, fewer than the least region, so the open asks a
+/// whole step from there and the store's chain rule refuses the reservation.
 #[test]
 fn a_reservation_the_chain_refuses_stops_the_open() {
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let mut past = bounds();
-        past.step = delta_blocks(&stage.store);
+    use crate::host::serve::tests::warm_volume_holding;
+    let region = delta_blocks(&warm_volume_certified(0).0);
+    let (store, media, _) = warm_volume_holding((0, region - 3), false, |replace, _| vec![replace]);
+    staged_over((store, media), |mut stage| {
         let before = shard_commits(&stage.store);
-        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), past);
+        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
         assert_eq!(
             serve_turns(&mut stage, 300, |owner, now| duties.turn(owner, now)),
             Exit::Stopped

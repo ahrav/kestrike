@@ -573,7 +573,7 @@ fn each_check_variant_reads_the_label_of_its_name() {
                 &mut labels,
             ),
         ];
-        assert_eq!(carriers, [3, 3, 6], "rows carrying a store error");
+        assert_eq!(carriers, [4, 3, 6], "rows carrying a store error");
     }
     for (check, _) in crate::failover::single_reach::tests::single_exit_samples() {
         let refused = crate::failover::single_reach::Refused {
@@ -714,6 +714,7 @@ fn restart_checks(
             restart::Check::NotSole(crate::failover::evidence::NotSole::Excess),
             None,
         ),
+        (restart::Check::Confirm(store), Some(class)),
         (
             restart::Check::Coverage(FenceRefused::Fence(Withdraw::Store(fence))),
             Some(fenced),

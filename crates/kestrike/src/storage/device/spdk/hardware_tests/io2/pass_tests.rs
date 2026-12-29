@@ -627,7 +627,7 @@ fn a_busy_mutex_keeps_the_pass_s_end_and_a_refused_end_is_an_early_end() {
     );
     assert!(!pass.borrow().ended() && !pass.borrow().intact());
     drop(busy);
-    drop(super::cell_form::membership(storage).unwrap().finish());
+    super::cell_form::membership(storage).unwrap().finish();
     stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     let pass = pass.into_inner();
     let cut = pass.ended_early().map(|cut| cut.what.as_str());

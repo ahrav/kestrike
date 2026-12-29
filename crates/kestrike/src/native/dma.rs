@@ -71,6 +71,7 @@ impl fmt::Display for OpenRoad {
         let area =
             "take numa_cma= off the kernel's command line, add cma=0 there and boot the host";
         let switch = "set vm.enable_soft_offline=0";
+        let unread = "lift that cause and start where the kernel's own";
         let why = |error| match error {
             io::ErrorKind::Other => {
                 "a mount covers its file, or that file or the mount table does not read whole"
@@ -88,12 +89,12 @@ impl fmt::Display for OpenRoad {
             ),
             Self::ContiguousMemoryUnread(error) => write!(
                 f,
-                "CmaTotal of /proc/meminfo gives no reading, since {}, and a start needs it at 0: {area}",
+                "CmaTotal of /proc/meminfo gives no reading, since {}, and a start needs it at 0: {unread} /proc/meminfo reads",
                 why(error)
             ),
             Self::SoftOfflineUnread(error) => write!(
                 f,
-                "vm.enable_soft_offline gives no reading, since {}, and a start needs it at 0: {switch}",
+                "vm.enable_soft_offline gives no reading, since {}, and a start needs it at 0: {unread} /proc/sys/vm reads",
                 why(error)
             ),
         }
@@ -140,7 +141,7 @@ impl fmt::Debug for OpenRoads {
 /// a control group's memory nodes, `move_pages`, and a road opened behind
 /// this read.
 pub(crate) fn frames_held(
-    port: &(impl DmaPort + ?Sized),
+    port: &(impl PosturePort + ?Sized),
     guest_iommu: Option<bool>,
     vfio_no_iommu: Option<bool>,
 ) -> Result<(), OpenRoads> {
@@ -190,12 +191,26 @@ pub struct DmaObserved {
 impl DmaObserved {
     /// The two observations as `port` reads them, through the readers the
     /// registration's mode step calls.
-    pub(crate) fn read(port: &impl DmaPort) -> Self {
+    pub(crate) fn read(port: &impl PosturePort) -> Self {
         let (guest_iommu, vfio_no_iommu) = (port.guest_iommu(), port.vfio_no_iommu());
         Self {
             guest_iommu,
             vfio_no_iommu,
             movable: frames_held(port, guest_iommu, vfio_no_iommu).err(),
+        }
+    }
+
+    /// Whether a registration on this posture can give a device a page's
+    /// frame as its address, by the rule's one no-IOMMU row: `Some(true)`
+    /// for no guest IOMMU unit with VFIO in its no-IOMMU mode, on which the
+    /// environment and a start pin device memory. `Some(false)` where one
+    /// reading alone rules that row out, a guest IOMMU unit or VFIO in
+    /// another mode. `None` where a reading that would decide is missing.
+    pub(crate) fn frames(self) -> Option<bool> {
+        match (self.guest_iommu, self.vfio_no_iommu) {
+            (Some(true), _) | (_, Some(false)) => Some(false),
+            (Some(false), Some(true)) => Some(true),
+            (None, _) | (Some(false), None) => None,
         }
     }
 
@@ -263,16 +278,7 @@ impl DmaMode {
     }
 }
 
-/// The native calls of the registration. A result is evidence the
-/// registration acts on, so an implementation reports exactly what the
-/// native layer returned. Native call errors carry the error number;
-/// [`physical_addresses`](Self::physical_addresses) reports the failing page index.
-/// A start calls [`guest_iommu`](Self::guest_iommu) and
-/// [`vfio_no_iommu`](Self::vfio_no_iommu) ahead of its environment as well
-/// ([`DmaObserved::read`]), so an implementation of those two needs no
-/// initialized environment and acquires nothing.
-pub(crate) trait DmaPort {
-    fn iova_mode(&self) -> IovaMode;
+pub(crate) trait PosturePort {
     /// Whether the kernel's IOMMU class lists a guest IOMMU unit; `None`
     /// when the class cannot be read or a mount covers it.
     fn guest_iommu(&self) -> Option<bool>;
@@ -282,12 +288,27 @@ pub(crate) trait DmaPort {
     fn contiguous_memory(&self) -> io::Result<u64>;
     /// [`Host::soft_offline`] of this host, which needs no environment.
     fn soft_offline(&self) -> io::Result<Option<bool>>;
+}
+
+/// The native calls of the registration. A result is evidence the
+/// registration acts on, so an implementation reports exactly what the
+/// native layer returned. Native call errors carry the error number;
+/// [`physical_addresses`](Self::physical_addresses) reports the failing page index.
+pub(crate) trait DmaPort: PosturePort {
+    fn iova_mode(&self) -> IovaMode;
     /// External memseg lists DPDK can still create.
     fn free_memseg_lists(&self) -> u32;
     /// The locked-memory ceiling for this process that an IOMMU mapping made
     /// by the calling thread is charged against; memory the process already
     /// locked counts against the same ceiling.
     fn memlock_limit(&self) -> u64;
+    /// Pins every page of `va..va + len` at its frame in the process's
+    /// table, where the table does not hold the range already, and tells
+    /// whether this call pinned it. An error holds the error number.
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32>;
+    /// Ends the pin of `va..va + len`, for the caller whose own
+    /// [`pin`](Self::pin) made it.
+    fn unpin(&mut self, va: usize, len: usize);
     /// The physical address backing each of `pages` addresses `page` bytes
     /// apart from `va`. An error holds the index of the first address
     /// without one, or 0 when the lookup cannot start.
@@ -324,18 +345,18 @@ pub(crate) trait DmaPort {
 /// The production [`DmaPort`]: the native calls of the initialized
 /// environment. Four of its readers need no environment and read no state of
 /// one, so a start calls them ahead of its environment's stage
-/// ([`DmaObserved::read`]). [`guest_iommu`](DmaPort::guest_iommu) reads the
+/// ([`DmaObserved::read`]). [`guest_iommu`](PosturePort::guest_iommu) reads the
 /// calling thread's mount table, by which no mount covers the kernel's
 /// IOMMU class, and then that class's directory. The cover is judged by
 /// that table as the bind module's readers judge it, with that module's
 /// stated limit: a table that is itself another file system's text is
 /// outside the guard.
-/// [`vfio_no_iommu`](DmaPort::vfio_no_iommu) reads one byte of VFIO's
+/// [`vfio_no_iommu`](PosturePort::vfio_no_iommu) reads one byte of VFIO's
 /// module parameter `enable_unsafe_noiommu_mode` ([`vfio_no_iommu_at`])
 /// and calls no function of the native libraries, so neither read of it,
 /// a start's ahead of its arena or the registration's, writes a log line.
-/// [`contiguous_memory`](DmaPort::contiguous_memory) and
-/// [`soft_offline`](DmaPort::soft_offline) read the kernel's own entries
+/// [`contiguous_memory`](PosturePort::contiguous_memory) and
+/// [`soft_offline`](PosturePort::soft_offline) read the kernel's own entries
 /// under `/proc`, each behind the same look at the mount table.
 /// The other calls into DPDK and SPDK need the initialized environment.
 pub(crate) struct NativeDma;
@@ -468,6 +489,42 @@ unsafe fn segment_in(list: *const sys::rte_memseg_list, va: usize) -> *const sys
     unsafe { sys::rte_mem_virt2memseg(va as *const c_void, list) }
 }
 
+impl PosturePort for Host {
+    fn guest_iommu(&self) -> Option<bool> {
+        Self::guest_iommu(self)
+    }
+
+    fn vfio_no_iommu(&self) -> Option<bool> {
+        vfio_no_iommu_at(&self.sys.join(VFIO_NO_IOMMU.trim_start_matches("/sys/")))
+    }
+
+    fn contiguous_memory(&self) -> io::Result<u64> {
+        Self::contiguous_memory(self)
+    }
+
+    fn soft_offline(&self) -> io::Result<Option<bool>> {
+        Self::soft_offline(self)
+    }
+}
+
+impl PosturePort for NativeDma {
+    fn guest_iommu(&self) -> Option<bool> {
+        PosturePort::guest_iommu(&Host::system())
+    }
+
+    fn vfio_no_iommu(&self) -> Option<bool> {
+        PosturePort::vfio_no_iommu(&Host::system())
+    }
+
+    fn contiguous_memory(&self) -> io::Result<u64> {
+        PosturePort::contiguous_memory(&Host::system())
+    }
+
+    fn soft_offline(&self) -> io::Result<Option<bool>> {
+        PosturePort::soft_offline(&Host::system())
+    }
+}
+
 impl DmaPort for NativeDma {
     fn iova_mode(&self) -> IovaMode {
         // SAFETY: reads EAL configuration.
@@ -476,22 +533,6 @@ impl DmaPort for NativeDma {
             sys::rte_iova_mode_RTE_IOVA_PA => IovaMode::Pa,
             _ => IovaMode::Undecided,
         }
-    }
-
-    fn guest_iommu(&self) -> Option<bool> {
-        Host::system().guest_iommu()
-    }
-
-    fn vfio_no_iommu(&self) -> Option<bool> {
-        vfio_no_iommu_at(Path::new(VFIO_NO_IOMMU))
-    }
-
-    fn contiguous_memory(&self) -> io::Result<u64> {
-        Host::system().contiguous_memory()
-    }
-
-    fn soft_offline(&self) -> io::Result<Option<bool>> {
-        Host::system().soft_offline()
     }
 
     fn free_memseg_lists(&self) -> u32 {
@@ -524,6 +565,14 @@ impl DmaPort for NativeDma {
         let initial_user_ns =
             fs::metadata("/proc/thread-self/ns/user").is_ok_and(|ns| ns.ino() == 0xEFFF_FFFD);
         lock_limit(soft, &status, initial_user_ns)
+    }
+
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
+        super::pin::arena(va, len)
+    }
+
+    fn unpin(&mut self, va: usize, len: usize) {
+        super::pin::release(va, len);
     }
 
     fn physical_addresses(&self, va: usize, page: usize, pages: usize) -> Result<Vec<u64>, usize> {
@@ -795,6 +844,45 @@ mod tests {
         assert_eq!(spdk_status(0), Ok(()));
         assert_eq!(spdk_status(-libc::ENOMEM), Err(libc::ENOMEM));
         assert_eq!(spdk_status(-libc::EBUSY), Err(libc::EBUSY));
+    }
+
+    /// A registration gives a device frames on one posture alone, by the
+    /// rule's one no-IOMMU row: no guest IOMMU unit, with VFIO in its
+    /// no-IOMMU mode. A guest IOMMU unit rules the row out whatever VFIO
+    /// reads, and so does VFIO in another mode whatever the class reads.
+    /// Every other posture lacks a reading that would decide, and reads as
+    /// unread: the three in which the missing reading could be the row's.
+    #[test]
+    fn a_posture_gives_frames_gives_none_or_is_unread_by_the_rule_s_one_no_iommu_row() {
+        let rows = [
+            (Some(false), Some(true), Some(true)),
+            (Some(false), Some(false), Some(false)),
+            (Some(true), Some(true), Some(false)),
+            (Some(true), Some(false), Some(false)),
+            (Some(true), None, Some(false)),
+            (None, Some(false), Some(false)),
+            (Some(false), None, None),
+            (None, Some(true), None),
+            (None, None, None),
+        ];
+        for (guest_iommu, vfio_no_iommu, frames) in rows {
+            let observed = DmaObserved {
+                guest_iommu,
+                vfio_no_iommu,
+                movable: None,
+            };
+            assert_eq!(observed.frames(), frames, "{observed:?}");
+            let admits = DmaMode::select(
+                IovaMode::Pa,
+                guest_iommu.unwrap_or(false),
+                vfio_no_iommu,
+                DmaPolicy {
+                    allow_no_iommu: true,
+                },
+            );
+            let row = guest_iommu == Some(false) && admits == Some(DmaMode::NoIommu);
+            assert_eq!(frames == Some(true), row, "{observed:?}");
+        }
     }
 
     const BASE_PAGE: usize = 4096;

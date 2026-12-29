@@ -35,7 +35,7 @@ fn a_list_of_processors_names_each_once() {
 fn a_point_reads_whole_and_states_no_condition_as_found() {
     let line = format!(
         "--drive {DRIVE} --load mixed-95-5 --size 8192 --drive /dev/a=b=2 --depth 16 --queues 2 \
-         --cpus 4-7 --limit-s 60 --fio /usr/bin/fio --record out.json"
+         --rate 900 --cpus 4-7 --limit-s 60 --fio /usr/bin/fio --record out.json"
     );
     let asked = read(Word::Point, &words(&line)).expect("the line reads");
     let drives = [("/dev/nvme1n1", "AWS1"), ("/dev/a=b", "2")];
@@ -46,9 +46,10 @@ fn a_point_reads_whole_and_states_no_condition_as_found() {
     assert_eq!(asked.condition, Condition::AsFound);
     let point = Point {
         load: Load::Mixed,
-        size: 8192,
+        size: Some(8192),
         depth: 16,
         queues: 2,
+        rate: Some(900),
     };
     assert_eq!((asked.point, asked.cpus), (Some(point), vec![4, 5, 6, 7]));
 }
@@ -60,9 +61,49 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
     let read = format!("--drive {DRIVE} {rest} --load random-read");
     let cases = [
         (
+            Word::Sweep,
+            format!("{made} fresh --depth 4"),
+            "sweep takes no --depth",
+        ),
+        (
+            Word::Sweep,
+            format!("{made} fresh --load random-read"),
+            "sweep takes no --load",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096 --depth 1 --queues 1 --rate 0"),
+            "--rate 0 is outside 1 to 1000000000",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096 --depth 1 --queues 1 --rate 1000000001"),
+            "--rate 1000000001 is outside 1 to 1000000000",
+        ),
+        (
+            Word::Sweep,
+            format!("{made} fresh --drive /dev/b=2"),
+            "sweep takes one --drive",
+        ),
+        (
+            Word::Sweep,
+            format!("--drive {DRIVE} {rest}"),
+            "--condition is fresh, preconditioned",
+        ),
+        (
+            Word::Condition,
+            format!("{made} fresh --workload w"),
+            "condition takes no --workload",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096 --workload w"),
+            "one of --size and --workload",
+        ),
+        (
             Word::Condition,
             format!("{made} as-found"),
-            "--condition is fresh or",
+            "--condition is fresh, preconditioned or sustained",
         ),
         (
             Word::Condition,
@@ -109,7 +150,11 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
             format!("--drive {DRIVE} {rest} --load discard"),
             "\"discard\" is no load",
         ),
-        (Word::Point, read.clone(), "point needs --size"),
+        (
+            Word::Point,
+            read.clone(),
+            "point takes one of --size and --workload",
+        ),
         (
             Word::Point,
             format!("{read} --size 100"),
@@ -134,6 +179,118 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
             Word::Point,
             format!("{read} --size 4096"),
             "point needs --depth",
+        ),
+    ];
+    for (word, line, cause) in cases {
+        let refusal = refused(word, &line);
+        assert!(refusal.contains(cause), "{line}: {refusal}");
+    }
+}
+
+const ROAD: &str = "--kind nvme --plugin /p.so --bind /b --wc-manifest /m";
+
+#[test]
+fn the_road_through_spdk_reads_its_options_and_sets_the_bound_of_each_wait() {
+    let rest = format!("--drive {DRIVE} --cpus 1 --limit-s 60 --fio /f --record r");
+    let point = "--load random-read --size 4096 --depth 1 --queues 1";
+    let point = |road: &str| read(Word::Point, &words(&format!("{rest} {point} {road}")));
+    let kernel = point("--road kernel").expect("the kernel's road");
+    assert_eq!(point("--span 1048576").expect("no road").spdk, kernel.spdk);
+    assert_eq!(kernel.spdk, None);
+    let spdk = point(&format!("--allow-no-iommu --road spdk {ROAD}")).expect("SPDK's road");
+    let expected = Spdk {
+        kind: "nvme".to_owned(),
+        plugin: "/p.so".to_owned(),
+        bind: PathBuf::from("/b"),
+        manifest: PathBuf::from("/m"),
+        allow_no_iommu: true,
+        settle: Duration::from_secs(180),
+        grace: Duration::from_secs(60),
+        answer: Duration::from_secs(600),
+    };
+    assert_eq!(spdk.spdk, Some(expected));
+    let guarded = point(&format!("--road spdk {ROAD}")).expect("a host with an IOMMU");
+    assert!(guarded.spdk.is_some_and(|spdk| !spdk.allow_no_iommu));
+    for kind in ["ebs", "hdd"] {
+        let road = format!("--road spdk {}", ROAD.replace("nvme", kind));
+        let read = point(&road).expect(kind).spdk.expect("one road");
+        assert_eq!(read.kind, kind);
+    }
+}
+
+#[test]
+fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
+    let rest = format!("--drive {DRIVE} --cpus 1 --limit-s 60 --fio /f --record r");
+    let sweep = format!("{rest} --condition fresh");
+    let point = format!("{rest} --load random-read --size 4096 --depth 1 --queues 1");
+    let without = |flag: &str| {
+        let (ahead, behind) = ROAD.split_once(flag).expect("the flag");
+        let behind = behind
+            .trim_start()
+            .split_once(' ')
+            .map_or("", |(_, rest)| rest);
+        format!("{point} --road spdk {ahead}{behind}")
+            .trim_end()
+            .to_owned()
+    };
+    let cases = [
+        (
+            Word::Point,
+            format!("{point} --road user"),
+            "takes no --road \"user\"",
+        ),
+        (
+            Word::Point,
+            format!("{point} --road both {ROAD}"),
+            "point takes no --road \"both\"",
+        ),
+        (
+            Word::Sweep,
+            format!("{sweep} --road spdk {ROAD}"),
+            "sweep takes no --road",
+        ),
+        (
+            Word::Condition,
+            format!("{sweep} --road kernel"),
+            "condition takes no --road",
+        ),
+        (
+            Word::Condition,
+            format!("{sweep} --allow-no-iommu"),
+            "takes no --allow-no-iommu",
+        ),
+        (
+            Word::Point,
+            format!("{point} --plugin /p.so"),
+            "takes no --plugin on the kernel's",
+        ),
+        (Word::Point, without("--kind"), "point needs --kind"),
+        (Word::Point, without("--plugin"), "point needs --plugin"),
+        (Word::Point, without("--bind"), "point needs --bind"),
+        (
+            Word::Point,
+            without("--wc-manifest"),
+            "point needs --wc-manifest",
+        ),
+        (
+            Word::Point,
+            format!("{point} --road spdk {}", ROAD.replace("nvme", "ssd")),
+            "--kind \"ssd\" is none of",
+        ),
+        (
+            Word::Point,
+            format!("{point} --road spdk {}", ROAD.replace("/p.so", "p.so")),
+            "--plugin \"p.so\" is no absolute path",
+        ),
+        (
+            Word::Point,
+            format!("{point} --road spdk {ROAD}").replace("--record", "--record --allow-no-iommu"),
+            "\"--record\" takes a value",
+        ),
+        (
+            Word::Point,
+            format!("{point} --road spdk {}", ROAD.replace("/b", "b")),
+            "--bind \"b\" is no absolute path",
         ),
     ];
     for (word, line, cause) in cases {

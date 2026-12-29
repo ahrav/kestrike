@@ -91,9 +91,9 @@ struct ReadFault {
     skip: u64,
 }
 
-/// [`Tap::observe`] attempts to inject `DeviceStatus::Kernel(-5)` into submitted reads and writes selected by `reads`
-/// and `writes` whose ranges meet the `span` units from `unit`. The injections that the device accepted share the
-/// limit `times`.
+/// [`Tap::observe`] attempts to inject `bad` into submitted commands of at least `least` units, selected by `reads` and
+/// `writes`, whose ranges overlap the `span` units starting at `unit`. Each device-accepted injection counts toward
+/// `times`.
 #[derive(Debug, Clone, Copy)]
 struct Defect {
     unit: u64,
@@ -101,6 +101,8 @@ struct Defect {
     reads: bool,
     writes: bool,
     times: u64,
+    bad: Bad,
+    least: u64,
 }
 
 #[derive(Default)]
@@ -140,10 +142,10 @@ impl Tap {
                     unit < defect.unit.saturating_add(defect.span) && defect.unit < unit + units
                 })
                 .filter(|defect| if write { defect.writes } else { defect.reads })
+                .filter(|defect| units >= defect.least)
                 .filter(|defect| self.failed[0] + self.failed[1] < defect.times);
-            let failed = Fault::Status(DeviceStatus::Kernel(-5));
-            if hit.is_some() {
-                match control.try_fault(token, failed) {
+            if let Some(defect) = hit {
+                match control.try_fault(token, defect.bad.fault()) {
                     Ok(()) => self.failed[usize::from(write)] += 1,
                     Err(_) => self.missed += 1,
                 }
@@ -229,7 +231,7 @@ enum Gets {
     Plain,
     Settled,
     Cut(Option<u8>),
-    Refill(u8),
+    Refill(u8, Option<u8>),
     Owed(u64),
 }
 
@@ -389,6 +391,8 @@ impl<'w> Mutations<'w> {
         (n, payload): (u8, &[u8]),
     ) -> Option<Result<(), String>> {
         match fill(owner, storage, &mut self.filling, (n, payload)) {
+            // A fill refused for room while a retired slot awaits its return waits for the next round.
+            None if self.filling.is_none() && storage.awaits_certified() => None,
             None if self.filling.is_none() => Some(Err("fill begin or reservation".to_owned())),
             None => {
                 let failed = (self.filling.as_ref())
@@ -504,13 +508,26 @@ fn live<'w>(
     let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
     let cut = Cell::new(None);
     let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
+    let probing: Cell<bool> = Cell::new(false);
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == SessionState::Active;
-            if waits.get() || asked.is_some() {
+            if let (true, Gets::Refill(filled, Some(other))) = (probing.get(), plan.gets) {
+                if active && asked.is_none() {
+                    let n = [other, filled][early.len()];
+                    asked = Some((n, rounds.get(n), Vec::new()));
+                }
+                if let Some((n, id, bytes)) = asked.as_mut()
+                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                {
+                    early.push((*n, got(outcome, bytes)));
+                    asked = None;
+                    probing.set(early.len() < 2);
+                }
+            } else if waits.get() || asked.is_some() {
                 if waits.get() && active && asked.is_none() {
                     let turn = early.len() % keys.len();
                     let n = match turn % 2 {
@@ -520,20 +537,20 @@ fn live<'w>(
                     asked = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = asked.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     if waits.get() {
                         early.push((*n, got(outcome, bytes)));
                     }
                     asked = None;
                 }
-            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_) | Gets::Refill(_)) {
+            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_) | Gets::Refill(..)) {
                 if active && pending.is_none() && served.len() + odd.len() < keys.len() {
                     let n = keys[served.len() + odd.len()];
                     pending = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = pending.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     match got(outcome, bytes) {
                         Ok(bytes) => _ = served.insert(*n, bytes),
@@ -569,7 +586,7 @@ fn live<'w>(
                 ended.set(owed > turns);
             }
             let live = owner.readiness() == crate::storage::Readiness::Live;
-            if let Gets::Refill(n) = plan.gets
+            if let Gets::Refill(n, probed) = plan.gets
                 && !ended.get()
                 && live
                 && duties.open == Open::Opened
@@ -590,8 +607,10 @@ fn live<'w>(
                             Err(refusal) => Some(Err(format!("{refusal:?}"))),
                         };
                         ended.set(filled.as_ref().is_some_and(Result::is_err));
+                        probing.set(matches!(filled, Some(Ok(()))) && probed.is_some());
                         refill = filled.map(|filled| (filled, false));
                     }
+                    Some((Ok(()), false)) if probing.get() => {}
                     Some((Ok(()), false)) => {
                         let mut budget = WorkBudget::new(1 << 20);
                         let removal = owner.invalidate(&key, 4, &mut budget);
@@ -785,6 +804,7 @@ impl World {
         let volume = (self.volume.0.clone(), self.volume.1.clone());
         let (registry, store) = (self.registry.clone(), self.volume.0.clone());
         let ledger = (&mut self.held, &mut self.choices);
+        let _reserve = (plan.keys == *KEYS.end()).then(super::step_tests::plan_reserve_in_small);
         let opened = tapped(&tap, || {
             inline(|| {
                 staged_unsettled_as(identity, (volume, registry), link, |staged| match staged {
@@ -921,7 +941,15 @@ impl Base {
         }
     }
 
-    fn located(&self, inc: &Inc, unit: u64, disputed: bool, what: &str) {
+    /// The held line of `inc`, whose one faulted read of `unit` ended `bad`: a completed read that lied or
+    /// returned another unit's bytes leaves the unit disputed with no read's end to name.
+    fn located(&self, inc: &Inc, unit: u64, bad: Bad, what: &str) {
+        let (disputed, ended) = match bad {
+            Bad::Failed => (false, "Kernel(-5)"),
+            Bad::Unreadable => (false, "Nvme(1282)"),
+            Bad::Short => (false, "Short(0)"),
+            Bad::Lying | Bad::Other(_) => (true, "-"),
+        };
         let warm = refusal_of(inc).warm;
         let place = self.place(unit);
         assert_eq!(
@@ -940,10 +968,14 @@ impl Base {
             true => (units, blocks),
             false => (0, 0),
         };
+        let (unit_read, lsn_read) = match place {
+            (Some(_), _) => (ended, "-"),
+            _ => ("-", ended),
+        };
         let line = format!(
             "LoadRefusal::Unreadable unread_units={units} first_unread_unit={unit} unread_blocks={blocks} \
              first_unread_lsn={lsn} disputed_units={disputed_units} disputed_blocks={disputed_blocks} \
-             second_reads={again}"
+             second_reads={again} first_unit_read={unit_read} first_lsn_read={lsn_read}"
         );
         assert_eq!(inc.end().reason.as_deref(), Some(&line[..]), "{what}");
     }
@@ -1236,7 +1268,7 @@ fn failed_once_holds(base: &Base, seed: u64) {
             (0, 0),
             "{what}"
         );
-        base.located(&incs[0], unit, false, &what);
+        base.located(&incs[0], unit, bad, &what);
         serves_warm(&incs[1], base, &what);
     }
 }
@@ -1437,7 +1469,7 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
             let rows = fired.iter().filter(|(id, _)| id.ends_with("-disputed"));
             assert_eq!(rows.collect::<Vec<_>>(), [&(row, 1)], "{what}");
             assert_eq!((warm.unread_units, warm.suffix_missed), disputed, "{what}");
-            base.located(&incs[0], unit, true, &what);
+            base.located(&incs[0], unit, bad, &what);
             assert!(
                 saved_state(&base.world.volume.1) == saved_state(&world.volume.1),
                 "{what}: the saved state stands"
@@ -1552,6 +1584,8 @@ fn a_unit_two_reads_fail_alike_beside_a_block_that_stays_unread_holds_with_the_c
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     };
     let mut control = base.world.fork();
     let twice = (base.slot[1], Form::Twice(Bad::Lying));
@@ -1655,6 +1689,8 @@ fn beside_failing_reads(world: &World, first: u8, later: &[u8]) -> Beside {
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     };
     let tap = Rc::new(RefCell::new(Tap::default()));
     let link: &'static Link = Box::leak(Box::default());
@@ -1789,6 +1825,47 @@ fn a_live_owner_beside_reads_that_all_fail_answers_the_hit_read_ahead_and_a_miss
         "the first entry sealed behind the last answer reads serving and live, and the case's stop ends the \
          tenure"
     );
+}
+
+fn beside_two_keys(firsts: usize, seconds: usize) -> Beside {
+    let world = World::seeded(1);
+    let mut later = vec![1_u8; firsts];
+    later.extend(std::iter::repeat_n(2_u8, seconds));
+    beside_failing_reads(&world, 1, &later)
+}
+
+#[test]
+fn a_second_key_s_failed_reads_behind_254_raise_the_wide_count_and_fire_read_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let (one, two) = (beside_two_keys(260, 0), beside_two_keys(260, 40));
+    assert_eq!(
+        (one.failed, two.failed),
+        (260, 300),
+        "the device failed one read for each GET behind the first"
+    );
+    let bytes = [one.entry.read_errors, two.entry.read_errors];
+    assert_eq!(bytes, [Some(254), Some(254)]);
+    let wide = [one.entry.read_failed, two.entry.read_failed];
+    assert_eq!(wide, [Some(260), Some(300)]);
+    assert_eq!(
+        fired_on_entries("read-failed", &[one.entry, two.entry]),
+        1,
+        "the 40 failed reads of the second key are one rise"
+    );
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, one.entry]), 0);
+}
+
+#[test]
+fn a_second_key_s_failed_reads_below_254_raise_both_counts_and_fire_read_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let (one, two) = (beside_two_keys(100, 0), beside_two_keys(100, 40));
+    assert_eq!((one.failed, two.failed), (100, 140));
+    let bytes = [one.entry.read_errors, two.entry.read_errors];
+    assert_eq!(bytes, [Some(100), Some(140)]);
+    let wide = [one.entry.read_failed, two.entry.read_failed];
+    assert_eq!(wide, [Some(100), Some(140)]);
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, two.entry]), 1);
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, one.entry]), 0);
 }
 
 #[path = "duties_read_span_tests.rs"]

@@ -1,12 +1,17 @@
 //! An ordinary scratch pool yields `None` from `HeldMemory::page_bytes()`.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::super::authority_tests::states;
-use super::super::{HeldMemory, OwnerLock};
+use super::super::cut_tests::{STRAY, reached, rendezvous};
+use super::super::{HeldMemory, Host, OwnerLock};
 use super::SWEPT;
+use crate::exact_child::{self, ExactChild, Outcome};
+use crate::storage::device::{marked_ahead, quiet_boot};
 
 struct Place {
     state: PathBuf,
@@ -24,9 +29,7 @@ impl Place {
     }
 
     fn owner_dir(&self) -> PathBuf {
-        let state = fs::metadata(&self.state).unwrap();
-        let name = format!("kestrike-held-{:x}-{:x}", state.dev(), state.ino());
-        self.pool.join(name)
+        owner_under(&self.state, &self.pool)
     }
 
     fn start(&self) -> HeldMemory {
@@ -39,6 +42,11 @@ impl Drop for Place {
         let _ = fs::remove_dir_all(&self.state);
         let _ = fs::remove_dir_all(&self.pool);
     }
+}
+
+fn owner_under(state: &Path, pool: &Path) -> PathBuf {
+    let state = fs::metadata(state).unwrap();
+    pool.join(format!("kestrike-held-{:x}-{:x}", state.dev(), state.ino()))
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -193,7 +201,7 @@ fn one_file_that_stands_is_said_in_the_singular() {
 #[test]
 fn a_pool_with_the_set_group_id_bit_takes_a_start_and_a_right_of_the_group_is_refused() {
     let place = Place::new();
-    fs::set_permissions(&place.pool, fs::Permissions::from_mode(0o2775)).unwrap();
+    fs::set_permissions(&place.pool, fs::Permissions::from_mode(0o3775)).unwrap();
     let start = place.start();
     let inherited = fs::metadata(place.owner_dir())
         .unwrap()
@@ -221,7 +229,7 @@ fn a_start_s_directory_too_long_for_the_native_library_is_refused_with_its_lengt
     }
     pool.push("p".repeat(4_040 - pool.as_os_str().len() - 1));
     assert_eq!(pool.as_os_str().len(), 4_040);
-    fs::create_dir_all(&pool).unwrap();
+    crate::bind::fixture::owner_dir(&pool).unwrap();
     let start = place.lock.held_start(&pool).unwrap();
     let refused = start.directory().unwrap_err();
     assert_eq!(
@@ -373,7 +381,10 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
             "the hugepage pool {pool} is short: the arena takes 64 pages of 2097152 bytes and {free} are free"
         )
     };
-    assert_eq!(start.short_pool(64, 2 << 20, Some(3)), short("3"));
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(3), &[(0, 3)]),
+        short("3")
+    );
 
     filled(&other.start(), "arena", 4096);
     let others = format!(
@@ -382,13 +393,13 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
     );
     let beside = format!("{}{others}", short("3"));
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(3)),
+        start.short_pool(64, 2 << 20, Some(3), &[(0, 3)]),
         beside,
         "another owner's files ask for no reboot"
     );
     filled(start.directory().unwrap(), "arena", 4096);
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(3)),
+        start.short_pool(64, 2 << 20, Some(3), &[(0, 3)]),
         beside,
         "the start's own directory is no earlier start's"
     );
@@ -405,20 +416,205 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
                   reset, the reboot that step M1 of RB-hold-device asks for, and a stop and start of the \
                   instance loses a local disk";
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(63)),
+        start.short_pool(64, 2 << 20, Some(63), &[(0, 63)]),
         format!("{}{stood}{reboot}", short("63"))
     );
     assert_eq!(
-        start.short_pool(64, 2 << 20, None),
+        start.short_pool(64, 2 << 20, None, &[]),
         format!("{}{stood}", short("an unread count of")),
         "an unread count asks for no reboot"
     );
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(64)),
+        start.short_pool(64, 2 << 20, Some(64), &[(0, 64)]),
         format!(
             "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
              arena takes 64 pages of 2097152 bytes and 64 are free{stood}; the mapping met a limit on this \
              start, as the hugetlb limit of its control group, and a reboot of the host lifts no such limit"
         )
     );
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(128), &[(0, 64), (1, 64)]),
+        format!(
+            "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
+             arena takes 64 pages of 2097152 bytes and 128 are free{stood}; the mapping met a limit on this \
+             start, as the hugetlb limit of its control group, and a reboot of the host lifts no such limit"
+        ),
+        "each node holds the arena's pages"
+    );
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(64), &[(0, 3), (1, 61)]),
+        format!(
+            "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
+             arena takes 64 pages of 2097152 bytes and 64 are free, 3 on node 0 and 61 on node 1{stood}; \
+             the mapping met a shortage on the memory nodes this start takes pages from, or a limit on \
+             this start, as the hugetlb limit of its control group, and a reboot of the host lifts a \
+             shortage that files keep and no limit of a control group{reboot}"
+        ),
+        "a line that names the control group alone beside a node that is short names the wrong cause"
+    );
+}
+
+#[test]
+fn a_pool_its_group_or_other_users_can_write_is_refused_unless_its_sticky_bit_stands() {
+    for mode in [0o770, 0o2775, 0o707, 0o777] {
+        let place = Place::new();
+        fs::set_permissions(&place.pool, fs::Permissions::from_mode(mode)).unwrap();
+        let refused = place.lock.held_memory(&place.pool).unwrap_err();
+        let said = format!(
+            "{}: the pool's group or other users can write it and its sticky bit is clear, so another user \
+             can rename this owner's directory",
+            place.pool.display()
+        );
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{mode:o}"
+        );
+        assert_eq!(refused.to_string(), said, "{mode:o}");
+        let start = place.lock.held_start(&place.pool).unwrap();
+        assert_eq!(start.directory().unwrap_err().to_string(), said, "{mode:o}");
+        assert_eq!(
+            names(&place.pool),
+            [""; 0],
+            "{mode:o}: a refused pool gets no entry"
+        );
+    }
+    for mode in [0o1770, 0o1777, 0o3775, 0o755, 0o700] {
+        let place = Place::new();
+        fs::set_permissions(&place.pool, fs::Permissions::from_mode(mode)).unwrap();
+        filled(&place.start(), "arena", 4096);
+        let standing = place.lock.held_standing(&place.pool).unwrap();
+        assert_eq!(standing.held.files, 1, "{mode:o}");
+    }
+}
+
+#[test]
+fn a_pool_is_taken_where_root_or_this_user_owns_it_and_refused_where_a_third_user_does() {
+    let own = fs::metadata("/proc/thread-self").unwrap().uid();
+    let third = own.wrapping_add(1).max(1);
+    let said = "a user other than root and this owner's owns the pool and can rename this owner's directory";
+    for mode in [0o1777, 0o700] {
+        assert_eq!(super::kept(mode, 0, own), Ok(()), "root, {mode:o}");
+        assert_eq!(super::kept(mode, own, own), Ok(()), "this user, {mode:o}");
+        assert_eq!(
+            super::kept(mode, third, own),
+            Err(said),
+            "a third, {mode:o}"
+        );
+    }
+    let root = super::HeldDirectory::open(Path::new("/proc")).unwrap();
+    assert_eq!(
+        root.metadata().unwrap().uid(),
+        0,
+        "premise: root owns /proc"
+    );
+    super::kept_pool(&root, Path::new("/proc")).expect("a pool that root owns is taken");
+}
+
+const KILLED: &str = "bind::held_memory::tests::\
+                      a_child_lays_the_mark_and_fills_two_files_under_the_lock_it_is_handed";
+const KILLED_STATE: &str = "KESTRIKE_HELD_KILLED_STATE";
+const KILLED_POOL: &str = "KESTRIKE_HELD_KILLED_POOL";
+const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+#[test]
+fn a_child_lays_the_mark_and_fills_two_files_under_the_lock_it_is_handed() {
+    if !exact_child::is_child(KILLED) {
+        return;
+    }
+    exact_child::report(&exact_child::entered(KILLED));
+    let handed = |name: &str| PathBuf::from(std::env::var_os(name).expect("premise: a directory"));
+    let lock =
+        OwnerLock::acquire(&handed(KILLED_STATE)).expect("premise: the child takes the lock");
+    let _mark = lock
+        .lay_boot_mark(BOOT)
+        .expect("premise: the child lays the mark");
+    let start = lock.held_start(&handed(KILLED_POOL)).unwrap();
+    let held = start.directory().unwrap();
+    filled(held, "arena", 8192);
+    filled(held, "library-0", 8192);
+    rendezvous("filled")
+}
+
+#[test]
+fn a_child_killed_by_sigkill_leaves_its_mark_and_its_files_and_the_next_start_is_refused_or_goes_on_beside_them()
+ {
+    let user = fs::metadata("/proc/self").unwrap().uid();
+    let state = crate::scratch::own_dir(&states(user), "held-killed", 0o700);
+    let pool = crate::scratch::own_dir(&states(user), "held-killed-pool", 0o700);
+    let env = [
+        (KILLED_STATE, state.as_os_str()),
+        (KILLED_POOL, pool.as_os_str()),
+        (STRAY, OsStr::new("60000")),
+    ];
+    let mut child = ExactChild::spawn(KILLED, &env).expect("premise: the child starts");
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut reached_fill = false;
+    while !reached_fill {
+        let Some(report) = child.next_report(until) else {
+            break;
+        };
+        reached_fill = report == reached("filled");
+    }
+    let outcome = child.kill();
+    assert!(reached_fill, "the child reports its files: {outcome:?}");
+    let killed = matches!(
+        outcome,
+        Outcome::Crashed {
+            signal: libc::SIGKILL,
+            ..
+        }
+    );
+    assert!(killed, "{outcome:?}");
+
+    let lock = OwnerLock::acquire(&state).expect("the kill ended the child's owner lock");
+    assert!(
+        lock.current_boot_mark(BOOT).is_some(),
+        "the child's mark stands"
+    );
+    let owner = owner_under(&state, &pool);
+    assert_eq!(names(&owner.join("0")), ["arena", "library-0"]);
+    let stand = format!(
+        "2 files of 16384 bytes in length stand in {}",
+        owner.display()
+    );
+
+    let shown = Some(("i-0123456789abcdef0", BOOT));
+    let ahead = marked_ahead(&state, shown);
+    let refused = quiet_boot(&Host::system(), &lock, shown, &ahead, &pool).unwrap_err();
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let said = format!(
+        "cell-unstopped holds this boot's id: a process may have taken this state directory's device in this \
+         boot, and no proof of a quiet controller lifts the mark: the mappings: Io({absent:?}); {stand} and \
+         stay while the pool stays mounted and the files are left; reboot the host before the next start"
+    );
+    assert_eq!(refused, said);
+    assert!(
+        lock.current_boot_mark(BOOT).is_some(),
+        "the refusal keeps the mark"
+    );
+
+    let note = lock
+        .held_note(&pool)
+        .expect("a start that goes on names the files");
+    let named = format!(
+        "{stand} from an earlier start, and stay while the pool stays mounted and the files are left"
+    );
+    assert_eq!(note, named);
+    let next = lock.held_start(&pool).unwrap();
+    let beside = next.directory().unwrap();
+    assert_eq!(beside.path(), owner.join("1"));
+    filled(beside, "arena", 4096);
+    let cleared = next.clear_behind(true).unwrap().map(|held| held.files);
+    assert_eq!(cleared, Some(1), "the start clears its own file");
+    assert_eq!(names(&owner), ["0"]);
+    assert_eq!(
+        names(&owner.join("0")),
+        ["arena", "library-0"],
+        "the killed child's files stand"
+    );
+    drop(lock);
+    for made in [&state, &pool] {
+        fs::remove_dir_all(made).unwrap();
+    }
 }

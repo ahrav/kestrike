@@ -524,11 +524,12 @@ pub(super) fn read_or_miss<'s, D: super::super::super::device::Disk>(
 }
 
 /// Brings a loaded volume to `Live` through replay of its restored rows; a load that restored none is live at once.
-pub(super) fn live<D: super::super::super::device::Disk>(
+pub(super) fn replayed<D: super::super::super::device::Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
 ) {
-    match volume.begin_replay(storage.feed_contract(), 0) {
+    assert_eq!(storage.feed_contract(), volume.storage().feed_contract());
+    match crate::storage::store_tests::replay_fixture(volume) {
         Ok(State::Replaying) => assert_eq!(volume.complete_replay(), Ok(State::Live)),
         Ok(State::Live) => assert_eq!(
             volume.metadata.warm.as_ref().map(|warm| warm.rows()),
@@ -536,6 +537,46 @@ pub(super) fn live<D: super::super::super::device::Disk>(
         ),
         began => panic!("{began:?}"),
     }
+}
+
+pub(super) fn live<D: super::super::super::device::Disk>(
+    storage: &Storage<TestPlatform>,
+    volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
+) {
+    replayed(storage, volume);
+    storage.readiness.opened();
+    volume.replaced();
+}
+
+pub(super) fn first_publish<D: super::super::super::device::Disk>(
+    storage: &Storage<TestPlatform>,
+    volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
+) -> u64 {
+    use crate::storage::{FillHold, HeldCause};
+    let free = units(storage).0;
+    storage.readiness.opened();
+    let left = match volume.fills_held() {
+        Some(FillHold {
+            cause: HeldCause::LeftOut,
+            units,
+        }) => Some(units),
+        Some(FillHold {
+            cause: HeldCause::Unit,
+            ..
+        }) => None,
+        None => Some(0),
+        held => panic!("behind the log's open the volume holds {held:?}"),
+    };
+    volume.replaced();
+    assert_eq!(volume.fills_held(), None, "the first Publish ends the hold");
+    let returned = units(storage).0 - free;
+    if let Some(left) = left {
+        assert_eq!(
+            returned, left,
+            "the first Publish returns the units the volume reported as left out"
+        );
+    }
+    returned
 }
 
 /// A `Live` volume over restored bindings submits no metadata write: the warm load requires the tenure's suffix, so an
@@ -730,11 +771,28 @@ fn a_reservation_at_every_warm_stage_refuses_and_writes_nothing() {
             }
             assert_eq!(seen, STAGES, "every stage ran under a refused reservation");
             assert_eq!(writes(control), 0);
-            live(storage, volume);
+            replayed(storage, volume);
             let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
+            assert_eq!(
+                storage.reserve(Some(0), Some(100), &mut budget).err(),
+                Some(ReserveError::Bootstrapping),
+                "at Live a reservation refuses until the tenure's suffix log opens"
+            );
+            assert_eq!(writes(control), 0);
+            let tail = crate::storage::FillHold {
+                cause: crate::storage::HeldCause::Tail,
+                units: units(storage).0,
+            };
+            assert_eq!(
+                volume.fills_held(),
+                Some(tail),
+                "the volume reports every unit outside the restored entries held for the tail"
+            );
+            storage.readiness.opened();
+            assert_eq!(volume.fills_held(), None, "the log's open ends the hold");
             let reservation = storage
                 .reserve(Some(0), Some(100), &mut budget)
-                .expect("fills open at Live");
+                .expect("fills open behind the log's open");
             let (start, len) = (
                 reservation.locator().start_unit(),
                 u64::from(reservation.locator().len_units()),
@@ -1451,7 +1509,11 @@ fn a_covered_or_expired_entry_is_omitted_and_its_units_stay_free() {
             assert_eq!((warm.rows(), warm.omitted, warm.expired), (1, 1, 1));
             let report = volume.recovery_record().warm;
             assert_eq!((report.omitted, report.expired), (1, 1));
-            assert_eq!(units(storage).0, writer.0 + 2);
+            assert_eq!(
+                (units(storage).0, first_publish(storage, volume)),
+                (writer.0, 2),
+                "the omitted entries keep their units until the first Publish returns them"
+            );
             live(storage, volume);
             let mut reader = storage.register().unwrap();
             for n in [2, 3] {
@@ -1463,6 +1525,54 @@ fn a_covered_or_expired_entry_is_omitted_and_its_units_stay_free() {
             assert_eq!(
                 served(storage, volume, control, 1),
                 [&key(1)[..4], &[1; 40][..]].concat()
+            );
+        },
+    );
+}
+
+/// The load leaves out keys 1, 3 and 5, whose units stand apart: three runs of one unit. With one run a hold, the
+/// first Publish returns one and each of the two ticks behind it one more. The cause and the count stand until the
+/// last one, and each hold that returned a unit says that room came back, which a PUT that waits for room is woken by.
+#[test]
+fn units_a_load_left_out_return_one_hold_a_turn_behind_the_first_publish_and_each_hold_wakes_a_waiting_put()
+ {
+    use crate::storage::{FillHold, HeldCause};
+    let (store, entries, _) = written(5);
+    relaunch_covered(
+        &store,
+        &[key(1), key(3), key(5)],
+        whole(&entries),
+        |storage, volume, control| {
+            settle(volume, control);
+            replayed(storage, volume);
+            storage.readiness.opened();
+            super::RETURNS.set(1);
+            let free = units(storage).0;
+            let seen = |storage: &Storage<TestPlatform>, volume: &TestVolume<'_, '_>| {
+                let left = volume.fills_held().map(|FillHold { cause, units }| {
+                    assert_eq!(cause, HeldCause::LeftOut);
+                    units
+                });
+                (left, units(storage).0 - free, storage.take_room())
+            };
+            tick(volume, control);
+            let _ = storage.take_room();
+            assert_eq!(
+                seen(storage, volume),
+                (Some(3), 0, false),
+                "ahead of the first Publish no tick returns a unit"
+            );
+            volume.replaced();
+            assert_eq!(seen(storage, volume), (Some(2), 1, true));
+            tick(volume, control);
+            assert_eq!(seen(storage, volume), (Some(1), 2, true));
+            tick(volume, control);
+            assert_eq!(seen(storage, volume), (None, 3, true));
+            tick(volume, control);
+            assert_eq!(
+                seen(storage, volume),
+                (None, 3, false),
+                "a tick with no run left returns nothing and wakes no PUT"
             );
         },
     );
@@ -2571,7 +2681,7 @@ fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, us
         layout,
         reader: session,
         coverage: fenced(&[]),
-        captures: false,
+        captures_until: None,
     };
     let unit = super::super::super::IO_UNIT as u32;
     let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();
@@ -2798,7 +2908,11 @@ fn an_absent_pair_is_omitted_at_either_of_two_clock_readings() {
             let counted = (warm.rows(), warm.omitted, warm.expired);
             assert_eq!(counted, expected, "at {earliest}");
             let freed = if restored { 1 } else { 2 };
-            assert_eq!(units(storage).0, writer.0 + freed, "at {earliest}");
+            assert_eq!(
+                (units(storage).0, first_publish(storage, volume)),
+                (writer.0, freed),
+                "at {earliest}: the omitted entries keep their units until the first Publish returns them"
+            );
             live(storage, volume);
             let mut reader = storage.register().unwrap();
             assert!(
@@ -2955,6 +3069,7 @@ fn a_load_of_expired_entries_alone_opens_empty_and_counts_each_expired() {
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
         let warm = volume.recovery_record().warm;
         assert_eq!((warm.installed, warm.omitted, warm.expired), (0, 0, 3));
+        first_publish(storage, volume);
         assert_eq!((units(storage), resident(storage)), (before, 0));
     });
 }
@@ -3043,6 +3158,7 @@ fn clocked(
             super::KEPT_PAIRS_ALONE.with(|armed| armed.set(false));
             let warm = volume.recovery_record().warm;
             if volume.metadata_outcome() == MetadataOutcome::Open && warm.installed == 0 {
+                first_publish(storage, volume);
                 assert_eq!((units(storage), resident(storage)), (before, 0));
                 let live = volume.begin_replay(storage.feed_contract(), 0);
                 assert_eq!(live, Ok(State::Live));
@@ -3230,6 +3346,7 @@ fn a_torn_counts_unit_opens_a_load_of_absent_pairs_under_a_refused_clock() {
                 (warm.installed, warm.omitted, warm.failed_units, warm.cause),
                 (0, 2, 1, None)
             );
+            first_publish(storage, volume);
             assert_eq!((units(storage), resident(storage)), (before, 0));
         },
     );
@@ -3500,6 +3617,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                     outcome,
                     cause: warm.cause,
                     unread_units: warm.unread_units,
+                    failed_read: warm.failed_reads.any,
                     unread_blocks: warm.suffix_missed,
                     authority: crate::failover::serving::State::Recovering,
                     identity: true,
@@ -3639,6 +3757,7 @@ fn a_load_with_nothing_to_restore_opens_empty_and_reaches_live() {
                 let before = pristine(storage);
                 settle(volume, control);
                 assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{empty}");
+                first_publish(storage, volume);
                 assert_eq!((units(storage), resident(storage)), (before, 0), "{empty}");
                 assert_eq!(
                     volume.begin_replay(storage.feed_contract(), 0),
@@ -3774,7 +3893,11 @@ fn coverage_omits_an_entry_only_at_a_covered_version() {
                     "{interval:?}"
                 );
                 let freed = if covered { 2 } else { 0 };
-                assert_eq!(units(storage).0, writer.0 + freed, "{interval:?}");
+                assert_eq!(
+                    (units(storage).0, first_publish(storage, volume)),
+                    (writer.0, freed),
+                    "{interval:?}: the omitted entries keep their units until the first Publish returns them"
+                );
                 if covered {
                     return;
                 }
@@ -5080,7 +5203,7 @@ fn a_capture_pass_started_before_the_attach_is_abandoned_by_the_install() {
         storage.capture_next(counter).err(),
         Some(super::super::super::recovery::CaptureError::Abandoned)
     );
-    let _ = storage.pool().capture_lock().unwrap().finish();
+    storage.pool().capture_lock().unwrap().finish();
     storage.start_capture(1024, true, 1024).unwrap();
     assert_eq!(drain(&storage).len(), entries.len());
 }
@@ -5104,7 +5227,7 @@ fn a_proof_minted_before_the_warm_commit_refuses_at_publish_and_one_after_publis
     (storage.set_block_write(super::super::super::device::BlockWrite::Atomic))
         .expect("premise: words stored by hand, so that a proof leaves ahead of the attach");
     let early = storage.cut_intact(tenure, before).unwrap();
-    let _ = storage.pool().capture_lock().unwrap().finish();
+    storage.pool().capture_lock().unwrap().finish();
     let spanning = storage.start_capture(1024, true, 1024).unwrap();
     assert_eq!(drain(&storage), Vec::new());
     let buffers = arena_with(4, 9);
@@ -5126,7 +5249,7 @@ fn a_proof_minted_before_the_warm_commit_refuses_at_publish_and_one_after_publis
         (Err(WriteRefused::Replaced), None),
         "a proof of the pre-attach membership publishes nothing"
     );
-    let _ = storage.pool().capture_lock().unwrap().finish();
+    storage.pool().capture_lock().unwrap().finish();
     let after = storage.start_capture(1024, true, 1024).unwrap();
     let captured = drain(&storage);
     assert_eq!(captured.len(), entries.len());
@@ -5151,7 +5274,11 @@ fn a_version_zero_entry_under_any_interval_of_its_key_is_omitted() {
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let warm = volume.metadata.warm.as_ref().unwrap();
             assert_eq!((warm.rows(), warm.omitted), (1, 1));
-            assert_eq!(units(storage).0, writer.0 + 1);
+            assert_eq!(
+                (units(storage).0, first_publish(storage, volume)),
+                (writer.0, 1),
+                "the omitted entry keeps its units until the first Publish returns them"
+            );
             live(storage, volume);
             let mut reader = storage.register().unwrap();
             assert!(matches!(
@@ -5248,10 +5375,15 @@ fn loaded_from(
                 (report.installed, report.omitted),
                 (warm.rows(), warm.omitted)
             );
+            assert_eq!(
+                units(storage).0,
+                writer.0,
+                "the omitted entries keep their units ahead of the first Publish"
+            );
             let counts = Counts {
                 installed: report.installed,
                 omitted: report.omitted,
-                freed: units(storage).0 - writer.0,
+                freed: first_publish(storage, volume),
             };
             live(storage, volume);
             let mut reader = storage.register().unwrap();
@@ -5582,23 +5714,18 @@ fn repeated_finds_exactly_the_equal_words() {
 /// What a storage's finalization returned.
 type Finalized = Result<super::super::super::Finalization, super::super::super::FinalizeError>;
 
-/// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
-/// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
-/// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
-/// slot service after each call. Returns the units free after the release and after the service, the finalization's
-/// result and the unmap count.
-fn closed_after_its_publication(
+/// At `Stage::Commit`, the warm attempt has published all three pairs and still awaits `LoadComplete`. The helper
+/// commits if `commit` is true and withdraws otherwise, then releases the volume.
+fn released_after_its_publication(
     commit: bool,
-    sweep: bool,
-) -> ((u64, u64), (u64, u64), Finalized, usize) {
-    use super::super::super::budget::WorkBudget;
-    use super::super::super::publication_tests::drain;
-    use super::super::super::test_platform::Op;
+) -> (
+    Storage<TestPlatform>,
+    super::super::super::BufferArena<TestPlatform>,
+) {
     let (store, entries, _) = written(3);
-    let mut storage = narrow();
-    let platform_log = storage.platform.log();
+    let storage = narrow();
     let buffers = arena_with(4, 9);
-    let (held, serviced) = {
+    {
         let (mut volume, control) = attach_over(&storage, &buffers, &store).unwrap();
         let load = decoded(&storage, &entries, volume.authority.session().get(), false);
         volume.assume_warm(load, fenced(&[])).unwrap();
@@ -5631,22 +5758,57 @@ fn closed_after_its_publication(
             out.clear();
         }
         assert!(volume.release().is_ok());
-        let held = units(&storage);
-        storage.close();
-        drain(&storage);
-        if sweep {
-            for _ in 0..2 {
-                let report = storage
-                    .close_service(&mut WorkBudget::new(1 << 16))
-                    .unwrap();
-                assert!(report.complete, "premise: {report:?}");
-                drain(&storage);
-            }
+    }
+    (storage, buffers)
+}
+
+/// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
+/// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
+/// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
+/// slot service after each call. Returns the units free after the release and after the service, the finalization's
+/// result and the unmap count.
+fn closed_after_its_publication(
+    commit: bool,
+    sweep: bool,
+) -> ((u64, u64), (u64, u64), Finalized, usize) {
+    use super::super::super::budget::WorkBudget;
+    use super::super::super::publication_tests::drain;
+    use super::super::super::test_platform::Op;
+    let (mut storage, _buffers) = released_after_its_publication(commit);
+    let platform_log = storage.platform.log();
+    let held = units(&storage);
+    storage.close();
+    drain(&storage);
+    if sweep {
+        for _ in 0..2 {
+            let report = storage
+                .close_service(&mut WorkBudget::new(1 << 16))
+                .unwrap();
+            assert!(report.complete, "premise: {report:?}");
+            drain(&storage);
         }
-        (held, units(&storage))
-    };
+    }
+    let serviced = units(&storage);
     let ended = storage.finalize(&mut WorkBudget::new(1 << 16));
     (held, serviced, ended, platform_log.ranges(Op::Unmap).len())
+}
+
+#[test]
+fn a_close_behind_a_warm_attempt_ended_past_its_publication_keeps_the_storage_mapped_and_frees_the_arena()
+ {
+    use super::super::super::test_platform::Op;
+    use super::super::super::{CloseBlockers, CloseRefusal, Released};
+    let (mut storage, buffers) = released_after_its_publication(false);
+    let log = storage.platform.log();
+    let installed = CloseBlockers {
+        held_slots: 3,
+        ..CloseBlockers::default()
+    };
+    assert_eq!(storage.close_out(), Err(CloseRefusal::Held(installed)));
+    assert_eq!(log.ranges(Op::Unmap), []);
+    assert!(log.live_bytes() > 0);
+    assert_eq!(storage.mapped_bytes(), log.live_bytes());
+    assert!(matches!(buffers.release(), Ok(Released::Complete)));
 }
 
 /// ENDED-HOLDS past the publication: a warm attempt withdrawn after it published every pair and before its commit
@@ -6255,7 +6417,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
                     0 => String::new(),
                     missed => format!(
                         " unread_units=0 first_unread_unit=- unread_blocks={missed} first_unread_lsn=- \
-                         disputed_units=0 disputed_blocks=0 second_reads=0"
+                         disputed_units=0 disputed_blocks=0 second_reads=0 first_unit_read=- first_lsn_read=-"
                     ),
                 };
                 assert_eq!(

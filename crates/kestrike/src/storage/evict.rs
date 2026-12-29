@@ -122,6 +122,8 @@ const VISIT_UPDATES: usize = 1;
 pub(crate) const SELECT_PER_VISIT: usize = VISIT_VISITS + VISIT_VALIDATIONS + VISIT_UPDATES;
 
 /// The selection part of the least allowance that makes one decision.
+pub(super) const NO_HAND_BACK: u64 = u64::MAX;
+
 pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
 
 /// The final mark try: one gate attempt and one update.
@@ -327,6 +329,7 @@ impl<P: Platform> Storage<P> {
         let mut report = EvictReport::default();
         let mut ahead = POLICY_NONE;
         let mut behind_refused = None;
+        let mut plain = None;
         let mut ordered = false;
         let mut counted = false;
         let refuse_replacing = true;
@@ -343,10 +346,12 @@ impl<P: Platform> Storage<P> {
             if let Some(units) = place {
                 let barred = |fingerprint: u64| self.shard_poisoned(fingerprint);
                 let young = u64::from(tables.domain.members) / 2;
+                let loaded = self.maintain.sweep.loaded.load(Ordering::Relaxed);
                 let old = live
                     .insert_step
                     .load(Ordering::Relaxed)
-                    .saturating_sub(young);
+                    .saturating_sub(young)
+                    .max(loaded);
                 let mut window = self.maintain.window();
                 let (stepped, scanned, named) =
                     window.step(tables, live, units, PASS, (old, &barred));
@@ -359,6 +364,17 @@ impl<P: Platform> Storage<P> {
             ordered = tables.places() != 0;
             if ordered && self.maintain.restart_at_tail.swap(false, Ordering::Relaxed) {
                 tables.queue().set_hand(POLICY_NONE);
+            }
+            let back = self
+                .maintain
+                .hand_back
+                .swap(NO_HAND_BACK, Ordering::Relaxed);
+            if back != NO_HAND_BACK {
+                let slot = (back >> 32) as usize;
+                let victim = AllocationId::new(SlotIndex(slot), back as u32);
+                if tables.owner(slot) == victim && tables.queue().is_member(slot) {
+                    tables.queue().set_hand(slot as u32);
+                }
             }
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
@@ -379,6 +395,8 @@ impl<P: Platform> Storage<P> {
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
             if report.passed_over > 0 {
                 behind_refused = chosen.map(|victim| victim.id);
+            } else {
+                plain = chosen.map(|victim| victim.id);
             }
             chosen
         })?;
@@ -404,11 +422,49 @@ impl<P: Platform> Storage<P> {
                 Err(error) => report.hand_gate = Some(error),
             }
         }
+        if let Some(victim) = plain
+            && matches!(framed.commit, Some(Commit::History | Commit::Contended))
+        {
+            match self.hand_back(live, victim, budget) {
+                Ok(true) => ahead = victim.slot().0 as u32,
+                Ok(false) => {}
+                Err(error) => {
+                    report.hand_gate = Some(error);
+                    let word = (victim.slot().0 as u64) << 32 | u64::from(victim.incarnation());
+                    self.maintain.hand_back.store(word, Ordering::Relaxed);
+                }
+            }
+        }
         self.prefetch_past_hand(live, ahead);
         report.commit = framed.commit;
         report.stale_marks = framed.stale_marks;
         report.mark_pending = framed.mark_pending;
         Ok(report)
+    }
+
+    pub(super) fn leave_step(
+        &self,
+        (slot, low): (usize, u32),
+        budget: &mut WorkBudget,
+    ) -> Result<Option<Commit>, EvictError> {
+        let live = self.live_pool().ok_or(EvictError::TornDown)?;
+        budget.preflight(SELECT_MIN + self.commit_bundle())?;
+        let refuse_replacing = true;
+        let framed = self.framed_step(live, refuse_replacing, budget, |tables, _| {
+            if slot >= live.records().len() {
+                return None;
+            }
+            let current = word::checked(tables.word(slot));
+            let incarnation = word::incarnation(current);
+            let stands = incarnation & super::failed_writes::INCARNATION == low
+                && current & (ABANDONED | STATE) == SlotState::Resident.bits()
+                && word::refs(current) != 0;
+            stands.then(|| {
+                prefetch_retirement_lines(tables, live, slot);
+                Victim::read(live, slot, incarnation)
+            })
+        })?;
+        Ok(framed.commit)
     }
 
     /// The frame one removal step shares: the pool-gate try and the
@@ -497,6 +553,30 @@ impl<P: Platform> Storage<P> {
         // SAFETY: the index mapping is owned and initialized while the
         // storage is live, which `&self` guarantees.
         unsafe { shard.gate(&index.mapping) }.is_poisoned()
+    }
+
+    fn hand_back(
+        &self,
+        live: &Pool,
+        victim: AllocationId,
+        budget: &mut WorkBudget,
+    ) -> Result<bool, GateError> {
+        budget
+            .debit(WorkKind::CoordinationAttempt)
+            .expect("the commit bundle covered the mark try");
+        let access = try_pool(live)?;
+        budget
+            .debit(WorkKind::Update)
+            .expect("the commit bundle covered the mark try");
+        let mut access = access.poison_on_unwind();
+        let mut tables = access.tables();
+        let slot = victim.slot().0;
+        let back = tables.owner(slot) == victim && tables.queue().is_member(slot);
+        if back {
+            tables.queue().set_hand(slot as u32);
+        }
+        access.release();
+        Ok(back)
     }
 
     fn hand_past(
@@ -1036,6 +1116,8 @@ const NEWEST_SHARE: u32 = 10;
 /// to the tail at the next such candidate.
 const VICTIMS_A_MEMBER: u64 = 4;
 
+const PREVIEW_LINKS: usize = 64;
+
 #[derive(Clone, Copy)]
 struct Newest<'a> {
     steps: &'a [AtomicU64],
@@ -1345,6 +1427,49 @@ fn prefetch_after_selection(tables: &Tables<'_>, live: &Pool, victim: usize, nex
 }
 
 impl<P: Platform> Storage<P> {
+    /// `candidates_fit` takes at most `PREVIEW_LINKS` steps and counts candidates for which `held_units` is at least `units`. It stops after examining `most` candidates for which `Newest::turns` is false. On `POLICY_NONE` or a candidate for which `Newest::turns` is true, the scan restarts at the tail the first time and stops the second time.
+    pub(super) fn candidates_fit(&self, tables: &mut Tables<'_>, units: u64, most: u8) -> u8 {
+        let Some(live) = self.live_pool() else {
+            return 0;
+        };
+        let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
+        let kept = tables.domain.bound_since.clamp(1, limit.max(1));
+        let newest = Newest::of(live, tables.domain, kept, &self.maintain.sweep);
+        let records = live.records();
+        let domain = *tables.domain;
+        let mut at = match domain.hand {
+            POLICY_NONE => domain.tail,
+            hand => hand,
+        };
+        let (mut fit, mut seen, mut turned) = (0, 0, false);
+        for _ in 0..PREVIEW_LINKS {
+            if seen == most || (at == POLICY_NONE && turned) {
+                break;
+            }
+            if at == POLICY_NONE {
+                (turned, at) = (true, domain.tail);
+                continue;
+            }
+            let record = &records[at as usize];
+            if matches!(
+                visit(record.ident.load(Ordering::Relaxed)),
+                Visit::Candidate(_)
+            ) {
+                if newest.turns(&domain, at) {
+                    if turned {
+                        break;
+                    }
+                    (turned, at) = (true, domain.tail);
+                    continue;
+                }
+                seen += 1;
+                fit += u8::from(u64::from(tables.held_units(at as usize)) >= units);
+            }
+            at = record.prev();
+        }
+        fit
+    }
+
     /// Asks the cache for the record of the member after `ahead`, the member
     /// the hand names, which the next selection reads when it passes `ahead`,
     /// as it does when `ahead` keeps a hit; and for the base bucket of
