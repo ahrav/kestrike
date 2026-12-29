@@ -650,6 +650,15 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
             format!("the Protect of Buffers failed: {}", words(libc::EPERM)),
         ),
         (
+            Op::AdviseDontFork,
+            libc::EINVAL,
+            &[0][..],
+            format!(
+                "the ForkExclusion of Buffers failed: {}",
+                words(libc::EINVAL)
+            ),
+        ),
+        (
             Op::MapHuge(HugepageSize::TwoMiB),
             libc::EINVAL,
             &[0][..],
