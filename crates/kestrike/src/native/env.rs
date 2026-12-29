@@ -22,7 +22,7 @@
 
 use std::ffi::CString;
 use std::marker::PhantomData;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -66,25 +66,23 @@ pub(crate) enum Files {
     Named,
 }
 
-pub(crate) fn placed<'a>(
-    config: &EnvConfig<'a>,
-    held: Option<&'a HeldStart>,
-) -> Result<(EnvConfig<'a>, Files), EnvError> {
+/// For an unheld start, native initialization uses the resolved path that [`apart`](crate::bind::apart) checked.
+pub(crate) fn placed(
+    config: &EnvConfig<'_>,
+    held: Option<&HeldStart>,
+) -> Result<(PathBuf, Files), EnvError> {
     match held.map(HeldStart::directory) {
-        None => Ok((config.clone(), Files::Unlinked)),
-        Some(Ok(made)) => {
-            let named = EnvConfig {
-                hugepage_dir: made.path(),
-                ..config.clone()
-            };
-            Ok((named, Files::Named))
-        }
+        None => match crate::bind::apart(config.hugepage_dir) {
+            Ok(resolved) => Ok((resolved, Files::Unlinked)),
+            Err(refused) => Err(EnvError::Directory(refused.to_string())),
+        },
+        Some(Ok(made)) => Ok((made.path().to_owned(), Files::Named)),
         Some(Err(_)) => Err(EnvError::Config),
     }
 }
 
 /// A refused or failed initialization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvError {
     /// The process already initialized an environment, live, failed or
     /// finished, or a start that has yet to initialize holds the latch by
@@ -94,6 +92,9 @@ pub enum EnvError {
     /// The hugepage directory is invalid UTF-8 or contains a NUL byte, or
     /// `core` is at least `RTE_MAX_LCORE`.
     Config,
+    /// For an unheld start, directory resolution failed or the resolved path names a held start's directory or
+    /// one of its descendants.
+    Directory(String),
     /// When the caller requests the native log, capture stream failure aborts initialization before the first
     /// native step.
     Capture,
@@ -110,9 +111,13 @@ pub enum EnvError {
 
 impl EnvError {
     /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
-    pub(crate) fn probed(self) -> bool {
+    pub(crate) fn probed(&self) -> bool {
         match self {
-            Self::AlreadyInitialized | Self::Config | Self::Capture | Self::PreInit(_) => false,
+            Self::AlreadyInitialized
+            | Self::Config
+            | Self::Directory(_)
+            | Self::Capture
+            | Self::PreInit(_) => false,
             Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
         }
     }
@@ -870,7 +875,11 @@ impl Environment {
         reservation: &mut Option<Reservation<'static>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let (config, files) = placed(config, held)?;
+        let (dir, files) = placed(config, held)?;
+        let config = EnvConfig {
+            hugepage_dir: &dir,
+            ..config.clone()
+        };
         Self::initialize_files(&config, &mut Native, Some(reservation), kept, files)
             .inspect_err(|_| super::log::written())
     }

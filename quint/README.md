@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
 any outcome other than the one the case declares. The scheduled and manual
-`quint` lane runs all 48 families through the Rust runner. The `judge-quint`
+`quint` lane runs the registered families through the Rust runner. The `judge-quint`
 tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
@@ -256,8 +256,8 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,218 cases from all 48
-families in declaration order, each with its input texts; `cases --fields`
+pinned Rust toolchain. `quint-check cases` lists each registered case in
+declaration order with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
 a case that the loss family's generator writes under its `rooted` wrapper, a
@@ -2246,7 +2246,7 @@ decided preempt takes effect behind the end of its issuer's custody.
 STOPPED-ENDS-LANDING, stated there for a write with no observed completion,
 and END-foreign, under which the stale Preempt-and-Abort of the issuer's key
 would end the attempts that registration submitted before it. That record
-lists END as not established, and the waits establish neither. The no-move
+lists END-foreign as not established, and the waits establish neither. The no-move
 clause holds under that premise: for this clause "however late it lands"
 reaches to the issuer host's next ready step or Register and no further.
 
@@ -3757,6 +3757,8 @@ lineage registrant set, which C reads from tenure arithmetic:
   followed by a Report showing the issuer as the sole registrant, ends every
   attempt of every command that registration submitted before it,
   guest-invisible attempts included. The in-tenure barrier uses it.
+  On `io2` volumes with one host attached it was measured false, and
+  production runs no such barrier.
 - END-foreign: a successful Preempt-and-Abort naming the registrations of
   other keys of the lineage, followed by such a Report, ends every attempt
   those registrations submitted before it. The successor's fence uses it.
@@ -3778,6 +3780,22 @@ lineage registrant set, which C reads from tenure arithmetic:
 - RESTORE: a store rollback is detected, no write continues through the old
   store instance, and the reopen restores a tenure floor at the highest
   issued tenure, the latest record and complete coverage.
+
+For a start of production, `END` is a premise about the whole start sequence
+and not about its preempt: at the fencing boundary every attempt of an
+earlier tenure has ended, by the step of that start's road. At a same-host
+restart behind a killed process the step is the disable of the controller in
+the connect, ahead of the preempt. Behind an orderly end it is the ended
+owner's own drain, which lets go of the device behind a proven stop. At a takeover of a lost host it is the detach and two complete
+listings ahead of the takeover's write, with END-foreign beside them. At a
+planned transfer it is the outgoing owner's wait for the posted success of
+each of its payload and checkpoint writes, with END-foreign behind it.
+Behind another host's recorded holder that is still attached it is the
+preempt of that host's key, END-foreign alone. The
+section on END in `docs/storage-assumptions.md` names the premise of each
+road. The model's `fence` stands for all of them. The nine blocked
+preservation runs keep their reason: no provider contract gives END, and the
+production preempt names the holder's key alone.
 
 `END` in the model is END-self and END-foreign together. Six controls set
 `END = false`. `barrier-no-end` breaks `Retained` in six steps: a fill, an
@@ -3941,8 +3959,8 @@ whose owner is the landing write. `barrier` ends the issuing tenure's
 attempts, which are every pending attempt, before it moves the quarantine to
 free; this uses END-self and admission closed for the whole step. `takeover`
 bumps the record version, so no earlier Publish commits. `fence` ends every
-attempt of the lineage before recovery, which uses END-foreign, so no attempt
-remains while `srv` is 0. `recover` assigns owners from intact media, holds
+attempt of the lineage before recovery, which uses `END` as the premise about
+a start, so no attempt remains while `srv` is 0. `recover` assigns owners from intact media, holds
 the tombstone blocks at or above the cut and leaves no attempt on a free
 unit. `corrupt` changes only damaged units. `rollback`, enabled only after
 host loss, closes takeover and Publish application, and `reopen` restores the
@@ -4402,8 +4420,8 @@ These preservation runs have no witness:
 
 | Runs | Reason |
 |---|---|
-| `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
-| `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
+| `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit, and END-self was measured false on `io2` with one host attached. |
+| `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt that a successor's start ended, `END` at its fence, after reuse of the deposed tenure's unit. |
 | `replaceRefused`, `releaseReuse`, `journalWrap`, `logFull`, `payloadFull`, `exhaustedTakeover` | Each needs the owner's suffix and capture writer; no witness of these runs is read from a tenure that runs it, and the saturation tests check slot and log limits at the library seams. `releaseReuse` and `journalWrap` also need the in-tenure barrier, which is absent on this base. The refusal of `replaceRefused`, a refill under a pending tombstone of its key, has no Rust counterpart. |
 | `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
@@ -4541,6 +4559,10 @@ the model or of the code. It lifts no run that the registry blocks.
 The architecture decision U0 requests, an EBS provider contract for END-self,
 END-foreign and NEW-EXCLUSION or the independent-copy architecture, and the
 obligations the model hands to U1 through U13 are tracked in the provider-contract handoff.
+END-self was measured false on `io2` with one host attached, so no contract
+for it can hold there. A same-host restart takes `END` from the disable in
+its connect behind a killed process, and from the ended owner's drain behind
+an orderly end.
 
 ## Suffix model
 
@@ -12773,14 +12795,82 @@ already admitted hit returns. The record's cases test the
 model, and the Rust tests of `single-reach-window-renews-on-the-record-read`
 check the implementation. The Rust tests of
 `a-new-generation-waits-out-the-displaced-owner` check the wait that `W` models.
-The wait is a precaution beside the evidence of loss that permits the successor
-write, and no claim of the product's safety rests on `W`. The family claims no liveness
-property, so not that a wait ends,
-and no conformance of the model to the code. The cases pin a model
-at the revision this section read, `9b0ef14ed2`, and for `W` at the change that
-added the wait; a passing lane says nothing
-of the code behind it; a maintainer reads the mapping again when a source this
-section names changes.
+For a committed label, where the park dwell in true time is at least as long
+as the old window, the wait is a precaution beside the evidence of loss that
+permits the successor write. A shorter dwell can leave an old window open
+behind that write. Without a committed label that evidence asks for no dwell,
+so an old window can stand behind the write at any configured dwell and the
+wait alone keeps the two windows apart. The owner of such a window serves no
+request, since it commits its label ahead of `Live`. `W` checks the wait in
+the model. The family claims no liveness property, so not that a wait ends,
+and no conformance of the model to the code. The cases pin a model at the
+revision this section read, `9b0ef14ed2`, and for `W` at the change that added
+the wait; a passing lane says nothing of the code behind it; a maintainer
+reads the mapping again when a source this section names changes.
+
+## Same-controller restart custody
+
+[reopen.qnt](reopen.qnt) adds controller custody to the same-device root of
+[overlap.qnt](overlap.qnt). Two processes use one controller and keep the
+shard generation fixed. The former process starts with an open record window
+and the device lock. It can issue one command and send one naming read.
+
+- A clean stop closes the former window, proves the stop, then detaches and
+  releases the lock. `SpdkDisk::quiesce`, `stop_proof`, and `detach` supply
+  those steps. A crash releases the lock and ends the process's window. It
+  leaves an issued command pending. It can still land after the reopener takes
+  the lock and before a quiet proof or the connect reset ends it.
+- A reopener takes the free lock and connects. `connect_entry` acquires the
+  device lock and checks the PCI pair before the connect resets the controller.
+  The former process uses its own stop proof during cleanup. At a same-device
+  restart I3 rests on `STOPPED-ENDS-LANDING` in
+  [the storage assumptions](../docs/storage-assumptions.md): the disable in the
+  connect ends the landing window of the killed process's commands. The lock alone
+  establishes process custody. The measuring build can take a second route
+  under the lock: `quiet::admitted` certifies that the controller is quiet.
+- The reopener gets an acknowledged exact-version bump before it crosses the
+  gate. `single_reach::Restart::run` connects, bumps and mints in that order;
+  `flip::bound` records the execution binding with the increment. The model
+  separates bump dispatch, store commit, and the acknowledgment the reopener
+  uses. It can instead observe an unknown outcome, whether the write commits
+  or remains uncommitted. That path obtains no authority. A commit itself
+  changes no window.
+- After crossing, a naming read opens the new window from its send sample,
+  following the record-basis rule in `serving.rs`. The model takes that read
+  and its answer in one step. A delayed reply to the former process can
+  arrive even after the bump and crossing; it moves nothing in the new
+  process. The reopener can submit a medium command while recovering with an
+  open window, and admit serving work while serving with an open window.
+  These steps summarize the checks in `storage/volume/fence.rs`,
+  `storage/volume/authority.rs` and `host/serve.rs`.
+
+`mediumAfterCustody` and `afterCustody` read whether the old command was still
+pending at submission and serving admission. Two controls leave the old
+command pending across the reset. One reaches serving admission and violates
+`afterCustody`; the other reaches a medium submission and violates
+`mediumAfterCustody`. `ownWindow` checks the acknowledged bump, the naming
+reply, the current record and the deadline at each effect. A control lets the
+new process cross with an unknown bump outcome. When that bump committed, a
+naming read can open a window and permit an effect without an acknowledgment.
+The clean-stop, quiet-proof and reset witnesses each submit and admit after
+pending work ends. The reset witness starts from a crash and takes neither
+certificate. The connect reset alone carries `safety` here: it ends whatever a
+stop or quiet proof would have left pending, so the first two witnesses show
+those routes and do not show what a proof ends. The other witnesses reach an
+old landing between lock acquisition and connect, a delayed former reply
+delivered during recovery before the new read, and both outcomes of an
+unacknowledged bump.
+
+The search uses one pending old command, one crash, one delayed old reply and
+one unknown bump outcome, with a 30-step cap. The shared clock covers ticks
+0 through 4 and a three-tick half-open window. Kernel lock exclusion, the
+landing cutoff at the connect reset, the cutoff established by a valid stop or
+quiet proof, and linearizable store results are inputs. The verdict covers the
+order of the abstract restart on one controller with no other shard writer.
+Hardware behavior and correspondence to Rust stay outside the verdict.
+The obligation record `same-controller-restart-waits-for-custody-and-own-window`
+names the cases. The link registry enrolls TLA+ actions; the source pairings
+for this Quint model are the ones above.
 
 ## Single-reach tenure model
 

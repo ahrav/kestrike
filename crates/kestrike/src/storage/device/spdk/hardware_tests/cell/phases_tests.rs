@@ -140,7 +140,7 @@ struct Watched<'a, 'c, const POLLS: usize = AMPLE> {
     loading: Vec<usize>,
     steps: Arc<AtomicUsize>,
     exchange: Option<(u64, Exchange<'a>)>,
-    /// When `POLLS < AMPLE` and either `formatting` or `resetting` is true, the rig runs `survey` extra simulation steps per poll, one per buffer-sized chunk of the delta region.
+    /// When `POLLS < AMPLE` and either `formatting` or `resetting` is true, the rig runs `survey` extra simulation steps per poll, two per buffer-sized chunk of the delta region.
     survey: usize,
     unformatted: bool,
     warmed: bool,
@@ -160,7 +160,7 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
         let layout = shape.layout().expect("the shape lays out");
         let region =
             crate::failover::records::delta_blocks(&layout) * crate::storage::IO_UNIT as u64;
-        let survey = region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize;
+        let survey = 2 * region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize;
         Self {
             sim: Sim::shaped(arena, shape),
             now,

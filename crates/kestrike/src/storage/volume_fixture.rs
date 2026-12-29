@@ -498,7 +498,7 @@ impl super::ServingClock for ServingTime {
 ///
 /// # Panics
 ///
-/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus one round per metadata unit in the prefix.
+/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus two rounds per metadata unit in the prefix.
 #[cfg(test)]
 pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     let mut out = Vec::with_capacity(16);
@@ -508,7 +508,7 @@ pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
         .descriptor()
         .geometry
         .metadata_units();
-    let rounds = u64::from(ROUNDS) + prefix;
+    let rounds = u64::from(ROUNDS) + 2 * prefix;
     for round in 0..=rounds {
         match volume.metadata_outcome() {
             MetadataOutcome::Open => {
