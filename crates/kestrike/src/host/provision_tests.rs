@@ -1950,6 +1950,60 @@ fn a_lock_file_whose_path_passes_a_path_s_limit_still_tells_another_state_direct
     assert_eq!(fs::read_link(&link).unwrap(), files, "the link stands");
 }
 
+/// PLACES-BEFORE-LOCK: a look for another configuration's lock file that fails otherwise than by finding
+/// nothing refuses the place. A directory holds a regular lock file, and the read of that file's metadata
+/// behind its open is scripted to fail with `EIO`, which is the look the admission itself makes: through
+/// a descriptor of the directory, by the lock's name. A key file at `report` is refused at its directory,
+/// a key path through a link at `open` at the whole path, and a key file below `soak-store` at the
+/// directory that holds the store, each behind at least one scripted read. A plain name in the same
+/// directory needs no look: it is admitted under the same script, which is asked for no read. An
+/// admission that took a failed look for no lock file would admit all three places.
+#[test]
+fn a_look_for_another_configuration_s_lock_file_that_fails_refuses_the_place() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let other = Scratch::new("provision-unread-lock");
+    let dir = fs::canonicalize(other.path("")).unwrap();
+    fs::write(dir.join("bind.lock"), b"").unwrap();
+    symlink(rig.files.path(""), dir.join("open")).unwrap();
+    let store = dir.join("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    // The refusal of a key file at `keys`, and the count of the reads of the lock file's metadata that
+    // the script failed meanwhile. The script is taken off ahead of every assertion.
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        let failed = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&failed);
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            let lock = asked == "fstat" && opened.to_string() == "bind.lock";
+            lock.then(|| {
+                counted.set(counted.get() + 1);
+                libc::EIO
+            })
+        })));
+        let refused = Provision::admitted(&path, &config, &host).err();
+        crate::bind::STAND_IN_READ.set(None);
+        (refused, failed.get())
+    };
+    let through = dir.join("open").join("principals.1");
+    let places = [
+        (dir.join("report"), dir.clone()),
+        (through.clone(), through),
+        (store.join("principals.1"), dir.clone()),
+    ];
+    for (keys, at) in places {
+        let (refused, failed) = keys_at(&keys);
+        let above = Some(Unplaced::Above(Place::Keys, at));
+        assert_eq!(refused, above, "{}", keys.display());
+        assert!(failed > 0, "{}: no read was scripted", keys.display());
+    }
+    assert_eq!(keys_at(&dir.join("k")), (None, 0), "a plain name");
+}
+
 /// PLACES-BEFORE-LOCK: the owner lock's name is no name of a configuration's file outside its own state
 /// directory. An entry under that name tells a state directory, so a key file admitted under it would,
 /// once `init` wrote it, make its own directory read as another configuration's: an admission that looked
