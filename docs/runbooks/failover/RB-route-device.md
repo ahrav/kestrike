@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -26,6 +26,12 @@ unhealthy host take over the held shard and keep each other shard of that host w
 heartbeat lists on an active volume: it lists each tenure whose last Report is younger than the restart grace.
 One heartbeat holds 128 entries, so on a host that serves more tenures the ones it leaves out move with the held
 shard, and every shard of the host moves once its heartbeats stop.
+
+On a drive that several owners share, which no shipped program starts, an alarm's volume is one owner's range: its name
+is the drive's `vol-` and 15 digits, then the count of the ranges and the range's index. The provider holds no volume of
+that name. One range's alarm speaks of one owner; alarms of every range of one drive together point at the drive. An
+owner that ended on hold beside others that serve goes to
+[RB-hold-device](RB-hold-device.md#one-owner-of-several-that-share-a-drive).
 
 ## Decision table
 
