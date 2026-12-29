@@ -174,9 +174,12 @@ fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
     let shown = candidate.display();
     match check::check(config, candidate, words) {
         Ok(checked) => {
+            let named = format!("kestrike-reconciler: candidate {shown}: ");
+            let outside: String = (checked.outside.iter())
+                .map(|line| format!("{named}{line}\n"))
+                .collect();
             let report = format!(
-                "kestrike-reconciler: candidate {shown}: {checked}\nkestrike-reconciler: candidate {shown}: \
-                 SHA-256 of its bytes {}\n",
+                "{named}{checked}\n{outside}{named}SHA-256 of its bytes {}\n",
                 checked.digest
             );
             cli::reported(report.as_bytes(), cli::EXIT_OK, format_args!(""))

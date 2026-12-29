@@ -290,7 +290,6 @@ fn a_fresh_acquisition_that_settled_its_first_bump_ends_over_foreign_bytes_as_an
 #[test]
 fn a_resume_ends_over_foreign_bytes_as_a_first_acquisition_does() {
     let (plan, bytes) = small_plan();
-    let _resuming = crate::failover::fresh::resume::Resuming::set();
     let mut held = 0;
     for index in 0..images(IO_UNIT).len() {
         let (name, verdict, undisturbed) = laid(&plan, bytes, index);

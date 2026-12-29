@@ -1162,6 +1162,10 @@ pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
     bind::staged_record(name)
 }
 
+pub(crate) fn swept(name: &[u8]) -> bool {
+    bind::swept_name(name)
+}
+
 pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
 }
@@ -2394,6 +2398,14 @@ pub(crate) fn puts(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, Str
         return Ok(None);
     };
     Ok(Some(planned(kind, rated)?.shaped().puts))
+}
+
+/// `keeps` reports whether the plan configures kept tails, regardless of the place count.
+pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(false);
+    };
+    Ok(planned(kind, rated)?.kept_tails().is_some())
 }
 
 /// # Errors

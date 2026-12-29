@@ -238,6 +238,9 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
+  lab_tests::an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_2
+  lab_tests::the_act_words_run_over_the_state_directory_s_store_and_report_its_versions
+  lab_tests::an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_own
   lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
   lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest
   lab_tests::format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_behind_it
@@ -251,6 +254,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
   run::tests::a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records
   run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
+  run::tests::a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
@@ -284,6 +288,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record
   supervise_tests::status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands
   supervise_tests::supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahead_of_its_first_start
+  supervise_tests::supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_record_and_its_first_child
   supervise_tests::the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusal_or_a_cycle_s_end
   supervise_tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor
   supervise_tests::a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request)
@@ -637,11 +642,6 @@ on_error() {
 RC11_SETS=(rc11 aarch64)
 LINKED_SET=
 
-# Sets KANI_PLACED to the physical path of the Kani target directory and takes an exclusive lock on that directory,
-# which the lane's shell and each command it starts hold until they exit. A second name of the directory, as a link or
-# a bind mount gives it, meets the same lock. KANI_REFUSED holds the reason where the lane cannot take the directory.
-# Where the lock is held, the holder can be a lane that writes this evidence, so the call ends the lane with status 2
-# and leaves the evidence as it stands.
 kani_target() {
   local target top named lock code=0 evidence
   target="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kani-target"
@@ -762,8 +762,6 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
-# Fails where a mount stands at or below a directory that the lane removes. `rm --one-file-system` compares device
-# numbers, so it goes through a bind mount of the directory's own file system.
 unmounted() {
   local tree top point
   for tree; do
@@ -1488,9 +1486,9 @@ workspace() {
   # judge reads those records under `--outcomes`.
   runner_variable
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" PEAK_RSS_OUTCOMES="$EVIDENCE"
-    WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
+    PEAK_RSS_THREADS=tools=8 WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 123m --cfg ordinary --outcomes "$EVIDENCE"
+  judge 150m --cfg ordinary --outcomes "$EVIDENCE"
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -2555,7 +2553,6 @@ kani_setup() {
   [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$jobs" -le "$CARGO_BUILD_JOBS" ] \
     || fail "KANI_JOBS=$jobs exceeds the per-job worker bound CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
   [ -z "$KANI_REFUSED" ] || fail "$KANI_REFUSED"
-  # Cargo judges a build fresh by file times, so each lane starts without the `kani` directory of an earlier one.
   unmounted "$KANI_PLACED/kani"
   (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$KANI_PLACED/kani") \
     || fail "$KANI_PLACED/kani holds an entry the lane could not remove ahead of its build"
@@ -3282,7 +3279,7 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  deadline 410m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  deadline 600m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
