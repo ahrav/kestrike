@@ -7,7 +7,11 @@
 //!   transport, and composes no recovery, bring-up or serving loop of its own. The gates come to it from
 //!   its caller, which built them from the qualification of a verified assignment, and the endpoint's caps
 //!   from the plan over the storage the caller initialized (`Plan::owner`). The serving values are the
-//!   plan's (`Plan::serving`), over the configured listing and the configuration's periods.
+//!   plan's (`Plan::serving`), over the configured listing and the configuration's periods. The body builds
+//!   no clock provider of its own: the judgment of a planned restart's next start and the volume's
+//!   attachment each take one of the two providers that the start built from the configuration's key
+//!   `clock` (`clock`), the fixture's fixed reading under `fixture` and a reader of the bounded-clock
+//!   daemon's segment under `segment`.
 //! - VET-COMPARES-LAYOUT: For `Role::Restart` and `Role::Fresh`, `Plan::vet` runs before the sequence's first write.
 //!   `Plan::vet` requires `shard.reach == self.reach` and `volume.layout == self.layout`.
 //! - STANDBY-ENDS: this build runs no waiting role's wait. The incarnation function calls `park` for two

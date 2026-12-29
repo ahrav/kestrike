@@ -20,6 +20,12 @@
 //! - OPTIONAL-STATES-A-RATE: the two keys of the volume's rate, `volume_iops` and `volume_bytes_per_sec`, are
 //!   absent together or present together, each a count above zero. An absent pair is read as no statement,
 //!   never as a rate, and one key without the other is refused by both keys.
+//! - CLOCK-NAMED: the key `clock` names the clock provider that a lab owner reads, by one of two words matched
+//!   byte for byte: `segment`, the bounded-clock daemon's segment through `SegmentV2`, and `fixture`, the lab
+//!   clock's fixed trusted reading (`lab_clock`). A file without the key reads as `fixture`, so a file written
+//!   ahead of the key keeps the provider its volume was written under. The loader holds the word to its type
+//!   and opens no segment: the owner binary's start builds both providers of an incarnation from the value,
+//!   and no other program of the tree reads it.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
