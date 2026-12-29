@@ -517,7 +517,7 @@ fn an_invalidation_revokes_a_replace_of_its_key_whose_fragments_still_arrive() {
     assert_eq!(ops.start(1, asked(Op::Fill, 1)), None);
     assert_eq!(turns!(64), [(1, Outcome::Acked)]);
     assert_eq!(ops.start(2, asked(Op::Fill, 2)), None);
-    turns!(2);
+    assert_eq!(turns!(2), [(1, Outcome::Acked)]);
     assert_eq!(
         arrival.unchecked(),
         1,
