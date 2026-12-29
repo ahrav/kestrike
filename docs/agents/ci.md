@@ -3360,7 +3360,9 @@ revision it graded and reads STALE under another. The inputs name the
 rehearsal record of a runbook whose index entry records a rehearsal, by its
 file. `judge` refuses, naming the entry, a record supplied for an entry that
 records none, a record it cannot read and a record whose bytes' SHA-256 is
-not the digest the entry records, with both digests. The item
+not the digest the entry records, with both digests. A record whose bytes
+find no room in memory is refused with `readiness: refused: ` alone, which
+names no entry. The item
 `runbook-coverage` cites the source `runbooks`: `judge` grades it MISSING
 while the alarm catalog is absent, holds no row or holds a ticket row whose
 runbook has no index entry (a paging row with none is `check`'s refusal, and

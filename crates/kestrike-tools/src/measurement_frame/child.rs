@@ -81,7 +81,8 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 /// or exited, for a failed kill, and for a failed look at
 /// the child's status or a failed wait. A look that fails with `ECHILD` returns its fault
 /// immediately. Output that finds no room in memory returns [`Refusal::unfit`], which holds no
-/// sentence, once the child is stopped.
+/// sentence, behind the attempt to stop the child; a stop that fails behind such output is not
+/// reported.
 pub(crate) fn output_within<S: AsRef<OsStr>>(
     program: &OsStr,
     args: &[S],

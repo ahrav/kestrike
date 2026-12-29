@@ -79,8 +79,7 @@ fn unrevised(error: RevisionError) -> Refusal {
 /// and two lowercase hexadecimal digits. If `git::drained` fails before any status is lost,
 /// `modified_files` calls [`Child::try_wait`] once, and kills and reaps the child where that call
 /// returns `Ok(None)` or an error other than `ECHILD`; a failed kill or wait replaces the read's error
-/// in the refusal. Where a buffer for a child's output finds no room and no kill or wait fails, the
-/// error is [`Refusal::unfit`], which holds no sentence. A name of `environ` that holds `=` after its first byte makes `modified_files`
+/// in the refusal. A name of `environ` that holds `=` after its first byte makes `modified_files`
 /// return a fault before it spawns `git`. A NUL byte in `root`, or in a name of `environ` or the
 /// first value of that name, which the standard library refuses at the spawn, is a fault; a later
 /// value of a repeated name reaches no child. A stop is the fault `process stopped by delivery of
@@ -271,10 +270,10 @@ fn printed(
     };
     let (status, printed, said) = match drained(&mut child, &mut looked) {
         Ok(read) => read,
-        Err(error) if lost => return Err(undrained(&error)),
+        Err(error) if lost => return Err(unreadable(text!(error.to_string()))),
         Err(error) => {
             let error = ended(&mut child).err().unwrap_or(error);
-            return Err(undrained(&error));
+            return Err(unreadable(text!(error.to_string())));
         }
     };
     let Some(status) = status else {
@@ -308,19 +307,6 @@ fn printed(
         )));
     }
     Ok(printed)
-}
-
-/// `undrained` is the refusal for `error`, a failed read of a child's outputs or the failed kill or
-/// wait that stands in its place: `the checkout's state cannot be read: ` and the error, or
-/// [`Refusal::unfit`], which builds no sentence, where a buffer for an output found no room.
-fn undrained(error: &io::Error) -> Refusal {
-    if found_no_room(error) {
-        return Refusal::unfit();
-    }
-    Refusal::refused(text!(
-        "the checkout's state cannot be read: ",
-        error.to_string()
-    ))
 }
 
 /// `ended` returns `Ok(())` where `child.try_wait()` reports a status, a stop included, or `ECHILD`;

@@ -14,7 +14,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use super::{checkout_commit, listed, modified_files, stored_bytes, undrained, unrevised};
+use super::{checkout_commit, listed, modified_files, stored_bytes, unrevised};
 use crate::environ::{Environ, set};
 use crate::hardware_host::RevisionError;
 use crate::hit_gate::{Kind, Refusal};
@@ -1527,42 +1527,6 @@ fn a_revision_output_that_finds_no_room_is_the_marked_fault_and_other_errors_kee
                 found.sentence().to_string().as_str()
             ),
             (kind, false, sentence)
-        );
-    }
-}
-
-/// A buffer for a child's output that finds no room reaches `printed` as an error of kind
-/// `OutOfMemory` with no system error number, here the one `git.rs` builds from the reservation's
-/// own error: its refusal is the marked fault, made with no request of the allocator. A system's
-/// `ENOMEM` and another error, as a failed kill or wait gives in the read's place, keep the refusal
-/// that names the checkout's state.
-#[test]
-fn a_child_output_that_finds_no_room_is_the_marked_fault_and_other_errors_keep_their_sentences() {
-    let reserve = Vec::<u8>::new()
-        .try_reserve(usize::MAX)
-        .expect_err("no such room");
-    let unreserved = io::Error::new(io::ErrorKind::OutOfMemory, reserve);
-    let (fault, bytes) = crate::heap::limited(0, || crate::heap::asked(|| undrained(&unreserved)));
-    assert!(fault.is_unfit());
-    assert_eq!(bytes, 0, "bytes asked");
-    for (error, sentence) in [
-        (
-            io::Error::from_raw_os_error(libc::ENOMEM),
-            "the checkout's state cannot be read: Cannot allocate memory (os error 12)",
-        ),
-        (
-            io::Error::from_raw_os_error(libc::ESRCH),
-            "the checkout's state cannot be read: No such process (os error 3)",
-        ),
-    ] {
-        let found = undrained(&error);
-        assert_eq!(
-            (
-                found.kind(),
-                found.is_unfit(),
-                found.sentence().to_string().as_str()
-            ),
-            (Kind::Refused, false, sentence)
         );
     }
 }

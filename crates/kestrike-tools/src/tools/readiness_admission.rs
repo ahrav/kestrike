@@ -2,8 +2,9 @@
 //! game-day judge over the evidence directory and prints `{refused, doubt, image}` as one JSON line,
 //! returning 0; a non-null `refused` or `doubt` is the confirmation's verdict on the record. A
 //! `Refusal` from `admitted` is one line on standard error, returning 1 where that line is written,
-//! with standard output left empty. The line of a reservation that the allocator refused is the
-//! fixed text `readiness-admission: not enough memory`.
+//! with standard output left empty. The line of a `Refusal` that carries the mark of a failed
+//! reservation is the fixed text `readiness-admission: not enough memory`. The read of the stated
+//! record's bytes carries no such mark: where it finds no room, its line names the record.
 
 pub const NAME: &str = "readiness-admission";
 

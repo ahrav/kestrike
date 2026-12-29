@@ -3271,7 +3271,7 @@ fn a_marked_fault_of_the_rehearsal_judge_goes_on_as_it_came() {
 fn a_judges_read_that_finds_no_room_is_evidence_of_a_fault_with_an_empty_sentence() {
     let scratch = crate::paths::tests::Scratch::new("readiness-receipt");
     let path = scratch.0.join("record.json");
-    fs::write(&path, [b'x'; 64]).expect("the record is written");
+    crate::hit_gate::test_support::file(&path, &[b'x'; 64]);
     let what = Text::from("the game-day judge's record");
     let mut judges = StandIn::new(Object::new());
     let missing = called(&mut judges, |_| {

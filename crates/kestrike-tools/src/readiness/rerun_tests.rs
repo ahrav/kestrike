@@ -3228,7 +3228,7 @@ fn a_failed_draw_and_ten_thousand_taken_names_are_faults_that_unlink_nothing() {
 fn an_output_that_finds_no_room_is_the_marked_fault_behind_one_request() {
     let scratch = Scratch::new("readiness-rerun");
     let path = scratch.0.join("out");
-    fs::write(&path, [b'x'; 64]).expect("the output is written");
+    crate::hit_gate::test_support::file(&path, &[b'x'; 64]);
     let file = File::open(&path).expect("the output opens");
     let (outcome, refused) = crate::heap::limited(0, || crate::heap::refusals(|| read_all(&file)));
     assert!(outcome.is_err_and(|fault| fault.is_unfit()));

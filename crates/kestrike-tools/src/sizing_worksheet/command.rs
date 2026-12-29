@@ -188,8 +188,8 @@ fn command(
 /// discards the open items of `measurement_frame::check`. For `check` it returns the worksheet's open
 /// items under `open` as JSON with a line feed. The worksheet's rules share one `Constants`. For
 /// `evaluate`, `commanded` hashes the inputs and worksheet bytes that it parses and drops each buffer
-/// once its digest stands. If `commanded` cannot reserve memory while parsing a document or
-/// formatting its output, it returns [`Refusal::unfit`].
+/// once its digest stands. If `commanded` cannot reserve memory while reading or parsing a document
+/// or formatting its output, it returns [`Refusal::unfit`].
 fn commanded(
     top: &Path,
     word: &str,

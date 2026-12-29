@@ -2824,3 +2824,34 @@ fn a_recorded_path_that_leaves_the_scratch_tree_is_refused_ahead_of_any_change()
     assert_eq!(cases.len(), 237);
     assert!(built_from(plain, &files).root.is_dir());
 }
+
+/// Under a limit that refuses every request of the allocator, a fault of a failed reservation goes
+/// through the walk's wrapper as it came and the wrapper asks for no byte: a wrapper that built the
+/// path below the root first would make a request, which cannot fail and ends the test executable.
+/// A refusal takes the prefix and that path.
+#[test]
+fn a_marked_fault_goes_through_the_walks_wrapper_as_it_came_and_asks_nothing() {
+    let root = PathBuf::from("/x");
+    let mut sources = Sources::new(root.clone(), root, Vec::new());
+    let walk = super::Walk {
+        sources: &mut sources,
+        listed: std::sync::Arc::new(super::Tracked::new()),
+        root: super::Place::new(&Text::from("/x")),
+    };
+    let path = super::Place::new(&Text::from("/x/a/lib.rs"));
+    let mark = Refusal::unfit();
+    let (fault, bytes) = crate::heap::limited(0, || {
+        crate::heap::asked(|| walk.wrapped("its parent module ", &path, mark))
+    });
+    assert!(fault.is_unfit());
+    assert_eq!(bytes, 0, "bytes asked");
+    let refused = Refusal::refused(Text::from("no `mod lib;` line"));
+    let placed = walk.wrapped("its parent module ", &path, refused);
+    assert_eq!(
+        (placed.kind(), placed.sentence().to_string().as_str()),
+        (
+            Kind::Refused,
+            "its parent module a/lib.rs: no `mod lib;` line"
+        )
+    );
+}

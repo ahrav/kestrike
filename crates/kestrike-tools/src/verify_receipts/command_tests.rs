@@ -285,7 +285,7 @@ fn an_imported_receipt_whose_bytes_find_no_room_is_the_refusal_with_the_imports_
     let scratch = Scratch::new("verify-receipts-import-no-room");
     let path = scratch.0.join("receipt.json");
     let receipt = format!("[{}]", vec!["0"; 40_000].join(","));
-    fs::write(&path, receipt).expect("the receipt is written");
+    crate::hit_gate::test_support::file(&path, receipt.as_bytes());
     let read = || {
         let read = imported(path.as_os_str());
         read.map(|read| matches!(read, Value::Array(_)))

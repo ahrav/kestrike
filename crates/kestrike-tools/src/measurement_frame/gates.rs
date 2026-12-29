@@ -212,13 +212,16 @@ impl Walk<'_> {
         )
     }
 
+    /// `wrapped` names the place of a refusal ahead of its sentence, by `prefix` and the path below
+    /// the root. A fault goes on as it came, ahead of the path: a fault takes no place, and the path
+    /// of a fault of [`Refusal::unfit`] would ask the allocator that has just refused.
     fn wrapped(&self, prefix: &str, path: &Place, error: Refusal) -> Refusal {
-        match (error.kind(), self.relative(path)) {
-            (Kind::Refused, Ok(place)) => {
-                Refusal::refused(text!(prefix, place, ": ", error.sentence()))
-            }
-            (Kind::Refused, Err(fault)) => fault,
-            (Kind::Fault, _) => error,
+        if error.kind() == Kind::Fault {
+            return error;
+        }
+        match self.relative(path) {
+            Ok(place) => Refusal::refused(text!(prefix, place, ": ", error.sentence())),
+            Err(fault) => fault,
         }
     }
 }

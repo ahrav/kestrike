@@ -2047,9 +2047,9 @@ fn a_block_count_of_null_is_a_fault() {
 /// Small runs of four samples under a `position_hits` of 1, so every block is complete. Each
 /// reservation the allocator refuses, counted from the first, ends the judgment in the marked fault.
 /// The fault names no list, so the case holds the counts and leaves unshown which list each count
-/// refuses: the arms' lists are reserved first and the comparison's last, sixteen of them, one for
-/// each position of four blocks. With every reservation granted the same runs are judged as with no
-/// count at all.
+/// refuses: more than sixteen counts end in the fault, and the comparison alone reserves sixteen
+/// times, once for each position of four blocks. With every reservation granted the same runs are
+/// judged as with no count at all.
 #[test]
 fn a_refused_reservation_ends_the_judgment_in_the_marked_fault() {
     let runs = campaign_runs(200, 200, 4, TEMPLATES);
@@ -2071,7 +2071,7 @@ fn a_refused_reservation_ends_the_judgment_in_the_marked_fault() {
     let judged = judged.expect("a count of grants that admits every reservation");
     assert!(
         refused > 16,
-        "{refused}: the arms' lists are reserved ahead of the comparison's sixteen"
+        "{refused}: the judgment reserves beside the comparison's sixteen"
     );
     assert_eq!(judged, judge_in(&q, "request-weighted", &runs));
     let protocol = object(member(&q, "protocol"));

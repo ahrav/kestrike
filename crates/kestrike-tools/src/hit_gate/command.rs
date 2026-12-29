@@ -199,8 +199,10 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
 
 /// `commanded` reads the manifest, then the catalog, at the paths `values` names or at the defaults
 /// under `top`, and returns the text for `out` and the exit of the command `word`. A reservation that
-/// fails while a document is read or parsed or the text of `check` or `judge` is written returns
-/// [`Refusal::unfit`], so the refusal line reads `hit-gate: refused: `.
+/// fails while the manifest, the catalog or the campaign is read or parsed, or while the text of
+/// `check` or `judge` is written, returns [`Refusal::unfit`], so the refusal line reads
+/// `hit-gate: refused: `. One that fails inside a cell's judgment, a lane receipt's or a samples
+/// file's read among them, is that cell's reason `MemoryError: `.
 fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
     let manifest =
         argument_path(values.get("--manifest"), "manifest")?.unwrap_or_else(|| top.join(MANIFEST));
