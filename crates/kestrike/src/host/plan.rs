@@ -368,10 +368,10 @@ pub const SUFFIX: SuffixBounds = SuffixBounds {
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
-        uncertified: 256,
+        uncertified: 2_048,
     },
-    step: 256,
-    margin: 128,
+    step: 2_048,
+    margin: 1_024,
 };
 /// These bounds apply to delta regions of fewer than [`SUFFIX_REGION`] blocks.
 pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
