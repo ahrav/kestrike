@@ -1560,7 +1560,9 @@ every reach:
   record leaves the block's time as it stands, and a removed object's
   units return that much later. A block that is full is sealed at once,
   and a pass's cut, a planned exit, a roll, a handoff and the drain of a
-  teardown seal the open block with no wait. While no block fills, an
+  teardown seal the open block with no wait. Behind sealed blocks an open
+  block that is two milliseconds old goes with the command that carries
+  the last of them (`joins` in the same file). While no block fills, an
   owner on an EBS volume writes 500 blocks a second at the most, so the
   16,387 blocks of 4,096 keys or more last about 33 s. Behind a crash the
   changes acknowledged inside the last two milliseconds and up to two
