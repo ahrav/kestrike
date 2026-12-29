@@ -165,7 +165,12 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                             set_clock(storage, &[Some(DEADLINE_NS)]);
                             sweeping = true;
                         }
-                        Removals::Budget => capture.budget = EngineBudget::new(0),
+                        Removals::Budget => {
+                            capture.budget = EngineBudget::new(0);
+                            if let Pass::Walking { cut, .. } = &mut capture.pass {
+                                *cut = Cut::new();
+                            }
+                        }
                         Removals::Unwound => {
                             let unwound =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

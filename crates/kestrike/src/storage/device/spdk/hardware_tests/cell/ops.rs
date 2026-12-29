@@ -839,7 +839,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 | FillReserveError::CleanReserve
                 | FillReserveError::IndexFull
                 | FillReserveError::RetiredPressure
-                | FillReserveError::LeaseLimit,
+                | FillReserveError::LeaseLimit
+                // A warm start takes its first fill once its log opens, and answers `Bootstrapping` until then.
+                | FillReserveError::Bootstrapping,
             ) => Some(Outcome::Refused),
             Err(_) => Some(Outcome::Error),
         }
@@ -1205,6 +1207,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.deliver(ended);
         self.advance(ended);
+        self.volume.ring();
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
