@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
-use super::peer::{GETS, LARGE, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
+use super::peer::{Form, GETS, LARGE, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
 use crate::net::{
     Bootstrap, Caps, Direction, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN, Header,
     KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status, encode,
@@ -958,7 +958,7 @@ pub(super) fn run(
     lanes: Vec<(usize, Port)>,
     wire: &Wire,
     (bodies, classes): (&[u8], &[Class]),
-    cpu: Option<usize>,
+    (cpu, form): (Option<usize>, Form),
     shared: &Shared,
 ) -> Result<(), String> {
     seat(cpu)?;
@@ -1041,7 +1041,9 @@ pub(super) fn run(
                 match unit {
                     0 => drop(session.data()?),
                     1 => drop(session.receive()?),
-                    _ if clear => drop(session.ahead(here, |send| send % count == at)),
+                    _ if clear && form == Form::Laid => {
+                        let _ = session.ahead(here, |send| send % count == at);
+                    }
                     _ => {}
                 }
                 session.flush(now)?;

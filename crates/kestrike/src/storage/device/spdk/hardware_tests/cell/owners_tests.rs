@@ -13,9 +13,8 @@ use super::loads::{Answer, End, Flags, Planned};
 use super::ops::Compare;
 use super::ops::{Class, Op, Outcome, Request, content};
 use super::owner::{CellRig, Cut};
-use super::owners::{
-    Gate, Gated, Offered, Part, Served, Words, ending, phase, record, run, seated,
-};
+use super::owners::{Gate, Gated, Offered, Part, Served, Words, label, phase, record, run, seated};
+use super::peer::Form;
 use super::shipped::{Behind, Device, Marks, Parts, Plan, Report, Seats, Sizes, life};
 use super::sim::Sim;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
@@ -538,18 +537,18 @@ impl Owner for Shipped<'_> {
         let asked = range.asked.swap(false, Ordering::AcqRel);
         let ended = match lived {
             Ok(report) => {
-                let ended = ending(&report, asked, None::<()>);
+                let ended = label(&report, asked);
                 range.lives.lock().unwrap().push(report);
-                (ended.label, ended.planned)
+                ended
             }
             Err(why) => {
                 range.failed.lock().unwrap().get_or_insert(why);
                 ground.words.stop.store(true, Ordering::Release);
-                (Some(Ended::Fault), false)
+                (Ended::Fault, false)
             }
         };
         Tenure {
-            label: ended.0,
+            label: Some(ended.0),
             planned: ended.1,
             unpublished: None,
             client: None,
@@ -931,6 +930,7 @@ fn asked(op: Op, at: u64) -> Planned {
         body: (0, 0),
         compare: Compare::Whole,
         behind: false,
+        laid: false,
     }
 }
 
@@ -1063,7 +1063,7 @@ fn placed(
         recovery: CpuSet::from_cpus(threads.0).unwrap(),
         node: Some(0),
         peers: threads.1.to_vec(),
-        ahead: true,
+        form: Form::Laid,
     };
     let at = (setup.state.as_path(), instance);
     Plan::of_owner(&SIZES, &ground.drive, at, seats, 0, (owners, index)).unwrap()

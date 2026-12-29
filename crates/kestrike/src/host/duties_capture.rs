@@ -228,6 +228,13 @@ pub(super) enum Pass {
     },
 }
 
+#[cfg(any(test, feature = "measure"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PassAt {
+    pass: Option<(u8, u32, Option<Unit>, u32)>,
+    stepping: bool,
+}
+
 /// `Unit` is the pass's next unit command (`Write`, `Rewrite`, `Read`) or the staged command whose result is pending
 /// (`Written`, `Rewritten`, `Reading`). `Write(at)` writes a run starting at `at`. The volume's `pass_run()`
 /// limits the run length. `Rewrite(at, end)` writes unit `at` alone after it read back unequal. `Read(at, end)`
@@ -493,9 +500,38 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         Some(capture.policy.due(nanos(now), false, false))
     }
 
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(test)]
     pub(crate) fn passing(&self) -> bool {
         (self.capture.as_ref()).is_some_and(|capture| !matches!(capture.pass, Pass::Idle))
+    }
+
+    /// `pass_stepped` returns `true` if the pass or the suffix step differs from `stood`, and updates `stood`.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn pass_stepped(&self, stood: &mut PassAt) -> bool {
+        let capture = self.capture.as_ref();
+        let walks = capture.is_some_and(|capture| {
+            matches!(capture.pass, Pass::Walking { .. }) && !capture.yielding
+        });
+        let pass = capture.map(|capture| match &capture.pass {
+            Pass::Idle => (0, 0, None, 0),
+            Pass::Walking { counter, .. } => (1, *counter, None, 0),
+            Pass::Walked { counter, .. } => (2, *counter, None, 0),
+            Pass::Encoding { counter } => (3, *counter, None, 0),
+            Pass::Writing {
+                counter,
+                unit,
+                retries,
+                ..
+            } => (4, *counter, Some(*unit), *retries),
+            Pass::Proving { counter, .. } => (5, *counter, None, 0),
+            Pass::Publishing { counter } => (6, *counter, None, 0),
+            Pass::Finishing { counter } => (7, *counter, None, 0),
+        });
+        let stands = PassAt {
+            pass,
+            stepping: self.stepping,
+        };
+        std::mem::replace(stood, stands) != stands || walks
     }
 
     #[cfg(test)]

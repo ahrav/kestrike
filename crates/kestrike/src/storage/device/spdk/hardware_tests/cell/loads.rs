@@ -44,6 +44,7 @@ pub(super) struct Planned {
     /// The peer uses [`alike`] to check a get's reply against the expected bytes according to `compare`.
     pub(super) compare: Compare,
     pub(super) behind: bool,
+    pub(super) laid: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,6 +370,7 @@ impl Load {
             ),
             compare,
             behind: false,
+            laid: row.key < self.standing.len() as u64,
         }
     }
 
@@ -607,11 +609,14 @@ pub(super) struct Stated {
     pub(super) begun: u64,
     pub(super) ended: u64,
     pub(super) missed: u64,
+    pub(super) standing_missed: u64,
     pub(super) refused: BTreeMap<u8, u64>,
     pub(super) late_ns: u64,
     pub(super) late: u64,
     pub(super) flood: [(u64, u64); 2],
     pub(super) copied: u64,
+    /// Fills whose whole body lay in the owner's posted buffers when the peer began them.
+    pub(super) laid: u64,
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
     pub(super) fills_offered: u64,
@@ -680,10 +685,12 @@ impl Stated {
             begun: 0,
             ended: 0,
             missed: 0,
+            standing_missed: 0,
             refused: BTreeMap::new(),
             late: 0,
             flood: [(0, 0); 2],
             copied: 0,
+            laid: 0,
             unanswered: 0,
             unlike: 0,
             fills_offered: 0,
@@ -807,6 +814,7 @@ impl Stated {
             self.copied += u64::from(fill && answer.copied);
             let ready = if paced { release.unwrap_or(from) } else { from };
             self.late += u64::from(began && answer.sent - ready > self.late_ns);
+            self.laid += u64::from(fill && answer.first_data != 0 && !answer.copied);
             if self.pace == (Pace::Given { flood: true }) && began && send.at > head {
                 let (late, judged) = &mut self.flood[usize::from(fill)];
                 *late += u64::from(answer.sent - ready >= self.late_ns);
@@ -824,8 +832,11 @@ impl Stated {
                     kept &= self.fills[class].take(answer.end - from);
                     kept &= self.fills_from_data[class].take(answer.end - answer.first_data);
                 }
-                End::Miss => self.missed += 1,
-                ended if !fill && ended.missed() => self.missed += 1,
+                ended if ended.missed() && !fill => {
+                    self.missed += 1;
+                    self.standing_missed += u64::from(send.laid);
+                }
+                End::Miss => {}
                 End::Refused(code) => {
                     *self.refused.entry(code).or_default() += 1;
                     if !again {
@@ -872,6 +883,7 @@ impl Stated {
             owner_refused,
             hashed: (tag, crc),
             work: (busy, own),
+            evicted,
             index,
         } = told;
         let asked = self.hits_asked;
@@ -887,12 +899,15 @@ impl Stated {
             "begun": self.begun,
             "ended": self.ended,
             "missed": self.missed,
+            "standing_missed": self.standing_missed,
+            "evicted": evicted,
             "refused": refused,
             "owner_refused": owner_refused,
             "hashed": {"owner": {"tag": tag, "crc": crc}, "asked": {"tag": asked, "crc": asked}},
             "late": self.late,
             "late_ns": self.late_ns,
             "copied": self.copied,
+            "laid_ahead": {"fills": self.laid},
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,
@@ -925,6 +940,7 @@ pub(super) struct Told {
     pub(super) owner_refused: Value,
     pub(super) hashed: (u64, u64),
     pub(super) work: (u64, u64),
+    pub(super) evicted: u64,
     pub(super) index: usize,
 }
 
@@ -948,10 +964,17 @@ fn unread(value: &Value, path: &str) -> Option<String> {
 
 pub(super) const CONDITIONED: &str = "once, at the begin of the boot";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Life {
+    Asked,
+    Fresh,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Said {
     since_trim_bytes: u64,
     beside_release: Option<Value>,
+    life: Life,
 }
 
 impl Said {
@@ -972,7 +995,12 @@ impl Said {
         Ok(Self {
             since_trim_bytes,
             beside_release,
+            life: Life::Asked,
         })
+    }
+
+    pub(super) fn of(self, life: Life) -> Self {
+        Self { life, ..self }
     }
 }
 
@@ -1031,6 +1059,8 @@ pub(super) fn record(
         .map(|entry| count(entry, "busy_ns").zip(count(entry, "own_ns")))
         .collect();
     let work = work.ok_or("the owner's report states no busy_ns and own_ns in phase_work")?;
+    let evicted: Option<Vec<u64>> = phased("evicted")?.iter().map(Value::as_u64).collect();
+    let evicted = evicted.ok_or("the owner's report states no count in evicted")?;
     if !seconds.iter().all(listed) || !stated.get("store_ms").is_some_and(Value::is_u64) {
         return Err(
             "the owner's report states no number at store_ms, or no list of seconds in drive_seconds".to_owned(),
@@ -1062,18 +1092,31 @@ pub(super) fn record(
             });
         }
     }
+    for (phase, &evicted) in phases.iter_mut().zip(&evicted) {
+        let missed = phase.standing_missed;
+        if said.life == Life::Fresh && (evicted, missed) != (0, 0) {
+            phase.fail(|| {
+                format!("a fresh life keeps each laid key: the owner evicted {evicted} objects and {missed} gets of laid keys missed")
+            });
+        }
+    }
     let failed = phases.iter().any(|phase| phase.failed.is_some());
     let named = (phases.iter().zip(seconds).enumerate())
         .map(|(at, (phase, seconds))| (format!("{}-{}", at + 1, phase.name), seconds.clone()));
     let drive_seconds: Map<String, Value> = named.collect();
-    let told = (refused.iter().zip(hashed).zip(work).enumerate()).map(
-        |(at, ((refused, hashed), work))| Told {
-            owner_refused: refused.clone(),
-            hashed,
-            work,
-            index: at + 1,
-        },
-    );
+    let told = (refused
+        .iter()
+        .zip(hashed)
+        .zip(work)
+        .zip(evicted)
+        .enumerate())
+    .map(|(at, (((refused, hashed), work), evicted))| Told {
+        owner_refused: refused.clone(),
+        hashed,
+        work,
+        evicted,
+        index: at + 1,
+    });
     let phases: Vec<Value> = (phases.iter_mut().zip(told))
         .map(|(phase, told)| phase.json(told))
         .collect();
@@ -1097,7 +1140,12 @@ pub(super) fn record(
         .filter(|(name, _)| {
             !matches!(
                 name.as_str(),
-                "selected" | "drive_seconds" | "owner_refused" | "hits_hashed" | "phase_work"
+                "selected"
+                    | "drive_seconds"
+                    | "owner_refused"
+                    | "hits_hashed"
+                    | "phase_work"
+                    | "evicted"
             )
         })
         .map(|(name, member)| (name.as_str(), member.clone()));

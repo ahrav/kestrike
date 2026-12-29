@@ -210,6 +210,27 @@ impl<'m> Datagrams<'m> for Link {
     }
 }
 
+/// What the peers of one life run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// The product's client.
+    Client,
+    /// The sessions of `ahead`, which lay each body ahead of its fill's instant.
+    Laid,
+    /// The sessions of `ahead`, which lay a body once the owner has granted its fill.
+    Unlaid,
+}
+
+impl Form {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Client => "the product's client",
+            Self::Laid => "frames laid ahead",
+            Self::Unlaid => "frames laid behind the grant",
+        }
+    }
+}
+
 pub(crate) struct Setup<'e> {
     pub(crate) far: Far,
     pub(crate) wire: Wire,
@@ -217,8 +238,7 @@ pub(crate) struct Setup<'e> {
     pub(crate) classes: &'e [Class],
     /// One processor carries both sessions on one thread; two carry one session each.
     pub(crate) cpus: Vec<usize>,
-    /// Whether the sessions lay each body ahead of its fill (`ahead`) or run the product's client.
-    pub(crate) ahead: bool,
+    pub(crate) form: Form,
 }
 
 const OPENING: u8 = 1;
@@ -313,7 +333,7 @@ impl<'s> Peer<'s> {
             bodies,
             classes,
             cpus,
-            ahead,
+            form,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
@@ -331,8 +351,12 @@ impl<'s> Peer<'s> {
             let thread = std::thread::Builder::new()
                 .name("cell-peer".to_owned())
                 .spawn_scoped(scope, move || {
-                    let run = if ahead { super::ahead::run } else { run };
-                    if let Err(failed) = run(theirs, &wire, (bodies, classes), cpu, &state) {
+                    let load = (bodies, classes);
+                    let ran = match form {
+                        Form::Client => run(theirs, &wire, load, cpu, &state),
+                        _ => super::ahead::run(theirs, &wire, load, (cpu, form), &state),
+                    };
+                    if let Err(failed) = ran {
                         state.mail().failed.get_or_insert(failed);
                     }
                 })?;

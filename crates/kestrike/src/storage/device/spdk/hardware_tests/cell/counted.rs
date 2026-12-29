@@ -8,13 +8,14 @@ use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::Reader;
 use super::loads::{
-    self, Answer, Ask, Beside, Flags, Load, Pace, Planned, Running, Said, Stated, Tenure, Waits,
+    self, Answer, Ask, Beside, Flags, Life, Load, Pace, Planned, Running, Said, Stated, Tenure,
+    Waits,
 };
 use super::loads_tape::{Marked, Played, Plays, Round, Sections, samples};
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
-use super::peer::{Peer, Setup, Wire};
+use super::peer::{Form, Peer, Setup, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
 use super::record::{SHIPPED, Shipped};
 use super::samples::Samples;
@@ -117,6 +118,10 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         None => serde_json::json!("not measured"),
         Some(text) => serde_json::from_str(&text).map_err(|_| refused(BESIDE, "a JSON value"))?,
     };
+    let plays = (word(PLAYS))
+        .map(|said| Plays::worded(&said).ok_or_else(|| refused(PLAYS, Plays::RULE)))
+        .transpose()?;
+    let life = plays.map_or(Life::Asked, |_| Life::Fresh);
     Ok(Some(Turned {
         store_ms: count(STORE)?.unwrap_or(STORE_MS),
         sends: count(SENDS)?.unwrap_or(20_000),
@@ -126,10 +131,8 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         keys_above: count(ABOVE)?.unwrap_or(0),
         zeroed: count(ZEROED)?,
         answers: word(ANSWERS).map(PathBuf::from),
-        said: Said::checked(trimmed, Some(beside))?,
-        plays: (word(PLAYS))
-            .map(|said| Plays::worded(&said).ok_or_else(|| refused(PLAYS, Plays::RULE)))
-            .transpose()?,
+        said: Said::checked(trimmed, Some(beside))?.of(life),
+        plays,
         ahead: match word(PEER).as_deref() {
             None | Some("ahead") => true,
             Some("client") => false,
@@ -138,6 +141,13 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         turn_cpu: turn_cpu(var)?,
         commit: word("COMMIT"),
     }))
+}
+
+/// The engine budget that a run of the product's owner states, and `None` where the words name no such owner.
+pub(crate) fn engine_bytes(var: Var<'_>) -> Result<Option<usize>, String> {
+    let stated = asked(var)?.map(|turned| usize::try_from(turned.engine_bytes));
+    let rule = |_| format!("{}: a count of bytes", Reader::name(ENGINE));
+    stated.transpose().map_err(rule)
 }
 
 struct Unanswered;
@@ -156,7 +166,7 @@ pub(super) struct Dialed<'s, 'e> {
     bodies: &'e [u8],
     classes: &'e [Class],
     cpus: Vec<usize>,
-    ahead: bool,
+    form: Form,
     peer: Option<Peer<'s>>,
 }
 
@@ -175,7 +185,7 @@ impl<'s, 'e> Dialed<'s, 'e> {
             bodies,
             classes,
             cpus: seats.peers.clone(),
-            ahead: seats.ahead,
+            form: seats.form,
             peer: None,
         }
     }
@@ -210,7 +220,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 bodies: self.bodies,
                 classes: self.classes,
                 cpus: std::mem::take(&mut self.cpus),
-                ahead: self.ahead,
+                form: self.form,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -335,6 +345,16 @@ pub(super) const fn late_ns(kind: DeviceKind) -> u64 {
     }
 }
 
+/// What the peers run over a drive of `kind`. Over a rotating disk no body lies ahead of its fill, so a fill's time there
+/// holds every byte's way into the owner's memory.
+pub(super) fn form_of(ahead: bool, kind: DeviceKind) -> Form {
+    match kind {
+        _ if !ahead => Form::Client,
+        DeviceKind::Hdd => Form::Unlaid,
+        DeviceKind::Ebs | DeviceKind::Nvme => Form::Laid,
+    }
+}
+
 /// The processors that share `cpu`'s core, `cpu` among them.
 fn core(cpu: usize) -> Result<Vec<usize>, String> {
     let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
@@ -391,7 +411,7 @@ pub(super) fn seated(
         recovery: CpuSet::from_cpus(&free).ok_or("seats: a processor is beyond the mask")?,
         node,
         peers,
-        ahead: true,
+        form: Form::Laid,
     })
 }
 
@@ -438,7 +458,7 @@ fn turn(
     let host = crate::bind::Host::system();
     let node = |cpu| super::binding::node_of(cpu);
     let seats = Seats {
-        ahead: turned.ahead,
+        form: form_of(turned.ahead, mapped.kind),
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
     let largest = phases.shape.classes.iter().map(|class| class.body).max();

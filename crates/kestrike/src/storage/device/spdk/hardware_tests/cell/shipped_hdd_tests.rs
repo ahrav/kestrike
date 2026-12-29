@@ -482,6 +482,20 @@ fn a_full_volume_turns_at_half_the_rate_and_serves_behind_a_warm_start() {
         "{} {rests}",
         full.evicted
     );
+    let stated: Vec<Option<u64>> = full
+        .report
+        .evicted
+        .iter()
+        .map(|phase| phase.as_u64())
+        .collect();
+    let [Some(lay), Some(turned)] = stated[..] else {
+        panic!("a count for each phase: {stated:?}");
+    };
+    assert_eq!(lay, 0, "the volume holds the 600 of the lay");
+    assert!(
+        (600 + 1_600 - rests..=full.evicted).contains(&turned),
+        "{turned}"
+    );
 
     let warm = lived(&mut ground, &mut load, &[HITS], (&[], false));
     assert_eq!((warm.report.start, warm.cut), ("warm", None));

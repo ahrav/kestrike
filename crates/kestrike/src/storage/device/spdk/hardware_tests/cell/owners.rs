@@ -11,7 +11,7 @@ use super::shipped::{Control, Plan, Report};
 use crate::bind::supervise::POLICY;
 use crate::failover::report::Ended;
 use crate::host::link::StatusCell;
-use crate::host::owners::{Body, Ending, Holding, Over, Owned, Owners, Ran};
+use crate::host::owners::{Body, Holding, Over, Owned, Owners, Ran};
 use crate::host::time_namespace::Source;
 use crate::storage::device::Slice;
 use crate::storage::{BootClock, ServingClock};
@@ -68,18 +68,10 @@ pub(super) fn run<H: Holding, E: Send>(
     crate::host::owners::run(owners, body).map_err(|refused| format!("the loop: {refused:?}"))
 }
 
-pub(super) fn ending<E>(report: &Report, asked: bool, entry: Option<E>) -> Ending<E> {
-    let label = match report.closed_cleanly {
-        true => Ended::Stopped,
-        false => Ended::Fault,
-    };
-    Ending {
-        label: Some(label),
-        planned: asked && report.closed_cleanly,
-        unpublished: None,
-        entry,
-        last: false,
-        held: false,
+pub(super) fn label(report: &Report, asked: bool) -> (Ended, bool) {
+    match report.closed_cleanly {
+        true => (Ended::Stopped, asked),
+        false => (Ended::Fault, false),
     }
 }
 

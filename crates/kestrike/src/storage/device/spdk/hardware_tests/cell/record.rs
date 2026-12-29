@@ -50,6 +50,7 @@ pub(crate) struct Shipped {
     store: Value,
     late_ns: Value,
     gets_left_out: Value,
+    phases: Vec<Value>,
 }
 
 impl Shipped {
@@ -82,7 +83,20 @@ impl Shipped {
         let late = bounds
             .next()
             .filter(|first| bounds.all(|bound| bound == *first));
+        let kept = |life: &Value| -> Vec<Value> {
+            let phases = life["phases"].as_array().into_iter().flatten();
+            let kept = phases.map(|phase| {
+                json!({
+                    "life": life["life"],
+                    "phase": phase["phase"],
+                    "evicted": phase["evicted"],
+                    "standing_missed": phase["standing_missed"],
+                })
+            });
+            kept.collect()
+        };
         Self {
+            phases: lives.iter().flat_map(kept).collect(),
             generator: agreed("generator"),
             clock: agreed("clock"),
             journal,
@@ -533,6 +547,7 @@ fn ended_with(
         record["journal"] = shipped.journal;
         record["store"] = shipped.store;
         record["late_ns"] = shipped.late_ns;
+        record["owner_phases"] = json!(shipped.phases);
         if !shipped.gets_left_out.is_null() {
             record["gets_left_out"] = shipped.gets_left_out;
         }

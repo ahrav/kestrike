@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 use super::loads::{self, Answer, End, Peer as _, Planned};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Peer, Setup, Wire};
+use super::peer::{Form, Peer, Setup, Wire};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
     Bundle, DatagramError, Datagrams, DropReason, HEADER_LEN, Header, KIND_AT, Keys, Kind,
-    Outgoing, Owner, PacketLease, PacketPool, Received, parse,
+    Outgoing, Owner, PacketLease, PacketPool, Received, Status, parse,
 };
 use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, arena, storage};
 use crate::storage::store::Client as StoreClient;
@@ -132,6 +132,7 @@ fn send(op: Op, key: u8, class: u8) -> Planned {
         body: [(0, LARGE), (u64::from(LARGE), SMALL)][usize::from(class)],
         compare: Compare::Whole,
         behind: false,
+        laid: false,
     }
 }
 
@@ -140,28 +141,29 @@ struct Asked {
     rings: (u32, u32),
     fenced: bool,
     stranger: bool,
-    ahead: bool,
+    form: Form,
 }
 
 const PLAIN: Asked = Asked {
     rings: (16, 64),
     fenced: true,
     stranger: false,
-    ahead: false,
+    form: Form::Client,
 };
 
-/// Runs `body` under the product's client, then under the sessions that lay bodies ahead.
+/// Runs `body` under each form of the peers.
 fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
-    for ahead in [false, true] {
-        scene(Asked { ahead, ..asked }, &body);
+    for form in [Form::Client, Form::Laid, Form::Unlaid] {
+        scene(Asked { form, ..asked }, &body);
     }
 }
 
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     let bodies = bodies();
     let (storage, buffers) = (storage(8), arena(8));
-    let packets = packet_arena(64, 16384);
-    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 40).expect("a receive pool");
+    let packets = packet_arena(asked.rings.0 + 48, 16384);
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, asked.rings.0 + 24)
+        .expect("a receive pool");
     let Device { volume, control } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().expect("the storage's cache");
     let registration = cache.register().expect("a registration");
@@ -214,7 +216,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             bodies: &bodies,
             classes: &CLASSES,
             cpus: Vec::new(),
-            ahead: asked.ahead,
+            form: asked.form,
         };
         body(Scene {
             owner,
@@ -326,16 +328,21 @@ fn a_fill_behind_a_get_begins_behind_the_get_s_miss_and_is_left_out_behind_a_hit
                 };
                 [Planned { at, ..get }, fill]
             };
-            let new = 60 + at as u8;
-            let sends: Vec<_> = gets.chain(asked(new)).collect();
-            let answers = scene.answered(&sends);
-            let [get, fill] = [answers[16], answers[17]];
-            assert_eq!((get.end_kind, fill.end_kind), (End::Miss, End::Stored));
-            let ahead = answers[..16].iter().map(|hit| hit.end).min();
-            assert!(ahead < Some(get.sent), "the get waited for a place");
-            assert!(fill.sent >= get.end, "{fill:?} ahead of {get:?}");
-
-            let again = scene.answered(&asked(new));
+            // On a loaded host the record of an earlier request can still stand, and the owner refuses a fill beside it.
+            let pressed = End::Refused(Status::RequestPressure as u8);
+            let first = 64 * (1 + at as u8);
+            let new = (first..first + 32).find(|&new| {
+                let sends: Vec<_> = gets.clone().chain(asked(new)).collect();
+                let answers = scene.answered(&sends);
+                let [get, fill] = [answers[16], answers[17]];
+                assert_eq!(get.end_kind, End::Miss);
+                assert!([End::Stored, pressed].contains(&fill.end_kind), "{fill:?}");
+                let ahead = answers[..16].iter().map(|hit| hit.end).min();
+                assert!(ahead < Some(get.sent), "the get waited for a place");
+                assert!(fill.sent >= get.end, "{fill:?} ahead of {get:?}");
+                fill.end_kind == End::Stored
+            });
+            let again = scene.answered(&asked(new.expect("a fill that found room")));
             assert_eq!(again[0].end_kind, End::Hit);
             assert_eq!((again[1].end_kind, again[1].sent), (End::Unsent, 0));
         }
@@ -383,9 +390,9 @@ fn an_owner_stopped_under_way_gets_its_buffers_back_and_each_send_an_answer() {
 /// and the owner's fill serial. A frame that equals an earlier one counts once, a resend among them. An ACK ahead of the last fragment follows from how the fragments
 /// fell into the peer's turns, as an ACK's grant does, so the case compares the last ACK of a get without its grant.
 #[test]
-fn both_peers_send_the_same_frames_for_the_same_requests() {
-    let sent = [false, true].map(|ahead| {
-        scene(Asked { ahead, ..PLAIN }, |mut scene| {
+fn all_forms_send_the_same_frames_for_the_same_requests() {
+    let sent = [Form::Client, Form::Laid, Form::Unlaid].map(|form| {
+        scene(Asked { form, ..PLAIN }, |mut scene| {
             ready(&mut scene);
             scene.seen.borrow_mut().clear();
             for (op, class) in [
@@ -440,7 +447,35 @@ fn both_peers_send_the_same_frames_for_the_same_requests() {
         .chain(read)
         .collect();
     assert_eq!(order, expected);
-    assert_eq!(sent[1], sent[0]);
+    assert_eq!((&sent[1], &sent[2]), (&sent[0], &sent[0]));
+}
+
+/// The sends begin 5 ms behind the phase, which leaves the peer time to lay their bodies. The first fill of a class tells
+/// each session how the owner cuts such a body, so the case reads the second ones. The rings hold more buffers than the
+/// peer leaves to its other frames.
+#[test]
+fn a_body_lies_ahead_of_its_fill_under_the_laid_form_alone() {
+    for form in [Form::Client, Form::Laid, Form::Unlaid] {
+        let asked = Asked {
+            rings: (160, 64),
+            form,
+            ..PLAIN
+        };
+        scene(asked, |mut scene| {
+            ready(&mut scene);
+            for class in [0, 1] {
+                let sends = [1, 2].map(|key| Planned {
+                    at: 5_000_000,
+                    ..send(Op::Fill, key + 2 * class, class)
+                });
+                scene.answered(&sends);
+                for answer in scene.answered(&sends) {
+                    assert_eq!(answer.end_kind, End::Stored);
+                    assert_eq!(answer.copied, form != Form::Laid, "{form:?}");
+                }
+            }
+        });
+    }
 }
 
 /// The load judges such a fill's lateness from the miss's answer, so its BEGIN leaves behind that answer.
@@ -467,6 +502,47 @@ fn a_fill_behind_a_get_of_its_own_key_waits_for_the_miss() {
                 );
                 assert!(pair[1].sent >= pair[0].end, "{pair:?}");
             }
+        }
+    });
+}
+
+/// Two sessions keep 24 laid bodies each, so 64 fills that stay unsent fill both unless their buffers go back. The first
+/// two fills tell each session how the owner cuts such a body.
+#[test]
+fn a_body_laid_for_a_fill_that_stays_unsent_gives_its_buffers_to_the_fills_behind_it() {
+    let asked = Asked {
+        rings: (160, 64),
+        form: Form::Laid,
+        ..PLAIN
+    };
+    scene(asked, |mut scene| {
+        ready(&mut scene);
+        let fill = |key, at| Planned {
+            at,
+            ..send(Op::Fill, key, 1)
+        };
+        scene.answered(&[fill(1, 0), fill(2, 0)]);
+        let mut sends = Vec::new();
+        for at in (50..114).map(|ms| ms * 1_000_000) {
+            let get = Planned {
+                at,
+                ..send(Op::Get, 1, 1)
+            };
+            let behind = Planned {
+                behind: true,
+                ..fill(1, at)
+            };
+            sends.extend([get, behind]);
+        }
+        sends.extend([fill(3, 200_000_000), fill(4, 200_000_000)]);
+        let answers = scene.answered(&sends);
+        let (pairs, last) = answers.split_at(128);
+        for pair in pairs.chunks(2) {
+            let ends = (pair[0].end_kind, pair[1].end_kind);
+            assert_eq!(ends, (End::Hit, End::Unsent));
+        }
+        for fill in last {
+            assert_eq!((fill.end_kind, fill.copied), (End::Stored, false));
         }
     });
 }

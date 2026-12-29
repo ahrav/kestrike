@@ -728,6 +728,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
         ("journal_tests.rs".to_owned(), 1),
+        ("measure.rs".to_owned(), 1),
         ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),
@@ -1478,11 +1479,11 @@ fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_read
     let read = [
         (
             measure,
-            "    super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;\n",
+            "    super::shape::dry_checked(&sized, budget_of(&sized, &workload.kind), arena)?;\n",
         ),
         (
             measure,
-            "                let budget = binding::attach_budget(&workload.kind);\n                super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)\n",
+            "                let budget = budget_of(&plan.shape, &workload.kind);\n                super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)\n",
         ),
         (
             measure,
@@ -1508,7 +1509,8 @@ fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_read
     for (source, text) in read {
         assert_eq!(source.matches(text).count(), 1, "{text}");
     }
-    assert_eq!(measure.matches("attach_budget(").count(), 2);
+    assert_eq!(measure.matches("attach_budget(").count(), 1);
+    assert_eq!(measure.matches("budget_of(").count(), 3);
 }
 
 #[test]

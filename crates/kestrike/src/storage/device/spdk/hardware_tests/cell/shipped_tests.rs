@@ -3,16 +3,17 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
-use super::counted::{asked, beside, late_ns, logged, said, seated, stand, unattended};
+use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
 use super::loads::{Ask, Load, Pace, Tenure};
 use super::measure_tests::{inputs, provenance, released, whole};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::owner_tests::Scratch;
+use super::peer::Form;
 use super::phases::Ran;
 use super::record::{Attached, Provenance, Shipped, cell_ended};
 use super::shipped::{
-    Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sizes, life,
+    Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sign, Sizes, life,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -22,6 +23,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
+use crate::host::duties::capture_tests::waiting_for_its_write;
 use crate::host::fencer::Kept;
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{Media, SimDisk};
@@ -336,8 +338,9 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.owner_refused,
             &report.drive_seconds,
             &report.journal,
+            &report.evicted,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 4], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 5], "{report:?}");
         let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
         assert!(passed, "{record}");
         records.push(record);
@@ -379,6 +382,15 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         ("owner_record", "cell-shipped".into()),
         ("late_ns", 1_000.into()),
         ("gets_left_out", 7.into()),
+        (
+            "owner_phases",
+            serde_json::json!([
+                {"life": 1, "phase": "lay", "evicted": 0, "standing_missed": 0},
+                {"life": 1, "phase": "hits", "evicted": 0, "standing_missed": 0},
+                {"life": 2, "phase": "hits", "evicted": 0, "standing_missed": 0},
+                {"life": 3, "phase": "hits", "evicted": 0, "standing_missed": 0},
+            ]),
+        ),
     ];
     for (name, word) in words {
         assert_eq!(of(name), Some(word), "{name}");
@@ -485,6 +497,32 @@ fn the_record_of_each_life_names_its_build_its_commit_and_both_switches() {
     assert!(!passed && build.len() == 4, "{record}");
 }
 
+#[test]
+fn no_body_is_laid_ahead_over_a_rotating_disk() {
+    let forms =
+        [DeviceKind::Hdd, DeviceKind::Ebs, DeviceKind::Nvme].map(|kind| form_of(true, kind));
+    assert_eq!(forms, [Form::Unlaid, Form::Laid, Form::Laid]);
+    assert_eq!(form_of(false, DeviceKind::Hdd), Form::Client);
+}
+
+#[test]
+fn a_turn_in_which_a_pass_waits_for_its_write_is_no_work() {
+    let mut sign = Sign::default();
+    let (mut waited, mut counted, mut stepped) = (0, 0, 0);
+    waiting_for_its_write(500, |duties, waits| {
+        let works = u64::from(sign.works(duties, (0, 0)));
+        match waits {
+            true => (waited, counted) = (waited + 1, counted + works),
+            false => stepped += works,
+        }
+    });
+    assert_eq!((waited, counted), (500, 0));
+    assert!(
+        stepped >= 4,
+        "the walk, the encode's start, its end and the write each count: {stepped}"
+    );
+}
+
 /// Names of the functions by which the product's turn, its duties, its store lane, its volume or its checks take a
 /// step. `with_suffix` hands out the log itself.
 const STEPS: [&str; 23] = [
@@ -514,7 +552,12 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 30] = [
+const REACHES: [(&str, &str, &str); 31] = [
+    (
+        "shipped.rs",
+        "works(duties",
+        "a reader over a shared borrow",
+    ),
     ("shipped.rs", "Ok(owner", "a processor's number"),
     (
         "peer.rs",
@@ -587,8 +630,8 @@ const REACHES: [(&str, &str, &str); 30] = [
     ("shipped.rs", "owner.body_check_threads", "reads a count"),
     (
         "shipped.rs",
-        "duties.passing",
-        "reads whether a pass is under way",
+        "duties.pass_stepped",
+        "compares where the pass stands with where it stood a turn before",
     ),
     ("shipped.rs", "owner.hits_hashed", "reads a count"),
     ("shipped.rs", "owner.put_report", "reads counters"),

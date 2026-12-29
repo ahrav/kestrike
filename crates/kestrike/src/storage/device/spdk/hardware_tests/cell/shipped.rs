@@ -14,7 +14,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::Wire;
+use super::peer::{Form, Wire};
 use crate::bind::{FreshRecords, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -31,7 +31,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
 use crate::host::config::{Client as Peer, Config};
-use crate::host::duties::{Open, Periods, STATUS_US};
+use crate::host::duties::{Open, PassAt, Periods, STATUS_US};
 use crate::host::fencer::{Admit, Admitted, Kept};
 use crate::host::incarnation::{
     Announce, Composition, Device as Fenced, Ending, Held, Opening, Serving, Single, Stopped,
@@ -64,7 +64,7 @@ use crate::storage::{
 pub(super) use super::record::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 pub(super) const STORE_MS: u64 = 20;
-const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or a pass is under way";
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or the journal's pass or its store step moved on";
 const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const PATIENCE_US: u64 = 30_000_000;
@@ -183,7 +183,7 @@ pub(super) struct Seats {
     pub recovery: CpuSet,
     pub node: Option<u32>,
     pub peers: Vec<usize>,
-    pub ahead: bool,
+    pub form: Form,
 }
 
 impl Seats {
@@ -194,7 +194,7 @@ impl Seats {
             recovery: CpuSet::empty(),
             node: None,
             peers: Vec::new(),
-            ahead: true,
+            form: Form::Laid,
         }
     }
 }
@@ -461,6 +461,7 @@ pub(super) struct Report {
     pub owner_refused: Vec<serde_json::Value>,
     pub phase_work: Vec<serde_json::Value>,
     pub hits_hashed: Vec<serde_json::Value>,
+    pub evicted: Vec<serde_json::Value>,
     pub arena_bytes: u64,
     pub engine_bytes: u64,
     pub keys_max: u64,
@@ -648,6 +649,23 @@ pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
     pub platform: P,
     pub control: &'p Control,
     pub incarnation: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Sign {
+    moved: (u64, u64),
+    pass: PassAt,
+}
+
+impl Sign {
+    pub(super) fn works<S: Store, L: WatermarkLog, P: Platform>(
+        &mut self,
+        duties: &Duties<'_, S, L, P>,
+        moved: (u64, u64),
+    ) -> bool {
+        let stepped = duties.pass_stepped(&mut self.pass);
+        std::mem::replace(&mut self.moved, moved) != moved || stepped
+    }
 }
 
 fn monotonic_ns() -> u64 {
@@ -950,6 +968,8 @@ where
     let mut span = [0_u64; 5];
     let hashed = RefCell::new(Vec::new());
     let mut hashed_before = (0_u64, 0_u64);
+    let evictions = RefCell::new(Vec::new());
+    let mut evicted_before = 0_u64;
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -959,7 +979,11 @@ where
     let seconds = RefCell::new(Vec::new());
     let journals = RefCell::new(Vec::new());
     let mut journal_began = serde_json::Value::Null;
-    let (mut mark, mut seen, mut told, mut looked) = (began, (moved(), commands()), 0_u64, 0_u64);
+    let mut sign = Sign {
+        moved: (moved(), commands()),
+        ..Sign::default()
+    };
+    let (mut mark, mut told, mut looked) = (began, 0_u64, 0_u64);
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
@@ -990,9 +1014,7 @@ where
                     checkers.set(owner.body_check_threads());
                     control.live.store(true, Ordering::Release);
                 }
-                let at = (moved(), commands());
-                let works = at != seen || duties.passing();
-                seen = at;
+                let works = sign.works(duties, (moved(), commands()));
                 counted.turns += 1;
                 if works {
                     counted.worked += 1;
@@ -1031,6 +1053,14 @@ where
                             "crc": crc.saturating_sub(hashed_before.1),
                         });
                         placed(phase as usize - 1, share, &mut hashed.borrow_mut());
+                        let evicted = owner.report().maintenance_evicted;
+                        let share = evicted.saturating_sub(evicted_before);
+                        placed(
+                            phase as usize - 1,
+                            share.into(),
+                            &mut evictions.borrow_mut(),
+                        );
+                        evicted_before = evicted;
                     }
                     hashed_before = (tag, crc);
                     if asked != 0 {
@@ -1175,10 +1205,7 @@ where
             "checks": product.body_check_cpus(),
             "lane_and_recovery": seats.recovery.cpus().collect::<Vec<_>>(),
             "peers": seats.peers,
-            "peers_run": match seats.ahead {
-                true => "frames laid ahead",
-                false => "the product's client",
-            },
+            "peers_run": seats.form.word(),
             "node": seats.node,
         }),
         work,
@@ -1188,6 +1215,7 @@ where
         owner_refused: refused.take(),
         phase_work,
         hits_hashed: hashed.take(),
+        evicted: evictions.take(),
         arena_bytes: product.backing()?,
         engine_bytes: plan.config.engine_bytes,
         keys_max: plan.config.keys_max,

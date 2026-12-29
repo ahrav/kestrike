@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value, json};
 
 use super::loads::{
-    Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Load, Pace, Peer, Planned, ROW, Running, Said,
-    Stated, Tenure, Times, Told, Waits, alike, clock, phase, phased, record, tenure,
+    Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned, ROW, Running,
+    Said, Stated, Tenure, Times, Told, Waits, alike, clock, phase, phased, record, tenure,
 };
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
 use super::owner_tests::Scratch;
@@ -518,6 +518,7 @@ fn report() -> Value {
         "drive_seconds": [[[null, null, null, 0]], [[4, 900, 70, 1_024], [5, 800, 60, 2_048]]],
         "owner_refused": [{"journal": 2}, {}],
         "hits_hashed": [{"tag": 0, "crc": 0}, {"tag": 9_448, "crc": 9_448}],
+        "evicted": [0, 0],
         "phase_work": [{"busy_ns": 700, "own_ns": 200}, {"busy_ns": 900, "own_ns": 100}],
     })
 }
@@ -704,8 +705,12 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
     assert_eq!((many.copied, many.failed.clone()), (500, None));
     let said = many.json(told());
     assert_eq!(
-        (&said["copied"], &said["fills_offered"]),
-        (&json!(500), &json!(1_000))
+        (
+            &said["copied"],
+            &said["laid_ahead"]["fills"],
+            &said["fills_offered"]
+        ),
+        (&json!(500), &json!(500), &json!(1_000))
     );
 }
 
@@ -898,7 +903,98 @@ fn told() -> Told {
         owner_refused: json!({}),
         hashed: (0, 0),
         work: (0, 0),
+        evicted: 0,
         index: 1,
+    }
+}
+
+#[test]
+fn a_fresh_life_that_evicts_or_misses_a_laid_key_fails_by_the_phase_s_name() {
+    let life = |life: Life, evicted: Value, miss: Option<(usize, End)>| {
+        let mut load = load(4, Compare::Whole);
+        let pace = Pace::Closed;
+        load.phase(Ask::Standing).unwrap();
+        let mut asked: Vec<Planned> = load.phase(Ask::Hits { pace, sends: 4 }).unwrap().sends;
+        let new = [given(0, Op::Get, 9, 1)];
+        let new = Ask::Given {
+            name: "steady",
+            sends: &new,
+            flood: false,
+        };
+        asked.extend(load.phase(new).unwrap().sends);
+        let answers = asked.iter().enumerate();
+        let answers: Vec<Answer> = answers
+            .map(|(at, send)| match miss {
+                Some((missed, end)) if at == missed => ended(send, end),
+                _ if at == 4 => ended(send, End::Miss),
+                _ => answered(send, 0, 50),
+            })
+            .collect();
+        let mut hits = Stated::new("hits", pace, CLASSES.len(), 1_000);
+        hits.count(&asked, 0, BEGIN, &answers, false);
+        let mut phases = vec![Stated::new("lay", pace, CLASSES.len(), 1_000), hits];
+        let mut report = report();
+        report["evicted"] = evicted;
+        report["hits_hashed"][1] = json!({"tag": 1 << 20, "crc": 1 << 20});
+        record(Map::new(), &said().of(life), &report, &mut phases, None)
+    };
+    let kept = life(Life::Fresh, json!([0, 0]), None).unwrap();
+    let hits = &kept["phases"][1];
+    assert_eq!(
+        (&hits["missed"], &hits["standing_missed"]),
+        (&json!(1), &json!(0))
+    );
+    assert_eq!(
+        (&hits["evicted"], &hits["failed"], &kept["exit"]),
+        (&json!(0), &Value::Null, &json!(0))
+    );
+    let failed = |evicted: u64, missed: u64| {
+        format!(
+            "a fresh life keeps each laid key: the owner evicted {evicted} objects and {missed} gets of laid keys missed"
+        )
+    };
+    let lay = life(Life::Fresh, json!([3, 0]), None).unwrap();
+    assert_eq!(
+        (&lay["phases"][0]["failed"], &lay["exit"]),
+        (&json!(failed(3, 0)), &json!(1))
+    );
+    assert_eq!(
+        (&lay["phases"][0]["evicted"], &lay["phases"][1]["failed"]),
+        (&json!(3), &Value::Null)
+    );
+    for end in [End::Miss, End::Refused(MISSING)] {
+        let missed = life(Life::Fresh, json!([0, 0]), Some((2, end))).unwrap();
+        let hits = &missed["phases"][1];
+        assert_eq!(
+            (&hits["missed"], &hits["standing_missed"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(
+            (&hits["failed"], &missed["exit"]),
+            (&json!(failed(0, 1)), &json!(1))
+        );
+    }
+    let asked = life(Life::Asked, json!([3, 5]), Some((2, End::Miss))).unwrap();
+    assert_eq!(
+        (&asked["phases"][1]["evicted"], &asked["exit"]),
+        (&json!(5), &json!(0))
+    );
+    let unread = [
+        (
+            json!([0]),
+            "the owner's report states no evicted for each phase",
+        ),
+        (
+            json!([0, null]),
+            "the owner's report states no count in evicted",
+        ),
+        (
+            Value::Null,
+            "the owner's report states no evicted for each phase",
+        ),
+    ];
+    for (evicted, why) in unread {
+        assert_eq!(life(Life::Fresh, evicted, None), Err(why.to_owned()));
     }
 }
 
