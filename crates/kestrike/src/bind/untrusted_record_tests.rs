@@ -22,6 +22,9 @@ use super::mappings::MappingsError;
 use super::mappings_tests::sample;
 use super::replay_control;
 
+/// Bytes that are no mappings record: a read that decodes them answers with the record's fault.
+const NO_RECORD: &[u8] = b"no record\n";
+
 /// A fixture under the binder cases' private base. The walk of another owner's directory judges every
 /// ancestor, so a fixture under a sticky directory that others can write is refused at that directory.
 fn fixture() -> Fixture {
@@ -162,19 +165,24 @@ fn refused_release(
 /// A release decides which devices to restore, with which addresses and routes, from its mappings file.
 /// Where group or others can write that file, another user can have written it, so the release refuses
 /// it, names it, and restores nothing. Each of the two write bits refuses alone: 0664 holds the group's
-/// and 0602 the others'.
+/// and 0602 the others'. The rule comes ahead of the record's decode: a file that others can write and
+/// that holds no record refuses by its mode as well, where a release that decoded first would answer
+/// with the record's fault.
 #[test]
 fn a_release_refuses_its_own_mappings_file_that_group_or_others_can_write_with_no_write() {
-    for mode in [0o666, 0o664, 0o602] {
+    for (mode, garbled) in [(0o666, false), (0o664, false), (0o602, false), (0o666, true)] {
         let fixture = fixture();
         let binder = bound(&fixture);
         let own = mappings_path(&fixture.state_dir());
+        if garbled {
+            fs::write(&own, NO_RECORD).unwrap();
+        }
         set_mode(&own, mode);
         let (refused, nothing) = refused_release(&fixture, &binder, &[]);
         assert_eq!(
             refused,
             untrusted(&own, PathFault::Writable(mode)),
-            "mode {mode:04o}"
+            "mode {mode:04o}, garbled: {garbled}"
         );
         assert!(nothing, "mode {mode:04o}: the release wrote or moved");
         assert_eq!(mode_of(&own), mode, "the refused file stands as planted");
@@ -184,25 +192,35 @@ fn a_release_refuses_its_own_mappings_file_that_group_or_others_can_write_with_n
 /// A device counts as free only where no other owner's inventory records it. An inventory that group or
 /// others can write shows no device as free, since another user can have taken its record of one out: a
 /// bind and a release beside it refuse and name the file, where the inventory as it stands records no
-/// device of theirs.
+/// device of theirs. The rule comes ahead of the inventory's decode: one that others can write and that
+/// holds no record refuses by its mode as well.
 #[test]
 fn a_bind_and_a_release_refuse_beside_another_owner_s_inventory_that_group_or_others_can_write() {
-    for mode in [0o666, 0o664, 0o602] {
+    for (mode, garbled) in [(0o666, false), (0o664, false), (0o602, false), (0o666, true)] {
         let fixture = fixture();
         let other = other_owner(&fixture, "owner-2");
         let inventory = mappings_path(&other);
+        if garbled {
+            fs::write(&inventory, NO_RECORD).unwrap();
+        }
         set_mode(&inventory, mode);
         let expected = untrusted(&inventory, PathFault::Writable(mode));
         let (binder, others) = (binder(&fixture), [other]);
         let (refused, nothing) = refused_bind(&fixture, &binder, &others);
-        assert_eq!(refused, expected, "a bind, mode {mode:04o}");
+        assert_eq!(
+            refused, expected,
+            "a bind, mode {mode:04o}, garbled: {garbled}"
+        );
         assert!(
             nothing,
             "mode {mode:04o}: the bind recorded, wrote or moved"
         );
         bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the ENI binds");
         let (refused, nothing) = refused_release(&fixture, &binder, &others);
-        assert_eq!(refused, expected, "a release, mode {mode:04o}");
+        assert_eq!(
+            refused, expected,
+            "a release, mode {mode:04o}, garbled: {garbled}"
+        );
         assert!(nothing, "mode {mode:04o}: the release wrote or moved");
         assert_eq!(
             mode_of(&inventory),
@@ -215,8 +233,9 @@ fn a_bind_and_a_release_refuse_beside_another_owner_s_inventory_that_group_or_ot
 /// In a directory that its group can write, another user can replace the inventory whatever the
 /// inventory's own mode is, and in a directory on the way to it another user can replace the directory.
 /// The walk judges the listed directory and every entry on the way to it, ahead of any read of the 0600
-/// inventory. It judges a listed path that leads to the binder's own directory too, which the consult
-/// then skips: a link that another user can retarget names no directory to skip.
+/// inventory: each inventory here holds no record, and a consult that read it ahead of the walk would
+/// answer with the record's fault. It judges a listed path that leads to the binder's own directory too,
+/// which the consult then skips: a link that another user can retarget names no directory to skip.
 #[test]
 fn a_bind_and_a_release_refuse_beside_a_directory_on_a_listed_path_that_its_group_can_write() {
     for row in [
@@ -240,6 +259,9 @@ fn a_bind_and_a_release_refuse_beside_a_directory_on_a_listed_path_that_its_grou
             }
         };
         set_mode(&widened, 0o770);
+        if row != "a link to the binder's own directory" {
+            fs::write(mappings_path(&listed), NO_RECORD).unwrap();
+        }
         let expected = untrusted(&widened, PathFault::Writable(0o770));
         let (binder, others) = (binder(&fixture), [listed]);
         let (refused, nothing) = refused_bind(&fixture, &binder, &others);
@@ -455,12 +477,15 @@ fn a_consult_decides_from_the_bytes_of_the_inventory_its_read_pinned() {
 /// A release reads the overflow user ID for its rule behind the owner lock, which read the same file
 /// first. A read that fails there ends the release as the lock's own read does, with `Lock` and the
 /// file's refusal, ahead of the record's read. Returned as an unreadable record it would send an
-/// operator to the record.
+/// operator to the record. The record here holds no record at 0600, so a release that reached it would
+/// answer with the record's fault and reach no device lock, whose read of the same file fails alike.
 #[test]
 fn a_release_whose_rule_cannot_read_the_overflow_user_id_refuses_as_its_lock_does() {
     let fixture = fixture();
     let binder = bound(&fixture);
     let own = mappings_path(&fixture.state_dir());
+    fs::write(&own, NO_RECORD).unwrap();
+    assert_eq!(mode_of(&own), 0o600, "premise: the rule admits the file");
     let (record, logs) = (fs::read(&own).unwrap(), kernel_logs(&binder));
     let _overflow = StandInOverflow::holding(&fixture.root, &format!("{}\n", u32::MAX));
     let file = fixture.root.join("overflowuid");
