@@ -543,13 +543,14 @@ the rows are not copied, and the other names outside quotations are paths, a pre
 `crates/kestrike/src/storage/recovery/suffix.rs` states "REFUSE-BEFORE-ACK: every refusal precedes any change",
 so an append or a publication that the suffix refuses was never acknowledged and leaves the membership as it was.
 
-On an NVMe device and a rotating disk, of every reach, the suffix paces the seals of a journal that turns, near the bound of its region
+On a device of every kind and reach, the suffix paces the seals of a journal that turns, near the bound of its region
 (`SuffixLog::paces` and `SuffixLog::flush_due`, and the section on a tenure's end in the sizing page). An
 open block there rests one charge behind its first record at the most, the time of a capture pass over three
-quarters of the blocks one pass may take, and 50 milliseconds at the most (`rest_ns` of `SuffixLimits`), where it
-rested the age of the device's kind. On an EBS volume the journal turns and the log paces no seal
-(`suffix_rest_ns` in `crates/kestrike/src/storage/device/shape.rs`): an open block there seals at the poll behind
-its first record, once each block sealed ahead of it is written. A sealed block then waits for its share of the
+quarters of the blocks one pass may take, and 50 milliseconds at the most, 10 on an EBS volume (`rest_ns` of `SuffixLimits`, `suffix_rest_ns` in
+`crates/kestrike/src/storage/device/shape.rs`), where it
+rested the age of the device's kind. That age is 2 milliseconds on an EBS volume. A block there that has rested it goes
+with the command that takes the last block sealed ahead of it (OPEN-JOINS in
+`crates/kestrike/src/storage/recovery/suffix.rs`). A sealed block then waits for its share of the
 recovery's I/O ahead of its write: on an `io2` volume such a block, with
 nothing ahead of it in the queue, waited 10 to 18 milliseconds, 9 of 73,189 blocks over 5 milliseconds. That is a
 time seen in another session's runs and no bound. Clients that drive a volume to its full rate lengthen that
@@ -569,14 +570,27 @@ A power cut, a crash and a host loss find in the unflushed tail the acknowledged
 block that is not yet durable, the open block included. A full block seals at once, also while an earlier
 block's write is out, so blocks gather behind a slow write until the queue is full, and the next record is then
 refused (`queue_blocks` of `SuffixLimits` in `crates/kestrike/src/storage/recovery/suffix.rs`). The queue holds
-32 blocks on an EBS volume and 128 on an NVMe device whose delta region holds 8,192 blocks or more, 8 in a smaller region of either, and
-1,100 on a rotating disk whose region holds 8,192 blocks or more and 256 where it holds 1,024 or more (`suffix_queue` in
+32 blocks on an EBS volume whose two rates are stated and 128 on an NVMe device whose delta region holds 8,192 blocks or more, 8 on every other EBS volume and in a smaller region of either, and
+1,100 on a rotating disk whose region holds 8,192 blocks or more and 256 where it holds 1,024 or more (`suffix_queue_of` in
 `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in `crates/kestrike/src/host/plan.rs`). A block holds about 41 publications of one
 extent, or 22 or 23 fills that each evict an object. So a cut takes at the most about 330 publications or 180
-evicting fills from 8 blocks, 1,300 or 720 from 32, 5,200 or 2,900 from 128, 10,500 or 5,800 from 256 and 45,000 or 25,000 from 1,100. On an NVMe device and on an EBS volume one command carries up to 16 of the blocks that wait (`suffix_run` in
-`crates/kestrike/src/storage/device/shape.rs`) and waits for no further block. On an EBS volume a command that takes every sealed block takes the open block along where that block already held a record when the command before it was taken (OPEN-JOINS in `crates/kestrike/src/storage/recovery/suffix.rs`). On an NVMe device, at 87,700 evicting fills a second some 4,000 blocks a second are sealed, so 16 a command
+evicting fills from 8 blocks, 1,300 or 720 from 32, 5,200 or 2,900 from 128, 10,500 or 5,800 from 256 and 45,000 or 25,000 from 1,100. On an NVMe device, and on an EBS volume whose two rates are stated, one command carries up to 16 of the blocks that wait (`suffix_run` in
+`crates/kestrike/src/storage/device/shape.rs`) and waits for no further block. On an EBS volume a command that takes every sealed block and has room for one more takes the open block along once that block has waited its interval and its pace (OPEN-JOINS in `crates/kestrike/src/storage/recovery/suffix.rs`). On an NVMe device, at 87,700 evicting fills a second some 4,000 blocks a second are sealed, so 16 a command
 carry them while a write ends within about 4 ms, and a record that is not durable is then the flush interval and two writes old at the most: the write that was out when its
-block sealed, and its own command's. Under longer writes the 128 blocks fill in about 32 ms, and the bound is the queue of 128 blocks, as with one block a command. On an EBS volume a record that is not durable is no older than 2 milliseconds and two writes, where each write ends within 1 millisecond and a command carries every block that waits. That is a time and no bound: 32 blocks can take three commands where the journal wraps, a command can carry fewer than 16 blocks, and a slower write lengthens each. A record on either device is as old as the rest of its block,
+block sealed, and its own command's. Under longer writes the 128 blocks fill in about 32 ms, and the bound is the queue of 128 blocks, as with one block a command. While a write takes below 1 ms
+on an EBS volume whose two rates are stated,
+an acknowledged fill is on the volume within 2 ms and two writes of the journal's device, unless the pace near the
+region's bound rests its block, for 10 ms at the most. A write is the journal
+command's own time as the owner sees it, from its submission to the poll that takes its end. A power cut there loses at
+the most the fills acknowledged in that time. On a volume whose writes take longer this page states no bound. It states none either for an EBS volume with
+a rate left out: one block goes a command there, and the queue of 8 blocks is eight writes. On one `ebs` volume at
+nine tenths of its rate, 95 of 1,408,403 journal writes took over 1 ms, 3 over 2 ms, and the longest 3.2 ms. On a
+simulated volume with the queue kept full, 40 cuts an arm at 0.4 and at 1.0 ms a write, beside the load alone, beside a
+pass, with one write of 3 ms and with the region's turn in the queue, lost nothing older than that
+(`crates/kestrike/src/host/plan_age_tests.rs`); no device ran for it, and it is no bound: 32 blocks can take three
+commands where the journal wraps, a command can carry fewer than 16 blocks, and a slower write lengthens each. Under one block a command a block that the device
+lost at the journal's end took itself alone. With 16 a command it takes up to 15 acknowledged blocks behind it, inside
+the same age. A record on either device is as old as the rest of its block,
 the writes and the read-back ahead of it and what the block waits for its share of the recovery's I/O. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
 named, the recovery serves that earlier version, as the loss of the unflushed tail states for an acknowledged
 REPLACE. An acknowledged INVALIDATE waits on no seal and keeps its versions out. A requested stop, and each other end of a tenure whose authority serves, is no such loss:
@@ -619,7 +633,7 @@ a fifth, which the section on the fifth exclusion names.
 | --- | --- | --- |
 | An acknowledged invalidation | The coverage page that carries the invalidation's entry. | `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: the load omits a "`(key, version)` the tenure's fenced coverage covers, or a record of version 0 whose key the coverage" touches. |
 | An expiry | The row's deadline, under EXPIRY-CLOCK and under the premises that the row EXPIRY-CLOCK of `docs/storage-assumptions.md` names. | `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: an entry is "omitted only on evidence that it left the retained set or never joined it: a portable pair that every later" load judges expired too. |
-| A tombstone on the frontier at or above the cut's LSN | A whole removal record on the medium, in a block that the replay reads and that stands ahead of its suffix's first hole or in a suffix whose first hole is damage. A removal record in a block behind a hole that ends as the tail names nothing: the replay cuts its exclusions back to their count at that hole (`records` in `crates/kestrike/src/storage/recovery/delta_replay.rs`), as FRONTIER states. On an EBS volume no block that passed its checks stands behind a tail hole; on an NVMe device up to 15 can and on a rotating disk up to 255. A removal record at or above the certified end of a suffix that a later session's suffix follows excludes nothing (row `suffix-closed`); where it is an acknowledged INVALIDATE's, the coverage page keeps its versions out. | `crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation: "FRONTIER: In any suffix, each REMOVE, including the REMOVE half of a REPLACE, in a record that decodes whole" "excludes its identity before the suffix's first hole and behind a damage hole. An identity names one" "incarnation. A tail hole ends its suffix's exclusions." |
+| A tombstone on the frontier at or above the cut's LSN | A whole removal record on the medium, in a block that the replay reads and that stands ahead of its suffix's first hole or in a suffix whose first hole is damage. A removal record in a block behind a hole that ends as the tail names nothing: the replay cuts its exclusions back to their count at that hole (`records` in `crates/kestrike/src/storage/recovery/delta_replay.rs`), as FRONTIER states. On an EBS volume and an NVMe device up to 15 blocks that passed their checks can stand behind a tail hole, and on a rotating disk up to 255. A removal record at or above the certified end of a suffix that a later session's suffix follows excludes nothing (row `suffix-closed`); where it is an acknowledged INVALIDATE's, the coverage page keeps its versions out. | `crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation: "FRONTIER: In any suffix, each REMOVE, including the REMOVE half of a REPLACE, in a record that decodes whole" "excludes its identity before the suffix's first hole and behind a damage hole. An identity names one" "incarnation. A tail hole ends its suffix's exclusions." |
 | Accounted damage | A damaged unit, which takes with it every entry with a row or its payload on it. | `quint/README.md`, the preservation model's definitions: "A damage set is the set of entries a damaged unit takes with it". The section on losses gives the code's causes. |
 | An entry whose invalidation has an ambiguous outcome | The decision that the section on the fifth exclusion names. After a crash or a host loss the boundary UNRECORDED-INVALIDATE ends it. At a planned transfer the boundary's point on a planned transfer discusses an unacknowledged INVALIDATE that removed an object before withdrawal but left neither a committed coverage write carrying its entry nor a record of its removal read whole in the sealed suffix; the decision treats an ambiguous outcome as an invalidation and directs recovery to leave the object out, until a model and a conformance check establish the other reading. If the checkpoint the target loads reflects the removal and replay from the cut does not reinsert the old incarnation, that load omits it; the removal alone does not bar a later FILL. | No line of code states this exclusion; the section on the fifth exclusion gives the places that carry part of it. |
 
