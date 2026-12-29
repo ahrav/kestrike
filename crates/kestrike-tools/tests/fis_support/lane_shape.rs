@@ -23,7 +23,7 @@ pub(crate) fn case_arguments(id: &str) -> [String; 5] {
 }
 
 pub(crate) fn mappings_format() -> String {
-    MAPPINGS_FORMAT.to_owned()
+    MAPPINGS_FORMAT[1].to_owned()
 }
 
 pub(crate) fn approved_envelope(machine: &Text) -> Value {

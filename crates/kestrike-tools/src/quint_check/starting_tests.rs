@@ -1,7 +1,7 @@
 use super::super::extent::tests::source;
-use super::super::{DISPATCH, Expected, Refused, SessionModel, judge};
+use super::super::{DISPATCH, Depth, Expected, Refused, SessionModel, judge};
 use super::*;
-use crate::json::{Object, Value};
+use crate::json::{Integer, Object, Value};
 use crate::tools::starting_fixtures;
 
 fn model() -> String {

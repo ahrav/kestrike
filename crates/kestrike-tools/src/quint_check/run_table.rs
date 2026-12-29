@@ -44,6 +44,7 @@ pub const RUN_TABLE: &[&str] = &[
     "session",
     "settle",
     "shell",
+    "siblings",
     "standbys",
     "starting",
     "suffix",

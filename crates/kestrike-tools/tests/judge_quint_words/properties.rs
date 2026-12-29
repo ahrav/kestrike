@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 51] = [
+const MODELS: [(&str, &[&str]); 53] = [
     (
         "allowance.qnt",
         &[
@@ -22,6 +22,7 @@ const MODELS: [(&str, &[&str]); 51] = [
             "safety",
         ],
     ),
+    ("attempt.qnt", &[]),
     (
         "binder.qnt",
         &[
@@ -475,6 +476,18 @@ const MODELS: [(&str, &[&str]); 51] = [
             "safety",
         ],
     ),
+    (
+        "siblings.qnt",
+        &[
+            "disableWaitsForEvery",
+            "lossReachesEvery",
+            "noEndWithOpenCommand",
+            "resetEndsEveryTenure",
+            "safety",
+            "tenuresLandInOrder",
+            "writesStayInRange",
+        ],
+    ),
     ("standbys.qnt", &[]),
     (
         "starting.qnt",
@@ -490,12 +503,21 @@ const MODELS: [(&str, &[&str]); 51] = [
     (
         "suffix.qnt",
         &[
+            "AttemptsApart",
+            "ClosedEndExact",
+            "ClosedReleaseUnclaimed",
+            "ClosedReturnUngranted",
+            "ClosedReturnUntaken",
             "ColdOpenIsEmpty",
+            "DamageFromFault",
             "DroppedNeverReturns",
             "HandoffCutIsExact",
             "HistoryNotReused",
             "InTenureCapacity",
+            "LandingsWithinRun",
+            "LostBlockReported",
             "NoConflict",
+            "NoLateReturn",
             "NoResurrection",
             "OneOwner",
             "RecoveredIntact",
@@ -506,6 +528,7 @@ const MODELS: [(&str, &[&str]); 51] = [
             "TransferFollowsPublish",
             "UncertifiedBounded",
             "UnnamedHoldsNothing",
+            "closedSafety",
             "safety",
         ],
     ),

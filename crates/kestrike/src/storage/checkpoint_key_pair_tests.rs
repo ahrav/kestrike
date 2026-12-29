@@ -1,6 +1,8 @@
 //! The slot reader holds later windows until unit 0 passes its check or fails both reads.
 
-use super::tests::{SESSION, entries, layout, load_limits, prefix, slot_reader};
+use super::tests::{
+    FAILED_READ, SESSION, UNRECOVERED_READ, entries, layout, load_limits, prefix, slot_reader,
+};
 use super::*;
 use crate::failover::records::{Layout, NamedCheckpoint};
 use crate::storage::recovery::CaptureEntry;
@@ -140,7 +142,7 @@ fn a_unit_0_whose_read_the_device_failed_leaves_the_routing_to_the_reader_s_hash
             .job()
             .is_none()
     );
-    let job = reader.failed(first).job();
+    let job = reader.failed(first, FAILED_READ).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(reader.waits(), "the failed read decided");
     drain(&mut reader);
@@ -153,13 +155,13 @@ fn a_unit_0_whose_read_the_device_failed_leaves_the_routing_to_the_reader_s_hash
 }
 
 fn split(reader: &mut SlotReader, window: DeviceRange, bytes: &[u8], lost: Option<u64>) -> Taken {
-    let mut taken = reader.unreadable(window);
+    let mut taken = reader.unreadable(window, UNRECOVERED_READ);
     assert!(matches!(taken, Taken::Split), "{taken:?}");
     while let Some(unit) = reader.next_read() {
         assert!(matches!(taken, Taken::Split), "{taken:?}");
         assert_eq!(unit.byte_len() as usize, IO_UNIT);
         taken = match lost == Some(unit.start()) {
-            true => reader.unreadable(unit),
+            true => reader.unreadable(unit, UNRECOVERED_READ),
             false => reader.completed(unit, read(bytes, unit)),
         };
     }
@@ -171,7 +173,7 @@ fn a_window_whose_units_were_read_alone_ahead_of_unit_0_waits_and_keeps_its_lost
     let (entries, layout, ck, bytes) = two_windows();
     let load = |split_first: bool| {
         let limits = load_limits(entries.len());
-        let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0);
+        let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0, u64::MAX);
         let (first, second) = issued(&mut reader);
         let lost = second.start() + 2 * IO_UNIT as u64;
         if split_first {
@@ -205,7 +207,7 @@ fn a_window_whose_units_were_read_alone_ahead_of_unit_0_waits_and_keeps_its_lost
 fn a_unit_0_read_alone_settles_the_pair_for_the_window_that_waits() {
     let (entries, layout, ck, bytes) = two_windows();
     let limits = load_limits(entries.len());
-    let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0);
+    let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0, u64::MAX);
     let (first, second) = issued(&mut reader);
     let parked = reader.completed(second, read(&bytes, second));
     assert!(matches!(parked, Taken::Parked), "{parked:?}");
@@ -220,11 +222,10 @@ fn a_unit_0_read_alone_settles_the_pair_for_the_window_that_waits() {
 }
 
 #[test]
-fn a_unit_0_that_fails_its_check_on_a_read_alone_behind_its_second_read_leaves_the_routing_to_the_reader_s_hasher()
- {
+fn a_unit_0_whose_confirming_read_fails_leaves_the_routing_to_the_reader_s_hasher_and_holds() {
     let (entries, layout, ck, mut bytes) = two_windows();
     let limits = load_limits(entries.len());
-    let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0);
+    let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0, u64::MAX);
     let (first, second) = issued(&mut reader);
     bytes[first.start() as usize + IO_UNIT - 1] ^= 1;
     let parked = reader.completed(second, read(&bytes, second));
@@ -233,20 +234,14 @@ fn a_unit_0_that_fails_its_check_on_a_read_alone_behind_its_second_read_leaves_t
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(!reader.waits(), "unit 0's first read failed its check");
     assert_eq!(reader.next_read(), Some(first), "unit 0's read again");
-    let job = split(&mut reader, first, &bytes, None).job();
+    let job = reader.unreadable(first, UNRECOVERED_READ).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
-    assert!(
-        reader.waits(),
-        "unit 0's read alone behind the second read decided"
-    );
+    assert!(reader.waits(), "the failed confirming read decided");
     drain(&mut reader);
     assert!(reader.done());
     let load = reader.finish().expect("no helper failed");
-    let damage = load.damage.as_ref().expect("unit 0 failed");
-    assert_eq!(
-        (&damage.failed[..], &damage.unread[..]),
-        (&[0][..], &[][..])
-    );
-    assert_eq!((load.pair, load.verdict), (None, Ok(())));
-    assert_eq!(routed_by(&load, &routing(4).0), canonical(entries));
+    let damage = load.damage.as_ref().expect("unit 0 is unread");
+    assert!(damage.failed.is_empty() && damage.unread.contains(&0));
+    assert!(!load.installable(), "an unread unit holds the install");
+    assert_eq!(load.pair, None);
 }

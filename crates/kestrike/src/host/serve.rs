@@ -551,12 +551,16 @@ struct Progress {
     until_us: Option<u64>,
 }
 
+pub(super) fn progress_until(started_us: Option<u64>) -> Option<u64> {
+    started_us.map(|started| started.saturating_add(PROGRESS_US))
+}
+
 impl Progress {
     fn behind(started_us: Option<u64>) -> Self {
         Self {
             done: 0,
             due_us: started_us.map_or(0, |started| started.saturating_add(STATUS_US)),
-            until_us: started_us.map(|started| started.saturating_add(PROGRESS_US)),
+            until_us: progress_until(started_us),
         }
     }
 
@@ -674,7 +678,12 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             }
         }
         // A load that restored no binding reaches `Live` here; one that restored bindings reaches `Replaying`.
-        let replay = owner.begin_replay(owner.storage().feed_contract(), 0);
+        let feed = owner.storage().feed_contract();
+        let read = (records.as_deref()).and_then(|records| enrollment(records, owner.tenure()));
+        let replay = match read {
+            Some(read) => owner.begin_replay_under(read, feed, 0),
+            None => owner.begin_replay(feed, 0),
+        };
         if replay == Ok(Readiness::Replaying) {
             if closed(owner) {
                 return Rising::Initializing;
@@ -734,12 +743,12 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     else {
         return held;
     };
-    let id = match nonce_from(os_entropy) {
-        Ok(id) => FormatId(id),
-        Err(error) => return formatted(owner.format_from(|_| Err(error))),
+    let Ok(id) = nonce_from(os_entropy) else {
+        owner.format_undrawn();
+        return Formatted::Refused;
     };
     if records
-        .write_label(owner.tenure(), id, LabelState::Pending)
+        .write_label(owner.tenure(), FormatId(id), LabelState::Pending)
         .is_err()
     {
         return held;
@@ -748,10 +757,10 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     if planted(Plant::FormatDrawsItsOwnId) {
         return formatted(owner.format_from(os_entropy));
     }
-    formatted(owner.format_from(|bytes| {
-        *bytes = id.0;
-        Ok(())
-    }))
+    match records.enrolled() {
+        Some(read) => formatted(owner.format_under(read)),
+        None => held,
+    }
 }
 
 /// `commit_label` commits a pending label before `Live` when `owner.volume_format_id()` matches the label's ID.
@@ -1447,7 +1456,7 @@ where
     T: Datagrams<'a>,
 {
     let mut at = from;
-    while at.saturating_sub(from) <= patience_us && writes(owner) {
+    while at.saturating_sub(from) <= patience_us && writes(owner, at) {
         let owed = owner.storage().with_suffix_counted(|log| {
             log.seal();
             log.backlog(|| None)
@@ -1464,11 +1473,15 @@ where
     at
 }
 
-fn writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(owner: &Owner<'_, 'a, '_, P, D, T>) -> bool {
+fn writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    at: u64,
+) -> bool {
     !owner.poisoned()
         && !owner.lost()
         && !owner.closing()
         && matches!(owner.authority_state(), State::Serving)
+        && (owner.window_basis() != Some(Basis::Record) || owner.record_window_open(at))
         && matches!(owner.volume_metadata_outcome(), MetadataOutcome::Open)
 }
 
@@ -1488,7 +1501,7 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
 /// ```text
 /// recovery g <g> a <a> <phase> <start>..<end> operations <n> rows <n> ... installed <n> omitted <n>
 /// failed-units <n> unread-units <n> suffix-damage <n> suffix-tails <n> suffix-dropped <n> suffix-unread <n>
-/// slot-superseded <n> slot-withheld <n>
+/// slot-superseded <n> slot-withheld <n> failed-reads <n> failed-read-units <unit>,<unit>...
 /// ```
 ///
 /// on one line. `(g, a)` is the tenure. The phases follow in the order initialization, adoption, replay,
@@ -1538,7 +1551,8 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let _ = write!(
         line,
         " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
-         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {}",
+         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} failed-reads {} \
+         failed-read-units {}",
         warm.installed,
         warm.omitted,
         warm.expired,
@@ -1549,7 +1563,9 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.suffix_dropped,
         warm.suffix_unread,
         warm.slot_superseded,
-        warm.slot_withheld
+        warm.slot_withheld,
+        warm.failed_reads.count(),
+        warm.failed_reads
     );
     line
 }

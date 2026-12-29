@@ -2549,7 +2549,7 @@ mod field_by_field {
                 let consistent = match retention.first_damage {
                     None => failed == 0 && unread == 0,
                     Some(Damage::Content) => true,
-                    Some(Damage::Unread) => failed == 0 && unread != 0,
+                    Some(Damage::Unread) => unread != 0,
                     Some(_) => failed != 0,
                 };
                 if !consistent {
@@ -4809,23 +4809,26 @@ fn recovery_fields_follow_their_kind_outcome_and_damage() {
             "{failed_units} {unread_units}"
         );
     }
-    let cross = VolumeEntry {
+    let cross = |first_damage, units| VolumeEntry {
         retention: Some(Retention {
-            first_damage: Some(Damage::Content),
-            failed_units: 0,
-            unread_units: 0,
+            first_damage: Some(first_damage),
+            failed_units: units,
+            unread_units: units,
             ..account
         }),
         ..blank
     };
-    assert_eq!(
-        cross.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
-        Ok(cross)
-    );
-    // A first damage matches its unit counts: an unread one has unread units and no failed one, and a header, chunk
-    // or unit-count damage has a failed unit.
+    for (first_damage, units) in [(Damage::Content, 0), (Damage::Unread, 1)] {
+        let entry = cross(first_damage, units);
+        assert_eq!(
+            entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(entry),
+            "{first_damage:?}"
+        );
+    }
+    // `Unread` requires `unread_units > 0`; `Header`, `Chunk` and `Units` require `failed_units > 0`.
     for (first_damage, failed_units, unread_units) in [
-        (Damage::Unread, 1, 1),
+        (Damage::Unread, 1, 0),
         (Damage::Unread, 0, 0),
         (Damage::Header, 0, 1),
         (Damage::Chunk, 0, 0),

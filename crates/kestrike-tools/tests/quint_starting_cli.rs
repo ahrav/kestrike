@@ -68,15 +68,17 @@ fn stated(word: &str, place: &str) -> String {
 /// recorded one: the case's module and endpoint, the TLC backend with the configuration of the case's
 /// directory, `invariant`, and `step`, which is `--step recipe` for a case with a recipe and empty for any
 /// other.
-pub(super) fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
+fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
+    verify_in("startingCase", case, invariant, step)
+}
+
+pub(super) fn verify_in(main: &str, case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
     let config = format!("{{dir}}/out/{case}/tlc.json");
-    let family = case.split_once('-').map_or(case, |(family, _)| family);
-    let main = format!("{family}Case");
     let words = [
         "verify",
         "case.qnt",
         "--main",
-        main.as_str(),
+        main,
         "--server-endpoint",
         "127.0.0.1:{port}",
         "--backend",

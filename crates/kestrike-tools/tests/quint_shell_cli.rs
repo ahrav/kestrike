@@ -11,9 +11,13 @@ use kestrike_tools::python::hexdigest;
 
 use crate::quint_check::tree;
 use crate::quint_family_cli::member;
-use crate::quint_starting_cli::{RECIPE, SILENT, listed_as, listing, run, verify};
+use crate::quint_starting_cli::{RECIPE, SILENT, listed_as, listing, run, verify_in};
 
 const MUTANT: &str = "shell-mutant-stop-skips-the-waiters";
+
+fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
+    verify_in("shellCase", case, invariant, step)
+}
 
 fn model() -> String {
     fs::read_to_string(tree().join("quint/shell.qnt")).expect("the model reads")
