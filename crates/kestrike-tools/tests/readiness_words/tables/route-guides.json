@@ -5156,7 +5156,7 @@
    "count": {"line(out, \"saturated\", saturated);": 1, "line(out, \"entries\", format!(\"{} bytes\", entries.len()));": 1}},
   {"case": "the_committed_store_guide_reads_a_shard_s_coverage_room_as_spent_once_and_names_no_step_that_returns_a_saturated_page",
    "document": "crates/kestrike/src/failover/reconcile.rs",
-   "region": [{"written": true}, {"after": "/// Creates the shard's `B` empty coverage pages and then its shard record"}, {"before": "pub fn create_shard("}],
+   "region": [{"written": true}, {"after": "pub(crate) fn read_census_resent("}, {"before": "pub fn create_shard("}],
    "in": ["[`ReconcileError::Conflict`] for a shard record of another shard, generation,", "active volume, owner, `B`, `C_page`, namespace or reach"]},
   {"case": "the_committed_store_guide_reads_a_shard_s_coverage_room_as_spent_once_and_names_no_step_that_returns_a_saturated_page",
    "document": "crates/kestrike/src/net/put.rs",
