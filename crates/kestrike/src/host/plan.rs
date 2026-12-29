@@ -1252,22 +1252,25 @@ impl Plan {
         let created = layout.check_created_on((bytes / IO_UNIT) as u64);
         created.map_err(|refusal| sizing(format!("layout: {refusal:?}")))?;
         let payload = bytes / IO_UNIT - layout.units as usize;
-        // The rest follows the rate of a kind the configuration maps; a volume it maps to no kind states no rate
-        // and keeps the marks of its PUT cap.
+        // The reserve covers payload units and object slots that removals hold until the store acknowledges a
+        // certified end above them.
         let above = (spare - SPARE) as usize;
-        let rest = mapped.map_or(Rest::NONE, |entry| {
-            let rest = AttachShape::rest(entry.kind, payload as u64, slots - above);
-            // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
-            // `min(rest.units, top(config.keys_max))` slots.
-            let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
-            match shaped.small_puts {
-                0 => rest,
-                _ => Rest {
-                    slots: rest.slots.max(small),
-                    ..rest
-                },
+        let rest = match mapped {
+            Some(entry) => AttachShape::rest(entry.kind, payload as u64, slots - above),
+            None => {
+                AttachShape::rest_stated(config.volume_bytes_per_sec, payload as u64, slots - above)
             }
-        });
+        };
+        // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
+        // `min(rest.units, top(config.keys_max))` slots.
+        let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
+        let rest = match shaped.small_puts {
+            0 => rest,
+            _ => Rest {
+                slots: rest.slots.max(small),
+                ..rest
+            },
+        };
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
             raw_bytes: bytes,

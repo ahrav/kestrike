@@ -130,9 +130,37 @@ impl Rest {
 
     pub(crate) const SHARE: u64 = 16;
 
+    /// [`AttachShape::rest_stated`] caps reserve units at `units / STATED_SHARE` and reserve slots at
+    /// `slots / STATED_SHARE`.
+    pub(crate) const STATED_SHARE: u64 = 32;
+
     /// Two round trips of a store of 20 ms, taken twice: a step is asked once half of the rest waits, and the
     /// other half holds the removals of the step that is out and of the one behind it.
     pub(crate) const WAIT_MS: u64 = 2 * 2 * 20;
+
+    /// Slot estimates assume `OBJECT_BYTES` bytes per object.
+    pub(crate) const OBJECT_BYTES: u64 = 68_400;
+
+    const fn within(
+        share: u64,
+        (most_units, most_slots): (u64, usize),
+        units: u64,
+        slots: usize,
+    ) -> Self {
+        let (units, slots) = (units / share, slots / share as usize);
+        Self {
+            units: if units < most_units {
+                units
+            } else {
+                most_units
+            },
+            slots: if slots < most_slots {
+                slots
+            } else {
+                most_slots
+            },
+        }
+    }
 }
 
 /// `ShapeHeld` carries the [`ShapeMember`] values supplied by storage and the arena, and the storage's record
@@ -815,19 +843,31 @@ impl AttachShape {
         };
         let most_units = rate_units * Rest::WAIT_MS / 1_000;
         let most_slots = rate_slots * Rest::WAIT_MS as usize / 1_000;
-        let (units, slots) = (units / Rest::SHARE, slots / Rest::SHARE as usize);
-        Rest {
-            units: if units < most_units {
-                units
-            } else {
-                most_units
-            },
-            slots: if slots < most_slots {
-                slots
-            } else {
-                most_slots
-            },
-        }
+        Rest::within(Rest::SHARE, (most_units, most_slots), units, slots)
+    }
+
+    /// `rest_stated` sizes the reserve from the volume's configured throughput in bytes per second. Over
+    /// [`Rest::WAIT_MS`] milliseconds, `rest_stated` counts whole units of `IO_UNIT` bytes and whole object slots
+    /// of [`Rest::OBJECT_BYTES`] bytes. `rest_stated` caps the unit count at `units / Rest::STATED_SHARE` and the
+    /// slot count at `slots / Rest::STATED_SHARE`. A `None` throughput yields `Rest::NONE`.
+    pub(crate) const fn rest_stated(bytes: Option<u64>, units: u64, slots: usize) -> Rest {
+        let Some(bytes) = bytes else {
+            return Rest::NONE;
+        };
+        let waited = bytes as u128 * Rest::WAIT_MS as u128 / 1_000;
+        let most_units = waited / super::super::IO_UNIT as u128;
+        let most_slots = waited / Rest::OBJECT_BYTES as u128;
+        let most_units = if most_units > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            most_units as u64
+        };
+        let most_slots = if most_slots > usize::MAX as u128 {
+            usize::MAX
+        } else {
+            most_slots as usize
+        };
+        Rest::within(Rest::STATED_SHARE, (most_units, most_slots), units, slots)
     }
 
     pub(crate) const fn rest_above(slots: usize) -> usize {
@@ -1301,6 +1341,31 @@ mod tests {
                 AttachShape::rest(kind, payload, objects),
                 Rest { units, slots },
                 "{kind} at {payload} units and {objects} slots"
+            );
+        }
+    }
+
+    /// At 4,000,000,000 bytes per second, 80 ms yields 320,000,000 bytes: 78,125 units of 4,096 bytes and 4,678
+    /// objects of 68,400 bytes. At 4,194,304,000, 80 ms yields 335,544,320 bytes: 81,920 units and 4,905 objects.
+    /// At 131,072,000, 80 ms yields 10,485,760 bytes: 2,560 units and 153 objects. Rounding applies to the 80 ms
+    /// byte total when converting it to whole units and slots. A volume rests at most one part in 32 of its own
+    /// units and slots, rounded down.
+    #[test]
+    fn a_stated_rate_rests_what_it_fills_in_80_ms_and_at_most_one_part_in_32_of_the_volume() {
+        let rows = [
+            (Some(4_000_000_000), 16_777_216, 1_000_064, 78_125, 4_678),
+            (Some(4_194_304_000), 16_777_216, 1_000_064, 81_920, 4_905),
+            (Some(131_072_000), 16_777_216, 200_064, 2_560, 153),
+            (Some(4_000_000_000), 2_500_000, 149_696, 78_125, 4_678),
+            (Some(4_000_000_000), 2_499_999, 149_695, 78_124, 4_677),
+            (Some(u64::MAX), 64, 96, 2, 3),
+            (None, 16_777_216, 1_000_064, 0, 0),
+        ];
+        for (bytes, payload, objects, units, slots) in rows {
+            assert_eq!(
+                AttachShape::rest_stated(bytes, payload, objects),
+                Rest { units, slots },
+                "{bytes:?} bytes a second at {payload} units and {objects} slots"
             );
         }
     }

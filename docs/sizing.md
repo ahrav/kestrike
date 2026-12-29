@@ -654,6 +654,19 @@ arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
 maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
 2 MiB.
 
+It keeps free what its stated bytes fill in 80 ms, the time in which a removed
+object's units and its slot return behind one journal write, the wait for the
+store and one store step at 20 ms a call: 335,544,320 bytes, which are 81,920
+units and 4,905 objects of 68,400 bytes, and at most one part in 32 of the
+volume's own units and object slots, 8,060 units on this volume of 1 GiB. Its
+retired allowance is 12,093 units and its low-unit mark 14,110. The free-slot
+mark holds that count of objects above its share of the slots, or one part in
+32 of the slots where that is less. At 4,000,000,000 stated bytes
+a second the figures are 320,000,000 bytes, 78,125 units and 4,678 objects, and
+a volume of 10 GiB or more holds them whole: 1,240 fewer objects of 253,888
+bytes rest on it, and 4,678 fewer where its keys bind first. A plan with no
+stated rate keeps the marks of its puts.
+
 Where the driver keeps 48 of them, the same owner attaches once and serves
 over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
 11 puts. A host whose volume gives a shorter queue therefore starts with

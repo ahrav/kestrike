@@ -1250,6 +1250,81 @@ fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and
     }
 }
 
+/// At `object_bytes = 253_888`, the largest object occupies 63 units. Two journal blocks hold the REMOVE records
+/// of 110 objects, so the retired allowance is 2 x 55 x 63 + 1 units, 6,931. At 4,000,000,000 stated bytes a
+/// second, 80 ms yields 320,000,000 bytes: 78,125 units and 4,678 objects of 68,400 bytes. The low-unit mark
+/// stands above the allowance by the units of the plan's PUTs and one unit, 63 units a large PUT and 4 a small
+/// one. The base free-slot mark is one slot per 1,024, rounded down: 195 of 200,064 slots and 976 of 1,000,064.
+/// At 4,000,000,000 bytes per second, `min_free_slots` includes another 4,678 slots for the 80 ms fill.
+///
+/// At `keys_max = 200_000`, the layout prefix occupies 35,920 units. On the 1 GiB volume, the payload/32 cap
+/// limits the 80 ms reserve to 7,069 units, reducing at-rest capacity from 3,482 to 3,370 objects of 63 units
+/// each. On the 10 GiB and 64 GiB volumes the reserve is 78,125 units, reducing at-rest capacity by 1,240
+/// objects: from 40,893 to 39,653 and from 265,588 to 264,348.
+#[test]
+fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowance_and_its_two_marks()
+ {
+    let read = |gib: u64, keys_max, bytes: Option<u64>| {
+        let config = Config {
+            keys_max,
+            volume_bytes: gib << 30,
+            object_bytes: 253_888,
+            volume_iops: bytes.map(|_| 64_000),
+            volume_bytes_per_sec: bytes,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the sizing plans");
+        let marks = plan.storage.volume().maintenance;
+        let marks = marks.expect("the plan's watermarks");
+        let put = plan.owner.put;
+        let promised = u64::from(put.puts - put.small_puts) * 63 + u64::from(put.small_puts) * 4;
+        let payload = plan.storage.geometry().payload_units();
+        (
+            payload,
+            marks.retired_units,
+            marks.low_units - promised - 1,
+            marks.min_free_slots,
+            promised,
+        )
+    };
+    assert_eq!(
+        (2 * 55 * 63 + 1, 320_000_000 / 4_096, 320_000_000 / 68_400),
+        (6_931, 78_125, 4_678)
+    );
+    for (keys, share) in [(200_000, 195), (1_000_000, 976)] {
+        let (_, retired, low, slots, _) = read(64, keys, None);
+        assert_eq!(
+            (retired, low, slots),
+            (6_931, 6_931, share),
+            "{keys} keys and no stated rate"
+        );
+        let (_, retired, low, slots, _) = read(64, keys, Some(4_000_000_000));
+        assert_eq!(
+            (retired, low, slots),
+            (6_931 + 78_125, 6_931 + 78_125, share + 4_678),
+            "{keys} keys at 4,000,000,000 bytes a second"
+        );
+    }
+    let rows = [
+        (1, 226_224, 7_069, 3_370),
+        (10, 2_585_520, 78_125, 39_653),
+        (64, 16_741_296, 78_125, 264_348),
+    ];
+    for (gib, units, rest, at_rest) in rows {
+        let (payload, retired, low, _, promised) = read(gib, 200_000, Some(4_000_000_000));
+        let allowance = (2 * promised + 1).max(6_931.min(payload / 128));
+        assert_eq!(
+            (
+                payload,
+                retired - allowance,
+                (payload - low - promised - 1) / 63
+            ),
+            (units, rest, at_rest),
+            "{gib} GiB"
+        );
+    }
+}
+
 /// What the clients' fills met while each device write was answered late.
 #[derive(Debug)]
 struct Spell {
