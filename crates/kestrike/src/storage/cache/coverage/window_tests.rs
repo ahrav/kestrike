@@ -4,8 +4,10 @@
 //! it, or, for version 0, when the key has a purge. A window may exclude more only at or below its floor. The
 //! hand-worked cases state each floor and each kept entry from the high ends of their purges.
 
+use std::num::NonZeroU16;
+
 use super::window::Window;
-use super::{Entry, Interval, Limits, decode_entries, encode_entries, merged, page_len};
+use super::{Coverage, Entry, Interval, Limits, decode_entries, encode_entries, merged, page_len};
 use crate::failover::records::{CoveragePage, SuccessorRule};
 use crate::storage::CacheVersion;
 use crate::storage::seeded::SplitMix64;
@@ -48,10 +50,12 @@ fn purged(purges: &[Entry], key: &[u8; 32], version: CacheVersion) -> bool {
 }
 
 /// Within the bound a window is the page: four keys of at most four intervals each never pass sixteen entries, so
-/// every write returns the page [`merged`] writes and no floor. A window that dropped or reordered an entry within
-/// the bound would differ from that page.
+/// every write returns the page [`merged`] writes and no floor, and the window excludes exactly the versions that
+/// the coverage of that page excludes, of the four keys and of a key with no purge. A window that dropped or
+/// reordered an entry within the bound would differ from that page, and one that judged version 0 or an interval's
+/// ends by another rule would differ from that coverage.
 #[test]
-fn within_the_bound_a_window_writes_the_page_merged_writes_and_raises_no_floor() {
+fn within_the_bound_a_window_is_the_page_merged_writes_and_excludes_what_its_coverage_excludes() {
     let limits = limits(16, 4);
     let mut rng = SplitMix64::new(0x77_1D);
     let (mut window, mut page) = (empty(), CoveragePage::default());
@@ -62,6 +66,17 @@ fn within_the_bound_a_window_writes_the_page_merged_writes_and_raises_no_floor()
         window = written(&window, entry, limits);
         assert!(!page.saturated, "premise: the page stays within its bound");
         assert_eq!((window.floor, &window.page), (None, &page));
+        // One page takes every key, so the coverage of this page is the coverage of its shard.
+        let coverage = Coverage::of_pages(NonZeroU16::MIN, std::slice::from_ref(&page));
+        for n in 0..=4 {
+            for version in (0..=70).map(CacheVersion) {
+                assert_eq!(
+                    window.excludes(&key(n), version),
+                    coverage.excludes(&key(n), version),
+                    "key {n} at {version:?}"
+                );
+            }
+        }
     }
     let torn = Window {
         floor: None,
