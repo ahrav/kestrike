@@ -449,7 +449,6 @@ impl<'c> Seats<'c> {
         interrupt: &'c Interrupt,
     ) -> Result<Seats<'c>, String> {
         let boot = host.boot()?;
-        boot_mark::unmarked(host, &boot)?;
         let limit = (host.file_size)();
         let limit = limit.map_err(|error| format!("the limit on a file's size: {error}"))?;
         if limit < LOG_ROOM_BYTES {

@@ -17,6 +17,7 @@ use super::super::bounded::{unfinished, within};
 use super::super::image::IMAGE_MAX_BYTES;
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, MIB, Point, SIZE_LEAST, Word, processors};
+use super::boot_mark;
 use super::climb::{Bound, ClimbLimits, Reached, better, climbed, doubled, reaches, rises};
 use super::drive::{Counts, Drive, Host, inherited};
 use super::rung::{Block, Group, Job, Load, Side, groups, moved, summed};
@@ -1314,6 +1315,9 @@ fn admitted<'c>(
              sustained run at the least",
             asked.limit.as_secs()
         ));
+    }
+    if asked.spdk.is_some() {
+        boot_mark::unmarked(host, &host.boot()?)?;
     }
     let drives = asked
         .drives

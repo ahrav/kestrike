@@ -1051,10 +1051,11 @@ fn an_fio_with_no_seen_stop_keeps_later_commands_off_the_host_until_its_next_boo
     ] {
         let cell = seated("measure-raw-marked");
         cell.write("spdk-behavior", behavior);
-        let line = |minor, limit| {
-            let drive = cell.drive(minor);
-            format!("{drive} --cpus 0 --limit-s {limit} {POINT}")
+        let named = |minor| {
+            let drive = cell.at(&format!("dev/drive{minor}"));
+            format!("--drive {}=SERIAL{minor} --cpus 0", drive.display())
         };
+        let line = |minor, limit| format!("{} --limit-s {limit} {POINT}", named(minor));
         let begun = Instant::now();
         ran(&cell, Word::Point, "spdk", &line(0, limit)).expect_err("no stop is seen");
         let _deaf = (behavior == DEAF)
@@ -1073,14 +1074,22 @@ fn an_fio_with_no_seen_stop_keeps_later_commands_off_the_host_until_its_next_boo
         fs::remove_file(cell.at("record")).expect("the record goes");
         cell.write("spdk-behavior", "");
         let order = lines(&cell, "order");
-        let refusal = ran(&cell, Word::Point, "spdk", &line(1, 600)).expect_err("the same boot");
         let expected = format!(
             "{mark:?} holds this boot's ID: fio of an earlier run was not seen to stop, so a drive \
              can still write to this host's memory: reboot the host ahead of the next bind"
         );
-        assert_eq!(refusal, expected);
-        assert_eq!(lines(&cell, "order"), order);
-        assert!(!cell.at("record").exists() && state_dirs(&cell) == 1);
+        assert!(!cell.at("dev/drive0").exists(), "the bound drive");
+        let sweep = format!("{} --limit-s 600 --condition fresh", named(0));
+        for (word, road, line) in [
+            (Word::Point, "spdk", line(1, 600)),
+            (Word::Point, "spdk", line(0, 600)),
+            (Word::Sweep, "both", sweep),
+        ] {
+            let refusal = ran(&cell, word, road, &line).expect_err("the same boot");
+            assert_eq!(refusal, expected, "{road}: {line}");
+            assert_eq!(lines(&cell, "order"), order);
+            assert!(!cell.at("record").exists() && state_dirs(&cell) == 1);
+        }
         cell.write("proc/sys/kernel/random/boot_id", NEXT_BOOT);
         ran(&cell, Word::Point, "spdk", &line(1, 600)).expect("another boot");
     }
