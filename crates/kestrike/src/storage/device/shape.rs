@@ -272,6 +272,7 @@ pub(crate) struct KindFacts {
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
     pub(crate) small_join: Option<u32>,
+    pub(crate) pages_out: Option<u32>,
     pub(crate) lends_large: bool,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
@@ -768,6 +769,7 @@ impl AttachShape {
                 hold_full: true,
                 write_join: 262_144,
                 small_join: Some(262_144),
+                pages_out: None,
                 lends_large: true,
                 whole_unit: false,
                 classes: true,
@@ -786,10 +788,11 @@ impl AttachShape {
                 puts: 32,
                 reads: None,
                 read_parts: 1,
-                best_fit: false,
+                best_fit: true,
                 hold_full: false,
-                write_join: 0,
+                write_join: 131_072,
                 small_join: None,
+                pages_out: Some(3),
                 lends_large: false,
                 whole_unit: true,
                 classes: false,
@@ -812,6 +815,7 @@ impl AttachShape {
                 hold_full: false,
                 write_join: 262_144,
                 small_join: None,
+                pages_out: None,
                 lends_large: false,
                 whole_unit: false,
                 classes: true,
@@ -1233,7 +1237,8 @@ impl AttachShape {
             Follows::Stated => rate.is_some(),
             Follows::Always => rate.is_some() || (granted && driver.report.is_none()),
         };
-        if !follows || shape.write_join != facts.write_join {
+        let joins = shape.write_join == facts.write_join || facts.pages_out.is_some();
+        if !follows || !joins {
             return Ok(today);
         }
         let rated = driver.report.zip(rate);
@@ -1525,7 +1530,7 @@ mod tests {
             buffer_bytes: 131_072,
             table_depth: 24,
             metadata_commands: 1,
-            write_join: 0,
+            write_join: 131_072,
         };
         assert_eq!(AttachShape::expected(DeviceKind::Nvme, CHUNK), nvme);
         let of_262_144 = |write_join| AttachShape {
