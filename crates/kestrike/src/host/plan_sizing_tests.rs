@@ -2047,6 +2047,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(large.1),
         grouped(small.1)
     ));
+    page.states(
+        "On a simulated volume whose owner turns each 100 microseconds, so that the walk of 968,000 slots takes \
+         2.36 s, the journal took 2,440 blocks a second for a minute with no fill refused, beside a store of 4 \
+         and of 20 ms a call. At 2,600 blocks a second it refused 2 and 4 fills in 100 for want of capacity, \
+         and at 3,000 a third of them. With the pass at its paced rate alone it refused 36 in 100 at 2,440 \
+         blocks a second.",
+    );
     page.states(&format!(
         "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \
          at 4,096 keys or more, runs the pass itself",

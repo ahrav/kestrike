@@ -38,7 +38,7 @@ impl Drop for Projected {
     }
 }
 
-fn turned(store_us: u64) -> Turned {
+fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_bytes: 1 << 30,
@@ -87,7 +87,7 @@ fn turned(store_us: u64) -> Turned {
         let (from, first) = *began.get_or_insert((now, head));
         let elapsed = now - from;
         (blocks, least_left) = (head - first, least_left.min(left));
-        while offered < elapsed * BLOCKS_A_SECOND / 1_000_000 {
+        while offered < elapsed * blocks_a_second / 1_000_000 {
             offered += 1;
             for _ in 0..FILLS_A_BLOCK {
                 match round.storage.probe_fill(now * 1_000) {
@@ -132,7 +132,7 @@ fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_se
     let runs: Vec<(u64, Turned)> = std::thread::scope(|scope| {
         let runs: Vec<_> = [4_000_u64, 20_000]
             .into_iter()
-            .map(|store_us| (store_us, scope.spawn(move || turned(store_us))))
+            .map(|store_us| (store_us, scope.spawn(move || turned(store_us, BLOCKS_A_SECOND))))
             .collect();
         (runs.into_iter())
             .map(|(store_us, run)| (store_us, run.join().expect("the tenure ends")))

@@ -1212,7 +1212,13 @@ and of 39,849 for one of 207,080: a quarter of the region of 16,387 blocks at
 each of the two pressed rates, over the 23,611 and the 5,052 units of the
 slot. The walk of the slots and the store's calls come on top of the units,
 so an owner carries fewer
-(`Plan::pressed_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). A
+(`Plan::pressed_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). On
+a simulated volume whose owner turns each 100 microseconds, so that the walk
+of 968,000 slots takes 2.36 s, the journal took 2,440 blocks a second for a
+minute with no fill refused, beside a store of 4 and of 20 ms a call. At
+2,600 blocks a second it refused 2 and 4 fills in 100 for want of capacity,
+and at 3,000 a third of them. With the pass at its paced rate alone it
+refused 36 in 100 at 2,440 blocks a second. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
 go on. A tenure that opens with its capacity more than 128 blocks under its
 last block, because its predecessor's roll took a checkpoint that far
