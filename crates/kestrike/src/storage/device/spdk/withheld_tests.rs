@@ -2856,4 +2856,9 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
          install"
     );
     assert_eq!(tenure.matches("short_pairs").count(), 1);
+    let part = "        if let Some((part, commands)) = pending.part_grant() {\n            said(\n                err,\n";
+    assert!(
+        at(said) < at(part) && at(part) < at(installed),
+        "the connect says the part length of a kind that sends parts once, ahead of the install"
+    );
 }

@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kept_threads::{Kept, forget_payload};
 
@@ -114,6 +114,25 @@ pub struct Handoff {
     ended: Receiver<()>,
 }
 
+#[derive(Clone)]
+pub struct Drained(Arc<Counts>);
+
+impl Drained {
+    pub fn within(&self, bound: Duration) -> bool {
+        let began = Instant::now();
+        loop {
+            let tally = self.0.tally();
+            if tally.written + tally.failed >= tally.taken {
+                return true;
+            }
+            if began.elapsed() >= bound {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 impl Handoff {
     /// A handoff over `sink` whose queue holds at most `lines` taken lines, each of at most `line_bytes` bytes,
     /// beside the one line the drain thread holds while it writes: `lines + 1` unwritten lines and
@@ -191,6 +210,10 @@ impl Handoff {
     /// The counts as they stand.
     pub fn tally(&self) -> Tally {
         self.counts.tally()
+    }
+
+    pub fn drained(&self) -> Drained {
+        Drained(Arc::clone(&self.counts))
     }
 
     /// Takes `line` whole or refuses it, and counts it either way.

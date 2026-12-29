@@ -229,6 +229,9 @@ impl CapturePolicy {
     pub fn graded(&self) -> bool {
         self.config.fast_unit_ns.saturating_mul(2) < self.config.paced_unit_ns
     }
+    pub fn presses_once(&self) -> bool {
+        self.config.fast_unit_ns < self.config.paced_unit_ns && !self.graded()
+    }
     pub fn pressed(&self) -> bool {
         self.in_flight && self.boosted
     }

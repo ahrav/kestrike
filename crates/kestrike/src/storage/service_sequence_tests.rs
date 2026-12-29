@@ -21,7 +21,9 @@ use super::layout::IO_UNIT;
 use super::owner::Storage;
 use super::probe::{self, Event};
 use super::release::ServiceReport;
-use super::sequence_tests::{Object, budget, census, published_sequence, sequence, storage, whole};
+use super::sequence_tests::{
+    Object, budget, census, published_sequence, sequence, storage, storage_with, whole,
+};
 use super::tables::SlotState;
 use super::test_platform::TestPlatform;
 use super::word;
@@ -372,4 +374,75 @@ fn a_waiting_sequence_taken_from_the_order_returns_every_extent_and_its_slot() {
         serviced += report.serviced;
     }
     assert_eq!((partial, serviced, whole(&storage)), (2, 1, true));
+}
+
+/// The calls until a dropped reservation of `extents` extents is back, or `None` behind 300. It retires with no block
+/// and stands outside the order, so the walk returns it, an extent a visit. Ahead of each call, `arrivals` slots of
+/// one extent retire with a block of their own, or as many as the storage has room for, and a slot falls due `lag`
+/// calls behind its retirement. Each call has `over` steps past the least allowance.
+fn calls_until_it_is_back(extents: u32, arrivals: u64, over: usize, lag: usize) -> Option<usize> {
+    let storage = storage_with(300, None);
+    let live = storage.live_pool().unwrap();
+    let reservation = storage.reserve(Some(8), Some(100), &mut budget()).unwrap();
+    let owner = reservation.id();
+    if extents > 1 {
+        sequence(&storage, &reservation, extents);
+    }
+    let slot = owner.slot();
+    drop(reservation);
+    let state = (SlotState::Retired, owner.incarnation());
+    assert_eq!(storage.slot_state(slot), Some(state), "premise");
+    let mut ends = std::collections::VecDeque::from(vec![0; lag]);
+    let mut end = 0;
+    let steps = storage.service_minimum() + over;
+    (1..=300).find(|_| {
+        for _ in 0..arrivals {
+            let Ok(fill) = storage.reserve(Some(8), Some(100), &mut budget()) else {
+                break;
+            };
+            let slot = fill.id().slot_index();
+            drop(fill);
+            let mut access = live.lock().unwrap();
+            let mut tables = access.tables();
+            let position = end << super::recovery::LSN_SHIFT;
+            tables.journal().retire(slot, Some(position), None);
+            tables.order(slot);
+            access.release();
+            end += 1;
+        }
+        ends.push_back(end);
+        let due = ends.pop_front().unwrap();
+        live.journal_words().prefix.store(due, Ordering::Release);
+        storage.returns.certain.store(due, Ordering::Release);
+        let mut funds = super::budget::WorkBudget::new(steps);
+        storage.service(&mut funds).unwrap();
+        storage.slot_state(slot) != Some(state)
+    })
+}
+
+/// A give-back that takes every due slot of a call can leave the walk less than one decision, call after call, as one
+/// that ends on its funds leaves it nothing. The slot goes back beside each count of arrivals and each allowance. A
+/// form that counts the calls of the second kind alone leaves it retired at a count or two of arrivals for each
+/// allowance.
+#[test]
+fn a_slot_outside_the_order_goes_back_beside_each_count_of_slots_that_fall_due_ahead_of_each_call()
+{
+    let mut stands = Vec::new();
+    for extents in [1, 3] {
+        for arrivals in 1..=33 {
+            for over in (0..=512).step_by(16) {
+                for lag in [0, 1] {
+                    if calls_until_it_is_back(extents, arrivals, over, lag).is_none() {
+                        stands.push((extents, arrivals, over, lag));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        stands.is_empty(),
+        "the slot stands behind 300 calls in {} of 4,356 scenes, by its extents, the arrivals a call, the steps past \
+         the least and the calls until a slot is due: {stands:?}",
+        stands.len()
+    );
 }

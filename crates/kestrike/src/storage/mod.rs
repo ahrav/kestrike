@@ -1188,8 +1188,6 @@ pub use device::CanaryError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::Native;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use device::WALK_SLOTS_MOST;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1234,6 +1232,8 @@ pub use device::{
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
     StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::{KindFacts, WALK_SLOTS_MOST};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
