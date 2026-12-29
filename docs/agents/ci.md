@@ -680,7 +680,16 @@ Pull requests and pushes to `main` run, in dependency order:
    level 2 each build takes about 330 seconds at two Cargo jobs. The
    two builds ran one behind the other; they now run beside each other, and
    `net_unit` took 791 seconds in that frame, whose processes held
-   11,587 MiB of anonymous memory at the most. In the frame of
+   11,587 MiB of anonymous memory at the most. On 2026-12-29, over the
+   train that brought that change to `main` as `d22a50472d`, the suite
+   took 6,864 seconds in that frame, 516 under the watchdog. Its `tools`
+   executable took 2,191 of them on four test threads and used about two
+   of the four CPUs, since its cases wait on children and clocks. On
+   eight test threads it took 1,641 seconds in the same frame, with every
+   case passed, so the lane names `tools=8` in `PEAK_RSS_THREADS` and the
+   runner starts that one program so. Every other program keeps the four
+   of the workflow's `RUST_TEST_THREADS`, among them the five test
+   processes whose peaks the lane bounds. In the frame of
    2026-12-19 a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its
