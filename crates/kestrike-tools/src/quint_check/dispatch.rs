@@ -72,6 +72,7 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["siblings"],
     &["reopen"],
     &["payload"],
+    &["tail"],
     &["displaced"],
 ];
 
@@ -164,6 +165,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("standbys", &super::standbys::FAMILY),
     ("starting", &super::starting::FAMILY),
     ("suffix", &suffix::SUFFIX),
+    ("tail", &super::tail::FAMILY),
     ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),

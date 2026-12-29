@@ -31506,6 +31506,137 @@
       "reference": "the per-instruction dependency annotation of each recorded extent in report.json, against the two tags' bytes"
     },
     {
+      "id": "tail-page-shared-by-many-objects-model",
+      "property": "I1; I4; HandedOutIsUnnamed; HitServesItsOwnBytes; ListedIsWritten; EndedFillIsUnlisted; FailedPageIsKept; UnitWaitsForItsWrites; TailIsWrittenOnce; LostPageLosesItsOwnersAlone; LostPageIsHeld; OtherOwnersStand; PageWaitsOneTurnAtMost; progress",
+      "transition": "the steps of quint/tail.qnt over a drive of four units, two objects that share a tail page at the start, one or two new objects and two or three tenures that follow one another: a fill that takes a unit for its first page, sends that page and joins an open tail page or opens one, once the shard record of the last answer names the tenure's own suffix and, behind a start that left out a damaged checkpoint row, once this tenure's Publish is answered; the loss of a fill's right to publish by a cancel, a deadline, an INVALIDATE of its key or a loss of the authority at any step ahead of its publication; the return of its first page behind that page's own terminal; the one write of a tail page, with the rows of ended fills or without them, at any step or never, or by a rule on turns under which a page leaves at the end of a turn unless the device is busy and the page waited for no turn yet; an open page that goes back unsent; the two terminals of a fill in either order, each with success or badly; a landing, whole or in part, behind a bad end or behind the owner's end; the publication; a removal in the journal, its flush and the return of an object's units once the certified end stands above its removal's block or an answered Publish leaves it out, and once no hit reads it; a hit that reads both pages; a store write that raises the certified end, opens the tenure's log in two writes at any later step or never, or is a Publish that can keep another tenure's suffix, its answer, which can stay out; the owner's end at any point; the end of its writes; and a start that installs what the shard record's rows and suffixes name, takes a damaged block at or above a certified end for the tail, leaves out rows that it reads as damaged, omits entries for a reason of its own, cannot read a tail page or reads it damaged, and can read as damaged what a later start reads whole",
+      "invariant": "class: a finite check of the model alone, of the whole state graph of each of its instances and not up to a depth. I1, a hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers, in its part on verified bytes: a hit whose first page names the object in its header and whose row names it as well hands out that object's bytes alone, one under way on an object that left the index among them (HitServesItsOwnBytes); it holds also where every wait of the rule on units is off, so a page that another object took is refused by its name (tail-names-alone). I4, recovery exposes an object only when its bytes and the metadata that identifies them agree, whatever an interrupted write leaves: every live entry, row and INSERT is of an object whose first page and whose tail page were both written with success, whichever ended first (ListedIsWritten); and every object that is listed, under a hit or within reach of a later load has its first page and its row on the drive, and an object that leaves takes no other one out of the index (OtherOwnersStand). THE UNITS: a unit is handed out again only when no record that a later start can find still names an object that left it, asked for each owner of a tail page by itself and of the parts, not of a step's condition (HandedOutIsUnnamed). An owner leaves the count of its page once its own removal lies below the acknowledged certified end, or once an acknowledged Publish leaves it out, and never at its removal; a load counts the owners that it omitted or lost beside the installed ones; the wait of the last owner stands for no other one. Behind a checkpoint unit that fails its read, whose owners no count can hold, no unit is handed out until the tenure's first acknowledged Publish. A first page comes back by its own object alone, and one of a fill that ended unpublished behind its own terminal, whatever the tail page does. A unit with a write still to land is held by the objects of that write alone (UnitWaitsForItsWrites). THE PAGE: it has one write in its life and its rows are the ones that this write carried: no row joins behind the send and none is rewritten for an owner that left (TailIsWrittenOnce). A page whose write ended badly or in part publishes none of its owners, and in that attach nobody has the page or their first pages (FailedPageIsKept). A fill that lost its right publishes nothing (EndedFillIsUnlisted). A start that cannot read a tail page, or reads it damaged, takes exactly its owners out of the index and reports each (LostPageLosesItsOwnersAlone), and neither the page nor their first pages are handed out while a later load can name them (LostPageIsHeld). THE WAIT: under the rule on turns a page stays open behind the end of one turn at most and only while the device is busy (PageWaitsOneTurnAtMost), and where turns end and each write has its terminal every fill is published or ends, a lone one with no later fill among them (progress, temporal). Each control changes one place of the model, two of them the return of a unit as well, and ends in the property it names. ASSUMPTIONS, which no search establishes: COMPLETED-LANDS-NO-LATER, a write that ended with success landed whole and lands no later; DURABLE, it is on the drive behind every cut, as a flushed journal block is; WHOLE-OR-REFUSED, a page that landed in part fails its check and no hit takes a byte of it; no write of an ended owner lands behind the fence. LIMITS: the model is written by hand from the form's rules and ahead of its code, and no trace ties a step to a function; four units, at most two new objects, and one hit at a time; three tenures with two new objects are in no case; a page has at most two owners, which stand for the up to 32 of the form, and no limit on its rows is modelled; nothing bounds the failed pages of an attach, each of which holds itself and its owners' first pages; the row's place in the page and the place of its last bytes in the owner's memory are absent, and a hit reads both pages each time; one step stands for each way in which a fill loses its right; no REPLACE, whose old half leaves as a removed object does; two hits, a read that ends ahead of its command, a page that joins the command of its owners' first pages, and a drive that keeps less than what ended with success are absent; the device is busy or not by the search's choice, tied to no count of commands; the two orders of the header's and the row's comparison are one step",
+      "job": "quint",
+      "tests": [
+        "tail-typecheck",
+        "tail-safety",
+        "tail-block-safety",
+        "tail-hit-safety",
+        "tail-two-fills-safety",
+        "tail-turns-safety",
+        "tail-third-tenure-safety",
+        "tail-names-alone",
+        "tail-broad-two-fills-hit-safety",
+        "tail-broad-two-fills-turns-safety",
+        "tail-broad-block-third-tenure-safety",
+        "tail-broad-any-role-two-fills-safety",
+        "tail-broad-any-role-third-tenure-safety",
+        "tail-progress",
+        "tail-reach-lone-fill-on-an-idle-device-leaves-with-its-turn",
+        "tail-reach-page-waits-one-turn-and-takes-the-next-turn-s-fill",
+        "tail-reach-one-owner-left-and-the-other-is-hit",
+        "tail-reach-page-back-behind-both-owners",
+        "tail-reach-start-loses-one-page-and-serves-the-other",
+        "tail-reach-lost-page-read-whole-at-the-next-start",
+        "tail-reach-lost-page-used-again-behind-its-owners-removals",
+        "tail-reach-omitted-owner-s-page-used-again-behind-the-Publish",
+        "tail-reach-page-under-a-damaged-checkpoint-unit-used-again-behind-the-Publish",
+        "tail-reach-first-page-used-again-beside-the-open-tail-page",
+        "tail-reach-open-tail-page-never-leaves",
+        "tail-reach-one-first-page-fails-and-the-other-owner-is-published",
+        "tail-reach-failed-page-lands-in-part-and-the-next-tenure-uses-it"
+      ],
+      "controls": [
+        {
+          "test": "tail-control-unit-freed-at-the-first-member-s-removal",
+          "violation": "violation HandedOutIsUnnamed"
+        },
+        {
+          "test": "tail-control-unit-freed-at-the-last-removal-s-flush",
+          "violation": "violation HandedOutIsUnnamed"
+        },
+        {
+          "test": "tail-control-page-count-from-the-installed-owners-alone",
+          "violation": "violation HandedOutIsUnnamed"
+        },
+        {
+          "test": "tail-control-last-owner-s-wait-taken-for-every-owner",
+          "violation": "violation HandedOutIsUnnamed"
+        },
+        {
+          "test": "tail-control-owner-of-a-misread-INSERT-forgotten",
+          "violation": "violation HandedOutIsUnnamed"
+        },
+        {
+          "test": "tail-control-count-at-zero-behind-a-damaged-checkpoint-unit",
+          "violation": "violation HandedOutIsUnnamed"
+        },
+        {
+          "test": "tail-control-header-s-name-not-compared",
+          "violation": "violation HitServesItsOwnBytes"
+        },
+        {
+          "test": "tail-control-row-s-allocation-word-not-compared",
+          "violation": "violation HitServesItsOwnBytes"
+        },
+        {
+          "test": "tail-control-early-publication-behind-the-first-page-alone",
+          "violation": "violation ListedIsWritten"
+        },
+        {
+          "test": "tail-control-early-publication-behind-the-tail-page-alone",
+          "violation": "violation ListedIsWritten"
+        },
+        {
+          "test": "tail-control-ended-fill-published",
+          "violation": "violation EndedFillIsUnlisted"
+        },
+        {
+          "test": "tail-control-failed-tail-page-given-back",
+          "violation": "violation FailedPageIsKept"
+        },
+        {
+          "test": "tail-control-failed-tail-page-s-first-pages-given-back",
+          "violation": "violation FailedPageIsKept"
+        },
+        {
+          "test": "tail-control-ended-fill-s-first-page-back-ahead-of-its-terminal",
+          "violation": "violation UnitWaitsForItsWrites"
+        },
+        {
+          "test": "tail-control-row-added-behind-the-seal",
+          "violation": "violation TailIsWrittenOnce"
+        },
+        {
+          "test": "tail-control-tail-page-written-again-for-an-owner-that-left",
+          "violation": "violation TailIsWrittenOnce"
+        },
+        {
+          "test": "tail-control-lost-page-s-first-pages-handed-out",
+          "violation": "violation LostPageIsHeld"
+        },
+        {
+          "test": "tail-control-lost-page-takes-another-page-s-owners",
+          "violation": "violation LostPageLosesItsOwnersAlone"
+        },
+        {
+          "test": "tail-control-lost-page-s-owners-stay-listed",
+          "violation": "violation LostPageLosesItsOwnersAlone"
+        },
+        {
+          "test": "tail-control-removal-takes-the-page-s-other-owners",
+          "violation": "violation OtherOwnersStand"
+        },
+        {
+          "test": "tail-control-page-waits-as-long-as-the-device-is-busy",
+          "violation": "violation PageWaitsOneTurnAtMost"
+        },
+        {
+          "test": "tail-control-units-back-under-an-open-hit",
+          "violation": "violation OtherOwnersStand"
+        },
+        {
+          "test": "tail-control-page-waits-for-a-second-fill",
+          "violation": "violation progress"
+        }
+      ],
+      "reference": "quint/tail.qnt with the cases that crates/kestrike-tools/src/quint_check/tail.rs declares; a case with no recipe binds BOUND to 0, where the model counts no step, and each directed run and control with a recipe binds it to the recipe's length and ends at the recipe's last action; the section on the shared tail page of quint/README.md holds the tables of the steps, the properties and the controls, the count of what a waiting page costs, and what the model leaves out"
+    },
+    {
       "id": "takeover-history-alarm-sets-match-five-single-shard-histories",
       "property": "u58-fp-mon-05-r7-r9-r10-recorded-holder-hold; FiredAlarmsMatchTheHistory; EveryMonitorHasAControlPair",
       "transition": "the single-shard takeover history world over the production Takeover::run and Restart::run, the warm attach and an owner per served tenure: a clean warm takeover by C; C's takeover stopped at its first Report after its compare-and-swap, then the same-host restart its refusal names; C's takeover whose compare-and-swap reply is lost after it committed, then that restart; C's takeover over a fifty-object cut with one damaged row unit; and C's takeover of a shard whose record names a suffix chain at its cap; each served tenure's entry built by Owner::report_entry after an observed shard view, twice a tenure, and each refused attempt's entry built by the test as its driver; and, as a sixth history, that takeover of the shard at its cap served under the production serving duties (host::Duties) with a capture policy and a status link, whose statuses carry the entry Owner::report_entry builds over Duties::observed; every entry sealed by Writer::seal, accepted by Reader::accept and evaluated row by row by the reference evaluator over failover/report/alarms.json",
