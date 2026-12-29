@@ -13,8 +13,9 @@
 //! - UNWIND-ENDS-ALL: unwinding [`run`] requests a stop for every owner.
 //! - SILENCE: the loop stores `true` into the word of a served incarnation whose last status is
 //!   [`RESTART_GRACE_US`] old, and closes the drive [`DRAIN_BOUND_US`] later while that thread still runs.
-//! - FIRST-IN-ORDER: owner `k` receives its first tick once every owner below `k` called [`Pulse::seated`]
-//!   or ended one incarnation.
+//! - FIRST-IN-ORDER: owner `k` receives its first tick once every owner below `k` called [`Pulse::seated`],
+//!   ended one incarnation, or passed [`WAITED_US`] behind its own turn to start. The loop reports an owner
+//!   that passes the bound to [`Holding::unmapped`] once.
 //! - HEAD-WAIT: while [`Holding::waits`] returns `true` for an owner's range and the first owner's core is
 //!   active, the loop withholds that owner's ticks, preventing its incarnation starts and ends.
 
@@ -34,6 +35,10 @@ use crate::net::body_check::OWNER_THREAD;
 use crate::storage::device::Native;
 use crate::storage::{CloseOut, DRAIN_BOUND_US, Drive, Platform, Seat, Storage, Turn};
 
+/// The bound of a wait for one owner: for the arena of its first start, and for the end of its thread behind
+/// the stop of every owner.
+pub const WAITED_US: u64 = 4 * DRAIN_BOUND_US;
+
 pub trait Holding {
     type Seat: Send;
 
@@ -48,6 +53,10 @@ pub trait Holding {
     fn turn(&mut self, now_us: u64) -> Turn;
 
     fn close(&mut self, now_us: u64);
+
+    /// No start of `range` mapped its arena in the `waited_us` behind its turn to start, and the loop holds
+    /// the owners above it back for that arena no longer.
+    fn unmapped(&mut self, _range: usize, _waited_us: u64) {}
 
     /// If the driver drops before proving the device stopped, the holder returns `Some(DeviceStopped)` after
     /// draining `range`.
@@ -172,6 +181,10 @@ struct Owner<'s, E> {
     entry: Option<E>,
     seen: (u64, u64),
     asked_us: Option<u64>,
+    /// The first reading at which every owner below this one had passed.
+    due_us: Option<u64>,
+    /// The owners above this one wait for its arena no longer.
+    passed: bool,
     ends: u64,
     exited: bool,
     held: bool,
@@ -215,6 +228,8 @@ pub fn run<H: Holding, E: Send>(
             entry: None,
             seen: (0, 0),
             asked_us: None,
+            due_us: None,
+            passed: false,
             ends: 0,
             exited: false,
             held: false,
@@ -294,10 +309,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
     }
 
     fn attend(&mut self, at: usize, now: u64) {
-        let seated = |(below, pulse): (&Owner<'s, E>, &Pulse)| {
-            below.ends > 0 || pulse.seated.load(Ordering::Acquire)
-        };
-        let first = self.owners[..at].iter().zip(self.pulses).all(seated);
+        let first = self.owners[..at].iter().all(|below| below.passed);
         let waits = !self.owners[0].exited && self.holder.waits(at);
         let (owner, pulse) = (&mut self.owners[at], &self.pulses[at]);
         let count = pulse.statuses.load(Ordering::Acquire);
@@ -361,6 +373,15 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
         if withheld && owner.running.is_none() && !owner.exited {
             let output = owner.core.step(Event::Stop);
             self.carry(at, now, output);
+        }
+        let owner = &mut self.owners[at];
+        if first && !owner.passed && !self.asked && !self.lost {
+            let waited = now.saturating_sub(*owner.due_us.get_or_insert(now));
+            let mapped = owner.ends > 0 || self.pulses[at].seated.load(Ordering::Acquire);
+            owner.passed = mapped || waited >= WAITED_US;
+            if owner.passed && !mapped {
+                self.holder.unmapped(at, waited);
+            }
         }
     }
 }

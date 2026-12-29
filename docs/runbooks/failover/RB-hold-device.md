@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 101 |
+| Revision | 102 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -953,10 +953,12 @@ An owner's start reads the mark of the boot, the entry `cell-unstopped` of its s
 directory's owner lock (`bind/boot_mark.rs`). On a host that its configuration lists as one that may run with no
 IOMMU, the start lays the mark ahead of its dataplane and lifts it behind an end that left no device in reach of
 memory, so an owner that was killed leaves a mark that holds the running boot's id. The next start of that boot
-makes the proof of a quiet
-controller (`storage/device/spdk/marked_start.rs`): under the bound claim of the recorded device entry it
-disables the volume's controller while the controller cannot write memory, reads it back as stopped and
-removes the mark. A start whose proof removed the mark ends there, with status 10 and the line
+proves each function that its mappings record quiet (`storage/device/spdk/marked_start.rs`): under the bound
+claim of the recorded device entry it disables the volume's controller while its bus mastering reads off
+and reads it back as stopped, it proves the recorded network function as the passage below states, and
+it removes the mark behind both. A start whose proofs removed the mark ends there, with status 10 and the line
+`kestrike-owner: run: cell-unstopped held this boot's id, and the proofs of a quiet controller and of each recorded network function lifted it: this start took its memory ahead of the proofs and ends here; the next start goes on`,
+or, over mappings that record no network function, the line
 `kestrike-owner: run: cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: this start took its memory ahead of the proof and ends here; the next start goes on`:
 the start initializes its storage ahead of the owner lock and of the proof, so the supervisor's next start is
 the first that takes all its memory behind the certificate. A second start, as one by hand, can take its
@@ -975,13 +977,31 @@ The supervisor starts the next owner behind its backoff, which is capped at 8 s
 start is refused again until a start's proof passes or the host boots again. The alarm catalog holds no row
 for these ends.
 
-The proof covers the volume's controller alone. The mark stands for every function the killed owner had
-taken, and an owner takes two: the controller and its network function, the ENI, whose receive queues can
-still name the dead process's memory. Nothing on this tree proves the network function quiet. A start whose
-mappings record a network function is therefore refused ahead of the bound claim, with
-`the mappings record a network function, and no proof shows it quiet`, and no owner's dataplane starts
-without one (`DataplaneError::NoEni`). So for every owner the reboot stays the one way past a mark of the
-running boot, and the proof lifts no owner's mark until a proof of the network function stands beside it.
+The mark stands for every function the killed owner had taken, and an owner takes two: the controller and
+its network function, the ENI, whose receive queues can still name the dead process's memory. The start
+proves both, the controller first, each under the bound claim of its recorded entry: the device lock of the
+function's address, with the instance mark that the host shows there equal to the record's. Both claims are
+taken ahead of the first call of either function, and each proof reads the function's mark once more behind
+the open of its device file and ahead of its first write. The proof of the network function
+(`storage/device/spdk/quiet_port.rs`) opens the function's device file, at which the kernel clears bus
+mastering and resets the function, and reads bus mastering clear with no request pending. It then resets the device through the
+device's own registers by two writes, and reads back the reset seen on and then off, the three admin queue
+addresses at 0, bus mastering clear and Transactions Pending clear. A function that shows no function-level
+reset, one that another process holds open, and one whose reset at the open did not work are refused ahead
+of every write. The mark is removed behind one certificate for each function that the mappings record and
+behind nothing else. A start whose mappings record a network function therefore ends refused, with the mark
+standing, wherever that function's claim or its proof is refused: the line names
+`the network function's bound claim:` or `the network function at <address>:` with the step by its number
+and name. No owner's dataplane starts without a network function (`DataplaneError::NoEni`). So for every
+owner the ways past a mark of the running boot are a start whose proofs pass and the reboot.
+
+The proofs have two things to show: the functions write no memory of the dead process now, and the next user
+that sets bus mastering again does not go on with the queues that the dead process gave them. For the network
+function both rest on the reset and on the queue addresses that read 0: a bus mastering bit that reads clear
+shows neither, since such a function was seen to write on until its reset. The proofs undo no write that a
+function made between the kill and that reset: the files that the ended owner leaves in the pool hold that memory, as
+[the section below](#what-an-ended-owner-leaves-in-the-pool) states. That the reset makes the network
+device forget its data queues rests on the device's specification, since no register shows them.
 
 The mark names a boot and no device. While a mark holds the running boot's id, release no device of that
 state directory and bind none: a proof behind a new bind would show the new record's controller quiet and
@@ -996,10 +1016,11 @@ with no driver file, no network state and no record written. An entry at a name
 not read as the mark of another boot. The mark of another boot bars neither command. Start no
 `kestrike-soak` over a directory whose mark holds the running boot's id either: the soak reads no mark. The way on is the
 reboot and, behind it, the bind with `--earlier-boot`
-([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)). Remove no
+([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)), or one start of that directory's owner whose line ends
+`the next start goes on`, behind which a bind and a release are open again. Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
-the removal skips every check of the proof, and the next start then sets bus mastering for a function that
-can still write the memory of an ended process.
+the removal skips every check of the proof, and the next start then goes on beside a function that no reset
+has ended and that can still write the memory of an ended process.
 
 A start on a host of the no-IOMMU list keeps its memory in files of a directory under the hugepage pool, and
 it is refused, with the pool's path in its line, where the group or other users can write the pool's directory
@@ -1013,8 +1034,10 @@ the instance that the entry's bind bound from the mappings record that it holds 
 mappings format 5, which states that mark for each device. Over a record of format 4, which states none, the
 proof refuses
 ahead of every device access, with `the mapped device entry carries no mark of the instance its bind bound`.
-Over a record of either format every start under a mark of the running boot ends with status 10 until the
-host boots again, by the refusal of a recorded network function above.
+Over a record of format 5 the start goes on to the claims and the proofs above. On one host of
+one instance type, 29 kills of a serving owner each ended with the owner serving again and no boot behind the
+kill. An owner killed inside its own proof can leave the network device in its reset: each later start is then
+refused with `reads a reset in progress ahead of the write`, and the reboot that the line asks for ends it.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.
@@ -1059,9 +1082,14 @@ commands that the ended owner left open name those pages.
 Three things follow for a person.
 
 - **Leave the files.** Remove none, unmount no file system of huge pages, and run no program that clears its directory.
-  Each of these gives the pages to other processes while a device can still write them. No start, stop or sweep of
-  the owner's removes another start's files, and the boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
-- **Each such end costs one owner's device memory until that boot.** `grep HugePages_ /proc/meminfo` prints the pool's
+  Each of these gives the pages to other processes while a device can still write them. One road
+  of the owner's removes another start's files: the start that lifts the mark of the boot removes those of the
+  earlier starts of its own state directory, behind the certificates of each recorded function and ahead of the
+  mark's removal, and its line counts them. It keeps the files of a start whose own lock on its directory is
+  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
+- **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a
+  short pool counts the arena's pages alone. The native library takes pages of its own beside them, 2 beside an
+  arena of 21 on the one host that was read, so lay the pool for both. `grep HugePages_ /proc/meminfo` prints the pool's
   count and what is free, and `ls -lR` of the owner's directory, as root, prints the files. A start of any
   owner of the host that finds too few free pages is refused: its line holds `the dataplane did not start: Arena(`
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run
@@ -1093,14 +1121,17 @@ Three things follow for a person.
 
   | The line | What it asks |
   | --- | --- |
-  | `cell-unstopped holds this boot's id: ... no proof of a quiet controller lifts the mark: <what refused>; [<n> files of <bytes> bytes in length stand in <directory> and stay while the pool stays mounted and the files are left;] reboot the host before the next start` | A reboot of the owner's host. `<what refused>` is the entry with no instance mark, the mappings, a network function that the mappings record, the bound claim, or a step of the proof by its number and name. The part in brackets stands where files of an earlier start do ([above](#what-an-ended-owner-leaves-in-the-pool)); leave them. |
+  | `cell-unstopped holds this boot's id: ... no proof of a quiet controller lifts the mark: <what refused>; [<n> files of <bytes> bytes in length stand in <directory> and stay while the pool stays mounted and the files are left;] reboot the host before the next start` | A reboot of the owner's host. `<what refused>` is the entry with no instance mark, the mappings, the bound claim of the volume or of the network function, a step of the controller's proof by its number and name, the same of the network function's proof behind `the network function at <address>:`, or the mark's removal. The part in brackets stands where files of an earlier start do ([above](#what-an-ended-owner-leaves-in-the-pool)); leave them. |
   | `cell-unstopped holds no boot's id; reboot the host before the next start and remove the file` | A reboot of the owner's host, and behind it the removal of the entry `cell-unstopped` from the state directory. |
-  | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on` | Nothing. The proof passed and removed the mark, and the supervisor's next start meets none. Record the run. |
+  | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on`, or the same line with `the proofs of a quiet controller and of each recorded network function` | Nothing. The proofs passed and the start removed the mark, and the supervisor's next start meets none. Record the run. |
   | `cell-unstopped held this boot's id before this start took its memory and is gone under the owner lock: ...; the next start goes on` | Nothing. A lift removed the mark behind this start's first read of it: another start's proof, or the proven stop of the owner that laid it. This start took its storage under the mark and ended, and the next start meets none. Record the run. |
   | `cell-unstopped did not read before this start took its memory (<error>), and no mark of this boot stands under the owner lock: ...; the next start reads the mark again` | No reboot by this line alone: the start's first read of the mark failed, and the start ended. Escalate with the line where the next start prints it again. |
   | One of the lines above with `cell-unstopped.<pid>.aside` in the place of `cell-unstopped` | What that line asks. The entry is a mark that a removal set aside (`bind/boot_mark.rs`). No proof lifts a mark at that name, so one that holds this boot's id asks for the reboot. |
   | `cell-unstopped stands and the host's boot id cannot be read; reboot the host before the next start`, or the same line with `is malformed` | A reboot of the owner's host. |
   | `cell-unstopped: <step>: <error>` | No reboot by this line alone: a read or a removal of the mark failed. Escalate with the line. |
+
+  Read the unit's journal once more ahead of the request. Where a later run's line ends
+  `the next start goes on`, ask for no reboot.
 
   Ask `{escalation_owner}` for the reboot by that word, with the host, the volume and the line: a reboot of the
   instance, which keeps the host's local disks and its attachments, by a platform reset and no kexec. A kexec
@@ -1125,11 +1156,13 @@ Three things follow for a person.
 - **Deviation:** a run ends with status 10 and the line of a lifted mark, and the run behind it goes on to
   its bring-up: a start's proof lifted the mark; record both runs and stop. The line names step 6 or step 7
   of the proof on each start: the controller does not read as stopped, or the function keeps a request
-  pending; ask for the reboot and name the step. The runs behind the reboot end with status 1 and the line
+  pending; ask for the reboot and name the step. The line names
+  `the network function at <address>: step 5` and reads `a reset in progress ahead of the write`: a process was
+  killed inside the device's reset, and no later start ends it. Ask for the reboot at the first such line. The runs behind the reboot end with status 1 and the line
   of the mappings that the Expected invariant gives: no bind of the new boot stands; read the state of the
   unit `kestrike-bind.service` where the host has it, and take the bind to
-  [the bind at boot](RB-bind-volume.md#the-bind-at-boot). The runs end with another status than 10 and
-  another line than that one: this section does not apply; read the status in the owner binary's usage text,
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot). A line that holds `this owner's earlier files keep their pages` asks for the reboot of step M1, with status 1 as well. The runs end with another status than 10 and
+  another line than those: this section does not apply; read the status in the owner binary's usage text,
   and the act for the line in [RB-activation](RB-activation.md)'s paragraph on a lab host's status 1.
 - **Retry or reconcile:** the supervisor repeats the start; the operator repeats the read behind the reboot.
 - **Rollback or roll-forward:** none.

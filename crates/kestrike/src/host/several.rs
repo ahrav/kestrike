@@ -9,17 +9,19 @@
 //!   [`Plan::of_owner`] and each configuration from [`Config::owner`].
 
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use super::config::Config;
 use super::owner_body::{Owner, body};
-use super::owners::{self, Ending, Holding, Over, Owners, Ran};
+use super::owners::{self, Ending, Holding, Over, Owners, Ran, WAITED_US};
 use super::plan::{Plan, Refused};
 use super::time_namespace;
 use crate::bind::{
-    BootMark, BudgetsRefusal, Host, NvmeBinding, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating,
+    BootMark, BudgetsRefusal, Held as HeldFiles, HeldRanges, Host, NvmeBinding, OWNER_PROCESSORS,
+    OwnerBudgets, OwnerLock, Seat, Seating,
 };
 use crate::failover::records::delta_blocks;
 use crate::failover::report::Ended;
@@ -28,7 +30,7 @@ use crate::native::{
 };
 use crate::storage::device::Native;
 use crate::storage::{
-    BufferArena, CpuSet, DRAIN_BOUND_US, Drive, EngineBudget, HostShare, Platform, Turn, contain,
+    BufferArena, CpuSet, Drive, EngineBudget, HostShare, Platform, Turn, contain,
 };
 
 const HUGEPAGE: u64 = 2 << 20;
@@ -188,6 +190,31 @@ impl Several {
         Ok(Admitted { cost })
     }
 
+    pub fn held(&self, lock: &OwnerLock, pool: &Path) -> Result<Option<HeldRanges>, String> {
+        let first = self.owners.first().map(|planned| planned.plan.dataplane());
+        let Some(first) = first.filter(|dataplane| dataplane.dma.allow_no_iommu) else {
+            return Ok(None);
+        };
+        let page = u64::try_from(first.arena.hugepage.bytes()).unwrap_or(u64::MAX);
+        let ranges = u32::try_from(self.owners.len()).ok();
+        let ranges = ranges.and_then(NonZeroU32::new);
+        let ranges = ranges.ok_or("the process plans no owner")?;
+        let held = lock.held_ranges(pool, ranges).map_err(|error| {
+            format!(
+                "the ranges' directories under the hugepage pool {}: {error}",
+                pool.display()
+            )
+        })?;
+        for range in 0..ranges.get() {
+            let paged = held.range(range).map(|range| range.directory_of(page));
+            if let Some(Err(refused)) = paged {
+                let _ = held.clear_behind(true);
+                return Err(refused);
+            }
+        }
+        Ok(Some(held))
+    }
+
     pub fn run<H, O>(
         &self,
         admitted: &Admitted,
@@ -252,11 +279,17 @@ pub fn waited(owner: usize, seconds: u64) -> String {
     )
 }
 
-pub const WAITED_US: u64 = 4 * DRAIN_BOUND_US;
+pub fn unmapped(owner: usize, seconds: u64) -> String {
+    format!(
+        "owner {owner} has mapped no arena {seconds} s behind its turn to start: the owners behind it wait \
+         for its arena no longer"
+    )
+}
 
 struct Watched<'w, H> {
     holder: H,
     closing: &'w Cell<bool>,
+    said: &'w dyn Fn(String),
 }
 
 impl<H: Holding> Holding for Watched<'_, H> {
@@ -280,6 +313,10 @@ impl<H: Holding> Holding for Watched<'_, H> {
 
     fn close(&mut self, now_us: u64) {
         self.holder.close(now_us);
+    }
+
+    fn unmapped(&mut self, range: usize, waited_us: u64) {
+        (self.said)(unmapped(range, waited_us / 1_000_000));
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
@@ -333,6 +370,7 @@ where
         holder: Watched {
             holder,
             closing: &closing,
+            said,
         },
         ranges,
         policy,
@@ -534,6 +572,7 @@ pub enum Closed<'l, 'a, N: Native> {
     Released {
         mark: Option<BootMark>,
         undone: Unregistered<'a>,
+        files: std::io::Result<Option<HeldFiles>>,
     },
     Kept {
         held: Held,
@@ -542,11 +581,18 @@ pub enum Closed<'l, 'a, N: Native> {
     },
 }
 
+impl<N: Native> Closed<'_, '_, N> {
+    pub fn released(&self) -> bool {
+        matches!(self, Self::Released { .. })
+    }
+}
+
 pub fn close<'l, 'a, N: Native>(
     ran: Ran<Drive<'l, N>>,
     functions: impl FnOnce() -> Result<(), String>,
     mut registration: ArenaRegistration<'a>,
     watchdog: &Watchdog,
+    files: Option<&HeldRanges>,
 ) -> Closed<'l, 'a, N> {
     let Ran {
         over,
@@ -579,7 +625,11 @@ pub fn close<'l, 'a, N: Native>(
         Err(retained) => return kept(Held::Undo, drive, Left::Retained(retained)),
     };
     match drive.detach(&undone) {
-        Ok(mark) => Closed::Released { mark, undone },
+        Ok(mark) => Closed::Released {
+            mark,
+            undone,
+            files: files.map_or(Ok(None), |files| files.clear_behind(true)),
+        },
         Err(drive) => Closed::Kept {
             held: Held::Detach,
             drive,

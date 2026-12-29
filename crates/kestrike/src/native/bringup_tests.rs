@@ -305,7 +305,7 @@ impl Steps {
     }
 }
 
-type Watch = Box<dyn Fn(Step)>;
+pub(super) type Watch = Box<dyn Fn(Step)>;
 
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]

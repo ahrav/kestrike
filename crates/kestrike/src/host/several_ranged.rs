@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{Places, Ported, Ports, Serial, Serialized, Several, ported};
-use crate::bind::{OwnerLock, Seating};
+use crate::bind::{HeldRanges, HeldStart, OwnerLock, Seating};
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
@@ -36,6 +36,7 @@ pub trait Frames: Sync {
     fn arena(
         &self,
         config: &ValidatedBufferConfig,
+        held: Option<&HeldStart>,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<Self::Platform>, String>;
 
@@ -86,6 +87,7 @@ thread_local! {
 struct Slot {
     plan: Option<Plan>,
     budget: Option<EngineBudget>,
+    mapped: bool,
     port_out: bool,
 }
 
@@ -97,6 +99,7 @@ pub struct Parts<'a, F, Q, S> {
     pub controller: Option<&'a str>,
     pub bind: &'a (dyn Fn(u32) -> io::Result<Option<io::Error>> + Sync),
     pub frames: &'a F,
+    pub held: Option<&'a HeldRanges>,
     pub ports: &'a Q,
     pub serves: &'a S,
     pub said: &'a (dyn Fn(String) + Sync),
@@ -128,6 +131,25 @@ impl<'a, F, N, Q, S> Ranged<'a, F, N, Q, S> {
         let slot = self.slots.get(owner);
         let slot = slot.ok_or_else(|| format!("the process plans no owner {owner}"))?;
         Ok(slot.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn range(&self, owner: usize) -> Result<&HeldStart, String> {
+        let range = u32::try_from(owner).ok();
+        let range = range.and_then(|range| self.parts.held?.range(range));
+        let range = range.ok_or_else(|| {
+            format!(
+                "the process laid no directory of held files for owner {owner}, and on a host \
+                 without an IOMMU an arena is mapped in one alone"
+            )
+        })?;
+        if self.slot(owner)?.mapped {
+            return Err(format!(
+                "owner {owner} mapped its range's arena in this process: on a host without an \
+                 IOMMU the file stands until the drive's close gives it back, and the owner starts \
+                 again in the process's next start"
+            ));
+        }
+        Ok(range.as_ref())
     }
 
     fn port_out(&self, owner: usize, out: bool) {
@@ -221,18 +243,17 @@ where
     fn arena(&self, owner: usize) -> Result<BufferArena<F::Platform>, String> {
         let plan = self.plan(owner)?;
         let dataplane = plan.dataplane();
-        if dataplane.dma.allow_no_iommu {
-            return Err(
-                "a process of several owners maps its arenas on a host with an IOMMU alone: the start \
-                 files of a host without one are one owner's"
-                    .to_owned(),
-            );
-        }
+        let held = match dataplane.dma.allow_no_iommu {
+            true => Some(self.range(owner)?),
+            false => None,
+        };
         let config = dataplane.arena.validate();
         let config = config.map_err(|error| format!("arena config: {error:?}"))?;
         let mut budget = EngineBudget::new(plan.allowance());
-        let arena = self.parts.frames.arena(&config, &mut budget)?;
-        self.slot(owner)?.budget = Some(budget);
+        let arena = self.parts.frames.arena(&config, held, &mut budget)?;
+        let mut slot = self.slot(owner)?;
+        slot.mapped = held.is_some();
+        slot.budget = Some(budget);
         Ok(arena)
     }
 
@@ -486,9 +507,13 @@ impl<'e> Frames for Linux<'e> {
     fn arena(
         &self,
         config: &ValidatedBufferConfig,
+        held: Option<&HeldStart>,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<LinuxPlatform>, String> {
-        let arena = BufferArena::initialize(config, LinuxPlatform, budget);
+        let arena = match held {
+            Some(held) => BufferArena::initialize_held(config, held, LinuxPlatform, budget),
+            None => BufferArena::initialize(config, LinuxPlatform, budget),
+        };
         arena.map_err(|failure| failure.refusal(config))
     }
 
