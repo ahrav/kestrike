@@ -45,6 +45,12 @@ impl Block {
             Block::Drawn { .. } => None,
         }
     }
+
+    /// For a fixed block size, `length` rounds `region` down to a whole number of blocks. For drawn
+    /// sizes, `length` returns `region`.
+    pub(super) fn length(&self, region: u64) -> u64 {
+        self.one().map_or(region, |block| region / block * block)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,13 +174,11 @@ impl Job {
     }
 
     pub(super) fn whole(&self) -> Option<u64> {
-        self.block.one().map(|block| self.region / block * block)
+        self.block.one().map(|_| self.length())
     }
 
-    /// `length` returns the bytes of one queue's pass over its region: the whole blocks of a job of
-    /// one size, and the region of a job that draws its sizes.
     pub(super) fn length(&self) -> u64 {
-        self.whole().unwrap_or(self.region)
+        self.block.length(self.region)
     }
 
     fn passed(&self, bytes: u64) -> bool {

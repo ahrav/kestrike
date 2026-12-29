@@ -105,6 +105,8 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                 climb("random-read"),
                 climb("sequential-write")
             );
+            let wide = ceiling.replace("\"queues\": 2", "\"queues\": 128");
+            fs::write(at(&format!("wide-{kind}-{serial}")), wide).expect("a ceiling of 128 queues");
             fs::write(name, ceiling).expect("a ceiling");
         })
     });
@@ -153,6 +155,12 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
             line.replace("--burst-s 5", "--burst-s 90")
                 .replace(half, fill),
             "the phase that the row reads holds",
+        ),
+        (
+            line.replace("/ceiling-", "/wide-")
+                .replace("4-5", "0-127")
+                .replace(half, fill),
+            "bytes of the burst",
         ),
     ] {
         let args: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();

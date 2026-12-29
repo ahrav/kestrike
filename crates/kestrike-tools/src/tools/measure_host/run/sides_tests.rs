@@ -543,7 +543,7 @@ fn ran_of(
         queues: 2,
         span: host.span.get(),
     };
-    let plan = Plan::of(&asked, &ceiling).expect("a plan");
+    let plan = Plan::of(&asked, &ceiling)?;
     let mut run = Run {
         host,
         workload: kind.clone(),
@@ -973,6 +973,26 @@ fn a_fill_at_saturation_counts_both_sides_behind_the_same_bytes() {
     let raw = fs::read_to_string(scratch.0.join("raw-1")).expect("a raw record");
     let burst = format!("\"burst_bytes\": {}", 5 * PER_S);
     assert!(raw.contains(&burst), "{raw}");
+}
+
+#[test]
+fn a_fill_too_small_for_a_queue_is_refused_ahead_of_the_condition_and_again_behind_the_point() {
+    let asked = (Metric::Fill, Load::Saturation);
+    for (burst_s, why, made) in [
+        (20, "--burst-bytes 1000000000 give a queue", &[][..]),
+        (
+            30,
+            "bytes of the burst",
+            &["condition", "condition", "point"],
+        ),
+    ] {
+        let scratch = Scratch::new("measure-host-run-divided");
+        let host = StandIn::producing(50_000_000, "pass_s=30\n", 8 << 30);
+        host.pointed.set(burst_s == 30);
+        let ended = ran_of(&host, &scratch.0, asked, 1, (2, burst_s)).expect_err(why);
+        assert!(ended.contains(why), "{ended}");
+        assert_eq!(*host.log.borrow(), made, "{burst_s}: {ended}");
+    }
 }
 
 #[test]
