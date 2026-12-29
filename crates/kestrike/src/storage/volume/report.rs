@@ -10,7 +10,7 @@ use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
 use super::super::recovery::LoadCause;
-use super::super::recovery::checkpoint::UnitDamage;
+use super::super::recovery::checkpoint::{ReadEnd, UnitDamage};
 use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
 
@@ -103,6 +103,8 @@ pub struct WarmReport {
     /// `suffix_unread` also counts an LSN whose second read differs from its first (`SuffixReport::withhold`).
     pub suffix_dropped: u64,
     pub suffix_unread: u64,
+    /// `suffix_wide` counts otherwise live suffix INSERTs whose extent count exceeds `LoadLimits::extents`.
+    pub suffix_wide: u64,
     /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
     pub suffix_missed: u64,
     pub disputed_blocks: u64,
@@ -110,6 +112,10 @@ pub struct WarmReport {
     pub second_reads: u32,
     pub first_unread_unit: Option<u32>,
     pub first_unread_lsn: Option<u64>,
+    /// What left `first_unread_unit` and `first_unread_lsn` unread, as the load carries them
+    /// ([`SlotLoad::first_unit_read`](super::super::recovery::checkpoint::SlotLoad::first_unit_read)).
+    pub first_unit_read: Option<ReadEnd>,
+    pub first_lsn_read: Option<ReadEnd>,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
@@ -205,6 +211,19 @@ impl Milestone {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCause {
+    Tail,
+    Unit,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FillHold {
+    pub cause: HeldCause,
+    pub units: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Record {
     phases: [PhaseReport; RECOVERY_PHASES],
@@ -236,11 +255,14 @@ struct WarmRecord {
     suffix_behind: u64,
     suffix_dropped: u64,
     suffix_unread: u64,
+    suffix_wide: u64,
     disputed_blocks: u64,
     disputed_units: u32,
     second_reads: u32,
     first_unread_unit: Option<u32>,
     first_unread_lsn: Option<u64>,
+    first_unit_read: Option<ReadEnd>,
+    first_lsn_read: Option<ReadEnd>,
     slot_superseded: u64,
     slot_withheld: u64,
     omitted: u64,
@@ -313,7 +335,8 @@ impl Recorder {
             warm.failed_units = damage.failed.len() as u32;
             let unread = || damage.unread.iter().chain(&load.lost).copied();
             warm.unread_units = unread().count() as u32;
-            warm.first_unread_unit = unread().min();
+            warm.first_unread_unit = load.first_unread_unit();
+            warm.first_unit_read = load.first_unit_read;
             let lost = load.lost.iter().min();
             warm.first_damage =
                 Some(lost.map_or(damage.first, |&unit| UnitDamage::Unread { unit }));
@@ -327,7 +350,9 @@ impl Recorder {
         warm.suffix_behind = behind.fold(0, |sum, (_, count)| sum.saturating_add(*count));
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.suffix_wide = load.suffix.wide;
         warm.first_unread_lsn = load.suffix.first_missed;
+        warm.first_lsn_read = load.first_lsn_read;
         warm.disputed_blocks = load.suffix.disputed.len() as u64;
         warm.disputed_units = load.disputed_units;
         warm.second_reads = load.second_reads;
@@ -421,12 +446,15 @@ impl Recorder {
                 suffix_behind: warm.suffix_behind,
                 suffix_dropped: warm.suffix_dropped,
                 suffix_unread: warm.suffix_unread,
+                suffix_wide: warm.suffix_wide,
                 suffix_missed,
                 disputed_blocks: warm.disputed_blocks,
                 disputed_units: warm.disputed_units,
                 second_reads: warm.second_reads,
                 first_unread_unit: warm.first_unread_unit,
                 first_unread_lsn: warm.first_unread_lsn,
+                first_unit_read: warm.first_unit_read,
+                first_lsn_read: warm.first_lsn_read,
                 suffix_overlong,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,

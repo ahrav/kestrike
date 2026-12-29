@@ -1519,6 +1519,15 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
     let mut unbounded = stale.clone();
     unbounded.degraded.restarts.incarnations[0].sent[0].1.reads += 2;
     assert_eq!(judged(&unbounded), Some(oracles::RESTART_BOUND));
+    let mut unpublished = stale.clone();
+    for tenure in hosts::publishers(&stale, SHARD) {
+        hosts::carried(&mut unpublished, SHARD, tenure, None);
+    }
+    assert_eq!(
+        (hosts::expected(&unpublished), unrun(&unpublished)),
+        (hosts::expected(&stale), None),
+        "the Publishes taken out alone change no verdict and miss no witness"
+    );
     let mut unregressed = stale;
     let regression = Ending::Unread {
         store: StoreClass::Regression,
@@ -1532,8 +1541,21 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
     retotal(&mut unregressed);
     let shard = crate::net::ownership::Shard::new(SHARD).expect("s3");
     let activations = &mut unregressed.evidence.activations;
+    let ended: Vec<Tenure> = (activations.iter())
+        .filter(|(of, ..)| *of == shard)
+        .skip(1)
+        .map(|(_, tenure, ..)| *tenure)
+        .collect();
     let mut seen = false;
     activations.retain(|(of, ..)| *of != shard || !std::mem::replace(&mut seen, true));
+    let published = hosts::publishers(&unregressed, SHARD);
+    assert!(
+        !published.is_empty() && published.iter().all(|tenure| ended.contains(tenure)),
+        "the tenures behind the regressed read publish at their open: {published:?} of {ended:?}"
+    );
+    for tenure in published {
+        hosts::carried(&mut unregressed, SHARD, tenure, None);
+    }
     assert_eq!(unrun(&unregressed), Some(hosts::RESTART_REGRESSED));
 }
 

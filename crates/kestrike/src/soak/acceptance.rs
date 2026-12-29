@@ -4,6 +4,15 @@
 //! teardown watchdog. The mode returns a judgment only where each of the three ended inside its deadline. A native
 //! call that has not returned when its deadline passes, and a phase that returns past it, end in the watchdog
 //! supervisor's containment, which parks the process with the custody it still holds.
+//!
+//! The mode holds its DMA policy to the host's posture behind its device claim and ahead of its arena
+//! ([`posture_admitted`]). Where the registration's rule admits neither address mode for what the host shows under
+//! the policy, the mode ends there with an error that names the policy and the reading and gives the cause and the
+//! remedy in the words of the registration's mode refusal. The same check holds
+//! FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
+//! huge page ends there on the registration's own line for it. A mode that ends at the check has built no arena,
+//! and the environment is not initialized with the volume's address. The registration keeps its own check of the
+//! address mode the environment chose.
 
 use std::fmt::Display;
 use std::os::fd::AsFd;
@@ -12,8 +21,8 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, core_below, frames_held, inspection_arena, owner_lock, recorded, release,
-    started_within, startup_notice, torn_down,
+    Recorded, SPDK, core_below, inspection_arena, owner_lock, posture_admitted, recorded,
+    registration_refusal, release, started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
@@ -259,8 +268,10 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance,
         boot,
         nvme,
+        mark,
     } = recorded(host, lock)?;
     let device = Named::of(&nvme).map_err(|error| format!("mappings: {error:?}"))?;
+    let device = device.marked(mark);
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
@@ -282,7 +293,16 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result
         allow_no_iommu,
         || owner_lock(mappings),
         |lock, provenance, device, out| {
-            opened(&host, lock, provenance, device, allow_no_iommu.value, out)
+            let observed = || DmaObserved::read(&NativeDma);
+            opened(
+                &host,
+                lock,
+                provenance,
+                device,
+                allow_no_iommu.value,
+                observed,
+                out,
+            )
         },
     )
 }
@@ -302,7 +322,7 @@ pub(super) fn claimed(
     device: Named<'_>,
     out: &mut dyn Sink,
 ) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
-    DeviceClaim::acquire(host, device.entry()).map_err(|error| {
+    DeviceClaim::acquire_marked(host, device.entry(), device.mark()).map_err(|error| {
         let (judged, printed) = reported(out, provenance, device, Err(&error));
         printed.map(|()| judged)
     })
@@ -321,6 +341,7 @@ pub(super) fn opened(
     provenance: Provenance<'_>,
     device: Named<'_>,
     allow_no_iommu: bool,
+    observed: impl FnOnce() -> DmaObserved,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
     let claim = match claimed(host, provenance, device, out) {
@@ -330,7 +351,10 @@ pub(super) fn opened(
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
-    frames_held(DmaObserved::read(&NativeDma), allow_no_iommu)?;
+    // The policy and FRAME-HELD are held to the posture ahead of the arena and the environment: a start that ends
+    // here has built no arena, and the environment is not initialized with the volume's address.
+    let policy = DmaPolicy { allow_no_iommu };
+    posture_admitted(observed, policy)?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
     let config = EnvConfig {
         core,
@@ -341,12 +365,11 @@ pub(super) fn opened(
         Ok(env) => env,
         Err(error) => return Err(behind(error, release(arena)).into()),
     };
-    let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
-    {
+    let registration = match ArenaRegistration::register(&env, &arena, policy) {
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {}", error.refusal()),
+                registration_refusal(&error, allow_no_iommu),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),

@@ -147,8 +147,8 @@
 //!   Each of the three, a release's replay, a rollback's replay and a
 //!   bind's capture and move, takes the lock last, behind its owner lock
 //!   and each device lock that its release or bind holds, and acquires no
-//!   lock under it. It alone of this module's locks waits, so its holder
-//!   waits for no lock and a waiter holds only locks that refuse at once:
+//!   lock under it. It waits. Its holder waits for no lock, and a waiter
+//!   holds only its owner lock and device locks, which refuse at once:
 //!   it closes no cycle. A bind lets its hold go ahead of its own
 //!   rollback, whose replay takes the lock on another open file. Its
 //!   entry is held to one name ahead of the lock
@@ -158,8 +158,8 @@
 //!   the directory's entries are: where a mount makes the entry one file
 //!   with a lock the caller holds, the request ends at the wait's bound
 //!   with the `network` step failed, a replay's with its record kept, and
-//!   does not wait without end. It waits, where every other lock of
-//!   this module refuses at once: a refusal would come behind the driver
+//!   does not wait without end. It waits, where the owner lock and the
+//!   device locks refuse at once: a refusal would come behind the driver
 //!   restores, and would fail all releases but one where every owner of a
 //!   host is stopped at once. The wait ends at 180 seconds
 //!   ([`ROUTE_STEP_WAIT`]) with `TimedOut`, which fails the replay's
@@ -1027,15 +1027,13 @@ impl OwnerLock {
         Mappings::read_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 
-    /// [`mappings`](Self::mappings) with the SHA-256 of the bytes that read decoded, taken in the call that
-    /// decoded them. A release reads its record through this call, so the digest it reports is of the bytes
-    /// it decoded under this lock, and of no earlier and no later read (THE RELEASE'S RECORD).
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`mappings`](Self::mappings).
-    pub(crate) fn mappings_digested(&self) -> Result<(Mappings, String), MappingsError> {
-        Mappings::read_digested_in(&self.directory, OsStr::new(MAPPINGS_NAME), |_| true)
+    /// `mappings_digested_of` returns the record that `pin` holds and the SHA-256 digest of the exact bytes it
+    /// decoded.
+    pub(crate) fn mappings_digested_of(
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<(Mappings, String), MappingsError> {
+        Mappings::read_digested_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 }
 
@@ -1262,8 +1260,10 @@ impl DeviceLock {
 /// `dir`, making it where the first open fails, holds the opened directory to the checks of [`DeviceLock::acquire`],
 /// and opens the entry through that descriptor's `/proc/thread-self/fd` path: an entry that stands is pinned, its
 /// type is read on the pin and a regular file is opened for writing alone through the pin, and an absent entry is
-/// made with mode `0o600` by a create that fails where an entry stands by then. Each lock of the directory takes its
-/// lock on the file this returns, so each opens its entry in the checked directory.
+/// made with mode `0o600` by a create that fails where an entry stands by then. A device lock, the route-step lock
+/// and the table's `budgets.lock` each take their lock on the file this returns, so each opens its entry in the
+/// checked directory. A budget entry is a lock of the directory too, and the table opens it through a descriptor
+/// of its own (`table` of `owner_budgets.rs`).
 ///
 /// Callers supply a single normal path component as `name`: a canonical PCI address with `.lock`,
 /// [`ROUTE_STEP_LOCK`], or the table's `budgets.lock`.

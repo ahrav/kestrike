@@ -474,8 +474,7 @@ fn a_build_withdraws_the_earlier_executables_ahead_of_a_sync_that_fails() {
 }
 
 /// Mode 0300 lets a non-root owner remove entries but denies the read access needed to open the
-/// directory for a sync. A process with CAP_DAC_OVERRIDE can open the directory despite mode 0300,
-/// and the case then cannot detect an early sync.
+/// directory for a sync.
 #[test]
 fn a_build_withdraws_the_earlier_executables_where_no_directory_can_be_opened_for_a_sync() {
     let scratch = Scratch::new("unreadable");

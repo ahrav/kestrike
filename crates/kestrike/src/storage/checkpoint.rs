@@ -10,11 +10,9 @@
 //!   exact-version compare-and-swap, so no earlier write can commit after that success.
 //! - `QuarantineUntilBarrier`: a slot this tenure wrote that leaves the set, and the slot of a staged checkpoint
 //!   abandoned after a unit write, is quarantined for the rest of the tenure: an earlier attempt may still land on it,
-//!   and no in-tenure barrier ends such attempts. Under the preservation model's END premise the next tenure's fence
+//!   and no in-tenure barrier ends such attempts. Under the preservation model's END premise the next tenure's start
 //!   is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine, and the slot named at the tenure's
-//!   start, which no attempt of this tenure reached, leaves the set free. Each slot therefore takes at most one
-//!   exposed reservation per tenure, and a tenure of `K` slots publishes at most `K` captures; a longer tenure needs
-//!   an in-tenure barrier that frees the quarantine.
+//!   start, which no attempt of this tenure reached, leaves the set free.
 //! - `ReservedBeforeWrite`: [`StagedCheckpoint::new`] reserves one slot outside the set and the quarantine for one
 //!   stage, and a checkpoint-unit write is admitted only to the reserved slot of its own stage before
 //!   that stage's Publish, so no unit of a slot the store may name is written (`SlotNotOverwrittenWhileNamed`).
@@ -67,8 +65,8 @@ use super::record::Crc32c;
 use super::recovery::LoadLimits;
 use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted};
 pub use super::recovery::checkpoint::{
-    Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, Reread, SlotDecode,
-    SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
+    Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, ReadEnd, Reread,
+    SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
 use super::recovery::delta::blocks as delta_blocks;
 pub use super::recovery::delta::removes_a_block;
@@ -138,8 +136,7 @@ pub enum ReserveRefusal {
 
 impl PossiblyNamed {
     /// The set at a tenure's start under the volume's recorded `layout`, holding the slot `named` names, with no
-    /// slot quarantined: under the END premise the fence before the tenure's first medium command ended every
-    /// attempt of earlier tenures.
+    /// slot quarantined.
     /// The caller builds it from the value an own shard-record write committed at or after the fencing boundary:
     /// that success moved the record's version, so no write of an earlier tenure can commit a Publish after it.
     pub fn new(tenure: (Shard, u64), layout: Layout, named: Option<NamedCheckpoint>) -> Self {
@@ -940,11 +937,16 @@ fn suffix_floor(record: &ShardRecord) -> u64 {
 /// such a record can rebuild entries that the membership of the tenure of `session` does not count: those the
 /// conversion of that tenure's warm load omitted, those of a checkpoint unit that failed its checks at that load,
 /// and those of a suffix block that load took for the unflushed tail.
-fn inherited(record: &ShardRecord, session: u64) -> bool {
+pub(crate) fn inherited(record: &ShardRecord, session: u64) -> bool {
     record
         .checkpoint
         .is_some_and(|named| named.session != session)
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
+}
+
+pub(crate) fn certain_end(record: &ShardRecord, session: u64) -> u64 {
+    let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
+    own.map_or(record.cut, |own| own.certified.max(record.cut))
 }
 
 fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
@@ -1707,6 +1709,9 @@ pub enum ReaderRefusal {
 pub(crate) enum Plant {
     /// The reader loads nothing from a damaged slot and evicts every whole entry of its intact units.
     AllOrNothing,
+    /// The load opens with one retained entry missing.
+    OneShort,
+    Unconfirmed,
     /// A write whose outcome is unknown leaves the set as a refusal before sending does.
     AbandonUnknown,
     /// A chain rewrite past the cap drops its oldest suffix.
@@ -1737,6 +1742,11 @@ thread_local! {
 #[cfg(test)]
 fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+#[cfg(test)]
+pub(super) fn unconfirmed() -> bool {
+    planted(Plant::Unconfirmed)
 }
 
 /// Whether the `AbandonUnknown` plant is set; false outside tests.
@@ -1805,6 +1815,10 @@ pub struct SlotReader {
     failing: usize,
     split_windows: usize,
     read_alone: Vec<u32>,
+    /// The lowest unit and the lowest LSN that the reader left unread, each with the end that
+    /// [`finish`](Self::finish) names on the load.
+    first_unit: Left<u32>,
+    first_lsn: Left<u64>,
 }
 
 struct Split {
@@ -1816,15 +1830,18 @@ struct Split {
 
 impl Split {
     fn closed(&self) -> bool {
-        let open = |unit: &UnitRead| matches!(unit, UnitRead::Due(_) | UnitRead::Outstanding(_));
+        let open = |unit: &UnitRead| matches!(unit, UnitRead::Due(..) | UnitRead::Outstanding(..));
         !self.units.iter().any(open)
     }
 }
 
+/// `Due` and `Outstanding` hold the unit's failed reads alone and the end that the load names for the unit where no
+/// further read of it counts: that of its newest failed read alone; with none, that of the failed read of its window,
+/// [`ReadEnd::Unconfirmed`] in a confirming split, or [`ReadEnd::Late`] past the deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnitRead {
-    Due(u32),
-    Outstanding(u32),
+    Due(u32, ReadEnd),
+    Outstanding(u32, ReadEnd),
     Read,
     Lost,
     Unread,
@@ -1832,8 +1849,27 @@ enum UnitRead {
 
 enum Ended {
     Read(Vec<u8>),
-    Failed,
-    Unreadable,
+    Failed(ReadEnd),
+    Unreadable(ReadEnd),
+}
+
+/// The lowest unit or LSN that the reader left unread and the end it names for that place. It holds one entry whatever
+/// the number of failed reads (BOUNDED).
+struct Left<T>(Option<(T, ReadEnd)>);
+
+impl<T: Copy + Ord> Left<T> {
+    fn leave(&mut self, at: T, end: ReadEnd) {
+        if self.0.is_none_or(|(lowest, _)| at < lowest) {
+            self.0 = Some((at, end));
+        }
+    }
+
+    /// The end held for `lowest`, the load's lowest unread place. `None` where the reader did not leave that place
+    /// unread: its two completed reads returned other bytes.
+    fn end_of(&self, lowest: Option<T>) -> Option<ReadEnd> {
+        let held = self.0.filter(|&(at, _)| Some(at) == lowest);
+        held.map(|(_, end)| end)
+    }
 }
 
 impl SlotReader {
@@ -2011,6 +2047,8 @@ impl SlotReader {
             failing: 0,
             split_windows: 0,
             read_alone: Vec::new(),
+            first_unit: Left(None),
+            first_lsn: Left(None),
         })
     }
 
@@ -2025,12 +2063,14 @@ impl SlotReader {
         if now <= self.until || self.budget.is_none() {
             return;
         }
-        self.hold();
         for unit in self.splits.iter_mut().flat_map(|split| &mut split.units) {
-            if let UnitRead::Outstanding(failures) = unit {
-                *failures = (*failures).max(1);
+            match unit {
+                UnitRead::Due(0, end) => *end = ReadEnd::Late,
+                UnitRead::Outstanding(failures @ 0, end) => (*failures, *end) = (1, ReadEnd::Late),
+                _ => {}
             }
         }
+        self.hold();
     }
 
     pub(in crate::storage) fn read_alone(&self) -> &[u32] {
@@ -2106,13 +2146,13 @@ impl SlotReader {
         if self.flight.len() + self.blocks.len() >= READ_DEPTH {
             return None;
         }
-        let due = |unit: &UnitRead| matches!(unit, UnitRead::Due(_));
+        let due = |unit: &UnitRead| matches!(unit, UnitRead::Due(..));
         let split = (self.splits.iter_mut()).find(|split| split.units.iter().any(due))?;
         let at = split.units.iter().position(due)?;
-        let UnitRead::Due(failures) = split.units[at] else {
+        let UnitRead::Due(failures, end) = split.units[at] else {
             return None;
         };
-        split.units[at] = UnitRead::Outstanding(failures);
+        split.units[at] = UnitRead::Outstanding(failures, end);
         let unit = IO_UNIT as u64;
         let byte = self.start + (u64::from(split.first) + at as u64) * unit;
         let range = DeviceRange::new(byte, unit as u32).expect("a slot read is in range");
@@ -2128,14 +2168,14 @@ impl SlotReader {
         self.split_windows <= SPLIT_WINDOWS
     }
 
-    fn split(&mut self, first: u32, count: u32) -> Taken {
+    fn split(&mut self, first: u32, count: u32, end: ReadEnd) -> Taken {
         let len = count as usize * UNIT_LEN;
         let mut bytes = self.decode.spare();
         bytes.reserve_exact(len);
         bytes.resize(len, 0);
         let due = match count {
-            1 => self.failed_alone(0),
-            _ => UnitRead::Due(0),
+            1 => self.failed_alone(first, 0, end),
+            _ => UnitRead::Due(0, end),
         };
         self.splits.push(Split {
             first,
@@ -2146,39 +2186,50 @@ impl SlotReader {
         self.settled(self.splits.len() - 1)
     }
 
-    fn failed_alone(&mut self, failures: u32) -> UnitRead {
+    fn failed_alone(&mut self, unit: u32, failures: u32, end: ReadEnd) -> UnitRead {
         self.failing += usize::from(failures == 0);
         let cap = LOST_UNITS.min(self.read_len as usize / IO_UNIT);
-        match self.budget {
+        let read = match self.budget {
             Some(budget) if self.failing <= cap => match failures + 1 >= budget {
                 true => UnitRead::Lost,
-                false => UnitRead::Due(failures + 1),
+                false => return UnitRead::Due(failures + 1, end),
             },
             _ => UnitRead::Unread,
-        }
+        };
+        self.first_unit.leave(unit, end);
+        read
     }
 
     fn hold(&mut self) {
         self.budget = None;
-        for unit in self.splits.iter_mut().flat_map(|split| &mut split.units) {
-            if let UnitRead::Due(_) = unit {
-                *unit = UnitRead::Unread;
+        for split in &mut self.splits {
+            for (unit, read) in (split.first..).zip(&mut split.units) {
+                if let UnitRead::Due(_, end) = *read {
+                    self.first_unit.leave(unit, end);
+                    *read = UnitRead::Unread;
+                }
             }
         }
     }
 
     fn unit_ended(&mut self, at: usize, place: usize, ended: Ended) -> Taken {
         let split = &mut self.splits[at];
-        let UnitRead::Outstanding(failures) = split.units[place] else {
+        let UnitRead::Outstanding(failures, earlier) = split.units[place] else {
             unreachable!("a terminal names a unit read that is outstanding")
+        };
+        let unit = split.first + place as u32;
+        let mut unread = |end| {
+            self.first_unit.leave(unit, end);
+            UnitRead::Unread
         };
         let read = match ended {
             Ended::Read(bytes) if failures == 0 && bytes.len() >= UNIT_LEN => {
                 split.bytes[place * UNIT_LEN..][..UNIT_LEN].copy_from_slice(&bytes[..UNIT_LEN]);
                 UnitRead::Read
             }
-            Ended::Unreadable if !split.confirms => self.failed_alone(failures),
-            Ended::Read(_) | Ended::Failed | Ended::Unreadable => UnitRead::Unread,
+            Ended::Unreadable(end) if !split.confirms => self.failed_alone(unit, failures, end),
+            Ended::Read(_) => unread(earlier),
+            Ended::Failed(end) | Ended::Unreadable(end) => unread(end),
         };
         self.splits[at].units[place] = read;
         self.settled(at)
@@ -2219,12 +2270,8 @@ impl SlotReader {
     }
 
     fn confirm_alone(&mut self, first: u32, count: u32, alone: Alone) -> Option<DeviceRange> {
-        let due = match self.budget {
-            Some(_) => UnitRead::Due(0),
-            None => UnitRead::Unread,
-        };
         let class = |unit: u32| match unit {
-            unit if alone.failed.contains(&unit) => due,
+            unit if alone.failed.contains(&unit) => UnitRead::Due(0, ReadEnd::Unconfirmed),
             unit if alone.lost.contains(&unit) => UnitRead::Lost,
             unit if alone.unread.contains(&unit) => UnitRead::Unread,
             _ => UnitRead::Read,
@@ -2236,6 +2283,9 @@ impl SlotReader {
             units,
             confirms: true,
         });
+        if self.budget.is_none() {
+            self.hold();
+        }
         self.unit_read()
     }
 
@@ -2291,7 +2341,10 @@ impl SlotReader {
             let (_, lsn) = self.blocks.swap_remove(at);
             let bytes = match ended {
                 Ended::Read(bytes) => bytes,
-                Ended::Failed | Ended::Unreadable => Vec::new(),
+                Ended::Failed(end) | Ended::Unreadable(end) => {
+                    self.first_lsn.leave(lsn, end);
+                    Vec::new()
+                }
             };
             self.decode.blocks(lsn, u64::from(count), bytes);
             return Taken::Replay;
@@ -2305,7 +2358,7 @@ impl SlotReader {
         let first = ((at - self.start) / IO_UNIT as u64) as u32;
         let place = |split: &Split| {
             let place = first.checked_sub(split.first)? as usize;
-            let outstanding = matches!(split.units.get(place)?, UnitRead::Outstanding(_));
+            let outstanding = matches!(split.units.get(place)?, UnitRead::Outstanding(..));
             (count == 1 && outstanding).then_some(place)
         };
         let unit =
@@ -2320,10 +2373,11 @@ impl SlotReader {
                 }
                 bytes
             }
-            Ended::Unreadable if self.admits_split(first, count) => {
-                return self.split(first, count);
+            Ended::Unreadable(end) if self.admits_split(first, count) => {
+                return self.split(first, count, end);
             }
-            Ended::Failed | Ended::Unreadable => {
+            Ended::Failed(end) | Ended::Unreadable(end) => {
+                self.first_unit.leave(first, end);
                 self.hold();
                 Vec::new()
             }
@@ -2341,7 +2395,7 @@ impl SlotReader {
         bytes: &[u8],
     ) -> Option<crate::index::KeyPair> {
         let unsettled = range.start() == self.start && !self.decode.settled();
-        let counts = |split: &Split| matches!(split.units[0], UnitRead::Outstanding(0));
+        let counts = |split: &Split| matches!(split.units[0], UnitRead::Outstanding(0, _));
         let unsettled =
             unsettled && (self.splits.iter().filter(|split| split.first == 0)).all(counts);
         let unit = bytes.get(..IO_UNIT).filter(|_| unsettled)?;
@@ -2372,18 +2426,22 @@ impl SlotReader {
         self.completed(range, copy)
     }
 
-    /// [`completed`](Self::completed) of a read of `range` the device failed: each of its units or blocks counts as
-    /// unread, and the return and the reservation follow `completed`.
-    pub fn failed(&mut self, range: DeviceRange) -> Taken {
+    /// [`completed`](Self::completed) of a read of `range` that ended `end` without its bytes: each of its units or
+    /// blocks counts as unread, the reader keeps `end` where it leaves the lowest of them unread, and the return and
+    /// the reservation follow `completed`.
+    pub fn failed(&mut self, range: DeviceRange, end: ReadEnd) -> Taken {
         #[cfg(test)]
         FAILED_READS.with(|failed| failed.set(failed.get() + 1));
-        self.ended(range, Ended::Failed)
+        self.ended(range, Ended::Failed(end))
     }
 
-    pub(in crate::storage) fn unreadable(&mut self, range: DeviceRange) -> Taken {
+    /// [`failed`](Self::failed) for a read whose `end` is the status Unrecovered Read Error, which the reader follows
+    /// by reads of single units where [`admits_split`](Self::admits_split) or [`failed_alone`](Self::failed_alone)
+    /// admits one.
+    pub(in crate::storage) fn unreadable(&mut self, range: DeviceRange, end: ReadEnd) -> Taken {
         #[cfg(test)]
         FAILED_READS.with(|failed| failed.set(failed.get() + 1));
-        self.ended(range, Ended::Unreadable)
+        self.ended(range, Ended::Unreadable(end))
     }
 
     /// The decode, whose jobs the caller runs on the recovery helpers.
@@ -2401,19 +2459,28 @@ impl SlotReader {
     /// the intact units the suffix left in place and the suffix's live entries under the guard's verdict.
     /// `None` when a helper failed a job or the allocator refused a guard, a window's chunks, a destination's room or a
     /// seal's scratch, so the caller keeps the record.
+    /// The load names what left its lowest unread unit unread, and how the read that left its suffix's lowest missed
+    /// LSN unread ended ([`SlotLoad::first_unit_read`]).
     #[must_use]
     pub fn finish(self) -> Option<SlotLoad> {
         debug_assert!(self.done(), "the reader finishes after its last read");
+        let mut slot = self.decode.finish()?;
+        slot.first_unit_read = self.first_unit.end_of(slot.first_unread_unit());
+        slot.first_lsn_read = self.first_lsn.end_of(slot.suffix.first_missed);
         #[cfg(test)]
-        if planted(Plant::AllOrNothing) {
-            let mut slot = self.decode.finish()?;
-            if let Some(damage) = &slot.damage {
-                let alarm = damage.alarm();
-                slot.replace_verdict(alarm, None);
-            }
-            return Some(slot);
+        if planted(Plant::AllOrNothing)
+            && let Some(damage) = &slot.damage
+        {
+            let alarm = damage.alarm();
+            slot.replace_verdict(alarm, None);
         }
-        self.decode.finish()
+        #[cfg(test)]
+        if planted(Plant::OneShort)
+            && let Some(chunk) = slot.shards.iter_mut().flatten().next()
+        {
+            *chunk = chunk.clone().without(&[0]);
+        }
+        Some(slot)
     }
 }
 
