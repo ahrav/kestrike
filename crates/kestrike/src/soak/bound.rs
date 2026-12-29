@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::marked::{POOL, held_files, under_mark, unmarked};
+use super::marked::{POOL, held_files, library_held, under_mark, unmarked};
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
@@ -1032,6 +1032,17 @@ pub(super) trait Attaching<'l, P: Platform, N: Native> {
     fn first_shape(&self) -> AttachShape;
 }
 
+pub(super) fn registered<'a, P: Platform>(
+    env: &'a Environment,
+    arena: &'a BufferArena<P>,
+    policy: DmaPolicy,
+    files: Option<&HeldStart>,
+) -> Result<ArenaRegistration<'a>, String> {
+    files.map_or(Ok(()), library_held)?;
+    ArenaRegistration::register(env, arena, policy)
+        .map_err(|error| registration_refusal(&error, policy.allow_no_iommu))
+}
+
 pub(super) fn first_build<'l, P: Platform, N: Native>(
     steps: &mut impl Attaching<'l, P, N>,
 ) -> Result<(AttachShape, Storage<P>, BufferArena<P>), String> {
@@ -1070,8 +1081,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         env: &'a Environment,
         arena: &'a BufferArena<LinuxPlatform>,
     ) -> Result<ArenaRegistration<'a>, String> {
-        ArenaRegistration::register(env, arena, self.policy)
-            .map_err(|error| registration_refusal(&error, self.policy.allow_no_iommu))
+        registered(env, arena, self.policy, self.files)
     }
 
     fn attach(
