@@ -584,12 +584,18 @@ impl<'t> ExtentAllocator<'t> {
     }
 
     #[inline(always)]
+    pub(super) fn half_of_unit(&self) -> impl Fn(u64) -> usize + use<> {
+        let offset = self.offset_units();
+        move |unit| parts::half(offset, unit)
+    }
+
+    #[inline(always)]
     pub(super) fn part_range(&self) -> impl Fn(u64) -> (u64, u64) + use<> {
         let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
         parts::part_range(units, self.offset_units(), count)
     }
 
-    /// Counts one record more out in the part that holds `unit`: a record whose units are placed there and whose slot is filling. The count stops at 255. It orders the parts for a new record and decides nothing else, and a volume of one part counts nothing.
+    /// On a multipart volume, a record with a filling slot contributes one to each of two counts: the count for the part containing `unit` and the count for `unit`'s half of the device-address period. Each count saturates at 255. The allocator uses these counts to rank runs for a new record.
     pub(crate) fn record_out(&mut self, unit: u64) {
         self.count_out(unit, u8::saturating_add);
     }
@@ -609,6 +615,8 @@ impl<'t> ExtentAllocator<'t> {
         let part = self.part_of_unit()(unit);
         out[part] = step(out[part], 1);
         self.root.cursor = u64::from_le_bytes(out);
+        let half = &mut self.root.index.halves[self.half_of_unit()(unit)];
+        *half = step(*half, 1);
     }
 
     /// Each part's count of records out, part 0 first; zeros on a volume of one part.
@@ -837,7 +845,8 @@ impl<'t> ExtentAllocator<'t> {
         };
         self.root.ledger = ledger;
         if self.root.parts > 1 {
-            self.root.index.next = (self.part_of_unit()(start) as u32 + 1) % self.root.parts;
+            let next = (self.part_of_unit()(start) as u32 + 1) % self.root.parts;
+            self.root.index.next = next as u16;
         }
         self.debug_check_placeable();
         debug_assert!(

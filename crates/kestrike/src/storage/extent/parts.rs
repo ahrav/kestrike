@@ -40,6 +40,12 @@ pub(crate) fn part_begin(payload_units: u64, offset_units: u64, count: u64, part
     part * part_stride(payload_units, count) - shift
 }
 
+/// `offset_units` locates the payload's first unit on the device. `half` returns 0 when payload unit `unit` falls in the lower half of the device-address period and 1 when it falls in the upper half.
+#[inline(always)]
+pub(crate) fn half(offset_units: u64, unit: u64) -> usize {
+    usize::from((offset_units + unit) % PERIOD_UNITS >= PERIOD_UNITS / 2)
+}
+
 /// The number of the part that holds a unit of the payload in `count` parts from [`part_count`] above 1, under the rule of [`part_begin`], as a function of the unit that holds the stride.
 #[inline(always)]
 pub(crate) fn part_index(

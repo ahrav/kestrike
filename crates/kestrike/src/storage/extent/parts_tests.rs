@@ -651,8 +651,9 @@ fn the_turn_reaches_a_part_whose_long_runs_stand_in_an_earlier_leaf() {
 }
 
 /// Eight parts of a fresh volume hold one run each: parts 1 to 6 a stride, part 0 three units less, part 7 the
-/// rest. With a record out in parts 6 and 5, a new record goes to part 4, the longest run among the parts with
-/// none out; with one out in every part but part 7, it goes to part 7, the shortest. With two out in parts 0 to
+/// rest. With a record out in parts 6 and 5, a new record goes to part 3, the longest run among the parts with
+/// zero records out across their half of the period; with one record out in each of parts 0 through 6, the allocator selects part 7,
+/// the shortest. With two out in parts 0 to
 /// 6 and one in part 7 it goes to part 7 again, and with every part at two it goes to part 6, the most units
 /// among equals.
 #[test]
@@ -663,7 +664,7 @@ fn a_new_record_goes_to_the_part_with_the_fewest_records_out_and_then_the_most_u
     allocator.record_out(part(6));
     allocator.record_out(part(5) + 1000);
     assert_eq!(allocator.records_out(), [0, 0, 0, 0, 0, 1, 1, 0]);
-    assert_eq!(reserve(&mut allocator, 59), Some(part(4)));
+    assert_eq!(reserve(&mut allocator, 59), Some(part(3)));
     for index in 0..5 {
         allocator.record_out(part(index));
     }
@@ -674,6 +675,25 @@ fn a_new_record_goes_to_the_part_with_the_fewest_records_out_and_then_the_most_u
     assert_eq!(allocator.records_out(), [2, 2, 2, 2, 2, 2, 2, 1]);
     assert_eq!(reserve(&mut allocator, 59), Some(part(7) + 59));
     allocator.record_out(part(7));
+    assert_eq!(reserve(&mut allocator, 59), Some(part(6)));
+    allocator.check(METADATA_UNITS);
+}
+
+#[test]
+fn a_new_record_goes_to_the_half_with_the_fewer_records_out() {
+    let part = |part: u64| (part * STRIDE).saturating_sub(3);
+    let mut tables = Tables::new(UNITS, 4096);
+    let mut allocator = tables.parted(8);
+    allocator.record_out(part(6));
+    allocator.record_out(part(6));
+    assert_eq!(reserve(&mut allocator, 59), Some(part(3)));
+    (0..3).for_each(|_| allocator.record_out(part(0)));
+    assert_eq!(reserve(&mut allocator, 59), Some(part(5)));
+    allocator.record_out(part(5));
+    assert_eq!(reserve(&mut allocator, 59), Some(part(4)));
+    for unit in [part(6), part(6), part(0), part(0), part(0), part(5)] {
+        allocator.record_in(unit);
+    }
     assert_eq!(reserve(&mut allocator, 59), Some(part(6)));
     allocator.check(METADATA_UNITS);
 }

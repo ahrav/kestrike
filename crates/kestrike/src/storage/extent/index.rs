@@ -156,10 +156,11 @@ pub(crate) struct IndexHeads {
     pub(super) capacity: u64,
     spare: u32,
     /// On a multipart volume, `next` is the part index following the last placement, modulo the part count. [`ExtentAllocator::index_part_fit`] breaks ties in records-out counts by scanning in ascending index order from `next`, wrapping to zero.
-    pub(super) next: u32,
+    pub(super) next: u16,
+    /// When run ranking uses both counts, the half count breaks ties in the part count.
+    pub(super) halves: [u8; 2],
 }
 
-// `next` occupies four bytes of alignment padding after `spare`, preserving the size of `IndexHeads`.
 const _: () = assert!(size_of::<IndexHeads>() == 2 * 4 * TREES + TREES + 8 * MASK_WORDS + 24);
 
 impl Default for IndexHeads {
@@ -173,6 +174,7 @@ impl Default for IndexHeads {
             capacity: 0,
             spare: NONE,
             next: 0,
+            halves: [0; 2],
         }
     }
 }
@@ -489,7 +491,7 @@ impl ExtentAllocator<'_> {
             .unwrap_or(first)
     }
 
-    /// Selection reuses the leaf visit counted by [`index_part_fit`](Self::index_part_fit). With `by_count` set, `fewest_out` considers runs that fit `n` units and prefers the part with the fewest records out. An exact tree breaks ties by lowest start. Tree 0 breaks ties by greatest counted length, then largest key. Counted length equals the keyed length except for a run ending at `payload_units`, which counts through the last part's even end (exclusive). With `by_count` clear, `fewest_out` selects the lowest start in an exact tree or the largest key in tree 0. A tree 0 leaf whose largest key is too short yields `None`.
+    /// Selection reuses the leaf visit counted by [`index_part_fit`](Self::index_part_fit). With `by_count` set, `fewest_out` considers runs that fit `n` units and prefers the part with the fewest records out, then the half of the device-address period with the fewest records out. An exact tree breaks ties by lowest start. Tree 0 breaks ties by greatest counted length, then largest key. Counted length equals the keyed length except for a run ending at `payload_units`, which counts through the last part's even end (exclusive). With `by_count` clear, `fewest_out` selects the lowest start in an exact tree or the largest key in tree 0. A tree 0 leaf whose largest key is too short yields `None`.
     #[inline(always)]
     fn fewest_out(&self, tree: usize, leaf: u32, n: u64) -> Option<Found> {
         let keys = &self.nodes[leaf as usize];
@@ -498,14 +500,19 @@ impl ExtentAllocator<'_> {
         let counts = self.root.cursor != 0;
         if self.by_count && (counts || tree == 0) {
             let out = self.root.cursor.to_le_bytes();
-            let part = self.part_of_unit();
+            let halves = self.root.index.halves;
+            let (part, half) = (self.part_of_unit(), self.half_of_unit());
             let end = self.root.payload_units;
             let even = self.part_begin(self.root.parts.into());
+            let floor = (0, halves[0].min(halves[1]));
             let mut least = None;
             for step in 0..=last {
                 let index = if tree == 0 { last - step } else { step };
                 let (start, keyed) = key_run(keys.0[index]);
-                let count = if counts { out[part(start)] } else { 0 };
+                let count = match counts {
+                    true => (out[part(start)], halves[half(start)]),
+                    false => (0, 0),
+                };
                 let counted = match tree == 0 && start + keyed == end {
                     true => even.saturating_sub(start),
                     false => keyed,
@@ -513,7 +520,7 @@ impl ExtentAllocator<'_> {
                 let rank = (count, Reverse(counted));
                 if keyed >= n && least.is_none_or(|least| rank < least) {
                     (least, at) = (Some(rank), index);
-                    if count == 0 && tree != 0 {
+                    if count == floor && tree != 0 {
                         break;
                     }
                 }
