@@ -12,7 +12,7 @@ type Unit = Box<[u8; IO_UNIT]>;
 type Row<'u> = (&'static str, u64, Vec<Suffix>, Vec<(u64, &'u Unit)>, u64);
 
 /// The blocks of the journal's region.
-pub(super) const REGION: u64 = 4;
+const REGION: u64 = 4;
 /// A session behind [`SESSION`] in its generation.
 const LATER: u64 = SESSION + 2;
 
@@ -167,12 +167,17 @@ fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_fi
     }
 }
 
-/// A count states no figure for a block that no read returned, and a restart whose record names no checkpoint begins
-/// none, so the survey of its cold open is copied nowhere.
+/// A count states no figure for a block that no read returned, takes no read ahead of the journal's region or past
+/// it, and is begun by no restart whose record names no checkpoint, so the survey of a cold open is copied nowhere.
 #[test]
 fn a_block_that_no_read_returned_and_a_record_with_no_checkpoint_give_no_count() {
     let record = loaded(0, &[suffix(SESSION, 0, 2, 2)]);
     let replayed = begun(&record);
+    let (first, last) = (at(0), at(REGION - 1));
+    let ahead = DeviceRange::new(first.start() - IO_UNIT as u64, IO_UNIT as u32).unwrap();
+    let past = DeviceRange::new(last.end(), IO_UNIT as u32).unwrap();
+    let taken = [ahead, first, last, past].map(|device| replayed.takes(device));
+    assert_eq!(taken, [false, true, true, false]);
     replayed.read(at(0), &two_fills(SESSION, 0)[..]);
     assert_eq!(replayed.counted(&record), None);
 

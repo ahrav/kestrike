@@ -2,15 +2,15 @@ use std::rc::Rc;
 
 use super::super::cell::cap::Capped;
 use super::relay::{Relayed, Sampled};
-use super::replayed_tests::{REGION, at, begun, loaded, suffix, two_fills};
+use super::replayed_tests::{at, begun, loaded, suffix, two_fills};
 use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{
     Fault, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
 };
 use crate::storage::recovery::delta_tests::SESSION;
 use crate::storage::{
-    CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk, Fenced, PoolKind, QuiesceStatus,
-    ReservationCommand,
+    CommandToken, Completion, CompletionSink, DeviceRange, DeviceStatus, Disk, Fenced, PoolKind,
+    QuiesceStatus, ReservationCommand,
 };
 
 const BLOCK: u32 = 4096;
@@ -95,32 +95,21 @@ fn pick(disk: &mut Relayed<SimDisk>) {
     disk.pick_completions(&mut CompletionSink::new(&mut scratch, 1));
 }
 
-/// The relay hands the count the bytes of a read of the journal once its completion states the whole transfer, and
-/// of no other read. The device is modeled and moves no byte of memory, so each row's buffer holds a block of two
-/// records from the start, and a row that takes the bytes of a failed read, of a short one, of one outside the
-/// journal or of one that a stop ended counts them. Behind the false stop the device still reports the read, with
-/// the buffer kept alive here.
+/// The relay hands the count the bytes of a read of the journal once its completion states the whole transfer. The
+/// device is modeled and moves no byte of memory, so each row's buffer holds a block of two records from the start,
+/// and a row that takes the bytes of a failed read, of a short one or of one that a stop ended counts them. Behind
+/// the false stop the device still reports the read, with the buffer kept alive here.
 #[test]
 fn the_relay_hands_the_count_the_bytes_of_a_whole_read_of_the_journal_alone() {
-    let journal = at(0);
-    let ahead = DeviceRange::new(journal.start() - u64::from(BLOCK), BLOCK).unwrap();
-    let past = DeviceRange::new(at(REGION - 1).end(), BLOCK).unwrap();
+    let device = at(0);
     let failed = Fault::Status(DeviceStatus::Kernel(-5));
     let rows = [
-        ("a whole read", journal, None, false, Some(2)),
-        ("a failed read", journal, Some(failed), false, None),
-        (
-            "a short read",
-            journal,
-            Some(Fault::Short { units: 0 }),
-            false,
-            None,
-        ),
-        ("a read ahead of the journal", ahead, None, false, None),
-        ("a read past the journal", past, None, false, None),
-        ("a read behind a stop", journal, None, true, None),
+        ("a whole read", None, false, Some(2)),
+        ("a failed read", Some(failed), false, None),
+        ("a short read", Some(Fault::Short { units: 0 }), false, None),
+        ("a read behind a stop", None, true, None),
     ];
-    for (name, device, fault, stops, expected) in rows {
+    for (name, fault, stops, expected) in rows {
         let arena = crate::storage::gate_fixture::arena();
         let modeled = Mode::Modeled {
             backing_len: arena.backing().extent(),
@@ -155,37 +144,49 @@ fn the_relay_hands_the_count_the_bytes_of_a_whole_read_of_the_journal_alone() {
 
 /// A pick of the inner driver that unwinds behind its pushes has made each pushed completion's one report. While a
 /// read of the journal is outstanding the relay stages the pick's completions, and its caller still finds in its
-/// sink what the driver pushed there; a later pick delivers the one the sink had no room for, once, and the relay
-/// takes that one's bytes for no count.
+/// sink what the driver pushed there, each with its status; a later pick delivers the one the sink had no room for,
+/// once, and the relay takes that one's bytes for no count. A cut's armed ring changes none of it.
 #[test]
 fn a_pick_that_unwinds_beside_a_read_of_the_journal_leaves_what_it_pushed_in_the_caller_s_sink() {
-    let (disk, control) = simulated();
-    let capped = Capped::new(disk, 32 * u64::from(BLOCK))
-        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
-    let record = loaded(1, &[suffix(SESSION, 1, 1, 2)]);
-    let replayed = Rc::new(begun(&record));
-    let mut disk = Relayed::tapped(capped, None, Rc::clone(&replayed));
-    let arena = crate::storage::gate_fixture::arena();
-    let buffers = [0, 1].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
-    let tokens = [1, 2].map(CommandToken::from_raw);
-    for ((token, buffer), lsn) in tokens.iter().zip(&buffers).zip(0..) {
-        // SAFETY: The simulated device writes each buffer only during driver and control calls on this thread. Both buffers outlive the picks of their completions below, and no reference to their bytes is formed.
-        unsafe { disk.submit_read(*token, at(lsn), buffer.range(BLOCK).unwrap()) }.unwrap();
-        control.post(*token);
+    for ringed in [false, true] {
+        let setup = crate::bind::authority_tests::owner_setup();
+        if ringed {
+            let text = r#"{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","fills":7,"rated":{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32},"ring":{"end_fulls":null,"tell":null}}"#;
+            std::fs::write(setup.state.join(super::cut::ARMING), text).unwrap();
+        }
+        let arming = super::cut::armed_in(&setup.state, 1, &("r".to_owned(), 3)).unwrap();
+        assert_eq!(arming.is_some(), ringed);
+        let (disk, control) = simulated();
+        let capped = Capped::new(disk, 32 * u64::from(BLOCK))
+            .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+        let record = loaded(1, &[suffix(SESSION, 1, 1, 2)]);
+        let replayed = Rc::new(begun(&record));
+        let mut disk = Relayed::tapped(capped, None, Rc::clone(&replayed));
+        let arena = crate::storage::gate_fixture::arena();
+        let buffers = [0, 1].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+        let tokens = [1, 2].map(CommandToken::from_raw);
+        for ((token, buffer), lsn) in tokens.iter().zip(&buffers).zip(0..) {
+            // SAFETY: The simulated device writes each buffer only during driver and control calls on this thread. Both buffers outlive the picks of their completions below, and no reference to their bytes is formed.
+            unsafe { disk.submit_read(*token, at(lsn), buffer.range(BLOCK).unwrap()) }.unwrap();
+            control.post(*token);
+        }
+        let mut poll = |unwinds: bool| {
+            control.unwind_next(unwinds.then_some(Unwind::Pushed));
+            let mut picked = Vec::with_capacity(1);
+            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                disk.pick_completions(&mut CompletionSink::new(&mut picked, 1));
+            }));
+            (polled.is_err(), picked)
+        };
+        let whole = |token| Completion {
+            token,
+            status: DeviceStatus::Kernel(4096),
+        };
+        assert_eq!(poll(true), (true, vec![whole(tokens[0])]), "{ringed}");
+        assert_eq!(poll(false), (false, vec![whole(tokens[1])]), "{ringed}");
+        assert_eq!(replayed.counted(&record), None, "{ringed}");
+        drop(buffers);
     }
-    let mut poll = |unwinds: bool| {
-        control.unwind_next(unwinds.then_some(Unwind::Pushed));
-        let mut picked = Vec::with_capacity(1);
-        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            disk.pick_completions(&mut CompletionSink::new(&mut picked, 1));
-        }));
-        let tokens: Vec<_> = picked.iter().map(|done| done.token).collect();
-        (polled.is_err(), tokens)
-    };
-    assert_eq!(poll(true), (true, vec![tokens[0]]));
-    assert_eq!(poll(false), (false, vec![tokens[1]]));
-    assert_eq!(replayed.counted(&record), None);
-    drop(buffers);
 }
 
 #[test]
