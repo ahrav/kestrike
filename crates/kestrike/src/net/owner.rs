@@ -4216,7 +4216,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             None => places,
         });
         let places = self.keep_places(places, holds, &mut outcomes, now_us);
-        self.settle_data(places, resent, &mut outcomes, now_us);
+        if places.iter().any(Option::is_some) || resent.iter().any(Option::is_some) {
+            self.settle_data(places, resent, &mut outcomes, now_us);
+        }
         outcomes
     }
 
