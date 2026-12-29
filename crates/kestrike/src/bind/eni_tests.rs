@@ -2349,25 +2349,48 @@ fn a_read_s_wait_ends_ahead_of_its_proxy_listing_s_start_so_its_runs_keep_their_
 /// A wait that ends ahead of a read's instant refuses the read with `neighbors` ahead of its proxy listing's
 /// start: the read starts no program and so feeds no listing. The read ahead of the solicitation, whose instant
 /// has come when it is asked, starts its two programs, and the round's first read, whose wait ends early, starts
-/// none. The hop's entry stands reachable from its solicitation on, so a read that went on behind such a wait
-/// would resolve the hop ahead of its instant, and one that started its proxy listing ahead of the wait would
-/// leave a third program started.
+/// none. That wait asks for 1 ms. In the first row it ends with the clock where it stood, and in the second with
+/// the clock 999 microseconds on, one microsecond ahead of the instant: a read that asked only whether its wait
+/// moved the clock, or that counted what the wait left of its interval in whole milliseconds, would take the
+/// second wait as run out. The hop's entry stands reachable from its solicitation on, so a read that went on
+/// behind such a wait would resolve the hop ahead of its instant, and one that started its proxy listing ahead of
+/// the wait would leave a third program started.
 #[test]
 fn a_wait_that_ends_ahead_of_a_read_s_instant_refuses_the_read_with_no_listing_started() {
+    // The interval of the wait ahead of a round's first read of the neighbor table.
+    const WAIT: Duration = Duration::from_millis(1);
     let hop = Ipv4Addr::new(10, 0, 1, 9);
-    let (fixture, kernel, eni) = resolving("");
-    kernel.answers.borrow_mut().insert(hop, "0a:00:00:00:01:09");
-    kernel.settle_ends_early.set(true);
-    assert_eq!(
-        fixture.host.next_hops(&kernel, &eni, &[hop]),
-        Err(EniError::Unverifiable("neighbors"))
-    );
-    assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
-    assert_eq!(
-        *kernel.starts.borrow(),
-        ["ip -4 -json -N -batch -"; 2],
-        "the programs the resolution started"
-    );
+    for progress in [Duration::ZERO, Duration::from_micros(999)] {
+        let (fixture, kernel, eni) = resolving("");
+        let kernel = std::rc::Rc::new(kernel);
+        kernel.answers.borrow_mut().insert(hop, "0a:00:00:00:01:09");
+        if progress.is_zero() {
+            kernel.settle_ends_early.set(true);
+        } else {
+            // The fake's wait moves its clock by the whole interval and then runs the next of these
+            // steps, which takes the clock back by what the row's wait falls short.
+            let (fake, short) = (std::rc::Rc::clone(&kernel), WAIT - progress);
+            let fall_short = move || fake.clock.set(fake.clock.get() - short);
+            kernel.on_settle.borrow_mut().push(Box::new(fall_short));
+        }
+        let from = kernel.now();
+        assert_eq!(
+            fixture.host.next_hops(&*kernel, &eni, &[hop]),
+            Err(EniError::Unverifiable("neighbors")),
+            "a wait of {WAIT:?} that ends {progress:?} on"
+        );
+        assert_eq!(
+            kernel.now() - from,
+            progress,
+            "premise: the clock's progress across the resolution is that of its one wait"
+        );
+        assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
+        assert_eq!(
+            *kernel.starts.borrow(),
+            ["ip -4 -json -N -batch -"; 2],
+            "the programs the resolution started beside a wait that ends {progress:?} on"
+        );
+    }
 }
 
 /// A proxy entry for a hop refuses it as `Neighbor`, alone or beside an
