@@ -48,6 +48,16 @@ pub(super) mod json;
 pub(super) mod ledger;
 #[cfg(test)]
 mod ledger_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the command that runs the shipped owner in the cell alone calls the load"
+    )
+)]
+pub(super) mod loads;
+#[cfg(test)]
+mod loads_tests;
 pub(super) mod measure;
 #[cfg(test)]
 mod measure_steps_tests;
