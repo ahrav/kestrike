@@ -688,7 +688,9 @@ fn an_ask_stands_until_a_look_s_time_has_come_and_four_buffers_are_free() {
 
 /// The record answers an ask only while the driver holds a write that it took for each extent, behind a pick that
 /// found the device with nothing more to report. An answer from the extents' past writes would stand behind refused
-/// refills, and one given at the submit would stand ahead of the pick that offers the writes to the device.
+/// refills, and one given at the submit would stand ahead of the pick that offers the writes to the device. A terminal
+/// that the answer's own pick brings leaves three writes out, so the record waits for that extent's next write: a disk
+/// that still counted the ended write would state four writes out with three.
 #[test]
 fn an_ask_is_answered_only_while_four_offered_writes_are_out() {
     for refused in [1, 4] {
@@ -715,6 +717,14 @@ fn an_ask_is_answered_only_while_four_offered_writes_are_out() {
         inner.0.borrow_mut().takes = None;
         turned(&mut disk, 8);
         assert_eq!(asked(&setup), Some(json!(2)), "{refused} refused");
+        // The cache's pick finds nothing, and the pick for the answer brings the terminal of the first extent's write.
+        let (token, status) = (inner.own(0)[0], LANDED);
+        inner.0.borrow_mut().late.push(Completion { token, status });
+        asks(&setup.state, 3);
+        turned(&mut disk, 8);
+        assert_eq!(asked(&setup), Some(json!(2)), "three writes are out");
+        turned(&mut disk, 8);
+        assert_eq!(asked(&setup), Some(json!(3)), "behind the refill");
     }
 }
 

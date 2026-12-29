@@ -120,25 +120,27 @@ fn idle() -> (Cycle, Record) {
 
 /// The journal is idle where its certified end, its persisted prefix and its end are one. A `quiet` that compared the
 /// head in the end's place would pass the first answer, whose open block holds a record, and one that took a record
-/// with no end for idle would pass the second, which is of the shape from before the member.
+/// with no end for idle would pass the second, which is of the shape from before the member. One that held the
+/// certified end alone to the journal's end would pass the fifth, whose last record is not persisted.
 #[test]
 fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle() {
     let (cycle, idle) = idle();
-    let mut busy = vec![idle.clone(); 6];
+    let mut busy = vec![idle.clone(); 7];
     busy[0].journal.end = Some(idle.journal.head + 1);
     busy[1].journal.end = None;
     (busy[2].journal.head, busy[2].journal.end) =
         (idle.journal.head + 1, Some(idle.journal.head + 1));
     busy[3].journal.certified -= 1;
-    busy[4].owed -= 1;
-    busy[5].in_flight = Some(Flight {
+    busy[4].journal.persisted -= 1;
+    busy[5].owed -= 1;
+    busy[6].in_flight = Some(Flight {
         op: "fill".to_owned(),
         key: 0,
         version: 9,
     });
     let answers = [&busy[..], std::slice::from_ref(&idle)].concat();
     let (exit, out, stream) = answering(&cycle, &answers, Some);
-    assert_eq!((exit, stream), (0, Some(7)), "{out}");
+    assert_eq!((exit, stream), (0, Some(8)), "{out}");
     let line = tagged(&out, "PENDING").expect("the line");
     let record = recorded::<Pending>(cycle.dir(), "pending", 1, cycle.base());
     assert_eq!(serde_json::from_value(line).ok(), record.unwrap());
