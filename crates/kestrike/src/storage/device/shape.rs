@@ -941,6 +941,13 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn suffix_hastens(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Ebs => true,
+            DeviceKind::Nvme | DeviceKind::Hdd => false,
+        }
+    }
+
     /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
     pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
         match kind {

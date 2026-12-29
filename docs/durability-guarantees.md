@@ -548,7 +548,8 @@ quarters of the blocks one pass may take, and at the most the cap of its device'
 volume and 50 on an NVMe device and a rotating disk (`suffix_rest_ns` in
 `crates/kestrike/src/storage/device/shape.rs`), where it
 rested the age of the device's kind. On an EBS volume an open block seals two milliseconds
-behind its first record (`suffix_flush_ns` in the same file), once its pace has passed and every block sealed ahead of it is written, or with the command
+behind its first record (`suffix_flush_ns` in the same file), or earlier where it holds a removal that an upload
+waits for, in each case once its pace has passed and every block sealed ahead of it is written, or with the command
 that carries the last of those blocks. A full block seals at once, and a stop, a
 planned restart and a transfer seal the open block with no wait. A sealed
 block then waits for its share of the
@@ -568,7 +569,8 @@ volume ahead of them, some 4 milliseconds together where a write takes 1 millise
 paces the block, its rest of up to 10 milliseconds stands in place of the two. That is a time and no bound.
 Where a write takes longer than 1 millisecond this page gives no such time: more than two writes can stand ahead
 of the block, and it can wait for its share. A lost PUT that replaced a version which no INVALIDATE named leaves
-that older version to answer. Where
+that older version to answer. The early seal for a waiting upload shortens the upload's wait and promises no
+smaller loss. Where
 the charge is longer than the cap of the device's kind,
 the tenure can seal more blocks during a pass than the pass gives back, and a change that
 finds the journal's room taken waits or is refused ahead of its acknowledgment: a PUT at its grant (`SuffixLog::admits_puts`) and every change
