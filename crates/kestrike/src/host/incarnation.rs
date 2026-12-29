@@ -2138,8 +2138,11 @@ where
                 owner.withhold(),
             )
         };
+        // The serving loop's sample and the duties' readings behind it are readings of the one turn clock. Each
+        // borrows the clock for its one call, and neither reads inside the other.
+        let clock = std::cell::RefCell::new(&mut now_us);
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
-            let duty = duties.turn(owner, now);
+            let duty = duties.turn_reading(owner, now, &mut || (*clock.borrow_mut())());
             #[cfg(test)]
             if duty.is_some() {
                 at(Point::DutyEnds);
@@ -2178,8 +2181,8 @@ where
         // The serving loop ends in the owner's teardown, whose last shutdown makes the one driver call it leaves
         // unguarded: an unwind there drops the owner in its frame, and the tenure ends through its one exit with
         // nothing of the disk side left to hand over.
-        let served =
-            contain(|| serve(gate, owner, &stops, &mut now_us, turns, record, patience_us));
+        let sample = || (*clock.borrow_mut())();
+        let served = contain(|| serve(gate, owner, &stops, sample, turns, record, patience_us));
         let (exit, held) = match served {
             Ok(Served::Ended { exit, shutdown }) => (exit, Held::shut(*shutdown)),
             Ok(Served::Kept { ending, kept }) => (ending, Held::Owner(kept)),
