@@ -380,6 +380,10 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
         32 * 32,
         "each of the 32 uploads lends a packet for each of the 32 fragments of the largest record"
     );
+    assert!(
+        owner.put.lends(32 * 32, 8192) && !owner.put.lends(32 * 32 - 1, 8192),
+        "the owner lends over these packets, and over one fewer it lends none"
+    );
     // One client holds every GET place and half the PUTs.
     let mut alone = config.clone();
     alone.clients.truncate(1);

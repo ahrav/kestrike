@@ -7631,3 +7631,57 @@ fn a_lent_record_s_one_command_names_nothing_before_its_terminal_and_no_read_tak
     drop((lease, packets));
     retire_all(&storage, &[k]);
 }
+
+#[test]
+fn the_largest_record_lends_from_a_pool_of_32_packets_and_returns_each_at_its_terminal() {
+    let mut config = StorageConfig {
+        body_cap: 253_888,
+        ..wide_config(8, 512)
+    };
+    config.volume.write_join = JOIN;
+    let buffers = super::volume_fixture::pools_on(
+        TestPlatform::heap(4096),
+        (32, BUFFER),
+        (6, JOIN),
+        super::volume_fixture::maintenance_len(),
+    );
+    let storage = wide_from(3, &config);
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+    let (k, payload) = (key(1), bytes(253_888, 71));
+    let mut fill = reserve(&storage, &k, 0, payload.len()).unwrap();
+    let (packets, taken) = offered_whole(&mut dev, &buffers, &mut fill, &payload);
+    assert_eq!(
+        (packets.len(), taken),
+        (32, 32),
+        "the record's 32 fragments, each in a packet of its own"
+    );
+    let packet = super::device::PoolKind::ReadResponse;
+    assert!(
+        buffers.acquire(packet).is_err(),
+        "the fragments hold the pool's last packet"
+    );
+    let held = |packets: &[super::device::Buffer<'_>]| {
+        packets.iter().filter(|packet| packet.device_held()).count()
+    };
+    assert_eq!(
+        held(&packets),
+        31,
+        "the run lists 31 references and the copied tail returned its own"
+    );
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!((held(&packets), fill.is_ready(&dev.volume)), (0, true));
+    assert_eq!(first_difference(&storage, &dev, &fill, k, &payload), None);
+    drop(packets);
+    let free: Vec<_> = (0..32)
+        .map_while(|_| buffers.acquire(packet).ok())
+        .collect();
+    assert_eq!(free.len(), 32, "every packet is back in the pool");
+    drop(free);
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
+    drop(lease);
+    retire_all(&storage, &[k]);
+}
