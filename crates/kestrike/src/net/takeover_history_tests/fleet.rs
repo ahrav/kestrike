@@ -3917,11 +3917,13 @@ pub(super) struct Flight {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PausedTenure {
     tenure: Tenure,
+    host: Host,
     stopped: u64,
     resumed: Option<u64>,
     /// `ran` counts the rounds that the host ran since the first resume after the tenure's last renewal. Its value is
     /// `None` until that resume.
     ran: Option<u64>,
+    on_time: bool,
     open: bool,
     attached: bool,
     /// `lapsed` records whether the host pause ended the tenure's Report window.
@@ -5883,7 +5885,9 @@ impl<'c> Fleet<'c> {
             let closed = serving.is_some_and(|serving| {
                 serving.owner.authority_state() == State::Serving && !in_window(serving)
             });
-            let ended = serving.is_none() || self.attach_ended(at);
+            let (records, record) = (&self.cells[at].world.records, self.cells[at].record_read());
+            let fenced = super::fenced_at(records, paused.tenure, &record, Some(paused.host));
+            let ended = fenced.is_some();
             let resumed = paused.resumed;
             if resumed.is_none_or(|round| round == self.round && round > paused.stopped) {
                 let (lapses, ends) = (paused.open && closed, paused.attached && ended);

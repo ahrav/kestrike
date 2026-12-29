@@ -34,10 +34,11 @@ use crate::storage::warm_sim::share_of;
 
 use super::super::super::client::SessionState;
 use super::super::ROUND_US;
+use super::super::closed_end::placed;
 use super::faults::{Action, Effect, Episode, Faults, Pattern, Read, Trigger};
 use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim, ReconcilerActor, Repair, Status};
 use super::zones::ZONE_DOWN_ROUNDS;
-use super::{Fleet, Live, Plant, Purpose, Recovered, Slots, Stopped};
+use super::{Fleet, Flight, Live, Plant, Purpose, Recovered, Slots, Stopped};
 use crate::failover::standbys::{Need, Zone};
 use crate::failover::zone_loop::directory::{
     Color, DerivedKey, Directory, DirectoryState, HostEntry, HostProjection, Listing, Placement,
@@ -5517,6 +5518,10 @@ impl<'c> Fleet<'c> {
             if up == Up::Down
                 && let Some(serving) = serving.take()
             {
+                let stopped = |flight: &&mut Flight| flight.at == at && flight.taken;
+                for flight in self.flights.iter_mut().filter(stopped) {
+                    flight.excused |= placed(&serving, flight.get.n).is_some();
+                }
                 cell.close(&serving, !rising.contains(&at));
                 if unopened.contains(&at) {
                     crashed.push((at, serving.tenure));
@@ -5643,12 +5648,14 @@ impl<'c> Fleet<'c> {
                     .paused
                     .filter(|of| of.tenure == serving.tenure);
                 let earlier = earlier.filter(|_| !renewed);
-                let on_time = renewed || earlier.is_some_and(|of| of.renews());
+                let on_time = renewed || earlier.is_some_and(|of| of.on_time && of.renews());
                 super::PausedTenure {
                     tenure: serving.tenure,
+                    host: serving.host,
                     stopped: self.round,
                     resumed: None,
                     ran: earlier.and_then(|of| of.ran),
+                    on_time,
                     open: on_time && super::in_window(serving),
                     attached,
                     lapsed: earlier.is_some_and(|of| of.lapsed),
@@ -5665,7 +5672,7 @@ impl<'c> Fleet<'c> {
         ends: Ends,
     ) -> Result<(), Stopped> {
         self.window = true;
-        let before: Vec<_> = (0..self.cells.len())
+        let mut before: Vec<_> = (0..self.cells.len())
             .filter(|&at| {
                 let holder = self.cells[at].holder;
                 // A tenure whose serving duties ended at an exit serves through no loss, and neither does one whose
@@ -5681,8 +5688,7 @@ impl<'c> Fleet<'c> {
                 let holding = self.holding(live, at);
                 let rising = self.rising_at(at);
                 let up = self.hosts[holder].up == Up::Running;
-                let ended = self.cells[at].paused.is_some_and(|paused| paused.ended);
-                serving && !rising && up && !lost.contains(&at) && !holding && !ended
+                serving && !rising && up && !lost.contains(&at) && !holding
             })
             .map(|at| self.sample(at))
             .collect();
@@ -5711,6 +5717,13 @@ impl<'c> Fleet<'c> {
             .collect();
         let id = self.loss_seq;
         self.loss_seq += 1;
+        before.retain(|sampled| {
+            let ended = (self.cells[sampled.at].paused).is_some_and(|paused| paused.ended);
+            if ended {
+                self.released.insert((id, sampled.at));
+            }
+            !ended
+        });
         self.losses.push(Loss {
             id,
             round: self.round,

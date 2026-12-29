@@ -4,6 +4,7 @@ use std::cell::Cell as Shared;
 use std::rc::Rc;
 
 use super::super::super::client_tests::routes;
+use super::super::closed_end::placed;
 use super::super::{Answer, BODY, Event, Interval, METADATA, publish};
 use super::faults::{Action, Episode, Faults, Trigger};
 use super::host_tests::{hosted_unstarted, taken};
@@ -170,10 +171,7 @@ impl Fleet<'_> {
                 && duties_acknowledged(world, serving, CHANGED, &mut turn)
                 && filled_as(world, serving, LATER, &mut turn);
             assert!(changed, "the successor changes the object");
-            let routed = serving.storage.fingerprint_of(&object_key(CHANGED));
-            let print = routed.expect("a routed key").2;
-            let mut resident = serving.resident().into_iter();
-            let unit = resident.find(|(of, _)| *of == print).expect("its slot").1;
+            let unit = placed(serving, CHANGED).expect("its slot").1;
             let mut objects = world.objects.iter_mut();
             let object = objects.find(|object| object.n == CHANGED);
             object.expect("the changed object").later = Some((LATER.0, unit as u32));
@@ -409,6 +407,23 @@ fn a_loss_s_watch_leaves_out_the_shards_of_a_host_that_pauses_behind_it() {
     let report = impaired(vec![resumed, hit(53, 3, Action::Crash, None)], |_| {});
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
     assert_eq!(report.failures().next(), None, "{}", report.summary());
+
+    let ran = |errors: Option<Episode>| {
+        let mut script = vec![hit(31, 0, Action::Pause, Some(60))];
+        script.push(hit(91, 4, Action::Crash, None));
+        script.extend(errors);
+        let ran = played(&Config::impaired_reread(2), script, |_| {});
+        ran.expect("a run inside the limits").0
+    };
+    let sound = ran(None);
+    assert_eq!(sound.failures().next(), None, "{}", sound.summary());
+    assert!(taken(&sound).contains(&(1, 1004)), "{:?}", taken(&sound));
+    let report = ran(Some(Episode {
+        scope: Vec::new(),
+        ..hit(208, 0, Action::DeviceError(0), Some(2))
+    }));
+    let failed = report.verdicts.untouched.rule();
+    assert_eq!(failed, Some(oracles::REFUSED), "{}", report.summary());
 }
 
 #[test]
@@ -492,11 +507,39 @@ fn a_get_in_flight_at_a_pause_is_judged_unless_its_owner_lapsed_or_was_deposed()
         let left_out = beside_a_crash((3, 0), (34, rounds)).hosts.left_out;
         assert_eq!((left_out.drawn, left_out.taken), (0, taken), "{rounds}");
     }
+
+    let config = Config::impaired_reread(1);
+    let ran = |config: &Config| {
+        let mut script = crash_then((3, 0), (33, Action::Pause, None));
+        script.push(hit(34, 0, Action::Crash, None));
+        let ran = played(config, script, |_| {});
+        ran.expect("a run inside the limits").0
+    };
+    let sound = ran(&config);
+    assert_eq!(sound.failures().next(), None, "{}", sound.summary());
+    assert_eq!(sound.hosts.left_out.taken, 1, "a crash of the paused host");
+    let report = ran(&config.hostile(Plant::NeighborRefusal, 3));
+    let failed = report.verdicts.untouched.rule();
+    assert_eq!(failed, Some(oracles::REFUSED), "{}", report.summary());
 }
 
 #[test]
 fn a_pause_excuses_only_an_owner_that_renewed_on_time_and_only_for_the_renewal_window() {
     const WINDOW_ROUNDS: u64 = WINDOW / ROUND_US;
+    let ran = |muted| {
+        let mut script = crash_then((3, 0), (32, Action::Pause, Some(0)));
+        script.push(hit(33, 0, Action::Pause, Some(5)));
+        let ran = played(&Config::impaired_reread(6), script, |fleet| {
+            fleet.muted = muted
+        });
+        ran.expect("a run inside the limits").0
+    };
+    let sound = ran(None);
+    assert_eq!(sound.failures().next(), None, "{}", sound.summary());
+    let report = ran(Some((1, 27..38)));
+    let failed = report.verdicts.untouched.rule();
+    assert_eq!(failed, Some(oracles::REFUSED), "{}", report.summary());
+
     let config = Config::host_loss(1);
     let (fleet, draws) = hosted_unstarted(&config);
     let _guards = super::guards(&config);
