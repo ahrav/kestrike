@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 88 |
+| Revision | 89 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -379,20 +379,32 @@ limit of 30 s (the plan's `timeout_admin_us`): the Set Features of the connect's
 inside the limit, the connect returned its driver unready, and the sequence refused at its host ID step with
 no flip (`Check::HostId` in `failover/restart.rs`; the fencer's `connect` keeps of such a refusal that it
 is one of the host identifier). A controller that read
-back another host identifier than the one sent reads the same check, and step H1 tells the two apart by the
-next reruns.
+back another host identifier than the one sent reads the same check, and the owner's open line tells the two
+apart: it reads `SpdkAttachError::HostIdUnconfirmed failure=Timeout` for a command past the limit and
+`SpdkAttachError::HostIdMismatch` for an identifier that differs. A mismatch is refused when the identifier
+is read back, with no wait of 30 s, and the readings of this section are of the timeout alone.
 
 What was measured, on one `io2` volume on 2026-12-28 and on no other kind: the wait of that Set Features
 doubles behind each disable of the volume's controller that found 16 or more writes open, and 8 open writes
 showed no doubling in ten rounds. A served owner's own stop first takes the terminals of its open commands,
-for at most 500 ms from its volume's first close, and then disables a controller that holds no command
-(`Volume::close_for_terminals`, STOP-TAKES-TERMINALS of `host/serve.rs`): a clean stop, a withdrawal that named no
-successor and a serving window that ended. In the stops' device case, which stops a volume as a served
-owner's stop does and serves no client, on one `io2` volume of 16,000 operations a second, twenty stops each
-with 8, 32, 46 and 172 commands open took every terminal, and the attach behind each showed no wait that
-grew. Two stops still disable the controller with commands open: the stop of a volume that ends no
-command inside the 500 ms, and the stop of a deposed owner whose withdrawal named a successor, which does
-not wait. A killed owner, a crash and a panic make no disable at their own end, and the start behind a kill
+for at most 500 ms from its volume's first close, and then disables the controller, which holds no command
+where every terminal came inside the 500 ms
+(`Volume::close_for_terminals`, STOP-TAKES-TERMINALS of `host/serve.rs`): a clean stop, and the stop behind a
+withdrawal that named no successor. A serving window that ended closes the volume's admission and is no stop
+by itself. An owner that states its volume's two rates holds open the writes of at most 32 PUTs, 32 writes for
+an `io2` volume of 16,000 operations a second. Its table holds at most the commands its volume ends in half the
+Report deadline less 5 ms and at least the 16 of an owner with no stated rate, and the plan refuses a rate
+that ends fewer ([Under a stated rate](../../sizing.md#under-a-stated-rate)). In the stops' device case, which stops a volume
+as a served owner's stop does and serves no client, on one `io2` volume of 16,000 operations a second, twenty
+stops each with 8, 32, 46 and 172 commands open took every terminal ahead of a close that asked the driver's
+stop. The count does not show when a stop's last terminal was taken, and this section holds no time of those
+terminals, so it does not show each one taken inside the 500 ms. A run of twenty stops times the attach behind nineteen of them, each but the last, and none
+of those attaches showed a wait that grew. A stop still disables the controller with commands open in four
+cases: a command is still out at the 500 ms, whether or not others ended in the wait; the device shows a
+loss; the clock gives no sample; and the stop of a deposed owner whose withdrawal named a successor, which
+does not wait. A killed owner and a crash make no disable at their own end, and neither does a panic that ends
+the process; a panic of the owner's turn that the serving loop contains goes through the teardown and its
+disable. The start behind a kill
 with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. A kill whose writes are still open at the next
 start's connect still makes such a disable: that connect disables the controller with the dead owner's
 commands open. A restart behind a kill rests on that disable. The kill runs that show such a restart safe
@@ -408,10 +420,11 @@ and passed 30 s behind the tenth. Four readings say what follows a refusal. The 
 for some five minutes and then came through with no act: in six runs, the supervisor starting again behind
 each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. Six refused starts
 in a row, and 216 s from a refusal to the start that passed, are the most seen in one series on one volume, and
-neither is a bound. A detach and an
-attach of the volume to the same host, with the owner stopped, cleared the wait at once: the three waits
+neither is a bound. That series and the six runs are two readings, and the 216 s and the 288 s stand apart.
+A detach and an attach of the volume to the same host, with the owner stopped, cleared the wait at once: the three waits
 behind one read 92, 195 and 321 ms. A second host attached the same volume 65 times, each in 96 to 127 ms,
-while the first host's starts were refused, so a standby takes over with no wait. And the volume keeps what
+while the first host's starts were refused: the second host's attach met no wait. Those readings are of an
+attach alone, and no takeover ran in them. And the volume keeps what
 the stops left: a minute between two rounds did not lessen the next round's wait, and a volume that had been
 refused once was refused again at its first stop with 16 or more writes open 6, 13, 40 and 80 minutes later.
 
@@ -432,13 +445,15 @@ can so turn a hold that ended by itself in six runs of six into a shard that no 
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume, as step D1 read them.
 - **Action:** read the owner's entry on each report for 288 s behind the first refusal. The supervisor starts
-  each rerun by itself, 1 to 8 s behind the refusal, and a rerun that refuses again does so 30 s or more behind
-  its start. An entry that reads `serving` shows a start that came through with no act, and the hold is over.
+  each rerun by itself, 1 to 8 s behind the refusal, and a rerun whose Host Identifier command passes the limit
+  again refuses 30 s or more behind its start; one that reads back another identifier refuses without that
+  wait. An entry that reads `serving` shows a start that came through with no act, and the hold is over.
   An entry that still reads `host-id` past the 288 s goes to
   [step H2](#step-h2-escalate-with-the-owners-unit-running). Where the record names a standby on another host, the
   host's health bit reads false from the rerun's `Starting` status, and the standby's takeover ends the hold
-  with no act of this procedure and meets no wait
-  ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)).
+  with no act of this procedure
+  ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)). A second host's attach met no
+  wait in the readings above, and no takeover was read in that state.
 - **Expected invariant:** the volume stays active and retained, and `E` stands, since the refusal comes ahead
   of the bump.
 - **Timeout:** 288 s behind the first refusal, the longest of the six runs that were read.
@@ -459,7 +474,8 @@ can so turn a hold that ended by itself in six runs of six into a shard that no 
   bound of the wait is known. Order no detach of the volume: on a volume with no other attachment a detach
   ends the owner's registration, and the start behind it parks with check `unheld`
   ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). Then read
-  whether another host stands enrolled for the shard, since a takeover meets no wait: the shard record's
+  whether another host stands enrolled for the shard, since a takeover by that host is the other end of the
+  hold: the shard record's
   standby and the shard's row in `status.json` (`state`, `blocker`, `target`), as
   [RB-blocker step H1](RB-blocker.md#step-h1-read-the-holds-cause-and-the-standbys-readiness) reads them. A
   standby named on another host ends the hold by its takeover, and a row that reads `Enrolling` shows a

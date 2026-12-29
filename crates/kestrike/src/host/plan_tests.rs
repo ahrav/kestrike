@@ -450,8 +450,8 @@ fn a_rate_whose_bound_is_under_the_kind_s_table_is_refused_with_the_rate_s_keys_
         words,
         "the rate stated of the volume ends 4 commands in half the Report deadline of 100000 microseconds \
          less the 5000 of a Report's own service, under the 16 commands of the kind's table: a Report behind \
-         a full table would pass its deadline, so the plan raises the table to no such rate; state the rate \
-         the volume is provisioned for, or state none and plan the kind's table"
+         a full table would pass half its deadline, the rule's target, so the plan raises the table to no \
+         such rate; state the rate the volume is provisioned for, or state none and plan the kind's table"
     );
     let stating = |operations| Config {
         volume_iops: Some(operations),

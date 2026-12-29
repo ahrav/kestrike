@@ -330,9 +330,11 @@ pub const TICK: TickConfig = TickConfig {
 ///
 /// A Report's terminal is applied by the poll that takes it, behind the terminals of the commands the device
 /// ended ahead of it. The table's bound gives the device half the Report deadline less the Report's own
-/// service to end those commands, and a
-/// poll that takes the table's depth takes all of their terminals at once, so the Report is applied by the
-/// first poll behind its completion. A poll of 8 terminals would apply a Report behind a full table of 192 in
+/// service to end those commands, and the polls that take their terminals count against the deadline beside
+/// the device's time. Under a burst of the table's depth the driver's own pick is the one limit of a poll: the
+/// native poll takes at most a quarter of a queue's entries a pick (`completion_cap` of
+/// `storage/device/spdk/limits.rs`), 64 of the 256 of an `ebs` queue, so the terminals of a full table of 192
+/// take three polls and a Report behind them is applied by the third. A poll of 8 terminals would apply it in
 /// its twenty-fourth poll.
 fn tick_of(shaped: &Shaped, today: AttachShape) -> TickConfig {
     if shaped.shape == today {
@@ -1740,9 +1742,9 @@ fn shape_words(refusal: &ShapeRefusal, driver: &DriverGrant) -> String {
         ShapeRefusal::ReportBound { bound, today } => format!(
             "the rate stated of the volume ends {bound} commands in half the Report deadline of {} \
              microseconds less the {REPORT_SERVICE_US} of a Report's own service, under the {today} commands \
-             of the kind's table: a Report behind a full table would pass its deadline, so the plan raises the \
-             table to no such rate; state the rate the volume is provisioned for, or state none and plan the \
-             kind's table",
+             of the kind's table: a Report behind a full table would pass half its deadline, the rule's \
+             target, so the plan raises the table to no such rate; state the rate the volume is provisioned \
+             for, or state none and plan the kind's table",
             driver.report.map_or(0, |report| report.deadline_us)
         ),
         ShapeRefusal::BelowToday {
