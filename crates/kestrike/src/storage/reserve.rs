@@ -753,11 +753,14 @@ pub(crate) fn return_extent(
     if previous & (word::ABANDONED | word::RETIRED) == word::ABANDONED {
         unmark_parked_slot(pool.parked_slots(), slot);
     }
+    // A slot whose record keeps no tail leaves its place zero, a line that the return then does not touch.
+    let mut keeps = true;
     if let Held::Direct(locator) = tables.held(slot) {
         pool.place.unlink(slot, locator.start_unit());
         if phase == HeldPhase::Reserved {
             tables.extents().record_in(locator.start_unit());
         }
+        keeps = super::kept::keeps(locator.len_units());
     }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
@@ -772,7 +775,9 @@ pub(crate) fn return_extent(
     // starts clean.
     tables.queue().clear(slot, units, previous);
     tables.clear_naming(slot);
-    pool.kept().clear(slot);
+    if keeps {
+        pool.kept().clear(slot);
+    }
     tables.state.ledger.free += 1;
     release_slot(tables, slot);
     match phase {
