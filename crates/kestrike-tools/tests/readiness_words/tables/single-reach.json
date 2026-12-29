@@ -31,7 +31,7 @@
   {"case": "the_committed_runbooks_give_one_act_for_each_state_of_the_instance_behind_a_lost_disk",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"flat": true}],
-   "in": ["| State `LossUnconfirmed` with the blocker `LossUnconfirmed`, and the shard record's `reach:` line reads `instance` or `attached` | The owner's host does not answer, and no other host reaches the device | [RB-blocker](RB-blocker.md#a-single-reach-shard-whose-host-does-not-answer) |"],
+   "in": ["| State `LossUnconfirmed` with the blocker `LossUnconfirmed`, and the shard record's `reach:` line reads `instance` or `attached` | The owner's host does not answer, or the shard's volume reads lost with its loss unconfirmed while the owner may still report: the plan names a lost volume ahead of the owner. Read the owner's host among `verdicts` and the volume's line of the listing to tell the two. No other host reaches the device | [RB-blocker](RB-blocker.md#a-single-reach-shard-whose-host-does-not-answer) |"],
    "order": ["| State `LossUnconfirmed` with the blocker `LossUnconfirmed`, and the shard record's `reach:` line reads `instance` or `attached` |", "| Blocker `OwnerRetired` |", "| Any class, where the row `owner-lost-unfenced` stands for the zone too |"]},
 
   {"case": "the_committed_runbooks_name_the_disk_to_bind_where_no_listed_disk_fits",

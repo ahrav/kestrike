@@ -175,9 +175,9 @@
   },
   {
     "id": "surveys-late",
-    "earlier_ticks": "journal: the overrun line `tick <n> took <d> us, longer than tick_us (<t> us)` of each counted tick",
+    "earlier_ticks": null,
     "names": "the zone; `.part.surveys_late` is the run's length at the document's tick, and the document prints no shard for it",
-    "first_act": "RB-control-plane, a late status: read the unit's state and the overrun line of each tick of the run, then the source that took the time"
+    "first_act": "RB-control-plane, a late status: read the unit's state and `.part.surveys_late`, then the overrun line of each counted tick for the source that took the time"
   },
   {
     "id": "budget-attempts",

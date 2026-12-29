@@ -16,7 +16,8 @@
 //!   before each provider call (CALL-IN-TICK).
 //! - LATE-RUN: [`LateRun`] counts late ticks since the last reset. `actuate` counts the survey's tick on
 //!   `Discard::Overrun` and resets `run` on admission. Both counting paths skip a tick equal to the stored `tick`,
-//!   which survives a reset.
+//!   which survives a reset. `LateRun::surveyed` keeps `run` through a survey under `tick_us` when the `actuate`
+//!   before it returned `Discard::Overrun`, and resets `run` at every other such survey.
 //! - CALL-IN-TICK: the loop spends a call only if the clock reads less than `tick_us` past the survey's `now_us`.
 //!   Each spend of a call reads the clock first: the spend before an attach request, a detach request, a
 //!   fence's detach request, and a create or settling read. On a reading `tick_us` or more past the survey's
@@ -306,6 +307,7 @@ pub enum Discard {
 pub(super) struct LateRun {
     run: u32,
     tick: u64,
+    refused: bool,
 }
 
 impl LateRun {
@@ -314,11 +316,21 @@ impl LateRun {
     }
 
     pub(super) fn surveyed(&mut self, tick: u64, spent_us: Option<u64>, tick_us: u64) {
-        match spent_us.map(|spent_us| spent_us >= tick_us) {
-            Some(true) => self.count(tick),
-            Some(false) => self.run = 0,
-            None => {}
+        let refused = std::mem::take(&mut self.refused);
+        match spent_us.is_some_and(|spent_us| spent_us >= tick_us) {
+            true => self.count(tick),
+            false if refused => {}
+            false => self.run = 0,
         }
+    }
+
+    fn refused(&mut self, tick: u64) {
+        self.count(tick);
+        self.refused = true;
+    }
+
+    fn admitted(&mut self) {
+        (self.run, self.refused) = (0, false);
     }
 
     fn count(&mut self, tick: u64) {
@@ -1186,9 +1198,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match admitted {
             Err(Discard::Overrun) => {
                 self.survey.slots.overran();
-                self.late.count(survey.status().tick);
+                self.late.refused(survey.status().tick);
             }
-            Ok(_) => self.late.run = 0,
+            Ok(_) => self.late.admitted(),
             Err(_) => {}
         }
         let (surveyed_us, started_us) = admitted?;
