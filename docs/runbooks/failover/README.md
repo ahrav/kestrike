@@ -1808,8 +1808,20 @@ Run part 1, and leave out part 2 and the reading of part 5. Part 3 writes the ap
 place of what `jq` prints. Go on from part 4 only where its first line reads, behind `candidate <path>: ` and
 `zone <number>; ` for `{zone_name}`'s number,
 `no directory file stands at`, names `{directory_file}` and lists the candidate whole. Hold every value to the approved
-file, since no later version sets right a host's instance or a host listed `retired`. Parts 4 and 5 take
+file, since no later version sets right a host's instance or a host listed `retired`. Hold the SHA-256 of the second
+line to the digest of the approved file that `{approver}` recorded with the approval: the two are the same bytes, so a
+row lost on the way, a shard's among them, shows there, where the first line lacks its phrase and says nothing. A
+shard that no row lists gets no standby, no takeover, no status row and no alarm. Parts 4 and 5 take
 `--retire <host>` for each host that the file lists `retired`, and no `--lost`.
+
+A first file is compared with nothing, so a host's row with a wrong instance goes in at exit 0. The loop binds and
+attaches nothing for that row, and each shard that the host owns stays without a standby. So read the instances at
+the provider ahead of part 4:
+`aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} --query "Reservations[].Instances[].[InstanceId,Tags[?Key=='Name']|[0].Value,Placement.PartitionNumber,State.Name]" --output text`
+prints one line for each instance of the zone. Hold each host that the candidate lists in another state than `retired`
+to its line: the line of its `instance` reads `running`, carries the name of that host's machine, and shows one
+partition for all hosts that share a `partition` and another for every other. On a read that fails, on an `instance`
+with no line and on a value that differs, put no file in place and return the approved file to `{approver}`.
 
 The edit ends at the `installed` line, exit 0, and a `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
 that prints the digest of that line. Then remove `$new` and run part 6. The first admission is a reading of its own,
