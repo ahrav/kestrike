@@ -53,7 +53,7 @@ use crate::bind::{Host, Mappings, VFIO};
 use crate::net::driver_tests::heap_arena;
 use crate::net::ena_hardware_tests::{self, CLIENT_PORT, OWNER_PORT};
 use crate::net::{PacketPool, Releases};
-use crate::storage::device::connect::{HELD, hold};
+use crate::storage::device::connect::{HELD, ahead_of_a_park, hold};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, EngineBudget, HugepageSize, PoolKind};
 
@@ -141,20 +141,32 @@ fn free_pages() -> u64 {
 
 type Refused = StartError<Infallible>;
 
-const HELD_IN_REACH: &str = "the client-role case's network function may still reach memory: a stage of its bring-up failed ahead of its port's stop, and the clear of its bus mastering is no proof that it stopped";
+const HELD_IN_REACH: &str = "the client-role case's network function may still reach memory: a stage of its bring-up failed ahead of its port's stop, and the clear of its bus mastering is no proof that it stopped: send the process no signal, and ask for a reboot of the host by a platform reset";
 
-/// If `raise` returns `Err` or unwinds, `raised_or_held` asks the claim's stop for its clear of bus mastering, prints the failed stage and parks the thread with [`HELD_IN_REACH`], whatever the stop returned. The claim's stop makes no reset of the function, and an ENA function counts as stopped only behind its own reset, read back, so the helper propagates no failure.
+/// If `raise` returns `Err` or unwinds, `raised_or_held` asks the claim's stop for its clear of bus mastering, leaves the failed stage as a line for the park and parks the thread with [`HELD_IN_REACH`], whatever the stop returned. The claim's stop makes no reset of the function, and an ENA function counts as stopped only behind its own reset, read back, so the helper propagates no failure.
+///
+/// NOTHING BETWEEN THE CATCH AND THE PARK CAN UNWIND: an unwind there would end the process with the function in reach. The steps that make the park's line stand inside a catch of their own. The refusal and each caught payload are forgotten and never dropped, since a destructor can panic. The helper writes nothing itself: the park writes the line ahead of its notice and drops it where standard error refuses it.
 fn raised_or_held<T, E: std::fmt::Debug>(
     custody: &RefCell<Custody>,
     raise: impl FnOnce() -> Result<T, E>,
 ) -> T {
     let failed = match catch_unwind(AssertUnwindSafe(raise)) {
         Ok(Ok(raised)) => return raised,
-        Ok(Err(refused)) => format!("refused at {refused:?}"),
-        Err(_) => "unwound".to_owned(),
+        failed => failed,
     };
-    let cleared = custody.borrow().stop();
-    eprintln!("the bring-up {failed}; the claim's stop returned {cleared:?}");
+    let line = catch_unwind(AssertUnwindSafe(|| {
+        let cleared = custody.borrow().stop();
+        let failed = match &failed {
+            Ok(Err(refused)) => format!("refused at {refused:?}"),
+            _ => "unwound".to_owned(),
+        };
+        format!("the bring-up {failed}; the claim's stop returned {cleared:?}")
+    }));
+    match line {
+        Ok(line) => drop(ahead_of_a_park(Some(line))),
+        Err(unwound) => std::mem::forget(unwound),
+    }
+    std::mem::forget(failed);
     hold(HELD_IN_REACH)
 }
 
@@ -489,7 +501,11 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
             let mark = mark.expect("the case lays its mark of the boot ahead of its environment");
             laid.set(Some(mark));
             let env = raised_or_held(&custody, || Environment::initialize(&environment));
-            custody.borrow_mut().shown(|bdf| EnaPort::read(&env, bdf));
+            // The reading stands behind the initialization, so it stands inside the helper. `env` stays in this frame, which a parked thread never leaves.
+            raised_or_held(&custody, || -> Result<(), Infallible> {
+                custody.borrow_mut().shown(|bdf| EnaPort::read(&env, bdf));
+                Ok(())
+            });
             (env, arena)
         },
         |env, arena, dataplane, supervisor, budget| {
