@@ -11,7 +11,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::Scope;
 use std::time::{Duration, Instant};
 
@@ -4613,6 +4613,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 
 #[test]
 fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_builds_its_side_list() {
+    let _turn = one_of_two_at_400_mib();
     let most = Config {
         keys_max: 1_834_944,
         ..configured()
@@ -4626,6 +4627,7 @@ fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_build
 
 #[test]
 fn a_tenure_publishes_ahead_of_its_journals_bound_and_its_restart_takes_a_put_at_once() {
+    let _turn = one_of_two_at_400_mib();
     for keys_max in [4_096, 1_834_944] {
         at_its_journals_bound(keys_max, false);
     }
@@ -4842,6 +4844,7 @@ fn turning_key(index: u32) -> [u8; 32] {
 
 #[test]
 fn an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys() {
+    let _turn = one_of_two_at_400_mib();
     const POPULAR: u32 = 4_096;
     const TENURES: (usize, usize) = (4, 13);
     let config = Config {
@@ -5074,6 +5077,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
 #[test]
 fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures()
 {
+    let _turn = one_of_two_at_400_mib();
     for (popular, every) in [(1024, 10), (256, 80)] {
         let cell = Popular {
             popular,
@@ -5093,6 +5097,7 @@ fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each
 
 #[test]
 fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set() {
+    let _turn = one_of_two_at_400_mib();
     const ROUNDS_A_PUT: u64 = 6;
     for (popular, every) in [(256, 80), (1024, 15)] {
         let (fills, others) = (popular * every / ROUNDS_A_PUT, 4096 - popular);
@@ -5119,6 +5124,7 @@ fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_
 
 #[test]
 fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set() {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5259,6 +5265,7 @@ fn popular_reads_keyed(cell: &Popular) -> (u64, u64, (u64, u64)) {
 #[test]
 fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2()
  {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5278,6 +5285,7 @@ fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing
 #[test]
 fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missing_than_a_writer_that_sets_no_mark()
  {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5297,6 +5305,7 @@ fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missi
 #[test]
 fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred()
  {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5318,6 +5327,7 @@ fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_mi
 #[test]
 fn an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_the_hot_keys_a_writer_of_no_mark_does()
  {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 410,
         every: 24,
@@ -5660,6 +5670,7 @@ fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_86_in_100_of_its_units_o
 #[test]
 fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_86_in_100_of_its_units_over_1_200_000_reads()
  {
+    let _turn = one_of_two_at_400_mib();
     holds_86_in_100_of_its_units(&one_key_in_a_thousand_at_the_cap(1_200_000));
 }
 
@@ -7106,6 +7117,7 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
 
 #[test]
 fn no_fill_of_the_nvme_plan_over_a_replaced_objects_units_waits_for_its_check() {
+    let _turn = one_of_two_at_400_mib();
     let stream = puts_keyed(DeviceKind::Nvme, 16_384, 20_000, 2_000);
     let (lends, checked) = stream.lent;
     assert!(
@@ -10790,6 +10802,7 @@ pub(super) fn cold_start_charge(config: &Config, kind: Option<DeviceKind>) -> us
 #[test]
 fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_start_s_other_charges()
  {
+    let _turn = one_of_two_at_400_mib();
     let bytes = 64_u64 << 30;
     let rows = [
         (None, 100_000_u64, 1_u64 << 30, false),
@@ -11022,6 +11035,26 @@ fn alone_at_a_gigabyte() -> std::sync::MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
     ONE.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Two cases that hold 400 to 970 MiB run at a time beside the one of [`alone_at_a_gigabyte`]. By the peaks read of each
+/// case alone, four test threads then hold 3,940 MiB together at the most.
+pub(in crate::host) fn one_of_two_at_400_mib() -> Turn {
+    static OUT: (Mutex<u8>, Condvar) = (Mutex::new(0), Condvar::new());
+    let out = (OUT.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut out =
+        (OUT.1.wait_while(out, |out| *out == 2)).unwrap_or_else(std::sync::PoisonError::into_inner);
+    *out += 1;
+    Turn(&OUT)
+}
+
+pub(in crate::host) struct Turn(&'static (Mutex<u8>, Condvar));
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *(self.0.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+        self.0.1.notify_one();
+    }
 }
 
 #[path = "outside_used_media_tests.rs"]
@@ -13098,6 +13131,7 @@ fn placed_writes(supply: u32) -> Placed {
 
 #[test]
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
+    let _turn = one_of_two_at_400_mib();
     for supply in [1, 4] {
         let placed = placed_writes(supply);
         assert!(
