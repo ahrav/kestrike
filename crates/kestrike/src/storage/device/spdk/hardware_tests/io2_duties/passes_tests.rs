@@ -124,6 +124,8 @@ fn flown(length_us: u64, adopted: u64, late_us: u64) -> Flight {
         late_us,
         refused: 0,
         abandoned: 0,
+        shown_us: 0,
+        contended: 0,
     }
 }
 

@@ -55,7 +55,7 @@ pub(super) struct Spanned {
 
 impl Spanned {
     /// The word of why the span prints no line whatever the judge says: it was cut, one of its requests was refused or
-    /// failed, its reads bound no share, or they bound one under the share.
+    /// failed, its reads bound no share, they bound one under the share, or the storage showed less time than the bound says.
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let counts = &self.counts;
         let ends = [
@@ -68,7 +68,8 @@ impl Spanned {
             _ if self.cut.is_some() => Some("cut"),
             _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
             Err(_) => Some("passes"),
-            Ok(flight) => (!flight.held()).then_some("share"),
+            Ok(flight) if !flight.held() => Some("share"),
+            Ok(flight) => (!flight.witnessed()).then_some("witness"),
         }
     }
 
@@ -127,6 +128,8 @@ impl Spanned {
                 "adopted": flight.adopted,
                 "captures_refused": flight.refused,
                 "captures_abandoned": flight.abandoned,
+                "shown_us": flight.shown_us,
+                "contended_turns": flight.contended,
             })),
             "completed": self.counts.completed,
             "hits": self.counts.hits,

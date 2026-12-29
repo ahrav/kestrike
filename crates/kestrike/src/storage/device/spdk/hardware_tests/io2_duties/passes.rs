@@ -33,10 +33,13 @@
 //!   inside the span was adopted inside it.
 //! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes nothing
 //!   runs one pass behind the other. A pass owed at another turn could be held a view period behind the last one's end.
+//! - WITNESSED: the bound rests on the lane's deadline, so a second reader stands beside it ([`Witness`]). It can keep a row
+//!   back and can print none.
 
 use super::super::io2::tenure::SHARE_PERCENT;
 use super::sizing::TIME_CEILING_NS;
 use super::tenure::{STORE_DEADLINE_US, Turn, VIEW_US};
+use super::witness::Witness;
 
 /// A serving turn's allowance in [`GAP_US`]. What a turn takes past it counts as time with no pass in flight.
 pub(super) const TURN_US: u64 = 5_000;
@@ -59,6 +62,9 @@ pub(super) struct Flight {
     /// The duties' counts at the span's end, of the whole tenure. Neither moved while the span stood open.
     pub(super) refused: u64,
     pub(super) abandoned: u64,
+    /// The span's time for which the storage showed a pass in flight, and the turns at which it gave no answer.
+    pub(super) shown_us: u64,
+    pub(super) contended: u64,
 }
 
 impl Flight {
@@ -79,6 +85,11 @@ impl Flight {
         self.length_us > 0 && share >= u128::from(self.length_us) * u128::from(SHARE_PERCENT)
     }
 
+    /// Whether the storage showed a pass in flight for as long as the bound says, or longer.
+    pub(super) fn witnessed(&self) -> bool {
+        self.shown_us >= self.in_flight_us()
+    }
+
     /// The bound in percent of the span, rounded down to two decimals.
     pub(super) fn percent(&self) -> String {
         let share = u128::from(self.in_flight_us()) * 10_000 / u128::from(self.length_us.max(1));
@@ -91,13 +102,15 @@ struct Open {
     end_us: Option<u64>,
     adopted: u64,
     late_us: u64,
+    /// The witness's time and its contended turns, from the close on.
+    shown: (u64, u64),
     /// Whether a naming stands behind the close.
     named: bool,
     /// The first reading that no bound holds over.
     broken: Option<String>,
 }
 
-/// The reads of one watch, a turn at a time, with one span at most.
+/// The reads of one watch, a turn at a time, over one span at a time.
 #[derive(Default)]
 pub(super) struct Passes {
     at_us: u64,
@@ -110,6 +123,7 @@ pub(super) struct Passes {
     /// Whether the last reading was a naming.
     naming: bool,
     span: Option<Open>,
+    witness: Witness,
 }
 
 impl Passes {
@@ -118,7 +132,9 @@ impl Passes {
     pub(super) fn turn(&mut self, at_us: u64, turn: &Turn<'_, '_>) {
         let own = (turn.checkpoint()).filter(|named| named.session == turn.session);
         let counts = turn.captures.refused.zip(turn.captures.abandoned);
-        if self.read(at_us, own.map(|named| named.capture), counts) {
+        let named = own.map(|named| named.capture);
+        self.witness.turn(at_us, turn.storage, named);
+        if self.read(at_us, named, counts) {
             turn.owed.set(true);
         }
     }
@@ -179,13 +195,15 @@ impl Passes {
         }
     }
 
-    /// Opens the span at the last reading, and returns that instant. The caller asks [`opens`](Self::opens) first.
+    /// Opens a span at the last reading, in the place of the one before, and returns that instant. The caller asks [`opens`](Self::opens) first.
     pub(super) fn open(&mut self) -> u64 {
+        self.witness.begin(self.at_us);
         self.span = Some(Open {
             begin_us: self.at_us,
             end_us: None,
             adopted: 0,
             late_us: 0,
+            shown: (0, 0),
             named: false,
             broken: None,
         });
@@ -195,8 +213,9 @@ impl Passes {
     /// Closes the span at the last reading, and returns that instant. The bound stands once a later reading names the
     /// next capture ([`whole`](Self::whole)).
     pub(super) fn close(&mut self) -> u64 {
-        if let Some(span) = &mut self.span {
-            span.end_us.get_or_insert(self.at_us);
+        if let Some(span) = self.span.as_mut().filter(|span| span.end_us.is_none()) {
+            span.end_us = Some(self.at_us);
+            span.shown = self.witness.shown();
         }
         self.at_us
     }
@@ -228,6 +247,8 @@ impl Passes {
                 late_us: span.late_us,
                 refused,
                 abandoned,
+                shown_us: span.shown.0,
+                contended: span.shown.1,
             }),
         }
     }

@@ -56,6 +56,8 @@ fn spanned() -> Spanned {
             late_us: 0,
             refused: 3,
             abandoned: 1,
+            shown_us: 7_600_000,
+            contended: 2,
         }),
         counts: Counted {
             completed: 9,
@@ -95,6 +97,7 @@ fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
 /// - a request that was refused or that failed, a get and a fill alike;
 /// - reads that bound no share, whose reason `RECORD` states;
 /// - a bound a microsecond of the span under 95 percent;
+/// - a storage that showed a pass in flight for a microsecond less than the bound says;
 /// - a judge that printed no line of the row, or two.
 #[test]
 fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts() {
@@ -106,6 +109,7 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
     let one = [JUDGED.to_owned()];
     let two = [one[0].clone(), one[0].clone()];
     let short: fn(&mut Spanned) = |span| span.flight.as_mut().unwrap().length_us -= 1;
+    let unseen: fn(&mut Spanned) = |span| span.flight.as_mut().unwrap().shown_us -= 1;
     for (span, judged, word, why) in [
         (
             ended(|span| {
@@ -142,6 +146,7 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
             Some("the span did not close"),
         ),
         (ended(short), &one, "share", None),
+        (ended(unseen), &one, "witness", None),
         (spanned(), &[], "judge", None),
         (spanned(), &two, "judge", None),
     ] {
@@ -195,6 +200,8 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
                 "adopted": 2,
                 "captures_refused": 3,
                 "captures_abandoned": 1,
+                "shown_us": 7_600_000,
+                "contended_turns": 2,
             },
             "completed": 9,
             "hits": 9,

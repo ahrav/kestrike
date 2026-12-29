@@ -42,3 +42,5 @@ mod span;
 mod span_tests;
 mod tenure;
 mod tenure_tests;
+mod witness;
+mod witness_tests;

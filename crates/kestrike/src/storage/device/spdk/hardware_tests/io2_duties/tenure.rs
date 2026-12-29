@@ -99,7 +99,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 use crate::storage::{
     BootClock, Disk, EngineBudget, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
-    ServingClock, SpdkAttachError, contain,
+    ServingClock, SpdkAttachError, Storage, contain,
 };
 
 const REPORT_PERIOD_US: u64 = 100_000;
@@ -168,6 +168,8 @@ pub(super) struct Turn<'t, 'l> {
     /// The one client of the owner's endpoint, over its end of the owner's link. It sends and receives nothing but where
     /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
     pub(super) client: &'t RefCell<TapeClient<'l>>,
+    /// The tenure's storage, for what both trees let a borrower read of it. A watch changes nothing of it.
+    pub(super) storage: &'t Storage<TestPlatform>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
 }
 
@@ -678,6 +680,7 @@ where
                         captures: duties.captures(),
                         owed: &owed,
                         client: &wire,
+                        storage: &storage,
                         named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                     });
                     if owed.get() {
