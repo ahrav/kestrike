@@ -715,8 +715,13 @@ larger of `report_period_us` and `report_deadline_us`, plus
 `crates/kestrike/src/failover/bounds.rs`), and above `report_deadline_us`,
 `view_us`, twice `store_deadline_us` and the longer of
 `listing_deadline_us` and twice `store_deadline_us` together
-(`Periods::within` in `crates/kestrike/src/host/duties.rs`). The zone's
-file repeats the four times and the two counts under `owner`
+(`Periods::within` in `crates/kestrike/src/host/duties.rs`). The loader
+also refuses a `window_us` of 75,758,565 or more, which could reach the
+lowest `detach_settle_us` that a zone's file can state, by the clock rates
+of the zone's own check (`WindowSettle`), and a `registrant_max` of 1 or 2
+(`PairCap`), which leaves a standby no room beside an owner and an ended
+pair. The zone's file repeats the four times and the two counts under
+`owner`
 ([Configuration file](agents/reconciler.md#configuration-file)).
 
 The edge of this set is the Report deadline against the time in which the
