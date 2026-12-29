@@ -4246,8 +4246,13 @@ fn told_of(end: &str) -> Vec<String> {
 /// contract view under the catalog's own row, fires once: on the first report that carries the entry. No
 /// report behind the successor's first status carries it, since that status replaced the final one in the
 /// agent's one row of the volume. The seal is a test build's, under the crate-test gate; outside the tests
-/// a lab build alone seals, and no build of a deployment does. The plant of this case is its clean twin's
-/// supervision, a child that hands over no final status, under this case's judge.
+/// a lab build alone seals, and no build of a deployment does.
+///
+/// Under the plant that withholds the end's final status the child writes its `Starting` status alone and
+/// exits as a fault all the same: the record reads the same lines, the reports carry no entry, and the
+/// judge of the positive sequence fails on them, since the row fired no time. So the entry is the status
+/// the child wrote: a shell that made one from the end's label alone would seal it under the plant as
+/// well, and the row would fire there.
 #[test]
 fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervised_host_sealed() {
     exact_child::run(
@@ -4282,11 +4287,24 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
             let behind = &reports[reports.len() - 2..];
             assert_eq!(carrying(behind, |_| true), NO_REPORT, "{}", shown(reports));
             assert_eq!(sealed.told, told_of("end 1 exit=6 label=fault"));
+
+            let planted = sealed_run(
+                "supervise-row-fault-withheld",
+                &ended_bare(6),
+                &faulted,
+                two_reports_behind(successor),
+            );
+            assert_eq!(carrying(&planted.reports, |_| true), NO_REPORT);
+            assert_eq!(
+                fired_once("owner-ended-fault", &planted.reports),
+                Err("owner-ended-fault fired 0 times on the sealed reports".to_owned())
+            );
+            assert_eq!(planted.told, told_of("end 1 exit=6 label=fault"));
         },
     );
 }
 
-/// The clean twin of a setup fault's end, and the plant of its positive case: a child that a signal ends
+/// The clean twin of a setup fault's end: a child that a signal ends
 /// hands over no final status and leaves no label. A stub child writes its `Starting` status and idles, the
 /// script ends it with `SIGKILL` once the record holds that status, and the next child writes its `Starting`
 /// status and idles. The reports the script read, from the supervision's first to two behind the
