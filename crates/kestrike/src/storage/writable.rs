@@ -1024,13 +1024,79 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
         self.admitted = false;
         let mut taken = 0;
-        for (piece, checksum) in pieces {
+        let mut next = pieces.next();
+        while let Some((piece, checksum)) = next {
             if let Err((piece, refusal)) = self.lend_piece(volume, piece, checksum, budget) {
                 return Err((taken, piece, refusal));
             }
             taken += 1;
+            next = self.lend_between(volume, pieces, &mut taken);
         }
         Ok(taken)
+    }
+
+    /// `lend_between` counts pieces lent within the segment in `taken` and returns the first unprocessed piece to [`lend_piece`](Self::lend_piece), or `None` at iterator exhaustion.
+    /// The loop reuses the segment's lent run and checksum buffer across pieces. For admission, it rechecks only the storage cutoff and record revocation.
+    fn lend_between<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        pieces: &mut I,
+        taken: &mut usize,
+    ) -> Option<(NicHold<'a>, u32)> {
+        let unit = IO_UNIT as u32;
+        let (layout, cut) = (&self.extent.layout, Cut::of(volume));
+        let owed = self.admitted && self.stated != self.checked;
+        let Some(staging) = self.staging.as_mut().filter(|_| owed) else {
+            return pieces.next();
+        };
+        let mut received = self.received - self.extent.offset;
+        let mut at = layout.header_bytes() as u64 + received;
+        let (index, end) = (staging.index, cut.end(layout, staging.index));
+        let kind = usize::from(index > 0);
+        let run = staging.lent[kind];
+        let reaches = run.len > 0 && u64::from(run.at + run.len) == at - cut.start(index);
+        let First::Filling(first) = &mut staging.first else {
+            return pieces.next();
+        };
+        let Some(mut lent) = volume.lent_run(staging.set, kind).filter(|_| reaches) else {
+            return pieces.next();
+        };
+        let sums = first.bytes_mut();
+        let (mut chunk, mut chunk_end) = (staging.chunk, staging.chunk_end);
+        let (mut bytes, mut count) = (0, 0);
+        // The loop relies on the last full admission check for volume loss, closure, and serving authority.
+        let next = loop {
+            let Some((piece, checksum)) = pieces.next() else {
+                break None;
+            };
+            let (offset, span) = piece.span();
+            let len = chunk_end - received;
+            let between = at + len < end
+                && u64::from(span) == len
+                && offset.is_multiple_of(unit)
+                && span.is_multiple_of(unit)
+                && !self.storage.closed().load(Ordering::Relaxed)
+                && !fill::revoked(self.record.state.load(Ordering::Relaxed));
+            if !between {
+                break Some((piece, checksum));
+            }
+            if let Err(piece) = lent.list(piece) {
+                break Some((piece, checksum));
+            }
+            put_chunk_crc(sums, chunk, checksum);
+            chunk += 1;
+            (received, at) = (received + len, at + len);
+            chunk_end = layout.chunk(chunk).map_or(chunk_end, |range| range.end);
+            (bytes, count) = (bytes + span, count + 1);
+        };
+        (staging.chunk, staging.chunk_end) = (chunk, chunk_end);
+        staging.lent[kind].len += bytes;
+        self.received += u64::from(bytes);
+        self.stated += u64::from(bytes);
+        *taken += count;
+        #[cfg(test)]
+        LENT.set((LENT.get().0, LENT.get().1 + count));
+        next
     }
 
     fn lend_piece<D: Disk>(

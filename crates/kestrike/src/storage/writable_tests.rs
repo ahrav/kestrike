@@ -4302,6 +4302,66 @@ fn a_drive_lost_ahead_of_an_offer_s_sixth_piece_refuses_the_sixteenth_that_ends_
     fill.abort();
 }
 
+#[test]
+fn an_offer_copies_from_an_unaligned_or_a_foreign_piece_to_its_segment_s_end_and_lends_the_pieces_ahead_in_place()
+ {
+    let (storage, buffers) = sixteen_chunk_storage();
+    let other = arena_with(2, 1);
+    let mut dev = Device::granting(&storage, &buffers, (SIXTEEN.1, 8));
+    dev.volume.lend_ahead(true);
+    let payload = bytes(SIXTEEN.0, 35);
+    let crc = Crc32c::detect();
+    let k = key(1);
+    let mut fill = reserve(&storage, &k, 0, SIXTEEN.0).unwrap();
+    let locator = locator_of(&storage, &fill);
+    let first = fill.lends(&dev.volume).unwrap();
+    let fragments = cut(SIXTEEN.0, first);
+    let (mut packets, mut pieces) = frames(&buffers, &payload, first, AROUND);
+    for (n, from, at) in [(5, &buffers, IO_UNIT + 8), (20, &other, IO_UNIT)] {
+        let fragment = &payload[fragments[n].clone()];
+        let mut packet = from.acquire(super::device::PoolKind::ReadResponse).unwrap();
+        packet.bytes_mut()[at..at + fragment.len()].copy_from_slice(fragment);
+        let source = packet.source(at..at + fragment.len()).unwrap();
+        pieces[n] = (source.hold().unwrap(), crc.checksum(fragment));
+        packets[n] = packet;
+    }
+    let stated: Vec<u32> = pieces.iter().map(|(_, checksum)| *checksum).collect();
+    let copied: usize = (5..16).chain(20..32).map(|n| fragments[n].len()).sum();
+    let (lent, lists) = (super::writable::LENT.get(), dev.volume.report());
+    let offered = fill.lend_offer(&mut dev.volume, &mut pieces.into_iter(), &mut ample_io());
+    assert_eq!(
+        offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+        Ok(SIXTEEN.2)
+    );
+    settle(&mut dev.volume, &dev.control);
+    let (after, listed) = (super::writable::LENT.get(), dev.volume.report());
+    assert_eq!(
+        (after.0 - lent.0, after.1 - lent.1),
+        (copied, 9),
+        "the bytes copied and the pieces lent in place"
+    );
+    assert_eq!(
+        (
+            listed.write_lists - lists.write_lists,
+            listed.write_lists_copied - lists.write_lists_copied
+        ),
+        (2, 0),
+        "each command carries its segment's lent pieces"
+    );
+    for (range, checksum) in fragments.iter().zip(stated) {
+        assert!(fill.verified(range.start as u64, checksum));
+    }
+    pumped(&mut dev, &mut fill);
+    let built = record_bytes(&storage, k, fill.id(), dev.volume.session(), &[], &payload);
+    assert!(extent(&storage, &dev.control, locator) == built);
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
+    drop((lease, packets));
+    retire_all(&storage, &[k]);
+}
+
 /// A submit the device refuses at a segment's end ends a verified input there: the call returns the bytes before the segment end, and the bytes after it, which the input's crc32c also covers, then arrive through `receive`.
 /// The device still holds the record the header encoder builds, both when the bytes the call took are the longer part of the input and when they are the shorter.
 #[test]
