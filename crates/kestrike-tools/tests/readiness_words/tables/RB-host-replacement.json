@@ -475,7 +475,7 @@
   {"case": "a_committed_host_change_counts_its_debt_hold_from_the_running_reconcilers_start",
    "document": "crates/kestrike-reconciler/src/status.rs",
    "region": [{"after": "pub fn document("}, {"before": "\n}\n"}],
-   "count": {"\"started_us\": status.started_us,": 1, "\"observed_us\": context.now_us,": 1, "\"observed_at_us\": context.wall_us,": 1, "\"run\": context.run.member(),": 1, "\"directory_version\": context.read.version(),": 1, "\"directory_read\": context.read.member(),": 1}},
+   "count": {"\"started_us\": status.started_us,": 1, "\"observed_us\": context.now_us,": 1, "\"observed_at_us\": context.wall_us,": 1, "\"run\": context.run.member(),": 1, "\"directory_version\": context.read.version(),": 1, "\"directory_read\": context.read.member(context.read_sha256),": 1}},
   {"case": "a_committed_host_change_counts_its_debt_hold_from_the_running_reconcilers_start",
    "document": "crates/kestrike-reconciler/src/run.rs",
    "region": [{"after": "pub fn serve<X, F, I, V>("}, {"before": "match signal::wait_until("}],
