@@ -1429,7 +1429,7 @@
       {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn confirm_shard("},
       {"path": "crates/kestrike/src/host/renewal.rs", "quote": "pub(crate) fn write_label("},
       {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn drop_checkpoint("}
-    ], "note": "One acknowledged conditional write gives the caller its next record. The phase selects enrollment, bump, confirmation, label, name or drop. A bump at the cap still consumes the model's current version, even though the displayed epoch stays at its cap."},
+    ], "note": "One acknowledged conditional write gives the caller its next record. The phase selects enrollment, bump, confirmation, label, name or drop. A bump at the cap still consumes the model's current version, even though the displayed epoch stays at its cap. A restart's bump that the store answers throttled is sent again as the same write on the same basis, so at most one send commits; the model takes the sends as one request, and every end of them but an acknowledged commit is LoseReply."},
     {"model": "tla/Recovery.tla", "kind": "action", "name": "StaleWrite", "anchors": [
       {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn exact_one<R: Tracked>("}
     ], "note": "A late successful write voids a saved basis. The store's exact-version condition refuses a write on that basis. The caller of a first ask is told that the record moved; behind an uncertain ask the attempt ends as unknown. The model retains equality with the basis, not store versions or client watermark logging."},
