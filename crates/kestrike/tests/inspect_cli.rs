@@ -1366,6 +1366,51 @@ mod volume {
         );
     }
 
+    /// The header records the 20,480-byte unit, the trailer occupies the final eight bytes, and the checksum field
+    /// holds the crc32c of the whole block with that field read as zero.
+    fn root_a_of_20480_bytes() -> Vec<u8> {
+        const LEN: usize = 20_480;
+        let mut block = ROOT_A.to_vec();
+        block.resize(LEN, 0);
+        block.copy_within(UNIT - 8..UNIT, LEN - 8);
+        block[UNIT - 8..UNIT].fill(0);
+        block[12..16].copy_from_slice(&20_480u32.to_le_bytes());
+        block[64..68].fill(0);
+        let crc = Crc32c::detect().checksum(&block);
+        block[64..68].copy_from_slice(&crc.to_le_bytes());
+        block
+    }
+
+    #[test]
+    fn a_whole_slot_a_of_20480_bytes_exits_0_with_its_unit_and_one_changed_byte_exits_1_with_its_length()
+     {
+        const NO_SLOT_B: &str =
+            "no slot B: no block from 4096 to 16384 records its offset as its unit";
+        let summary = "scanned [0, 36864) read-only: 9 units, 1 records found, 1 valid, 0 failed";
+        let mut image = root_a_of_20480_bytes();
+        image.resize(ROOTS, 0);
+        image.extend_from_slice(&golden());
+        let (status, stdout) = scanned("longer-root", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!(
+                "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 \
+                 sequence 3 unit 20480; {NO_SLOT_B}"
+            ),
+        );
+        assert_eq!(status, Some(0), "{stdout}");
+
+        image[20_479] ^= 1;
+        let (status, stdout) = scanned("longer-root-changed", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!("roots: slot A at 0 not whole (invalid) over 20480 bytes; {NO_SLOT_B}"),
+        );
+        assert_eq!(status, Some(1), "{stdout}");
+    }
+
     #[test]
     fn image_v_exits_0_and_each_line_prints_its_own_chunk_length() {
         let (dir, image) = written("v", &image_v());
