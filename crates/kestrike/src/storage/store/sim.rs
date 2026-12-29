@@ -21,9 +21,10 @@ use std::io;
 use std::rc::Rc;
 
 use super::dynamo::{Dynamo, Exchange, Fault};
+#[cfg(test)]
+use super::{Ask, Pace};
 use super::{
-    Ask, Item, Key, Outcome, Pace, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog,
-    Write,
+    Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use crate::failover::records::{Namespace, Record, ShardRecord};
 

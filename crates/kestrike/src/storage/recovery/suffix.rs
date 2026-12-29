@@ -164,7 +164,7 @@ thread_local! {
     static SEALED_CUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(test)]
 thread_local! {
     /// `HELD_RUN` caps blocks per write command on this thread; zero disables the cap.
     static HELD_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -515,7 +515,7 @@ impl SuffixLog {
     }
 
     pub fn runs(&mut self, most: usize, wait_ns: u64) {
-        #[cfg(any(test, feature = "measure"))]
+        #[cfg(test)]
         let most = match HELD_RUN.get() {
             0 => most,
             held => most.min(held),
@@ -525,7 +525,7 @@ impl SuffixLog {
 
     /// [`runs`](Self::runs) uses the calling thread's latest `hold_runs` value as its per-command block cap; zero
     /// disables the cap.
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(test)]
     pub fn hold_runs(most: usize) {
         HELD_RUN.set(most);
     }
