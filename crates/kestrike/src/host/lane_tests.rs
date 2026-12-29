@@ -990,6 +990,8 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
             Monitors {
                 outcomes: client.outcomes(),
                 alarm: client.alarm(),
+                silent: client.silent(),
+                calls: client.call_times(),
             },
             "the copy is the client's state after the job"
         );
