@@ -386,6 +386,17 @@ fn volume_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
             0,
         ),
         row(
+            "a volume record that names no shard",
+            |ended, _| {
+                volume_edit(&ended.store, |held| VolumeRecord {
+                    shard: None,
+                    ..held
+                });
+            },
+            |hold| *hold == Hold::Poll(Verdict::Deposed),
+            0,
+        ),
+        row(
             "a second listed attachment",
             |_, plane| {
                 let listed = plane.listed.get_mut(&volume_id()).unwrap();
@@ -539,13 +550,13 @@ fn device_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
         row(
             "the own pair holding",
             move |ended, _| holds(&mut ended.card, own()),
-            |hold| *hold == Hold::Registrants,
+            |hold| *hold == Hold::Held,
             1,
         ),
         row(
             "another pair holding",
             move |ended, _| holds(&mut ended.card, foreign()),
-            |hold| *hold == Hold::Registrants,
+            |hold| *hold == Hold::Held,
             1,
         ),
         row(
@@ -627,6 +638,85 @@ fn each_admission_term_holds_the_resume_with_no_write_and_no_register_or_acquire
             );
         }
     }
+}
+
+#[test]
+fn a_record_that_a_cold_clear_emptied_holds_the_resume_at_its_fenced_page_0() {
+    let mut ended = ended(2);
+    let named = NamedCheckpoint {
+        slot: 0,
+        session: session(generation(), 2),
+        capture: 1,
+        units: 1,
+    };
+    shard_edit(&ended.store, |record| ShardRecord {
+        checkpoint: Some(named),
+        ..record
+    });
+    let mut owner = client(&ended.store);
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let bumped = owner.bump(&read).unwrap();
+    let committed = bumped.committed().clone();
+    let tenure = Session::activate(bumped).unwrap();
+    fence_page(&ended.store, 0, tenure.get());
+    let hold = ended
+        .resume()
+        .expect_err("a record that names a checkpoint");
+    assert_eq!(hold, Hold::Served);
+    let cleared = owner.drop_checkpoint(&committed, &tenure, named).unwrap();
+    let emptied = shard_record(2);
+    assert_eq!(
+        cleared.value(),
+        &emptied,
+        "the clear leaves an empty record"
+    );
+    let (writes, received) = (ended.writes(), ended.received());
+    let hold = ended
+        .resume()
+        .expect_err("a page 0 fenced at the generation");
+    assert_eq!(hold, Hold::Fenced(tenure.get()));
+    assert_eq!((ended.writes(), ended.received()), (writes, received));
+    assert!(ended.log.borrow().is_empty(), "{:?}", ended.log.borrow());
+}
+
+#[test]
+fn a_hold_reruns_behind_a_read_that_returned_nothing_or_one_holder_and_parks_behind_every_other() {
+    let unavailable = || Check::Records(StoreError::Unavailable);
+    let expected = [
+        ("a volume read that returns no value", unavailable()),
+        ("a shard read that returns no value", unavailable()),
+        ("a page 0 read that returns no value", unavailable()),
+        ("a listing that was not read", Check::Unobserved),
+        ("a Report that fails", Check::Report(Failed(None))),
+        (
+            "a Report that does not parse",
+            Check::NotSole(NotSole::Unreadable),
+        ),
+        ("the own pair holding", Check::Restart),
+        ("another pair holding", Check::Restart),
+    ];
+    let rows = || {
+        record_rows()
+            .into_iter()
+            .chain(volume_rows())
+            .chain(device_rows())
+    };
+    let mut reruns = 0;
+    for (name, arrange, _, _) in rows() {
+        let (mut ended, mut plane) = (ended(2), plane());
+        arrange(&mut ended, &mut plane);
+        let hold = ended.resume_listed(&mut plane).expect_err(name);
+        let check = expected.iter().find(|(row, _)| *row == name);
+        reruns += usize::from(check.is_some());
+        assert_eq!(
+            hold.rerun().as_ref(),
+            check.map(|(_, check)| check),
+            "{name}"
+        );
+    }
+    assert_eq!(reruns, expected.len());
+    let unread = Hold::Local(Local::Unreadable).rerun();
+    assert_eq!(unread, Some(Check::Local(Local::Unreadable)));
 }
 
 fn shard_now_raw(store: &Shared) -> Option<crate::storage::store::Item> {
@@ -1180,7 +1270,7 @@ fn a_late_acquire_of_the_ended_process_leaves_the_own_pair_the_one_holder_wherev
                 assert!(!ended.log.borrow().contains(&"register"), "{name}");
             }
             (false, Err(hold)) => {
-                assert_eq!(hold, Hold::Registrants, "{name}");
+                assert_eq!(hold, Hold::Held, "{name}");
                 assert_eq!(*ended.log.borrow(), ["report"], "{name}");
                 assert_eq!(shard_now(&ended.store), shard_record(1), "{name}");
                 ended.log.borrow_mut().clear();

@@ -2072,21 +2072,24 @@ fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directo
     let [state, other] = ["receipt-own-owner", "receipt-other-owner"].map(state);
     drop(Held::acquire(&other).unwrap());
     let store = other.join(STORE_DIR);
-    let [outside, restored, alone, filed, linked] =
-        ["receipts", "restored", "alone", "filed", "linked"].map(|name| state.with_extension(name));
+    let [outside, restored, alone, filed, linked, barred] =
+        ["receipts", "restored", "alone", "filed", "linked", "barred"]
+            .map(|name| state.with_extension(name));
     fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
-    for directory in [&outside, &restored, &alone, &filed, &linked] {
+    for directory in [&outside, &restored, &alone, &filed, &linked, &barred] {
         fs::create_dir(directory).unwrap();
     }
     for record in ["shard-1", "watermark"] {
         fs::create_dir(filed.join(record)).unwrap();
     }
+    fs::create_dir(barred.join("bind.lock")).unwrap();
     let standing = [
         store.join("shard-1"),
         restored.join("watermark"),
         other.join("mappings"),
         alone.join("authority"),
         filed.join("receipt"),
+        barred.join("mappings"),
     ];
     for file in &standing {
         fs::write(file, b"an existing file").unwrap();
@@ -2101,7 +2104,9 @@ fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directo
         names.sort();
         names
     };
-    let directories = [&store, &outside, &restored, &other, &alone, &filed, &linked];
+    let directories = [
+        &store, &outside, &restored, &other, &alone, &filed, &linked, &barred,
+    ];
     let before = directories.map(|directory| listed(directory));
     let rows = [
         ("by its own name", standing[0].clone()),
@@ -2118,13 +2123,17 @@ fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directo
             "beside a link to no entry at a store's name",
             linked.join("receipt"),
         ),
+        (
+            "at a reserved name beside a directory at the lock's name",
+            standing[5].clone(),
+        ),
     ];
     let lock = Held::acquire(&state).unwrap();
     let opened = rows.map(|(row, path)| (row, open_receipt(&path, &lock).map(drop)));
     drop(lock);
     let after = directories.map(|directory| listed(directory));
     let kept = standing.each_ref().map(|file| fs::read(file).ok());
-    for directory in [&outside, &restored, &alone, &filed, &linked] {
+    for directory in [&outside, &restored, &alone, &filed, &linked, &barred] {
         fs::remove_dir_all(directory).unwrap();
     }
     remove(&other);
@@ -2147,11 +2156,15 @@ fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directo
                 "beside a link to no entry at a store's name",
                 named("soak-store/receipt")
             ),
+            (
+                "at a reserved name beside a directory at the lock's name",
+                Ok(())
+            ),
         ],
         "a receipt in a directory that holds a shard record or a watermark, or at a reserved name beside a lock file, replaces another owner's record"
     );
     assert_eq!(after, before, "no open makes or removes an entry");
-    assert_eq!(kept, [(); 5].map(|()| Some(b"an existing file".to_vec())));
+    assert_eq!(kept, [(); 6].map(|()| Some(b"an existing file".to_vec())));
 }
 
 #[test]

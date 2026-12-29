@@ -12,6 +12,7 @@ use super::super::super::dataplane_tests::{BOOT, OTHER_BOOT, mappings};
 use super::super::super::hosted_tests::write_signals_masked;
 use super::super::config::{Config, ConfigError};
 use super::super::runtime::{Failure, PLANT, Plant, Runtime, Stage, StartError};
+use super::contained::{ended, on_the_notice};
 use super::{Bound, Scripted, refused_as_mappings, resumed, unwinding};
 use crate::bind::fixture::Live;
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as Outcome};
@@ -92,6 +93,7 @@ fn the_public_start_marks_the_boot_ahead_of_its_first_stage_and_lifts_the_mark_b
     let runtime = runtime.expect("a start in an unmarked directory comes up");
     assert_eq!(mark(&bound), laid(), "the running start's mark");
     let release = runtime.stop().release;
+    let release = release.expect("the stop joined its polling thread");
     release.expect("the release ran to its end");
     assert_eq!(mark(&bound), None, "a whole release lifts the mark");
     assert!(!bound.held(), "and gives the lock back");
@@ -164,11 +166,12 @@ fn the_public_start_is_refused_by_a_mark_of_its_boot_and_removes_another_boot_s(
     let runtime = runtime.expect("another boot's mark is stale, and the start comes up");
     assert_eq!(mark(&bound), laid(), "the start's own mark");
     let release = runtime.stop().release;
+    let release = release.expect("the stop joined its polling thread");
     release.expect("the release ran to its end");
     assert_eq!(mark(&bound), None, "a whole release lifts the mark");
 }
 
-/// A start that keeps memory a device may reach keeps its mark. A runtime whose release holds at the port's stop returns its report with the mark standing, and so does one whose release holds at the arena's release, behind the port's proven stop, and one whose polling thread unwound between two turns: none ran a release to its end.
+/// A start that keeps memory a device may reach keeps its mark. A runtime whose port's stop refuses is contained: its stop returns on the containment's notice with no release, and the mark and the lock stand behind the polling thread's end, where its stages drop. The mark stands as well for a runtime whose release holds at the arena's release, behind the port's proven stop, and for one whose polling thread unwound between two turns: none ran a release to its end.
 ///
 /// The case rejects a start that lifts its mark wherever the bring-up's call returns, one that lifts it where the port's stop is proven and the release holds behind it, and one that lifts it as its polling thread's frames go.
 #[cfg_attr(
@@ -187,8 +190,9 @@ fn a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark() 
     };
     let runtime = scene.public(bound.config()).0;
     let runtime = runtime.expect("the start comes up: the fault stands in its release");
-    let held = runtime.stop().release.expect_err("the port's stop refuses");
-    assert_eq!(held.stage, ReleaseStage::PortStop);
+    let contained = on_the_notice();
+    assert_eq!(runtime.stop(), contained, "the port's stop refuses");
+    ended(&scene);
     assert_eq!(mark(&bound), laid(), "a held release keeps the mark");
     assert!(bound.held(), "and the lock");
 
@@ -200,6 +204,7 @@ fn a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark() 
     let runtime = scene.public(bound.config()).0;
     let runtime = runtime.expect("the start comes up: the fault stands in its release");
     let held = runtime.stop().release;
+    let held = held.expect("the stop joined its polling thread");
     let held = held.expect_err("the arena's unmap refuses");
     assert_eq!(held.stage, ReleaseStage::ArenaRelease);
     assert_eq!(mark(&bound), laid(), "a kept arena keeps the mark");
@@ -323,6 +328,7 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
     assert_eq!(second, Some(StartError::Started), "beside a runtime");
     assert_eq!(mark(&beside), None, "a second start: no mark");
     let release = runtime.stop().release;
+    let release = release.expect("the stop joined its polling thread");
     release.expect("the release ran to its end");
     assert_eq!(mark(&bound), None, "a whole release lifts the mark");
 }
