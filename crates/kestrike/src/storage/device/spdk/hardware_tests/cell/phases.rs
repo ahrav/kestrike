@@ -255,7 +255,16 @@ impl End {
     pub(crate) fn named(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
         use super::inputs::Reader;
         match Reader(var).set(Self::VARIABLE)?.as_deref() {
-            None => Ok(Self::Refill),
+            None => {
+                let mut end = Self::Refill;
+                super::binding::head_form! {
+                    // Several owners give no samples of a restart or a refill, so no judge of samples is asked.
+                    if super::counted::several_named(var)? {
+                        end = Self::Saturation;
+                    }
+                }
+                Ok(end)
+            }
             Some("saturation") => Ok(Self::Saturation),
             Some(other) => Err(Reader::refused(Self::VARIABLE, other, Self::RULE)),
         }

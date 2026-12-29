@@ -1011,6 +1011,33 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
 }
 
+/// The first whole run on a drive ended with 1, since the judge of samples was handed the empty file of a run that takes
+/// none.
+#[test]
+fn a_run_of_several_owners_asks_no_judge_of_samples() {
+    use super::phases::End as Ends;
+    let ends = |pairs: &[(&str, &str)]| {
+        let product = [
+            ("OWNER", "product"),
+            ("SINCE_TRIM_BYTES", "0"),
+            ("BESIDE_RELEASE", "{}"),
+        ];
+        let words: std::collections::HashMap<String, std::ffi::OsString> =
+            (product.iter().chain(pairs))
+                .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), (*word).into()))
+                .collect();
+        Ends::named(&|name| words.get(name).cloned())
+    };
+    assert_eq!(ends(&TWO), Ok(Ends::Saturation));
+    assert_eq!(
+        ends(&[]),
+        Ok(Ends::Refill),
+        "one owner's run is judged as before"
+    );
+    let single = [("OWNERS", "1")];
+    assert_eq!(ends(&single), Ok(Ends::Refill));
+}
+
 /// The product's admission reads each owner's directory for the entry of that owner's range.
 #[test]
 fn each_owner_s_state_directory_takes_its_range_s_entry_and_a_record_of_another_range_is_refused() {

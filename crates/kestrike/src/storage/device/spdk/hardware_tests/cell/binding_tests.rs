@@ -735,6 +735,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("mod.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
+        ("phases.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 4),
         ("plan_tests/composed/measure_tests.rs".to_owned(), 2),
         ("plan_tests/composed/rig_tests.rs".to_owned(), 1),

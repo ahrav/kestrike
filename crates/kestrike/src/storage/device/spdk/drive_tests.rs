@@ -17,6 +17,7 @@ use crate::failover::record::Binding;
 use crate::failover::records::LabelState;
 use crate::host::ranges::tests::stated;
 use crate::native::{Environment, Readiness, RegistrationId, Unregistered, registration_tests};
+use crate::storage::device::connect::{ConnectError, connect_lent};
 use crate::storage::device::disk::{
     CommandToken, Completion, CompletionSink, DmaRange, RefusalReason,
 };
@@ -1242,6 +1243,57 @@ fn a_lent_driver_takes_a_record_of_its_range_s_name_on_this_instance_alone() {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
+}
+
+/// A connect that built its witness for any admitted entry passes the first refusal here.
+#[test]
+fn a_lent_range_connects_under_its_own_entry_and_its_owner_s_stored_record_alone() {
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let sample = crate::failover::assignment_tests::record();
+    let binding = Binding {
+        volume: NAMES[0].to_owned(),
+        ..sample.binding().clone()
+    };
+    let record = LocalRecord::fresh(binding, sample.pair().key, || Some([7; 16])).unwrap();
+    let _ = std::fs::remove_file(setup.state.join("authority"));
+    let (disk, entry) = held("lent-connect", 4);
+    let drive = over(disk, CONFIG, &entry, 2);
+    let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let own = drive.lend(0).unwrap().entry().clone();
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let other = NvmeBinding {
+        volume: NAMES[1].to_owned(),
+        ..own.clone()
+    };
+    let refused = [
+        (&other, AdmissionError::Binding),
+        (&own, AdmissionError::Record),
+    ];
+    for (admitted, why) in refused {
+        let seat = drive.lend(0).unwrap();
+        let connected = connect_lent(setup.host(), &setup.lock, &mut registration, admitted, seat);
+        let refusal = match connected.map(drop) {
+            Err(ConnectError::Attach(refusal)) => Err(refusal),
+            Err(_) => panic!("{why:?}: a driver came of the refusal"),
+            Ok(()) => Ok(()),
+        };
+        assert_eq!(refusal, Err(SpdkAttachError::Authority(why)));
+        assert_eq!(registration.devices(), 0, "a refusal takes no lease");
+        assert_eq!(drive.turn(0), Turn::Lending, "the seat's range is freed");
+    }
+    setup.lock.persist_local(&record).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back((1, 1)));
+    let seat = drive.lend(0).unwrap();
+    let connected = connect_lent(setup.host(), &setup.lock, &mut registration, &own, seat);
+    let Ok((mut disk, pair, _)) = connected else {
+        panic!("the range connects under its own entry");
+    };
+    assert_eq!((pair, disk.medium_withheld()), (record.pair(), true));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let stopped = registration.device_stopped(disk.stop_proof().unwrap());
+    stopped.unwrap();
 }
 
 #[test]

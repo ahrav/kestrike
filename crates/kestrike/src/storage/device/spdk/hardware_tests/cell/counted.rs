@@ -268,6 +268,10 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     }))
 }
 
+pub(crate) fn several_named(var: Var<'_>) -> Result<bool, String> {
+    Ok(asked(var)?.is_some_and(|turned| turned.several.is_some()))
+}
+
 /// The engine budget that a run of the product's owner states, and `None` where the words name no such owner.
 pub(crate) fn engine_bytes(var: Var<'_>) -> Result<Option<usize>, String> {
     let stated = asked(var)?.map(|turned| usize::try_from(turned.engine_bytes));
