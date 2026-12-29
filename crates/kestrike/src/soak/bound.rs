@@ -360,10 +360,11 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 /// FRAME-HELD is asked first ([`frames_held`]). The rule of the address modes behind it
 /// ([`DmaObserved::admitted`]) refuses a host that FRAME-HELD refuses as well, so the first call is what gives
 /// that refusal its own line, the registration's. Where the rule admits neither address mode for the reading
-/// under `policy`, the registration would refuse whichever mode the environment chose, behind what the start
-/// builds and behind the environment's initialization, so the start ends at the check. A posture that passes can
-/// still be refused at the registration: the rule admits one address mode for it, and the environment chooses
-/// the effective one.
+/// under `policy`, the stages behind the check would refuse it, behind what the start builds: the environment's
+/// initialization where a reading that would decide the pin is missing, and the registration, whichever mode the
+/// environment chose, for every other. So the start ends at the check. A posture that passes can still be
+/// refused at the registration: the rule admits one address mode for it, and the environment chooses the
+/// effective one.
 ///
 /// # Errors
 ///
@@ -371,7 +372,7 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 ///   stood, where `policy` allows a host with no IOMMU.
 /// - The line of a posture for which the rule admits no address mode under `policy`. It names the policy and the
 ///   reading, and behind it stand the cause and the remedy that the registration's mode refusal gives under the
-///   same policy ([`cause_and_remedy`]): the registration would refuse each such posture at that step.
+///   same policy ([`cause_and_remedy`]): the registration's mode step refuses by the same rule.
 pub(super) fn posture_admitted(
     observed: impl FnOnce() -> DmaObserved,
     policy: DmaPolicy,
@@ -1700,8 +1701,8 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
 
 /// The cause and the remedy of a start that the host's VFIO posture ends under `allow_no_iommu`, as the two lines
 /// the program prints behind the refusal's first line. The check of the posture ahead of what a start builds
-/// ([`posture_admitted`]) and the registration's mode step refuse the same postures, so both take their words
-/// here.
+/// ([`posture_admitted`]) and the registration's mode step refuse by one rule
+/// ([`DmaMode::select`](crate::native::DmaMode::select)), so both take their words here.
 fn cause_and_remedy(allow_no_iommu: bool) -> String {
     let posture = VfioPosture { allow_no_iommu };
     let (cause, remedy) = posture.refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
