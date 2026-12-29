@@ -42,9 +42,13 @@ const PHASES: [&str; 7] = [
 ];
 
 fn laid(seed: u64, classes: &[Class]) -> Pool {
+    laid_under(seed, classes, TURN)
+}
+
+fn laid_under(seed: u64, classes: &[Class], turn: Turn) -> Pool {
     let longest = classes.iter().map(Class::staged).max().unwrap();
     let pool = Pool::drawn(seed, longest, BLOCKS * FRAGMENT).unwrap();
-    let pool = arrival::over(Some(pool), classes, STRIDE, Some((TURN, 0)));
+    let pool = arrival::over(Some(pool), classes, STRIDE, Some((turn, 0)));
     pool.unwrap().expect("a pool")
 }
 
@@ -463,6 +467,84 @@ fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_recor
     assert!(ops.tally.refused.is_empty(), "{:?}", ops.tally.refused);
     let counts = pool.arrival.as_ref().expect("an arrival").counts();
     assert_eq!(counts.bodies, 3 + waits, "each start offers the body once");
+    drop(ops);
+    stop(&mut sim, tenure).unwrap();
+}
+
+#[test]
+fn an_invalidation_revokes_a_replace_of_its_key_whose_fragments_still_arrive() {
+    let (shape, scratch) = (shape(), Scratch::new());
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    let storages = Storages::default();
+    let (record, tenure) = {
+        let mut rig = Composed::over(&mut sim, &shape, member(ENGINE_BUDGET));
+        open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()))
+    };
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let storage = tenure.volume().storage();
+    let narrow = Turn {
+        fragments: 2,
+        copy_bytes: 3 * FRAGMENT,
+    };
+    let pool = laid_under(6, &shape.classes, narrow);
+    let arrival = pool.arrival.as_ref().expect("an arrival");
+    let now = Cell::new(1_000u64);
+    let mut clock = || Some(now.get());
+    let words = Ended::default();
+    let mut local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
+    local.pool = Some(&pool);
+    let of = (storage, shape.classes.as_slice(), u64::MAX);
+    let mut ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
+    let mut ended = Vec::new();
+    let asked = |op: Op, version: u64| Request {
+        op,
+        key: 1,
+        version,
+        class: 1,
+    };
+    macro_rules! turns {
+        ($count:expr) => {{
+            for _ in 0..$count {
+                now.set(now.get() + 100);
+                ops.turn(now.get());
+                ops.step(&mut ended);
+            }
+            ended.clone()
+        }};
+    }
+    assert_eq!(ops.start(1, asked(Op::Fill, 1)), None);
+    assert_eq!(turns!(64), [(1, Outcome::Acked)]);
+    assert_eq!(ops.start(2, asked(Op::Fill, 2)), None);
+    turns!(2);
+    assert_eq!(
+        arrival.unchecked(),
+        1,
+        "premise: the replace's fragments still arrive"
+    );
+    let invalidated = ops.start(3, asked(Op::Invalidate, 1));
+    let mut all = turns!(64);
+    all.extend(invalidated.map(|outcome| (3, outcome)));
+    all.sort_unstable_by_key(|&(id, _)| id);
+    let expected = [
+        (1, Outcome::Acked),
+        (2, Outcome::Refused),
+        (3, Outcome::Acked),
+    ];
+    assert_eq!(all, expected, "{:?}", ops.tally.refused);
+    assert_eq!(
+        ops.tally.refused.get("revoked"),
+        Some(&1),
+        "{:?}",
+        ops.tally.refused
+    );
+    assert_eq!(arrival.unchecked(), 0);
+    let read = ops.start(4, asked(Op::Get, 1));
+    assert_eq!(
+        read,
+        Some(Outcome::Miss),
+        "the invalidated key holds no object"
+    );
     drop(ops);
     stop(&mut sim, tenure).unwrap();
 }

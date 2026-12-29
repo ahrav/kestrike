@@ -462,6 +462,27 @@ impl Arrival {
         state.inbound.len() - state.free.len()
     }
 
+    /// `revoked` removes all unchecked fills matching `key`, cancels their scheduled landings, and returns their IDs.
+    pub(crate) fn revoked(&self, key: u64) -> Vec<u64> {
+        let State {
+            inbound,
+            free,
+            due,
+            pending,
+            ..
+        } = &mut *self.state.borrow_mut();
+        let mut ids = Vec::new();
+        for (slot, held) in inbound.iter_mut().enumerate() {
+            if held.as_ref().is_some_and(|fill| fill.object.0 == key) {
+                ids.extend(held.take().map(|fill| fill.id));
+                free.push(slot);
+            }
+        }
+        due.retain(|Reverse((_, _, slot))| inbound[*slot].is_some());
+        pending.retain(|slot| inbound[*slot].is_some());
+        ids
+    }
+
     /// The checksum laid for fragment `at` of a body of `class` in `buffer`, with the body's block checksum `block` joined ahead of a first fragment's.
     fn stated(&self, arena: &Arena, buffer: usize, (at, class): (usize, usize), block: u32) -> u32 {
         let laid = &self.classes[class];

@@ -1046,6 +1046,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let (revoked, kept) = (self.offered.drain(..)).partition(|(_, offer)| offer.key == key);
         self.offered = kept;
         (self.revoked).extend(revoked.into_iter().map(|(fill, _): (u64, Request)| fill));
+        if let Some((_, arrival)) = self.pool.and_then(Pool::arriving) {
+            self.revoked.extend(arrival.revoked(key));
+        }
         self.marks.feed += 1;
         match self.storage.advance_coverage(self.marks.feed) {
             Ok(_) if self.journal.is_some() => {
