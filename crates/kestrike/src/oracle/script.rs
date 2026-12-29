@@ -648,7 +648,9 @@ impl Script {
     }
 
     /// The existence of `cut`: its capture was published, whatever entries
-    /// it holds. The row names no key.
+    /// it holds. The row names no key. A row that carries a tenure
+    /// ([`Script::in_tenure`]) behind that tenure's activation from `cut`
+    /// marks the tenure's first restore from the cut ([`Row::tenure`]).
     pub(crate) fn cut_recorded(&mut self, evidence: impl Into<Evidence>, cut: CutId) {
         let mut row = self.evidence(ActionKind::CutRecorded, evidence, KeyId(0), None);
         row.subject = None;

@@ -216,6 +216,15 @@
 //! - A search that stops at its bound leaves the entry neither required nor
 //!   live-only. Where the class turns on its answer, its reason is the
 //!   verdict unless a judgment fails: it is Inconclusive and never a pass.
+//! - The order that excuses a label's visibility ends in the activated
+//!   tenure is asked apart from what explains a use of another label of its
+//!   key. A cover that the first lands and the second refuses lets both
+//!   pass, and a label whose ends are all excused joins no other label in
+//!   one legal order.
+//! - A publication that an order places behind the entry is held by its own
+//!   clock sample ([`ahead_of`]). Where it carries none, a sample of another
+//!   key at or past its deadline, taken ahead of the entry, rules out no
+//!   such order.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
