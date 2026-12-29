@@ -44,6 +44,23 @@ struct Reading {
     data: Vec<u8>,
     credited: bool,
     failed: bool,
+    /// An entry holds `exit` and no `summary`. The lane records a case's exit, then appends its
+    /// exit event and records it as `end`, then reads the two transcripts for the summary. So
+    /// such an entry is of a case whose transcript the lane could not read, or whose exit event
+    /// it could not append, which ends the case ahead of that read: no summary line says
+    /// whether that case's test failed, and the lane's declared kill of such a case keeps the
+    /// words of an unread result.
+    unread: bool,
+    /// The receipt holds an entry, and every entry holds a summary with a line: the one
+    /// receipt with no failed line that is called a passing test. A summary line alone says
+    /// how a case's test ended, so an entry with none, whatever else it holds, and a receipt
+    /// with no entry show no pass. Whether a line is a passing one is not read here.
+    passed: bool,
+    /// An entry is of a case the lane killed as its role declares, by [`killed_as_declared`].
+    killed: bool,
+    /// The first negative `exit` among the entries, a death by a signal. The lane's own declared
+    /// kill is none, whether or not the case's result was read: its `-SIGKILL` stands beside the
+    /// `killed` member the lane stores behind its send, and the scan passes it.
     died: Option<Integer>,
     first_failure: Option<Value>,
     manifest_sha256: Option<Value>,
@@ -234,8 +251,16 @@ impl<C: Case> Episode<'_, C> {
                 self.disprove(record, reason)?;
             } else {
                 let first = reading.first_failure.as_ref();
+                let result = if reading.killed && !reading.unread {
+                    "and the lane killed its case as declared: "
+                } else if reading.passed {
+                    "with its test passing: "
+                } else {
+                    "and its test's result was not read: "
+                };
                 let reason = text!(
-                    "the case's lane receipt is uncredited with its test passing: ",
+                    "the case's lane receipt is uncredited ",
+                    result,
                     str_of(first.unwrap_or(&Value::Null))
                 );
                 self.fail(record, inconclusive, reason, None)?;
@@ -396,14 +421,29 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 
 /// The reading of the lane receipt that `receipt` names. `close` takes the receipt's file once its
 /// bytes are read; an open, read, or close error or a nonregular file yields `None`. Invalid
-/// UTF-8, malformed JSON, or a missing or null `hardware.credited` also yields `None`.
+/// UTF-8, malformed JSON, a member that an object of the receipt holds twice, or a missing or
+/// null `hardware.credited` also yields `None`: the lane writes no member twice, and of two
+/// values of one member the reader could hold the entry to one alone. So does
+/// an entry of `cases` that the lane does not write, which is read in every entry ahead of the
+/// scans for a failed test and for a death by a signal: one that is no object, one whose
+/// `summary` stands and is no array, one whose `exit` stands and is neither null nor an integer
+/// from -64, the negative of the kernel's last signal, to 255, one that holds an `end` and no
+/// `exit`, and one whose exit event `end` holds a `status` that is not the entry's `exit`. An
+/// `end` that is no object, or that holds no `status`, is held to nothing more. The entries of
+/// a case the lane ended early read: one with no `exit` and no `end`, one with an `exit` and no
+/// `end`, as a failed append of the exit event leaves it, one with a null `end`, as a role with
+/// no observer log writes it, and one with a null `exit` beside a null `status`. A summary of
+/// no line is an array and reads, apart from an entry with no `summary`. The scan for a failed
+/// test still ends at the first failed summary line, so a
+/// summary line that is no text makes the receipt unreadable only ahead of that line.
 fn read_receipt(
     receipt: Option<&Text>,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Option<Reading> {
     let named = receipt.filter(|receipt| !receipt.is_empty())?.to_os()?;
     let data = regular_closed(&pure(Path::new(&named)), close).ok()?;
-    let Value::Object(mut document) = json::parse(std::str::from_utf8(&data).ok()?).ok()? else {
+    let text = std::str::from_utf8(&data).ok()?;
+    let Value::Object(mut document) = json::parse_unique(text).ok()? else {
         return None;
     };
     let Some(Value::Object(mut hardware)) = document.remove("hardware") else {
@@ -419,6 +459,31 @@ fn read_receipt(
         Some(_) => return None,
         None => &[],
     };
+    // The lane writes a summary as an array of lines, an exit as null, an exit code or the
+    // negative of one of the kernel's 64 signals, an exit event only behind the entry's exit,
+    // and that event's status from the exit. An entry that says otherwise shows no failed test
+    // and no death, so the receipt is unreadable.
+    let (lowest, highest) = (whole(-64), whole(255));
+    for entry in cases {
+        let Value::Object(entry) = entry else {
+            return None;
+        };
+        let (exit, end) = (entry.get("exit"), entry.get("end"));
+        let lines = matches!(entry.get("summary"), None | Some(Value::Array(_)));
+        let code = match exit {
+            None | Some(Value::Null) => true,
+            Some(Value::Integer(exit)) => lowest <= *exit && *exit <= highest,
+            Some(_) => false,
+        };
+        let status = match end {
+            Some(Value::Object(end)) => end.get("status"),
+            _ => None,
+        };
+        let ended = end.is_none() || exit.is_some();
+        if !(lines && code && ended) || status.is_some_and(|status| Some(status) != exit) {
+            return None;
+        }
+    }
     let prefix = Text::from(FAILED_LINE);
     let mut failed = false;
     'cases: for entry in cases {
@@ -438,12 +503,6 @@ fn read_receipt(
                     }
                 }
             }
-            Some(Value::Object(lines)) => {
-                if lines.iter().any(|(key, _)| key.starts_with(&prefix)) {
-                    failed = true;
-                    break 'cases;
-                }
-            }
             Some(_) => return None,
         }
     }
@@ -455,21 +514,78 @@ fn read_receipt(
         };
         if let Some(Value::Integer(exit)) = entry.get("exit")
             && *exit < zero
+            && !killed_as_declared(entry, &hardware)
         {
             died = Some(exit.clone());
             break;
         }
     }
+    let declared = |entry: &Object| killed_as_declared(entry, &hardware);
+    let holds = |held: &dyn Fn(&Object) -> bool| {
+        let mut entries = cases.iter();
+        entries.any(|entry| matches!(entry, Value::Object(entry) if held(entry)))
+    };
+    let (unread, killed) = (holds(&unread), holds(&declared));
+    let lined = |entry: &Object| matches!(entry.get("summary"), Some(Value::Array(lines)) if !lines.is_empty());
+    let passed = !cases.is_empty() && !holds(&|entry| !lined(entry));
     let first_failure = hardware.remove("first_failure");
     let manifest_sha256 = hardware.remove("manifest_sha256");
     Some(Reading {
         data,
         credited,
         failed,
+        unread,
+        passed,
+        killed,
         died,
         first_failure,
         manifest_sha256,
     })
+}
+
+/// Whether `entry` is of a case whose result the lane did not read, as [`Reading::unread`]
+/// states it.
+fn unread(entry: &Object) -> bool {
+    entry.get("exit").is_some() && entry.get("summary").is_none()
+}
+
+/// Whether `entry` is of a case the lane killed as its role declares: its `exit` is `-SIGKILL`
+/// and it holds `killed` in one of the three forms the lane stores behind its send of that
+/// signal, and only behind it: the `killed` event its observer appended for the entry's case,
+/// under the `episode`, the `profile` and the `role` of `hardware`, the receipt's section,
+/// each a text in both;
+/// an object with the member `unrecorded`, where the send succeeded and that append reported
+/// an error; and null, where the lane runs with no observer log. That exit
+/// is the lane's own act and no death the test caused, whether or not the lane read the case's
+/// result. An entry with no `killed` member is none: the lane withheld its kill, or sent none.
+/// Nor is a `killed` that holds the member `ended`, the status of a leader that had ended at
+/// the lane's last read ahead of its send: that leader did not end by the lane's kill. A lane
+/// with no observer log stores a null and so no such word, and this reading does not reach it.
+/// The reading compares the receipt with itself and does not show that the lane sent the
+/// signal.
+fn killed_as_declared(entry: &Object, hardware: &Object) -> bool {
+    let named = |event: &Object| {
+        entry
+            .get("id")
+            .is_some_and(|id| event.get("case") == Some(id))
+    };
+    // The observer writes the receipt's route into every event it appends.
+    let routed = |event: &Object| {
+        ["episode", "profile", "role"].iter().all(|member| {
+            let pair = (event.get(member), hardware.get(member));
+            matches!(pair, (Some(Value::String(held)), Some(Value::String(own))) if held == own)
+        })
+    };
+    let sent = Value::Integer(whole(-i64::from(libc::SIGKILL)));
+    let stored = match entry.get("killed") {
+        Some(Value::Null) => true,
+        Some(Value::Object(killed)) if killed.get("ended").is_none() => {
+            let kind = killed.get("kind") == Some(&string("killed"));
+            kind && named(killed) && routed(killed) || killed.get("unrecorded").is_some()
+        }
+        _ => false,
+    };
+    entry.get("exit") == Some(&sent) && stored
 }
 
 /// `regular_closed` opens `path` with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns without

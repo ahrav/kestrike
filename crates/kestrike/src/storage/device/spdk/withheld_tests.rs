@@ -65,6 +65,12 @@ pub(super) struct Rig {
 /// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
 /// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
 pub(super) fn rig(bdf: &str) -> Rig {
+    let rig = unmarked(bdf);
+    record_mark(&rig.setup.state, MARK);
+    rig
+}
+
+pub(super) fn unmarked(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
     SCRIPT.with_borrow_mut(|script| {
@@ -342,7 +348,9 @@ fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance()
         let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
         match shown {
             Some(mark) => stamp_mark(rig.setup.host(), bdf, mark),
-            None => std::fs::remove_file(rig.setup.host().pci(bdf).join(INSTANCE_MARK)).unwrap(),
+            None => {
+                std::fs::write(rig.setup.host().pci(bdf).join(INSTANCE_MARK), "none\n").unwrap();
+            }
         }
         script_controller(REPLACEMENT, 9);
         let refused = rig.claim(recorded.map(InstanceMark::of)).err();
@@ -365,7 +373,7 @@ fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refu
     use super::attach_tests::script_controller;
     use crate::storage::IdentityPart;
     let bdf = "0000:b9:06.0";
-    let rig = rig(bdf);
+    let rig = unmarked(bdf);
     let written = rig.setup.lock.mappings().unwrap();
     assert_eq!(written.marks.nvme, None);
     assert_eq!(
@@ -385,6 +393,37 @@ fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refu
     );
     assert!(calls().is_empty(), "{:?}", calls());
     assert!(!attached().contains(bdf));
+}
+
+/// A bound claim can carry a mark while the locked mappings file stores `None` in `marks.nvme`. `Pending::attach`
+/// then returns `Identity(IdentityPart::Unmarked)` before any native call and releases the claim's lock.
+#[test]
+fn the_withheld_attach_refuses_a_locked_record_that_states_no_mark_under_a_claim_that_states_one() {
+    use crate::storage::IdentityPart;
+    let bdf = "0000:b9:07.0";
+    let rig = unmarked(bdf);
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut inventory = rig.setup.lock.mappings().unwrap();
+    assert_eq!(inventory.marks.nvme, None, "premise: a record of format 4");
+    inventory.marks.nvme = Some(InstanceMark::of(MARK));
+    let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let claimed = (limits(), claim);
+    let attach =
+        Pending::<Scripted>::attach(host, lock, &mut registration, CONFIG, &inventory, claimed);
+    assert_eq!(
+        attach.err(),
+        Some(SpdkAttachError::Identity(IdentityPart::Unmarked)),
+        "{:?}",
+        calls()
+    );
+    assert!(calls().is_empty(), "no native call: {:?}", calls());
+    assert!(!attached().contains(bdf));
+    let entry = inventory.nvme.as_ref().unwrap();
+    assert!(
+        super::disk::DeviceClaim::acquire(host, entry).is_ok(),
+        "the refusal released the claim's lock"
+    );
 }
 
 #[test]
@@ -1378,9 +1417,13 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
     let serial = SpdkAttachError::Identity(IdentityPart::Serial {
         read: Some(format!("X{}", &SERIAL[1..])),
     });
-    let rows: [(&str, Change, bool, SpdkAttachError); 8] = [
+    let bounded: Change = |script| script.facts.as_mut().unwrap().boundary = 256;
+    let boundary = SpdkAttachError::Limits(super::limits::LimitsError::Boundary(256));
+    let rows: [(&str, Change, bool, SpdkAttachError); 10] = [
         ("0000:b7:13.0", shrink, false, SpdkAttachError::Geometry),
         ("0000:b7:14.0", shrink, true, SpdkAttachError::Geometry),
+        ("0000:b8:11.0", bounded, false, boundary.clone()),
+        ("0000:b8:13.0", bounded, true, boundary),
         (
             "0000:b8:04.0",
             |script| script.controller.as_mut().unwrap().sn[0] = b'X' as i8,
@@ -1444,31 +1487,21 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
     }
 }
 
-/// The limits the attach derived do not hold every fact they were derived from: a namespace whose largest
-/// transfer changes above the driver's largest command, or whose boundary moves within one command's split,
-/// derives the same limits. The install holds the transfer facts the attach kept to the ones it reads: it
-/// refuses a change that stands before the install ahead of the identifier, and one that a notice of its own
-/// admin polls brings at its second read. The rows with no notice change the scripted layer's cache itself, as
-/// in the case above: they hold the compare's two terms.
 #[test]
 fn an_install_refuses_a_transfer_fact_that_changed_under_equal_derived_limits() {
     use crate::storage::IdentityPart;
     type Change = fn(&mut super::disk_tests::Script);
     let larger: Change = |script| script.facts.as_mut().unwrap().max_transfer = 1024 << 10;
-    let moved: Change = |script| script.facts.as_mut().unwrap().boundary = 1024;
-    let rows: [(&str, Change, bool); 4] = [
+    let rows: [(&str, Change, bool); 2] = [
         ("0000:b8:0c.0", larger, false),
-        ("0000:b8:11.0", moved, false),
         ("0000:b8:12.0", larger, true),
-        ("0000:b8:13.0", moved, true),
     ];
     for (bdf, change, noticed) in rows {
         let rig = rig(bdf);
         let record = rig.local();
         let own = record.pair();
         SCRIPT.with_borrow_mut(|script| {
-            let facts = script.facts.as_mut().unwrap();
-            (facts.max_transfer, facts.boundary) = (512 << 10, 512);
+            script.facts.as_mut().unwrap().max_transfer = 512 << 10;
         });
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let pending = rig.checked(&mut registration);
@@ -1934,32 +1967,39 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
 /// identifier reaches the controller, and the unused connect ends through the proven release.
 #[test]
 fn a_fresh_sequence_whose_bump_is_refused_never_installs_and_leaves_the_handle_for_its_stop() {
-    use crate::failover::fresh::Check;
     use crate::failover::fresh::tests::{shard_now, shard_record, store, volume_record};
+    use crate::failover::fresh::{Check, SETTLE_ROUNDS};
     use crate::host::fencer::Release;
     use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Refusal, StoreError};
+    let landed = Arm::Timeout { commit: true };
+    let unsent = StoreError::Refused(Refusal::Unsent);
     let bumps = [
-        ("0000:b7:18.0", Arm::Unsent, 0),
-        ("0000:b8:01.0", Arm::Timeout { commit: true }, 1),
+        ("0000:b7:18.0", Arm::Unsent, 0, Check::Bump(unsent), 0),
+        ("0000:b8:01.0", landed, 0, Check::Restart, 1),
+        (
+            "0000:b9:07.0",
+            landed,
+            SETTLE_ROUNDS,
+            Check::Bump(StoreError::Unknown),
+            1,
+        ),
     ];
-    for (bdf, bump, attempts) in bumps {
+    for (bdf, bump, unread, check, attempts) in bumps {
         let rig = rig(bdf);
         std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
         let store = store(shard_record(0), volume_record());
         for arm in [Arm::Pass, Arm::Pass, Arm::Pass, bump] {
             store.schedule(arm);
         }
+        (0..unread).for_each(|_| store.schedule(Arm::Unavailable));
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
         let clock = Ticking::default();
         let (refused, released_by) =
             fresh_through(&rig, &clock, &store, &slot, &registration, false);
-        let refused = refused.expect_err("the bump was refused or its outcome is unknown");
-        assert!(
-            matches!(refused.check, Check::Bump(_)),
-            "{:?}",
-            refused.check
-        );
+        let refused = refused.expect_err("the bump was refused or its reply was lost");
+        assert_eq!(refused.check, check, "{bdf}");
         assert_eq!(shard_now(&store).attempts, attempts, "{bdf}");
         assert!(matches!(released_by, Release::Unconnected));
         assert!(!commanded(), "no identifier and no reservation command");
@@ -2451,9 +2491,12 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
         "            let rule = super::disk::Rule::Serving;\n            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true, rule)"
     ));
     assert!(!withheld.contains("prepare_authority(") && !withheld.contains(".restart_authority("));
-    assert_eq!(disk.matches("Self::current_entry(host, lock, ").count(), 2);
+    assert_eq!(disk.matches("Self::current_entry(host, lock, ").count(), 3);
     assert!(disk.contains(
         "        let (binding, recorded) = &Self::current_entry(host, lock, checked)?;\n"
+    ));
+    assert!(disk.contains(
+        "        let (binding, recorded) = &Self::current_entry(host, lock, read)?;\n        if recorded.is_none() {\n"
     ));
     assert!(disk.contains("Self::current_entry(host, lock, Checked::Mapped(&authority))"));
     assert_eq!(

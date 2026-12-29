@@ -304,7 +304,7 @@ pub(crate) fn endpoint<'w, 'm>(
     wire: &'w Wire,
     receive: &'m PacketPool<'w>,
 ) -> Endpoint<'w, 'm, 'w, Mux<'w>> {
-    let (_client, owner_end, _net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (_client, owner_end, _net) = network(64, 8400, 21, [Faults::default(); 2]);
     endpoint_on(wire, receive, owner_end)
 }
 
@@ -324,6 +324,7 @@ pub(crate) fn endpoint_on<'w, 'm>(
         },
         transport: Mux::new(vec![owner_end]),
         receive,
+        body_check_cpus: Vec::new(),
     }
 }
 
@@ -2439,7 +2440,8 @@ fn expected_ebs_open_requests(restart: bool) -> Vec<(bool, crate::storage::store
         .into_iter()
         .zip([0, 1, 0, 1])
         .map(|(write, page)| (write, Key::Page(shard, page)));
-    recovery.into_iter().chain(pages).collect()
+    let close = (true, record);
+    recovery.into_iter().chain(pages).chain([close]).collect()
 }
 
 /// What ends the warm load of a held bring-up: the suffix block of its volume, which holds bytes that fail their

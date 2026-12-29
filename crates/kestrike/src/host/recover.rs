@@ -103,7 +103,6 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::resume::resumes;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
@@ -601,7 +600,7 @@ where
             };
             let mut exit = restart_exit(&refused);
             let mut cause = Cause::Restart(refused.check.clone());
-            if refused.check == Check::Unheld && resumes() {
+            if refused.check == Check::Unheld {
                 let fresh = inputs::fresh(inputs);
                 let (shard, volume) = (inputs.shard(), inputs.holder().volume);
                 recovery.start(RecoveryKind::Fresh, now_us);
@@ -1182,8 +1181,12 @@ where
             _ => None,
         };
         let renews = match &read {
-            Ok((Role::Unnamed | Role::Standby { .. }, volume, shard)) => restates(volume, shard),
-            _ => false,
+            Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard))
+                if restates(volume, shard) =>
+            {
+                Some((*role, volume.clone(), *shard))
+            }
+            _ => None,
         };
         let mut stood = None;
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
@@ -1350,19 +1353,36 @@ where
                 ended
             }
         })();
-        if let (None, true, Some(admitted)) = (&ended, renews, stated) {
-            let enrolling = Enrolling::from((&holder, admitted));
-            let bounds = inputs.bounds();
-            let renewed = enroll_standby(
-                standby,
-                inputs.shard(),
-                enrolling,
-                &bounds,
-                client,
-                &mut persist,
-            );
-            if let Ok(pair) = renewed {
-                recovery.settle(pair, Barrier::Settled);
+        if let (None, Some((role, volume, shard)), Some(admitted)) = (&ended, &renews, stated) {
+            let refused = vetted(&mut *vet, client, *role, (volume, shard)).err();
+            let unadmitted = StatedLimits {
+                admitted: false,
+                ..admitted
+            };
+            let limits = match &refused {
+                None => Some(admitted),
+                Some(Exit::Fault(_)) => {
+                    Some(unadmitted).filter(|limits| volume.stated(holder.host) != Some(*limits))
+                }
+                Some(_) => None,
+            };
+            if let Some(limits) = limits {
+                let enrolling = Enrolling::from((&holder, limits));
+                let bounds = inputs.bounds();
+                let renewed = enroll_standby(
+                    standby,
+                    inputs.shard(),
+                    enrolling,
+                    &bounds,
+                    client,
+                    &mut persist,
+                );
+                if let Ok(pair) = renewed {
+                    recovery.settle(pair, Barrier::Settled);
+                }
+            }
+            if let Some(exit) = refused {
+                return Some(Err(exit));
             }
         }
         // Takeover takes precedence over shard write-back in each view period.

@@ -167,6 +167,7 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
             sha256: digest.clone(),
         }),
         retire: retire.iter().copied().map(host).collect(),
+        lost: Vec::new(),
         uncompared,
     };
     let checked = |prior: Option<&str>, retire: &[u64], uncompared| {
@@ -192,8 +193,27 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
         parsed(&["--retire", "13", "--uncompared"]),
         checked(None, &[13], true)
     );
+    let lost = [
+        "--lost", "7", "--retire", "13", "--retire", "7", "--lost", "13",
+    ];
+    let both = crate::check::Words {
+        lost: vec![host(7), host(13)],
+        ..words(None, &[13, 7], false)
+    };
+    let named = |words| Command::Check {
+        config: PathBuf::from("/c"),
+        candidate: PathBuf::from("/n"),
+        words,
+    };
+    assert_eq!(parsed(&lost), Ok(named(both)));
     let upper = digest.to_uppercase();
-    let refused: [&[&str]; 14] = [
+    let refused: [&[&str]; 20] = [
+        &["--lost"],
+        &["--lost", "0"],
+        &["--lost", "+13"],
+        &["--lost", "13 "],
+        &["--lost", "18446744073709551616"],
+        &["--retire", "13", "--lost", "13", "--lost", "13"],
         &["--prior"],
         &["--prior", "/k"],
         &["--prior-sha256", &digest],

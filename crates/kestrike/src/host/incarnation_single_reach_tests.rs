@@ -412,7 +412,7 @@ where
     let (wire, peer_wire) = (Wire::new(), Wire::new());
     let (receive, peer_pool) = (wire.pool(), peer_wire.pool());
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (peer_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (peer_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let nonce = |nonce: &mut [u8; 16]| {
         nonce[0] = 2;
         Ok(())

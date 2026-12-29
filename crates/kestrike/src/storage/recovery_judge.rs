@@ -550,7 +550,7 @@ impl Generation {
                 let mut again = [!0; UNIT_LEN];
                 let mut payload = packed(&parts);
                 let named = delta::command(block.lsn, unit(bytes, at));
-                delta::name(&mut payload, block.lsn - named);
+                delta::restate(&mut payload, block.lsn - named);
                 delta::seal_under(crc, self.write, block, &payload, &mut again);
                 held(seals_to(&again, unit(bytes, at)), BLOCK)
             }),

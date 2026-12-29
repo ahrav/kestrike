@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-single-reach-power-cuts-check-the-restart-s-served-set-a-fill-behind-the-log-s-open",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-power-cuts-check-the-restart-s-served-set states six counts of its seed 1 lines anew: on Instance reach 28 cuts short of the ledger, 42 over a durable floor and 12 that changed payload bytes under a waiting two-unit write, where it stated 32, 33 and 52, and on Attached reach 14, 31 and 3, where it stated 16, 27 and 13. A tenure behind an earlier suffix now takes its first fill once its own suffix is on record and its log opens, and a removed slot returns behind the certified end alone, so the swept tenure's payload writes start later and reach other units. Every restart still serves a durable prefix, and the other counts stand. No property of the record changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-power-cuts-check-the-restart-s-served-set"
+  }
+}

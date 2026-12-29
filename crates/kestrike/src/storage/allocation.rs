@@ -68,7 +68,7 @@ use super::release::{ReturnTransfer, park_marked};
 use super::reserve::return_extent;
 use super::slot::deadline_seconds;
 use super::tables::{Naming, SlotIndex, SlotState, Tables};
-use super::word::{self, ABANDONED, LINKED, RETIRED};
+use super::word::{self, ABANDONED, ANCHORED, LINKED, RETIRED};
 use crate::index::Key;
 
 /// Opaque identity of one allocation: the slot and the incarnation the slot
@@ -661,14 +661,21 @@ pub(crate) fn retire_held(
     }
     tables.retire_payload(payload);
     tables.state.ledger.retired += 1;
-    // The capture's removal hook covers the removed entry. A resident waits for the suffix block of the newest
-    // recorded removal, at or after its own removal's block: the raise happens before this retirement, on the
-    // recording thread or through the park's release exchange that service acquires, so coherence gives this load
-    // that value or a later one.
-    let held = (from == Owned::Resident)
+    // The capture's removal hook covers the removed entry. A resident that was mapped waits for the suffix block of
+    // the newest recorded removal, at or after its own removal's block: the raise happens before this retirement,
+    // on the recording thread or through the park's release exchange that service acquires, so coherence gives
+    // this load that value or a later one. The mapping's anchor marks a resident that was mapped: its retirement
+    // passes the mark, or its park set it in the word this exchange replaced. A completed object whose
+    // publication was refused carries none, no record names it, and it waits on no block.
+    let mapped = (word::checked(previous) | marks) & ANCHORED != 0;
+    let held = (from == Owned::Resident && mapped)
         .then(|| pool.suffix_tail.load(Ordering::Acquire).checked_sub(1))
         .flatten();
     tables.journal().retire(slot, held, counted);
+    // A slot that waits for a block stands in the order of those blocks, behind every slot retired before it.
+    if held.is_some() {
+        tables.order(slot);
+    }
     if word::checked(previous) & ABANDONED != 0 {
         pool.telemetry()
             .pending_marks

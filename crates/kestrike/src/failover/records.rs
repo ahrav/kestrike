@@ -575,6 +575,12 @@ pub struct AttachmentEvent {
     pub instance: Option<InstanceId>,
 }
 
+impl AttachmentEvent {
+    fn closed(&self) -> bool {
+        matches!(self.kind, EventKind::Ended | EventKind::Gone) && self.instance.is_some()
+    }
+}
+
 /// One registrant of the volume's lineage that may still hold write attempts: its host, the (EXHID, reservation
 /// key) pair it registered, `attach`, the sequence number of its host's retained attach or ended entry, and
 /// `limits`, the limits member that volume format 5 stores behind the pair.
@@ -2080,10 +2086,7 @@ impl VolumeRecord {
     pub(crate) fn latest_entry(&self, host: Host) -> Option<(u32, &AttachmentEvent)> {
         let mut own = self.events.iter().rev().filter(|event| event.host == host);
         let latest = own.next()?;
-        let behind = own.next().filter(|entry| {
-            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
-            closed && entry.instance.is_some()
-        });
+        let behind = own.next().filter(|entry| entry.closed());
         let entry = match behind {
             Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
             _ => latest,
@@ -2276,7 +2279,7 @@ impl VolumeRecord {
     /// `candidates` yields the indices of removable gone entries in a full record, and `attaching` names the host whose
     /// attach the same write appends (`None` for the takeover fence's mark). `preferred_shed` returns the first
     /// candidate for which [`VolumeRecord::shed_closes`] reads false, or the first candidate when it reads true for
-    /// every one. The write sheds an entry behind another host's mark only when every candidate's shed closes a host.
+    /// every one.
     pub(crate) fn preferred_shed(
         &self,
         attaching: Option<Host>,
@@ -2285,17 +2288,14 @@ impl VolumeRecord {
         candidates.min_by_key(|&at| self.shed_closes(at, attaching))
     }
 
-    /// `shed_closes` reads true for the gone entry at `at` when it stands directly behind its host's takeover-fence mark,
-    /// as the entry [`VolumeRecord::latest_entry`] reads for that host in place of the mark, and its host differs from
-    /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
-    /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
-    /// the same write appends that host's attach behind its mark, and the attach is its latest event.
     pub(crate) fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
         let gone = &self.events[at];
         let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
         let entry = seq(self.latest_entry(gone.host));
         let behind = entry == Some(gone.seq) && seq(self.latest(gone.host)) != entry;
-        behind && Some(gone.host) != attaching
+        let mut older = self.events[..at].iter().rev();
+        let older = older.find(|event| event.host == gone.host);
+        behind && !older.is_some_and(AttachmentEvent::closed) && Some(gone.host) != attaching
     }
 
     /// Whether a caller binds `host` as a peer through its own instance lookup: `host`'s newest retained attach,
