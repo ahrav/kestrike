@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 
 use super::super::gated::ops::{Deadlines, Limits, Retire, Stage, limits};
 use super::cap::Capped;
-use super::loads::{Answer, End, Planned};
+use super::loads::{Answer, End, Flags, Planned};
 use super::ops::Compare;
 use super::ops::{Class, Op, Outcome, Request, content};
 use super::owner::{CellRig, Cut};
-use super::owners::{Offered, Part, Served, Words, ending, phase, record, run, seated};
+use super::owners::{
+    Gate, Gated, Offered, Part, Served, Words, ending, phase, record, run, seated,
+};
 use super::shipped::{Behind, Device, Marks, Parts, Plan, Report, Seats, Sizes, life};
 use super::sim::Sim;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
@@ -1114,5 +1116,114 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
     assert_eq!(
         seated(&high.iter().collect::<Vec<_>>(), 20).unwrap_err(),
         "owner 0 names no turn below processor 128"
+    );
+}
+
+struct Told<'g> {
+    gate: &'g Gate,
+    at: Mutex<Vec<(u32, Vec<u32>)>>,
+    stopped: AtomicBool,
+}
+
+impl<'g> Told<'g> {
+    fn under(gate: &'g Gate) -> Self {
+        Self {
+            gate,
+            at: Mutex::default(),
+            stopped: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Flags for Told<'_> {
+    fn live(&self) -> bool {
+        true
+    }
+
+    fn phase(&self, index: u32) {
+        self.at.lock().unwrap().push((index, self.gate.said()));
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+}
+
+#[test]
+fn the_gate_holds_an_owner_at_a_phase_s_word_until_every_owner_said_it() {
+    let gate = Gate::new(2, Duration::from_secs(600));
+    assert!(!gate.passes(0, 1, false), "the sibling said no word");
+    assert!(gate.passes(1, 1, false));
+    assert!(gate.passes(0, 1, false));
+    assert!(
+        !gate.passes(1, 2, false),
+        "the sibling stands at the first word"
+    );
+    assert_eq!((gate.said(), gate.short()), (vec![1, 2], None));
+    let gate = Gate::new(2, Duration::from_secs(600));
+    let told = [Told::under(&gate), Told::under(&gate)];
+    let gated = |owner: usize| Gated {
+        gate: &gate,
+        owner,
+        flags: &told[owner],
+    };
+    std::thread::scope(|scope| {
+        for owner in 0..2 {
+            scope.spawn(move || {
+                let flags = gated(owner);
+                for index in 1..=3 {
+                    flags.phase(index);
+                    flags.phase(0);
+                }
+                flags.stop();
+            });
+        }
+    });
+    for (owner, told) in told.iter().enumerate() {
+        let at = told.at.lock().unwrap().clone();
+        let words: Vec<u32> = at.iter().map(|(index, _)| *index).collect();
+        assert_eq!(words, [1, 0, 2, 0, 3, 0], "owner {owner}");
+        let behind = |(index, said): &&(u32, Vec<u32>)| said.iter().any(|said| said < index);
+        assert_eq!(
+            at.iter().find(behind),
+            None,
+            "owner {owner} began a phase ahead of a sibling"
+        );
+        assert!(told.stopped.load(Ordering::Acquire));
+    }
+    assert_eq!(gate.short(), None);
+}
+
+#[test]
+fn an_owner_that_ended_short_or_stays_out_past_the_wait_frees_its_sibling_and_is_named() {
+    let gate = Gate::new(2, Duration::from_secs(600));
+    let told = [Told::under(&gate), Told::under(&gate)];
+    let gated = |owner: usize| Gated {
+        gate: &gate,
+        owner,
+        flags: &told[owner],
+    };
+    assert!(!gate.passes(0, 1, false));
+    assert!(gate.passes(1, 1, false));
+    gated(1).stop();
+    gated(0).phase(2);
+    assert_eq!(
+        gate.short(),
+        Some(1),
+        "the owner that stopped at the first word"
+    );
+    assert_eq!(told[0].at.lock().unwrap().last(), Some(&(2, vec![2, 1])));
+    let gate = Gate::new(2, Duration::ZERO);
+    let alone = Told::under(&gate);
+    let flags = Gated {
+        gate: &gate,
+        owner: 1,
+        flags: &alone,
+    };
+    flags.phase(1);
+    assert_eq!(
+        gate.short(),
+        Some(0),
+        "the owner that said no word within the wait"
     );
 }

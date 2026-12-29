@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::loads::{Answer, End, LATE_NS, Planned, Times};
+use super::loads::{Answer, End, Flags, LATE_NS, Planned, Times};
 use super::ops::Op;
 use super::shipped::{Control, Plan, Report};
 use crate::bind::supervise::POLICY;
@@ -329,4 +330,85 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
         "processors": named.len(),
         "owners": stated,
     }))
+}
+
+struct Reached {
+    said: Vec<u32>,
+    ended: Vec<bool>,
+    short: Option<usize>,
+}
+
+pub(super) struct Gate {
+    reached: Mutex<Reached>,
+    wait: Duration,
+}
+
+impl Gate {
+    pub(super) fn new(owners: usize, wait: Duration) -> Self {
+        let reached = Reached {
+            said: vec![0; owners],
+            ended: vec![false; owners],
+            short: None,
+        };
+        Self {
+            reached: Mutex::new(reached),
+            wait,
+        }
+    }
+
+    fn reached(&self) -> MutexGuard<'_, Reached> {
+        self.reached.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn said(&self) -> Vec<u32> {
+        self.reached().said.clone()
+    }
+
+    pub(super) fn short(&self) -> Option<usize> {
+        self.reached().short
+    }
+
+    pub(super) fn passes(&self, owner: usize, index: u32, late: bool) -> bool {
+        let mut reached = self.reached();
+        reached.said[owner] = reached.said[owner].max(index);
+        let below = |at: &usize| reached.said[*at] < index;
+        let Some(behind) = (0..reached.said.len()).find(below) else {
+            return true;
+        };
+        let freed = late || reached.ended[behind];
+        if freed {
+            reached.short.get_or_insert(behind);
+        }
+        freed
+    }
+
+    fn ends(&self, owner: usize) {
+        self.reached().ended[owner] = true;
+    }
+}
+
+pub(super) struct Gated<'g, F> {
+    pub(super) gate: &'g Gate,
+    pub(super) owner: usize,
+    pub(super) flags: &'g F,
+}
+
+impl<F: Flags> Flags for Gated<'_, F> {
+    fn live(&self) -> bool {
+        self.flags.live()
+    }
+
+    fn phase(&self, index: u32) {
+        let began = Instant::now();
+        while index != 0 && !(self.gate).passes(self.owner, index, began.elapsed() > self.gate.wait)
+        {
+            std::thread::sleep(PARK);
+        }
+        self.flags.phase(index);
+    }
+
+    fn stop(&self) {
+        self.gate.ends(self.owner);
+        self.flags.stop();
+    }
 }
