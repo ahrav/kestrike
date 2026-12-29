@@ -365,7 +365,7 @@ fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_o
     assert_ne!(ran, product, "the poll of the harness");
     let stated = serde_json::json!({
         "queue_pairs": 2, "table_depth": 192, "read_ops": 168, "read_commands": 168, "read_ahead": 1,
-        "metadata_commands": 1, "write_commands": 23, "open_writes": 24, "write_join": 0,
+        "metadata_commands": 1, "write_commands": 23, "open_writes": 24, "write_join": 131_072,
         "buffer_bytes": 131_072, "read_buffers": 288, "write_buffers": 64, "maintenance_buffers": 16,
         "submit_burst": 192, "terminal_burst": 192, "validate_bytes": 1_048_576, "events": 338,
     });
