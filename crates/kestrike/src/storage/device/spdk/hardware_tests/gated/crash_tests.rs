@@ -3256,6 +3256,131 @@ fn a_hold_s_record_of_a_start_with_no_armed_record_refuses_the_reuse_and_the_che
     );
 }
 
+#[test]
+fn a_pass_instant_s_hold_that_states_an_ask_s_number_stands_only_at_a_start_armed_with_its_word() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let name = record_name("instant", 1);
+    let (unarmed, other, own) = behind_a_kill(&cycle, || {
+        // The case writes this record by its own hand, since no command here asks an owner that a pass instant
+        // arms: the answer to the fill's ask under the word of `walk-done`, with that ask's number kept.
+        let answer = Record::read(dir, base, 1).unwrap();
+        let mut hold = answer.expect("the answer to the fill's ask");
+        assert!(hold.ask.is_some_and(|number| number > 0), "{hold:?}");
+        hold.instant = Instant::WalkDone.word().to_owned();
+        state::publish(dir, &name, line(&hold).as_bytes()).unwrap();
+        let reuse = || {
+            let made = Cell::new(false);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                made.set(true);
+                commands::remote(exercise, acts, opening)
+            };
+            let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+            let record = state::read(dir, &record_name("reuse", 2)).unwrap();
+            (exit, made.get(), record.is_some())
+        };
+        let report = || {
+            let text = state::read(dir, &record_name("check", 2)).unwrap();
+            serde_json::from_str::<Value>(text.expect("the check report").trim_end()).unwrap()
+        };
+        let judged = || (reuse(), check(exercise), report());
+        let unarmed = judged();
+        arm(dir, base, 1, Instant::SuffixWrite);
+        let other = judged();
+        arm(dir, base, 1, Instant::WalkDone);
+        (unarmed, other, judged())
+    });
+    let refused = [
+        (
+            unarmed,
+            "cell-instant.1 states a hold, and start 1 holds no armed record",
+        ),
+        (
+            other,
+            "cell-instant.1 states a hold at walk-done, and start 1 was armed with suffix-write-outstanding",
+        ),
+    ];
+    for ((reused, (exit, out), report), refusal) in refused {
+        assert_eq!(
+            reused,
+            (2, false, false),
+            "{refusal}: the reuse connects to no owner and leaves no record"
+        );
+        assert_eq!(
+            (exit, out.as_str(), result_of(&report)),
+            (1, "", &Value::Null),
+            "{refusal}: the check prints no RESULT: {report}"
+        );
+        let why = report["no_result"].as_str().unwrap_or_default();
+        assert!(why.contains(refusal), "{report}");
+    }
+    let (reused, (exit, out), report) = own;
+    assert_eq!(
+        reused,
+        (0, true, true),
+        "the same record beside the armed record of its word is read: the reuse tries each key"
+    );
+    assert_eq!(
+        (exit, out.as_str(), result_of(&report)),
+        (1, "", &Value::Null),
+        "a cycle armed with a pass instant stays no result: {report}"
+    );
+    let why = report["no_result"].as_str().unwrap_or_default();
+    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
+    assert!(why.contains(unjudged), "{report}");
+}
+
+#[test]
+fn a_pass_instant_s_hold_with_no_ask_s_number_is_held_to_no_count_of_acknowledged_acts() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let few = KEYS / 2 - 1;
+    let (reused, (exit, out), report) = behind_a_kill(&cycle, || {
+        // The case writes this record by its own hand, since the fill of this cycle asks an owner that no
+        // instant armed: the answer to that ask as the hold of `walk-done` states it, with no ask's number, no
+        // range and fewer acknowledged acts than half of the keys. Its owner served on behind that turn.
+        arm(dir, base, 1, Instant::WalkDone);
+        let answer = Record::read(dir, base, 1).unwrap();
+        let mut hold = answer.expect("the answer to the fill's ask");
+        hold.instant = Instant::WalkDone.word().to_owned();
+        (hold.ask, hold.acked, hold.owed) = (None, few, hold.owed.min(few));
+        assert!(hold.ranges.is_empty(), "{hold:?}");
+        let name = record_name("instant", 1);
+        state::publish(dir, &name, line(&hold).as_bytes()).unwrap();
+        let made = Cell::new(false);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            made.set(true);
+            commands::remote(exercise, acts, opening)
+        };
+        let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let record = state::read(dir, &record_name("reuse", 2)).unwrap();
+        let checked = check(exercise);
+        let text = state::read(dir, &record_name("check", 2)).unwrap();
+        let report = serde_json::from_str::<Value>(text.expect("the check report").trim_end());
+        (
+            (exit, made.get(), record.is_some()),
+            checked,
+            report.unwrap(),
+        )
+    });
+    assert_eq!(
+        reused,
+        (0, true, true),
+        "the bound of half of the keys holds no pass instant's hold: the reuse tries each key"
+    );
+    assert_eq!(
+        (exit, out.as_str(), result_of(&report)),
+        (1, "", &Value::Null),
+        "a cycle armed with a pass instant stays no result: {report}"
+    );
+    let why = report["no_result"].as_str().unwrap_or_default();
+    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
+    assert!(
+        why.contains(unjudged) && !why.contains("is armed behind"),
+        "the check's refusal names no bound of acknowledged acts: {report}"
+    );
+}
+
 /// `behind_two_kills` runs the first tenure of `cycle` to the end of a fill with no instant and kills it, kills
 /// the second tenure with no command sent, and runs `commands` in the third, which stands behind two
 /// interruptions. It returns what `commands` returned.
@@ -4903,6 +5028,61 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
     );
 }
 
+/// A pass instant's hold is judged by no rule of a parked owner's hold, through `check`. Start 1 sends the
+/// pattern's first fills, each with its row, and is killed ahead of the first invalidation; its armed record
+/// names `walk-done`, and its record is the hold of that instant, with no ask's number. Its owner served on
+/// behind that record, so the act in flight that the record names and its count beside its session's rows
+/// place no act at the kill. A record that names a fill in flight, and one that names no act in flight and
+/// counts one acknowledged act more than its rows beside a reuse record at its start's ordinal, are each
+/// passed over, and the cycle is no result because a pass instant armed its start.
+#[test]
+fn a_pass_instant_s_hold_is_judged_by_no_rule_of_a_parked_owner_s_hold_and_its_cycle_stays_unjudged()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let walk = Instant::WalkDone;
+    let judged = |rows: usize, session: u64, gone: super::super::cell::pattern::Act| {
+        arm(dir, base, 1, walk);
+        // The case writes each record by its own hand: no command of this cycle asks an owner for a pass, so
+        // no owner here holds one.
+        let held = |acked: usize, flight: Value| {
+            let mut record = held_record(walk.word(), (0, 0), &[]);
+            (record.session, record.acked, record.owed) = (session, acked as u64, rows as u64);
+            record.in_flight = serde_json::from_value(flight).unwrap();
+            state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+            check_with(exercise, Some(gone.key), 2)
+        };
+        // A fill in flight is another act than the invalidation with no row.
+        let fill = json!({"op": "fill", "key": gone.key, "version": gone.version});
+        let filling = held(rows, fill);
+        // No act in flight, one acknowledged act more than the session's rows and a reuse record at the
+        // ordinal of start 1: the state in which a parked owner's count places no act.
+        let reuse = record_name("reuse", 1);
+        state::publish(dir, &reuse, line(&failed_pass(exercise, false)).as_bytes()).unwrap();
+        let counted = held(rows + 1, Value::Null);
+        [filling, counted]
+    };
+    let (checked, ()) = behind_a_halt(&cycle, judged, |_, _, _| ());
+    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
+    let rows = [
+        "a fill in flight",
+        "a count above the rows beside a reuse record",
+    ];
+    for ((exit, result, report), row) in checked.iter().zip(rows) {
+        assert_eq!(
+            (*exit, result, result_of(report)),
+            (1, &Value::Null, &Value::Null),
+            "{row}: the cycle is no result: {report}"
+        );
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert!(
+            told.contains(unjudged) && !told.contains("the hold's record"),
+            "{row}: the refusal is the one of a pass-armed start and names no rule of a parked owner's \
+             hold: {report}"
+        );
+    }
+}
+
 /// A reuse record of start 1 as a pass that failed at its first refill writes it: the pass read the first filled
 /// key, met the pattern's bytes, or other bytes where `other` holds, and sent a refill that left no row.
 fn failed_pass(exercise: &Exercise, other: bool) -> Reused {
@@ -5920,6 +6100,167 @@ fn a_last_start_behind_a_clean_stop_and_an_entered_start_with_no_open_stands_beh
         (report.get("interrupted"), report.get("no_result")),
         (None, None),
         "the report of start 4 holds no member of the crash: {report}"
+    );
+}
+
+/// The refusal that `check` gives for start 1 where that start was interrupted under `walk-done`.
+const WALK_DONE_UNJUDGED: &str =
+    "start 1 was armed with walk-done, and check judges no pass instant";
+
+/// `behind_a_pass_armed_kill_and_a_clean_stop` runs the first tenure of `cycle` to the end of a fill and kills
+/// it, lodges the armed record of `walk-done` at start 1, runs `check` in the second tenure, which stops clean,
+/// and runs `commands` in the third. It returns what `commands` returned, behind its hold of the second
+/// tenure's `check` to the refusal that names start 1.
+fn behind_a_pass_armed_kill_and_a_clean_stop<T: Send>(
+    cycle: &Cycle,
+    commands: impl FnOnce() -> T + Send,
+) -> T {
+    let given = Given::default();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    arm(dir, base, 1, Instant::WalkDone);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, behind, _) = tenure(cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        check(exercise)
+    });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    assert_eq!(
+        (behind, &cycle.report(2)["no_result"]),
+        ((1, String::new()), &json!(WALK_DONE_UNJUDGED)),
+        "premise: the check of start 2, which stands behind the interruption, is no result"
+    );
+    cycle.ended(2);
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let (third, done, _) = tenure(cycle, (&mut rig, &mut doubled), (3, &given), |_| commands());
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    done
+}
+
+#[test]
+fn a_pass_armed_interruption_ahead_of_a_clean_stop_withholds_the_result_of_a_later_start_s_check() {
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (plain, tapped) = behind_a_pass_armed_kill_and_a_clean_stop(&cycle, || {
+        (standing_check(exercise), check(exercise))
+    });
+    let standing = tagged(&plain.1, "RESULT").expect("a standing RESULT line");
+    assert_eq!(
+        (plain.0, &standing["ok"]),
+        (0, &json!(true)),
+        "premise: the standing check of start 3 holds: {}",
+        plain.1
+    );
+    assert_eq!(
+        tapped,
+        (1, String::new()),
+        "the clean stop of start 2 judged no interruption of start 1: the check of start 3 prints no line"
+    );
+    let report = cycle.report(3);
+    assert_eq!(
+        (result_of(&report), &report["no_result"]),
+        (&Value::Null, &json!(WALK_DONE_UNJUDGED)),
+        "the report of start 3 names start 1: {report}"
+    );
+}
+
+#[test]
+fn a_standing_failure_is_reported_ahead_of_the_refusal_of_a_pass_armed_interruption_ahead_of_a_clean_stop()
+ {
+    let cycle = Cycle::new();
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let (exit, out) = behind_a_pass_armed_kill_and_a_clean_stop(&cycle, || {
+        check_reading((exercise, acts), Standing::Other, || ())
+    });
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (exit, result["reason_code"].as_str()),
+        (0, Some("check:1")),
+        "{out}"
+    );
+    let report = cycle.report(3);
+    assert_eq!(
+        (result_of(&report), &report["no_result"], &report["refused"]),
+        (&result, &Value::Null, &json!(WALK_DONE_UNJUDGED)),
+        "the report of start 3 holds the standing failure with the refusal that names start 1: {report}"
+    );
+}
+
+/// The check of a start behind a clean stop reads the older interrupted starts of the cycle, and a record of
+/// one of them that does not read refuses the judgment, as a record of the history that was not read does. With
+/// the record of start 1 as its owner left it, the same check of the same start prints the standing verdict.
+#[test]
+fn an_older_interrupted_start_s_record_that_does_not_read_withholds_the_result_of_a_check_behind_a_clean_stop()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let filled = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        filled
+    });
+    assert_eq!(
+        filled,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| ());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    cycle.ended(2);
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let name = record_name("instant", 1);
+    let (third, (read, unread), _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+        let read = check(exercise);
+        // Bytes that are no text stand under the name of the owner's record of start 1.
+        state::publish(dir, &name, &[0xff, 0xfe]).unwrap();
+        (read, check(exercise))
+    });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let standing = tagged(&read.1, "RESULT").expect("a standing RESULT line");
+    assert_eq!(
+        (read.0, &standing["ok"]),
+        (0, &json!(true)),
+        "premise: with the record of start 1 read, the check of start 3 prints the standing verdict: {}",
+        read.1
+    );
+    assert_eq!(
+        unread,
+        (1, String::new()),
+        "the record of start 1 does not read: the check of start 3 prints no line"
+    );
+    let report = cycle.report(3);
+    let why = report["no_result"].as_str().unwrap_or_default();
+    assert!(
+        result_of(&report).is_null() && why.contains(&name),
+        "the report of start 3 holds no result and names the record that was not read: {report}"
     );
 }
 
@@ -8305,6 +8646,21 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     );
     asked.ask = Some(1);
     assert!(cut(payload, Some(asked.clone()), None, 0).contains("held at no instant"));
+    for word in [
+        "walk-done",
+        "unit-written",
+        "units-verified",
+        "publish-submitted",
+        "publish-committed",
+    ] {
+        for record in [None, Some(asked.clone())] {
+            let pass = cut(word, record, None, 16);
+            assert!(
+                pass.contains("check judges no pass instant"),
+                "{word}: a cycle armed with a pass instant is no result, whatever its record: {pass}"
+            );
+        }
+    }
     let none = cut(payload, Some(held_record(payload, (0, 1), &[])), None, 0);
     assert!(none.contains("0 device operations"), "{none}");
     let none = cut(suffix, Some(held_record(suffix, (1, 0), &[])), None, 0);
@@ -8375,6 +8731,70 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     );
     let sent = cut("streaming", Some(asked), None, 16);
     assert!(sent.contains("the stream's last act"), "{sent}");
+}
+
+/// `twice_interrupted` rules a cycle of two interrupted starts with no ledger row and no record, start 1 armed
+/// with the first word and start 2 with the second, an empty word for none, behind the standing `result`. It
+/// returns the verdict with the report's `result` and `no_result`.
+fn twice_interrupted(words: [&str; 2], result: &Value) -> (Result<Value, String>, Value, Value) {
+    let (older, judging) = (SESSION - (1 << 32), SESSION + (1 << 32));
+    let start = |ordinal: u64, session: u64, word: &str| Interrupted {
+        ordinal,
+        session: Some(session),
+        armed: (!word.is_empty()).then(|| armed(word, None)),
+        record: None,
+    };
+    let interrupted = [start(1, older, words[0]), start(2, SESSION, words[1])];
+    let opens = [(1, older), (2, SESSION), (3, judging)];
+    let none = Stream {
+        acts: 0,
+        refilled: 0,
+        written: 0,
+    };
+    let report = json!({"missed_fills": 0, "result": result});
+    let (report, verdict) = ruled(
+        (&interrupted, &opens),
+        None,
+        (&rows_of(&[]), none, None),
+        &BTreeSet::new(),
+        (result.clone(), report),
+    );
+    (
+        verdict,
+        report["result"].clone(),
+        report["no_result"].clone(),
+    )
+}
+
+#[test]
+fn a_pass_armed_interruption_at_an_older_start_is_no_result_as_one_at_the_latest_is() {
+    let passing = json!({"ok": true, "reason_code": "opened warm"});
+    assert_eq!(
+        twice_interrupted(["", ""], &passing),
+        (Ok(passing.clone()), passing.clone(), Value::Null),
+        "premise: two interruptions with no instant and no row leave the standing result"
+    );
+    for (words, start) in [(["walk-done", ""], 1), (["", "walk-done"], 2)] {
+        let why =
+            format!("start {start} was armed with walk-done, and check judges no pass instant");
+        assert_eq!(
+            twice_interrupted(words, &passing),
+            (Err(why.clone()), Value::Null, json!(why)),
+            "{words:?}: a pass instant at any interrupted start of the cycle withholds the result"
+        );
+    }
+}
+
+#[test]
+fn a_standing_failure_of_the_first_rule_stands_ahead_of_the_refusal_of_a_pass_armed_cycle() {
+    let failing = json!({"ok": false, "reason_code": "check:1"});
+    for words in [["", "publish-committed"], ["publish-committed", ""]] {
+        assert_eq!(
+            twice_interrupted(words, &failing),
+            (Ok(failing.clone()), failing.clone(), Value::Null),
+            "{words:?}: the failure that the record holds is printed, and the refusal hides none"
+        );
+    }
 }
 
 #[test]
@@ -10257,6 +10677,83 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
         unanswered.contains("stated no record for ask 2"),
         "a record that answers an earlier ask does not answer this one: {unanswered}"
     );
+    // The same wait beside a pass instant's hold that states the fill's own ask's number under the fill's
+    // session and counts each act as owed, so a fill that took it for its answer would end settled. The case
+    // writes that record by its own hand, behind the ask, since no command here asks an owner that a pass
+    // instant arms. It states a later turn than the answer's: the wait goes on and ends at its limit.
+    let mut hold = held_record(Instant::WalkDone.word(), (0, 0), &[]);
+    (hold.ask, hold.owed) = (Some(3), 4);
+    let (mut now, mut planted) = (0, false);
+    let mut clock = || {
+        now += 50_000_000;
+        Some(now)
+    };
+    let mut pause = |_: Duration| {
+        if !std::mem::replace(&mut planted, true) {
+            state::publish(cycle.dir(), &name, line(&hold).as_bytes()).unwrap();
+        }
+    };
+    let unanswered = settled(at, (4, SESSION), (&mut clock, &mut pause)).unwrap_err();
+    assert!(
+        planted && unanswered.contains("stated no record for ask 3"),
+        "a pass instant's hold that states the ask's number does not answer it: {unanswered}"
+    );
+}
+
+#[test]
+fn a_fill_given_a_pass_instant_sends_nothing_and_exits_2() {
+    let passes = [
+        Instant::WalkDone,
+        Instant::UnitWritten,
+        Instant::UnitsVerified,
+        Instant::PublishSubmitted,
+        Instant::PublishCommitted,
+    ];
+    for instant in passes {
+        let word = instant.word();
+        let cycle = Cycle::new();
+        let given = Given {
+            instant: Some(instant),
+            ..Given::default()
+        };
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        // The fill runs beside the accepted open of a start that the same pass word armed, whose owner serves: a
+        // fill that did not refuse the word would connect to that owner and send its pattern.
+        let (first, (exit, out, made), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                let (made, mut out) = (Cell::new(false), Vec::new());
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    made.set(true);
+                    commands::remote(exercise, acts, opening)
+                };
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(
+                    &cycle.exercise,
+                    own_euid(),
+                    &given,
+                    connect,
+                    timing,
+                    &mut out,
+                );
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap(), made.get())
+            });
+        assert_eq!(first.open, Opened::Cold, "{word}: {first:?}");
+        assert_eq!(
+            (exit, out.as_str(), made),
+            (2, "", false),
+            "{word}: no command of the crash cycle holds a pass, so a fill under a pass word is refused ahead of \
+             its connection"
+        );
+        let asked = cycle.dir().join(record_name("ask", 1)).exists();
+        let filled = Book::open(cycle.dir(), &cycle.exercise.header()).unwrap();
+        assert!(
+            !asked && filled.is_none(),
+            "{word}: the refusal stands ahead of the ledger and of any ask"
+        );
+    }
 }
 
 fn connected(exercise: &Exercise) -> u64 {
@@ -12541,6 +13038,90 @@ fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_
             "the owner answers the fill's ask 4, and that answer is the record relayed: {out}"
         );
     }
+}
+
+/// Beside `streaming` the fill relays no record of a pass instant's hold, whatever number it states. As in the
+/// stale arm of the case above, the owner here has answered three asks of an earlier command, the record that
+/// stands answers the first of them and that command's ask is gone, so the fill's ask takes number 2, which the
+/// owner has passed and does not answer. Behind the fill's ask the case writes the record anew under the word
+/// of a pass instant, with the fill's own number and under the open's session: such a record states a later
+/// turn of its owner than an answer's, and the fill relays nothing for it.
+#[test]
+fn a_streaming_fill_relays_no_pass_instant_s_hold_that_states_its_ask_s_number() {
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 1,
+        pace_ms: 1,
+        ..Given::default()
+    };
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, (exit, out, asked, planted), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            let answered = |number: u64| {
+                let begun = Reading::now();
+                loop {
+                    match Record::read(dir, &exercise.base, 1).unwrap() {
+                        Some(record) if record.ask == Some(number) => return record,
+                        _ => assert!(begun.elapsed() < SPAN, "ask {number} has no answer"),
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            let mut first = None;
+            for number in 1..=3 {
+                assert_eq!(super::instants::ask(dir, &exercise.base, 1), Ok(number));
+                let record = answered(number);
+                first.get_or_insert(record);
+            }
+            let first = first.expect("the answer to the first ask");
+            assert_eq!(first.session, connected(exercise));
+            let name = record_name("instant", 1);
+            state::publish(dir, &name, line(&first).as_bytes()).unwrap();
+            std::fs::remove_file(dir.join(record_name("ask", 1))).unwrap();
+            // The case writes this record by its own hand, since the owner of a start that `streaming` armed
+            // holds no pass: the first answer under the word of `walk-done`, with the number of the fill's
+            // ask. It writes it in the stream's first pause, which falls behind the fill's ask.
+            let mut hold = first;
+            (hold.instant, hold.ask) = (Instant::WalkDone.word().to_owned(), Some(2));
+            let planted = Cell::new(false);
+            let mut pause = |pace: Duration| {
+                if !planted.replace(true) {
+                    state::publish(dir, &name, line(&hold).as_bytes()).unwrap();
+                }
+                std::thread::sleep(pace);
+            };
+            let time = AtomicU64::new(0);
+            let stepped = || Some(time.fetch_add(200_000_000, Ordering::AcqRel));
+            let now: Shared<'_> = &stepped;
+            let mut out = Vec::new();
+            let timing: Timing<'_> = (&mut clock_us, &mut pause);
+            let turn = (now, || true);
+            let exit = filling_behind(exercise, &given, commands::remote, timing, &mut out, turn);
+            let asked = state::read(dir, &record_name("ask", 1)).unwrap();
+            kill.store(true, Ordering::Release);
+            (exit, String::from_utf8(out).unwrap(), asked, planted.get())
+        });
+    let sent = cycle.acts.steps().count() as u64 + refilled(&cycle.acts);
+    assert_eq!(
+        cycle.ledger().lines.len() as u64,
+        sent,
+        "the fill published its ask and sent its pattern and its stream whole"
+    );
+    let asked = asked.expect("the fill's ask");
+    assert!(
+        planted && asked.contains("\"ask\":2"),
+        "the hold's record stood under the number of the fill's own ask: {asked}"
+    );
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "a pass instant's hold that states the fill's ask's number answers no ask: nothing is relayed, and \
+         the fill that sent every act with no record of its instant exits 1"
+    );
 }
 
 /// A connection that passes each call through and notes, ahead of each call, whether the ask's entry stands.

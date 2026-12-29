@@ -226,6 +226,34 @@ fn again(retries: &mut u32, retry: Unit) -> Option<Unit> {
     })
 }
 
+/// The seam of a test build's hold of the pass, read at the head of a turn of [`Duties::capture`]: it shows the
+/// thread's hook the stage the pass stands at, with the count of the tenure's Publishes that committed and
+/// `unsettled`, whether a Publish of the tenure stands unsettled at this call, and returns whether the hook holds
+/// the pass there for this turn. With no hook installed it reads the thread-local and returns `false`. A pass
+/// between two of the hook's stages is shown to no hook.
+#[cfg(test)]
+fn held(capture: &Capture, unsettled: bool) -> bool {
+    use super::super::lane::hold::{PASS, Stage};
+    PASS.with_borrow_mut(|hook| {
+        let Some(hook) = hook else {
+            return false;
+        };
+        let stage = match &capture.pass {
+            Pass::Idle => Stage::Idle,
+            Pass::Walked { .. } => Stage::WalkDone,
+            // Unit `next` waits for its first write, and every unit below it read back equal.
+            Pass::Writing {
+                unit: Unit::Write(next @ 1..),
+                retries: 0,
+                ..
+            } => Stage::UnitWritten(next - 1),
+            Pass::Proving { .. } => Stage::UnitsVerified,
+            _ => return false,
+        };
+        hook(stage, capture.published, unsettled)
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     /// The Publish carries the owner thread's epoch minus one, standing for an epoch read before a load commit.
@@ -465,6 +493,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    /// What the capture state reads of the pass, for a case that tells a hold's stage from the state and not from
+    /// the word of `held`: `None` while no pass stands, and for a standing pass whether its walk has ended, with
+    /// the members the walk's copy holds while the pass keeps that copy, which the encode's dispatch takes.
+    #[cfg(test)]
+    pub(crate) fn pass_walk(&self) -> Option<(bool, Option<usize>)> {
+        match &self.capture.as_ref()?.pass {
+            Pass::Idle => None,
+            Pass::Walking { .. } => Some((false, None)),
+            Pass::Walked { cut, .. } => Some((true, Some(cut.len()))),
+            _ => Some((true, None)),
+        }
+    }
+
     #[inline(never)]
     pub(super) fn capture<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
@@ -473,6 +514,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> Option<Exit> {
         let capture = self.capture.as_mut()?;
         if std::mem::take(&mut capture.landed) {
+            return None;
+        }
+        #[cfg(test)]
+        if held(capture, self.settling.is_some() || self.unsettled.is_some()) {
             return None;
         }
         if matches!(capture.pass, Pass::Idle) {

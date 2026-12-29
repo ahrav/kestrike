@@ -327,6 +327,9 @@ pub(super) struct Run<'r> {
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
     pub(super) successor: Option<&'r super::successor::Taking>,
+    /// The tenure runs a threaded lane and recovers on helper threads, as a cell's owner does. Every other run
+    /// sets `INLINE_RECOVERY`, under which the lane and the helpers run on the tenure's thread.
+    pub(super) threaded: bool,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -443,6 +446,7 @@ impl Run<'_> {
             intake: &|| true,
             endings: None,
             successor: None,
+            threaded: false,
         }
     }
 }
@@ -474,7 +478,7 @@ where
         width: run.width.unwrap_or(shape.concurrency),
         shape: &shape,
     };
-    let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
+    let _inline = (!run.threaded).then(|| Flag::set(&crate::storage::INLINE_RECOVERY));
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
     // and the whole span since the last call.
     let (started, turned) = (Instant::now(), Pace::default());
@@ -3215,6 +3219,53 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
             "{label}: no publisher call for the open record"
         );
     }
+}
+
+#[test]
+fn a_loaded_record_s_first_write_keeps_another_writer_s_entry_at_its_name_and_the_start_is_not_accepted()
+ {
+    let setup = owner_setup();
+    let foreign = setup.state.join("cell-loaded.1");
+    std::fs::write(&foreign, FOREIGN).unwrap();
+    let planted = identity(&foreign);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _drivers) = rig(&arena);
+    // Each write of the loaded record, with its form and whether the publisher refused it for the entry that
+    // stands at the record's name.
+    let returned = std::sync::Mutex::new(Vec::new());
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+        let written = put(dir, name, bytes, form);
+        if name == "cell-loaded.1" {
+            let refused = written.as_ref().is_err_and(state::replaced);
+            returned.lock().unwrap().push((form, refused));
+        }
+        written
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        *returned.lock().unwrap(),
+        [(Put::First, true)],
+        "one first write of the loaded record, refused for the entry at its name: {tenured:?}"
+    );
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.starts_with("cell-loaded.1: ")),
+        "the start is refused for the loaded record's write: {tenured:?}"
+    );
+    assert_eq!(
+        identity(&foreign),
+        planted,
+        "the entry at the loaded record's name by its inode: {tenured:?}"
+    );
+    assert_eq!(std::fs::read(&foreign).unwrap(), FOREIGN, "its bytes");
+    assert_eq!(
+        tenured.open,
+        Opened::Refused,
+        "a start whose loaded record was refused is not accepted: {tenured:?}"
+    );
 }
 
 #[test]
@@ -6803,9 +6854,12 @@ fn a_start_record_s_name_that_another_writer_took_takes_no_later_publish() {
 fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
     let arena = shape().arena(TestPlatform::heap(4096));
     type Named = fn(&str, &[u8]) -> bool;
-    let named: [(&str, Named); 5] = [
+    let named: [(&str, Named); 6] = [
         ("each first Publish", names_a_publish),
         ("each open record", |name, _| name.starts_with("cell-open.")),
+        ("the loaded record", |name, _| {
+            name.starts_with("cell-loaded.")
+        }),
         ("each start record", |name, _| {
             name.starts_with("cell-gated.")
         }),
@@ -6840,9 +6894,14 @@ fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
         if which == "each start record" {
             assert_eq!(tenured.reason.as_deref(), Some("start record Other"));
         }
+        if which == "the loaded record" {
+            assert_eq!(tenured.reason.as_deref(), Some("cell-loaded.1: Other"));
+        }
         let expected = match which {
             "each first Publish" => ("Exit::Fault", Recorded::Written, true, 1),
-            "each open record" => ("Exit::Fault", Recorded::Written, false, 1),
+            "each open record" | "the loaded record" => {
+                ("Exit::Fault", Recorded::Written, false, 1)
+            }
             _ => ("record", Recorded::Written, true, 0),
         };
         assert_eq!(

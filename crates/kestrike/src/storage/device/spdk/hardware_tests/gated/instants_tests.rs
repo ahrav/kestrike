@@ -37,7 +37,7 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_eight_words_an_empty_word_is_none_and_another_word_is_refused() {
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
         ("suffix-write-outstanding", Instant::SuffixWrite),
@@ -61,7 +61,8 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
     assert_eq!(given(&empty), Ok(Given::default()));
     for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
-        let words = "payload-write-outstanding, suffix-write-outstanding, streaming";
+        let words = "payload-write-outstanding, suffix-write-outstanding, streaming, walk-done, unit-written, \
+                     units-verified, publish-submitted, publish-committed";
         assert_eq!(
             refused,
             format!("KESTRIKE_CELL_INSTANT: it admits one of {words}"),
@@ -1120,6 +1121,22 @@ fn a_tenure_behind_an_earlier_start_states_the_ranges_of_a_hold_s_record_and_non
         "a hold's ranges are the later tenure's: {stated:?}"
     );
     assert!(reuse.covered <= reuse.ranges, "{stated:?}");
+    // Start 3's record under the word of a pass instant, with no ask's number and the same range. The case
+    // writes it by its own hand, since no watch names a range beside a pass word. Its owner served on behind
+    // that record, so the watch of start 4 takes no range from it.
+    let mut passing = stated;
+    passing.instant = Instant::WalkDone.word().to_owned();
+    (passing.ask, passing.reuse, passing.ranges) = (None, None, vec![[4096, 8192]]);
+    publish(3, &passing);
+    let (fourth, stated) = behind(&setup, &mut rig, &mut doubled, 4);
+    assert_ne!(fourth.open, Opened::Refused, "{fourth:?}");
+    let stated = stated.unwrap_or_else(|why| panic!("{why}: {fourth:?}"));
+    let reuse = stated.reuse.expect("a tenure behind an earlier start");
+    assert_eq!(
+        (reuse.earlier, reuse.ranges),
+        (3, 0),
+        "the ranges of a pass instant's hold are none of the later tenure's: {stated:?}"
+    );
 }
 
 #[test]
@@ -1149,7 +1166,7 @@ fn the_lookup_of_an_earlier_start_at_the_last_ordinal_reads_the_open_records_tha
 /// `captured` runs `body` under a deferral of the calling thread's lines and returns it with what the process
 /// wrote to its standard error meanwhile, read before the deferred lines are written. Its caller is a child that
 /// writes the cell's lines to its own descriptors.
-fn captured<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
+pub(super) fn captured<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
     let mut sink = super::instant_tests::unnamed_sink();
@@ -1554,6 +1571,7 @@ impl Handed<'_> {
             report,
             table_commands: 0,
             capture_lost: (LostTries::default(), 0),
+            named: &|| None,
             storage: self.storage,
             session: self.of.1,
             ending: false,
@@ -1826,6 +1844,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             report,
             table_commands: 0,
             capture_lost: (LostTries::default(), 0),
+            named: &|| None,
             storage: &storage,
             session: (7 << 32) + 1,
             ending: false,
@@ -2353,6 +2372,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             },
             table_commands: 0,
             capture_lost: (LostTries::default(), 0),
+            named: &|| None,
             storage: &storage,
             session: (7 << 32) + 1,
             ending: false,
@@ -2467,6 +2487,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         report: VolumeReport::default(),
         table_commands: 0,
         capture_lost: (lane, 7),
+        named: &|| None,
         storage: &storage,
         session: (7 << 32) + 1,
         ending: false,

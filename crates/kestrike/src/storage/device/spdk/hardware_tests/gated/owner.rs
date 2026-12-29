@@ -149,6 +149,9 @@ const CAPTURE: CaptureConfig = CaptureConfig {
 
 type Domain = Box<dyn FnMut(Option<DomainReport>)>;
 
+/// A case's reader of what `Duties::pass_walk` reads of the capture state.
+type PassWalk = Box<dyn FnMut(Option<(bool, Option<usize>)>)>;
+
 thread_local! {
     pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
     pub(super) static WIRE_REFUSED: Cell<bool> = const { Cell::new(false) };
@@ -170,6 +173,8 @@ thread_local! {
     pub(super) static PREPARED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook at the start of its vetting step.
     pub(super) static VETTING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// A tenure runs the hook behind a vetting step that passed, ahead of the reads of the incarnation's sequence.
+    pub(super) static VETTED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook at each call of its park, ahead of the park's store of the halt flag.
     pub(super) static PARKING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
@@ -180,6 +185,17 @@ thread_local! {
     /// incarnation that waits, and a tenure that ends ahead of its incarnation, leave it as it was.
     pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
     pub(super) static UNBROUGHT_EXIT: Cell<Option<Exit>> = const { Cell::new(None) };
+    /// The serving window of the tenures this thread runs, in microseconds of the turn clock, in the place of
+    /// [`WINDOW_US`]. A case sets it to hold a tenure for longer than one window inside its own time.
+    pub(super) static WINDOW: Cell<Option<u64>> = const { Cell::new(None) };
+    /// A tenure hands the hook what the duties' capture state reads of the pass on each serving turn, behind the
+    /// duties' turn and ahead of the turn's watch.
+    pub(super) static PASS_WALK: RefCell<Option<PassWalk>> = const { RefCell::new(None) };
+}
+
+/// The serving window of a tenure the calling thread runs: [`WINDOW`] where a case set it, else [`WINDOW_US`].
+fn window_us() -> u64 {
+    WINDOW.get().unwrap_or(WINDOW_US)
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -846,6 +862,26 @@ impl Scope<'_> {
         let name = super::successor::record_name(self.ordinal);
         (self.written(&name, line.as_bytes(), Put::Replacing))
             .map_err(|error| format!("successor record {:?}", error.kind()))
+    }
+
+    /// `loaded` publishes `cell-loaded.<ordinal>`: the checkpoint that this start's incarnation gave its tenure's
+    /// load, the one the tenure's warm source names, for an open that ended warm, and null for an open that ended
+    /// cold or fresh. The incarnation hands the value to its hook ahead of the bring-up. A restart's sequence
+    /// takes it from its own read of the shard record, behind the role read of the vetting step, so the record
+    /// follows that read where the two differ; a standby's takeover hands the checkpoint of its own tenure's
+    /// warm source the same way. The record states which checkpoint the load was given, and no slot that the load
+    /// read. The caller refuses a warm open whose hook was handed no checkpoint. It is a first
+    /// write: an entry that stands at the name, or at its staging name, is another writer's and stays, and the
+    /// start is not accepted: its accepted line is not written, and the tenure then tries to link a refused line
+    /// at `cell-open.<ordinal>`.
+    fn loaded(&self, checkpoint: Option<NamedCheckpoint>) -> Result<(), String> {
+        let of = (self.run.as_str(), self.cycle, self.ordinal);
+        let named = checkpoint.map(super::instants::Checkpoint::from);
+        let record = super::instants::Loaded::of(of, named);
+        let name = record_name("loaded", self.ordinal);
+        let line = super::instants::line(&record);
+        (self.written(&name, line.as_bytes(), Put::First))
+            .map_err(|error| format!("{name}: {:?}", error.kind()))
     }
 
     fn line(
@@ -1686,9 +1722,10 @@ where
         );
         return Err(Ending::named("bounds")(why));
     }
-    if preempt > WINDOW_US {
+    if preempt > window_us() {
         let why = format!(
-            "the limits' preempt timeout of {preempt} us passes the window of {WINDOW_US} us"
+            "the limits' preempt timeout of {preempt} us passes the window of {} us",
+            window_us()
         );
         return Err(Ending::named("bounds")(why));
     }
@@ -1806,7 +1843,7 @@ where
     let bounds = Bounds::new(
         limits.registrants(),
         1,
-        WINDOW_US,
+        window_us(),
         limits.report_timeout(),
         REPORT_PERIOD_US,
         0,
@@ -1893,6 +1930,10 @@ where
     // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let restarting = Cell::new(None::<Reach>);
+    // The checkpoint that the incarnation gives the tenure's load, as it hands it to its hook ahead of the
+    // bring-up, which the open record's writer states in `cell-loaded.<ordinal>` behind a warm open. It is this
+    // start's own value: no later start reads it.
+    let given = std::sync::Arc::new(OnceLock::new());
     let vet =
         |client: &mut Client<_, _>, read: Role, volume: &VolumeRecord, record: &ShardRecord| {
             VETTING.with(|hook| {
@@ -1916,7 +1957,14 @@ where
                     *barred.borrow_mut() = Some(barring);
                     Err(code)
                 }
-                None => Ok(()),
+                None => {
+                    VETTED.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().as_mut() {
+                            hook();
+                        }
+                    });
+                    Ok(())
+                }
             }
         };
     let tap = gated.successor.map(Taking::tap);
@@ -2138,6 +2186,7 @@ where
         (Rc::clone(&short), Rc::clone(&handed), Rc::clone(&link));
     let duty_ended = Rc::new(Cell::new(false));
     let duty_ends = Rc::clone(&duty_ended);
+    let handed_given = std::sync::Arc::clone(&given);
     let planted = move |point| match point {
         Point::Unbrought => {
             ended_short.set(true);
@@ -2160,6 +2209,9 @@ where
             }
         }),
         Point::DutyEnds => duty_ends.set(true),
+        Point::Given(named) => {
+            let _ = handed_given.set(named);
+        }
     };
     // The thread's hook comes back when the tenure returns or unwinds.
     let _replanted =
@@ -2217,7 +2269,13 @@ where
     let (installed, observed) = (Cell::new(0), Cell::new(None::<u64>));
     let unstarted = Cell::new(None::<String>);
     let serving: RefCell<Option<Result<Serving<'_, '_>, String>>> = RefCell::new(None);
+    // The guard of a pass instant's holds goes into `release`, the incarnation's stop of the custody, which runs
+    // behind the serving turns and ahead of the lane's end. It drops when that stop returns or unwinds, so the
+    // hook at the lane's end and an unwind that drops the duties in the incarnation's frame find no lane thread
+    // waiting in its hook.
+    let unhold = super::instants::Unhold;
     let release = |held: Held<'_, '_, '_, TestPlatform, Relayed<W::Inner>, _>| {
+        let _unhold = unhold;
         halt.store(true, Ordering::Release);
         // The operations' wire and server end here, with the driver's stop and ahead of the store lane's end.
         let serving = serving.borrow_mut().take();
@@ -2280,13 +2338,22 @@ where
         let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let seeded_here = &seeded;
+        let noted = &*given;
         let writer = move || {
             let Ok((turn_us, (open, fresh, session), succeeded, stated)) = submitted.recv() else {
                 return;
             };
             let code = open_code(open, fresh);
+            // A cold or fresh open states null. A warm open states the checkpoint that the incarnation gave the
+            // tenure's load, and is refused where the incarnation's hook was handed none.
+            let loaded = match (open == Opened::Warm, noted.get().copied().flatten()) {
+                (true, None) => Err("a warm open whose load was given no checkpoint".to_owned()),
+                (true, given) => Ok(given),
+                (false, _) => Ok(None),
+            };
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, Some(Some(turn_us))))
+                    .and_then(|()| loaded.and_then(|loaded| scope.loaded(loaded)))
                     .and_then(|()| scope.succeeded(succeeded.as_deref()))
                     .and_then(|()| scope.accepted(open, &code, session, &stated))
             });
@@ -2378,6 +2445,11 @@ where
             starts,
             |owner, duties, now| {
                 dutied.set(true);
+                PASS_WALK.with_borrow_mut(|read| {
+                    if let Some(read) = read {
+                        read(duties.pass_walk());
+                    }
+                });
                 if let Some(status) = link.status.take() {
                     latest.set(Some(status));
                     let _ = state.send(status);
@@ -2395,6 +2467,10 @@ where
                         return Some(Exit::Fault(why.clone()));
                     }
                     let (open, fresh, session) = accepted.get()?;
+                    let checkpoint = || {
+                        let entry = owner.report_entry(now, &duties.observed());
+                        entry.and_then(|entry| entry.checkpoint)
+                    };
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
@@ -2407,6 +2483,7 @@ where
                             report: owner.volume_report(),
                             table_commands: u64::from(reported.retained.commands),
                             capture_lost: (reported.lane_lost, reported.capture_lost),
+                            named: &checkpoint,
                             storage,
                             session: session.1,
                             ending: duty_ended.get() || serving.drain.is_some(),
@@ -2417,10 +2494,8 @@ where
                     });
                     match *write {
                         Write::Idle => {
-                            let checkpoint = (duties.open() == Open::Opened)
-                                .then(|| owner.report_entry(now, &duties.observed()))
-                                .flatten()
-                                .and_then(|entry| entry.checkpoint);
+                            let checkpoint =
+                                (duties.open() == Open::Opened).then(checkpoint).flatten();
                             let named = first_publish_committed(checkpoint, session.1);
                             if named && !turns.failed() && serving.wire.ready() {
                                 observed.set(Some(now));
