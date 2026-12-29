@@ -2,7 +2,7 @@ use super::layout::IO_UNIT;
 use super::record::{Crc32c, HeaderMismatch, RecordConfig, RecordIdentity, ValidRecordConfig};
 use super::tail_page::{OpenPage, RowMismatch, TAIL_ROWS, TailPlace, open_row, page_identity};
 
-const UNIT: u64 = 0x0102_0304_05;
+const UNIT: u64 = 0x01_0203_0405;
 const SESSION: u64 = (7 << 32) | 2;
 const ROWS: [(u64, &[u8]); 2] = [(0x1122_3344_5566_7788, b"tail"), (9, &[0xAB; 128])];
 /// The count's two bytes, then 14 and 138 bytes of rows, behind a header of 116.

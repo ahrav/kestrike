@@ -481,8 +481,8 @@ fn a_load_counts_each_member_by_the_unit_its_row_or_its_record_names() {
 #[test]
 fn a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish() {
     let apart = || prefixed_storage_with(|_| {});
-    let makes: [(fn() -> Storage<TestPlatform>, u64); 3] =
-        [(apart, 5), (sharing, 9), (sharing, 1 << 36)];
+    type Make = fn() -> Storage<TestPlatform>;
+    let makes: [(Make, u64); 3] = [(apart, 5), (sharing, 9), (sharing, 1 << 36)];
     for (make, unit) in makes {
         let (store, mut entries, _) = written_in(sharing, 3);
         let plants = plant(&mut entries, &[(1, unit), (2, unit)]);
