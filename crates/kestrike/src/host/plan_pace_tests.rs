@@ -44,6 +44,8 @@ struct Table {
     members: u64,
     walk_slots: Option<u32>,
     unit_us: Option<u64>,
+    /// The first unit command of the minute's second half takes this much longer.
+    stall_us: Option<u64>,
 }
 
 const WHOLE: Table = Table {
@@ -55,6 +57,7 @@ const WHOLE: Table = Table {
     members: SLOTS as u64,
     walk_slots: None,
     unit_us: None,
+    stall_us: None,
 };
 
 const LARGE: Table = Table {
@@ -66,6 +69,7 @@ const LARGE: Table = Table {
     members: 1_500_000,
     walk_slots: Some(410),
     unit_us: None,
+    stall_us: None,
 };
 
 const SLOW: Table = Table {
@@ -77,6 +81,7 @@ const SLOW: Table = Table {
     members: 1_532_000,
     walk_slots: Some(410),
     unit_us: Some(2_200),
+    stall_us: None,
 };
 
 const HUGE: Table = Table {
@@ -88,10 +93,12 @@ const HUGE: Table = Table {
     members: 4_400_000,
     walk_slots: Some(410),
     unit_us: Some(2_200),
+    stall_us: None,
 };
 
 #[derive(Debug, Default)]
 struct UnitCommands {
+    stall_us: Option<u64>,
     open: Vec<(u64, bool, u64)>,
     most_open: usize,
     busy_us: u64,
@@ -101,7 +108,7 @@ struct UnitCommands {
 }
 
 impl UnitCommands {
-    fn answer(&mut self, round: &Round<'_, '_>, unit_us: u64) {
+    fn answer(&mut self, round: &Round<'_, '_>, unit_us: u64, late: bool) {
         let (now, control) = (round.now, round.control);
         control.advance_to(now);
         self.open.retain(|(until, ..)| *until >= now);
@@ -110,9 +117,13 @@ impl UnitCommands {
         for (token, candidate) in ready.into_iter().zip(control.candidates(Stage::Post)) {
             let [.., write, more, less, high, mid, low] = candidate.0;
             let start = u64::from(u32::from_be_bytes([0, high, mid, low]));
-            let until = now - ROUND_US + unit_us;
+            let stall_us = self.stall_us.filter(|_| late).unwrap_or(0);
+            let until = now - ROUND_US + unit_us + stall_us;
             if !slots.contains(&start) || control.try_delay(token, until).is_err() {
                 continue;
+            }
+            if late {
+                self.stall_us = None;
             }
             let units = u64::from(u16::from_be_bytes([more, less])) / (IO_UNIT as u64 / 512);
             let written = write == 1;
@@ -187,10 +198,14 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     let mut began = None::<(u64, u64)>;
     let (mut offered, mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64, 0_u64);
     let (mut blocks, mut least_left) = (0_u64, u64::MAX);
-    let mut commands = UnitCommands::default();
+    let mut commands = UnitCommands {
+        stall_us: table.stall_us,
+        ..UnitCommands::default()
+    };
     let script = &mut |round: &mut Round<'_, '_>| {
         if let Some(unit_us) = table.unit_us {
-            commands.answer(round, unit_us);
+            let late = began.is_some_and(|(from, _)| round.now - from >= SPAN_US / 2);
+            commands.answer(round, unit_us, late);
         }
         if round.stop.load(Ordering::Relaxed) {
             return;
@@ -425,6 +440,39 @@ fn an_owner_of_4_400_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
         "the fills of a minute, and those refused for the journal's room or otherwise. One command at a time, a \
          pass takes over 8 s, and the region of 16,387 blocks carries under 1,000 a second"
     );
+}
+
+#[test]
+fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_2_400_journal_blocks_a_second_and_has_room_for_a_second_s_stall()
+ {
+    const RATE: u64 = 2_400;
+    const STALL_US: u64 = 1_000_000;
+    const STALLED: Table = Table {
+        stall_us: Some(STALL_US),
+        ..SLOW
+    };
+    let rows = [(&SLOW, 3_300..3_800), (&STALLED, 900..1_400)];
+    let runs = rows
+        .each_ref()
+        .map(|&(table, _)| std::thread::spawn(move || turned(table, &[(0, 20_000)], &[(0, RATE)])));
+    for ((table, least), run) in rows.into_iter().zip(runs) {
+        let run = run.join().expect("the tenure ends");
+        let row = format!("a stall of {:?} us", table.stall_us);
+        whole((table, 37_367), &run, &row);
+        let halves = SPAN_US / 1_000_000 * RATE / (REGION / 2);
+        assert!(
+            (halves..=halves + 1).contains(&(run.begun.len() as u64))
+                && run.begun.iter().all(|(_, left)| *left <= REGION / 2),
+            "{row}: a pass that its paced share lets in over half the region begins at that half. One that begins \
+             with all that it lets in left follows the pass ahead of it at once, 32 in the minute: {run:?}"
+        );
+        assert_eq!((run.capacity, run.other), (0, 0), "{row}: {run:?}");
+        assert!(
+            least.contains(&run.least_left),
+            "{row}: a pass of some 1.9 s begins with the 3.4 s of half the region, and a second's stall in one takes \
+             2,400 blocks of what it leaves: {run:?}"
+        );
+    }
 }
 
 #[test]

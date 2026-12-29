@@ -2064,15 +2064,14 @@ impl Asked {
         let (seen, moving) = (self.seen, self.moving);
         let blocks_in = blocks_let_in(pass_us, seen);
         let lets = blocks_in.saturating_add(self.margin);
-        let whole = self.graded && blocks_in >= self.log.reach.saturating_mul(2);
-        let half = moving && (!self.timed || outgrown || whole);
+        let half = moving && (!self.timed || outgrown);
         let due = publish_ahead_due(
             &self.log,
             self.record,
             self.margin,
             pass_us,
             seen,
-            (moving, half),
+            (moving, half, self.graded),
         );
         let pass_ns = u64::try_from(pass_us.saturating_mul(1_000)).unwrap_or(u64::MAX);
         (lets, due, pass_ns)
@@ -2112,14 +2111,16 @@ pub(crate) fn walked_over(turns: u64, turn_us: u64, walked_ns: u64) -> u64 {
 /// `record` holds whether the caller holds a read of the shard record and the cut of the checkpoint that the tenure
 /// published. `pass_us` is the time of one pass in microseconds. Each entry of `seen` holds the blocks that entered
 /// the log over a span in microseconds. `moving` is whether the log's head rose within the last view period. With
-/// `half`, a log that turns leads its capacity by at least `reach`, half its region.
+/// `half`, a log that turns leads its capacity by at least `reach`, half its region. With `graded`, a pass over a
+/// counted cut leads it by at most `reach`: such a pass runs at several times the pace that `pass_us` counts once it
+/// starts there.
 pub(crate) fn publish_ahead_due(
     log: &Ahead,
     (read, cut): (bool, Option<u64>),
     margin: u64,
     pass_us: u128,
     seen: [(u64, u64); 3],
-    (moving, half): (bool, bool),
+    (moving, half, graded): (bool, bool, bool),
 ) -> bool {
     let Some((left, short)) = log.room else {
         return false;
@@ -2139,9 +2140,12 @@ pub(crate) fn publish_ahead_due(
         // when the turning floor lies more than the margin under the log's start.
         Some((floor, under)) => {
             let counted = cut.is_some_and(|cut| cut <= floor);
-            let lead = match moving && blocks_in >= reach.saturating_mul(2) {
-                true => margin,
-                false => lets,
+            let lead = if graded {
+                lets.min(reach)
+            } else if moving && blocks_in >= reach.saturating_mul(2) {
+                margin
+            } else {
+                lets
             };
             let first = match half {
                 true => reach,
