@@ -1,6 +1,6 @@
 //! The fill write path: write sets, their progress, the in-flight write right, and the rule that only a successful terminal completes units.
 //!
-//! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, each a unit multiple at the unit offset the fill names in the extent it writes now.
+//! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, and of at most `write_cut` bytes where a record of one extent leaves as lists ([`Volume::lists`]), each a unit multiple at the unit offset the fill names in the extent it writes now.
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
 //! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. Beside other cells that claim every reserved slot, a checkpoint-unit command claims a slot of the write share (UNIT-BESIDE-JOURNAL, the `metadata` module). When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
 //! OPEN-WRITES-BOUND: `write_held` counts every write command that stands open, in the write share, in an unclaimed metadata slot or in a lent read slot. The write limit is at most the volume's bound on that count, which an attach leaves unset and `Volume::bound_open_writes` sets, so the lending gives a volume at most as many open writes as its bound.
@@ -298,6 +298,39 @@ impl SavedRefusal {
     }
 }
 
+/// The bytes one write command of a record carries, by the record's length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WriteCut {
+    join: u32,
+    lends_large: bool,
+    part: u32,
+    max: u32,
+}
+
+impl WriteCut {
+    fn lists(self, units: u32) -> bool {
+        match self.join {
+            0 => true,
+            join => self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(join / 2),
+        }
+    }
+
+    /// `whole` states whether the extent of `units` units is its object's only one.
+    pub(crate) fn command_len(self, units: u32, whole: bool) -> u32 {
+        match whole && self.lists(units) {
+            true => self.part,
+            false => self.max,
+        }
+    }
+
+    fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
+        let max = self.command_len(record.extent_units, record.writes_one_extent_object()) as usize;
+        let at = offset_units as usize * IO_UNIT;
+        let remaining = record.extent_units as usize * IO_UNIT - at;
+        remaining.min(max - at % max) as u32
+    }
+}
+
 /// One member of a joined write command: the set its segment belongs to, the allocation incarnation that set writes,
 /// the number of units in its segment and the segment's first device byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,10 +600,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Two records of more than `write_join / 2` bytes each exceed one joined command, so on a volume with `lends_large` set a record of that length leaves as a list of device references.
     pub(crate) fn lists(&self, units: u32) -> bool {
-        match self.write_join {
-            0 => true,
-            join => self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(join / 2),
-        }
+        self.cut().lists(units)
     }
 
     pub(crate) fn takes_pieces(&self, units: u32) -> bool {
@@ -608,6 +638,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Bytes one write command carries at most: `min(receive-write buffer length, max_transfer)`.
     pub(crate) fn segment_len(&self) -> usize {
         self.write_max as usize
+    }
+
+    pub(crate) fn cut(&self) -> WriteCut {
+        WriteCut {
+            join: self.write_join,
+            lends_large: self.lends_large,
+            part: self.write_part,
+            max: self.write_max,
+        }
     }
 
     /// A receive-write buffer for a fill to copy into.
@@ -704,7 +743,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// With `write_join == 0`, the set's command writes the first `min(bytes remaining in the current extent from offset_units, segment_len)` bytes of `buffer` at `offset_units`. With `write_join > 0`, a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at), and a longer segment is its own command as at `write_join == 0`.
+    /// With `write_join == 0`, the set's command writes the bytes [`WriteCut::command_len`] gives the extent, or the ones remaining in it from `offset_units` where those are fewer, from the start of `buffer` at `offset_units`. With `write_join > 0`, a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at), and a longer segment is its own command as at `write_join == 0`.
     /// Precondition: `offset_units` is below the extent's units, so the command writes at least one unit.
     /// A command submitted with no [`write_room`](Self::write_room) refuses `TableFull` before its right is installed, and each command is charged before its driver call and uncharged by a definite refusal, its terminal or the proven stop after an unwound call.
     /// The first command of an interval with nothing outstanding installs the set's right first.
@@ -839,6 +878,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             0
         };
+        let cut = self.cut();
         // At `write_join` 0 this is the write's one lookup of its set: the record serves its checks, its range and its counts through the submit. A set that is gone holds no serving token, and a fill without one is refused `Closed`.
         let Some(mut record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
@@ -866,11 +906,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, refusal));
         }
         if self.write_join > 0 {
-            let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+            let len = cut.segment(record, offset_units);
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
             let joins = ordered && listed.is_none();
-            if joins && remaining.min(self.write_max as usize) <= self.write_join as usize {
+            if joins && len <= self.write_join {
                 return self.join_at(set, buffer, offset_units);
             }
             if ordered && !self.open_runs.is_empty() {
@@ -930,10 +970,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 },
             ));
         }
-        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-        let max = self.write_max as usize;
-        let room = max - (offset_units as usize * IO_UNIT) % max;
-        let len = remaining.min(room) as u32;
+        let len = cut.segment(record, offset_units);
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,
@@ -1011,7 +1048,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The segment spans `min(remaining extent bytes, write_max)` bytes of `buffer`. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within its bound in bytes and `write_join / IO_UNIT` members.
+    /// The segment spans the remaining extent bytes, at most those [`WriteCut::command_len`] gives the extent, of `buffer`. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within its bound in bytes and `write_join / IO_UNIT` members.
     /// JOIN-CLASS: The bound is `small_join`, capped at `write_join`, while `run.small` is set and the segment's record is `PutClass::Small`; otherwise it is `write_join`. `run.small` is set while every member's record is `PutClass::Small`.
     /// A segment no open run accepts opens a run in an idle record.
     /// Opening a run requires write room and an idle record; joining an eligible open run succeeds when either is exhausted.
@@ -1030,12 +1067,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::DeviceLost));
         }
         let room = self.write_room();
-        let small_join = self.class_join(true);
+        let (small_join, cut) = (self.class_join(true), self.cut());
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
         };
-        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-        let len = remaining.min(self.write_max as usize) as u32;
+        let len = cut.segment(record, offset_units);
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,

@@ -434,7 +434,7 @@ fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_1
     let members = ["table_depth", "read_commands", "read_ops", "submit_burst"];
     let stated: Vec<_> = members.iter().map(|member| &product[*member]).collect();
     assert_eq!(stated, [192, 128, 128, 192]);
-    assert_eq!(ran["open_writes"], 32, "32 PUTs, each writing the one command of its object");
+    assert_eq!(ran["open_writes"], 64, "32 PUTs of four commands each ask 128, and the 63 write slots and the metadata slot are 64");
 
     let (selected, compared) = rated_run(record, None);
     assert_eq!(selected, Some(false), "judged with no rate");
@@ -809,7 +809,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let facts = granting(capacity).expect("the driver's grant");
     let (disk, control) = sim_attached(config, Rc::clone(&rig.media), facts);
     let disk = gate_fixture::reserving(disk).0.with_limits(rated.limits);
-    let roomy = super::owner::Shape { keys: 64, ..shape };
+    let roomy = super::owner::Shape { keys: 128, ..shape };
     let storage = roomy.storage(false).unwrap();
     assert_eq!(disk.reservation_limits(), Some(rated.limits));
     let held = binding::shape_admitted(&storage, &arena, &disk, 192, Some(&rated));
@@ -830,16 +830,16 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let stated: Vec<_> = members.iter().map(|member| &ran[*member]).collect();
     assert_eq!(stated, [192, 128, 1, 61], "192 less one metadata, two reservation and 128 read commands");
 
-    // The bound on open writes admits 32 commands and refuses the 33rd with 160 slots free.
+    // The bound on open writes admits 62 commands, the write share and the metadata slot, and refuses the 63rd with 130 slots free.
     let turn = |volume: &mut Volume<'_, '_, _, _>| gate_fixture::ticks(volume, &control, 1);
     crate::storage::volume_fixture::open_stepping(&mut volume, |turns| turns < 4096, turn);
-    assert_eq!((&ran["open_writes"], volume.write_room()), (&32.into(), 32));
+    assert_eq!((&ran["open_writes"], volume.write_room()), (&62.into(), 62));
     let serial = crate::storage::fill::FillSerial::new(1).unwrap();
     let body = (0..262_144_usize).find(|&body| storage.record.layout(0, body as u32).record_units() == 1);
     let body = body.expect("a body of one unit");
     let mut reserved = Vec::new();
     let mut open = Vec::new();
-    for write in 0..33 {
+    for write in 0..63 {
         let mut work = crate::storage::WorkBudget::new(1 << 20);
         let reservation = storage.reserve(Some(0), Some(body), &mut work).expect("an extent");
         let locator = reservation.locator();
@@ -848,16 +848,16 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
         let written = volume.write_at(set.expect("a set"), buffer, 0).map_err(|(_, refusal)| refusal);
         open.push((written, volume.write_room()));
         reserved.push(reservation);
-        if write < 32 {
+        if write < 62 {
             let apart = storage.reserve(Some(0), Some(body), &mut work).expect("an extent");
             reserved.push(apart);
         }
     }
-    let admitted: Vec<_> = (0..32).rev().map(|room| (Ok(()), room)).collect();
-    assert_eq!(open[..32], admitted[..], "32 open writes");
-    assert_eq!(open[32], (Err(Refusal::TableFull { abandoned: 0 }), 0), "write 33");
+    let admitted: Vec<_> = (0..62).rev().map(|room| (Ok(()), room)).collect();
+    assert_eq!(open[..62], admitted[..], "62 open writes");
+    assert_eq!(open[62], (Err(Refusal::TableFull { abandoned: 0 }), 0), "write 63");
     volume.flush_writes();
-    assert_eq!(volume.table_report().free_slots, 160, "the bound refuses, with the table's slots free");
+    assert_eq!(volume.table_report().free_slots, 130, "the bound refuses, with the table's slots free");
 }
 
 /// A device whose driver grants 96 commands to a run whose rated table asks 192 is refused at both places the usage text names: the run's first zeroing cuts it as `table DepthExceedsDevice` with no open entry, and an open's attach is refused with the variant `Table`. A cell that lowered its table to the grant, as a shipped owner does, would run to its end.
