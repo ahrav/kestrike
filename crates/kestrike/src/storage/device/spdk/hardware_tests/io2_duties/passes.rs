@@ -187,8 +187,11 @@ pub(super) struct Passes {
 
 impl Passes {
     /// Reads `turn` at `at_us`, a reading of one clock that never goes back, and owes the duties a pass where OWED asks
-    /// it. A watch calls it once at each serving turn.
+    /// it. A call ahead of the duties' turn reads nothing, so a watch can hand it both calls of a serving turn.
     pub(super) fn turn(&mut self, at_us: u64, turn: &Turn<'_, '_>) {
+        if !turn.behind {
+            return;
+        }
         let own = (turn.checkpoint()).filter(|named| named.session == turn.session);
         let counts = turn.captures.refused.zip(turn.captures.abandoned);
         let named = own.map(|named| named.capture);

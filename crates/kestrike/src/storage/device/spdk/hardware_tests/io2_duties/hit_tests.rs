@@ -20,6 +20,7 @@ use super::client::Objects;
 use super::client_tests::{SEED, mixed, request};
 use super::hit::{HitSpan, Left, Played};
 use super::host_form;
+use super::passes::Passes;
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::small;
 use super::span::hits;
@@ -537,6 +538,27 @@ impl Drop for Restored {
     fn drop(&mut self) {
         WAIT_RECOVERY.set(self.0);
     }
+}
+
+/// A call of the watch ahead of the duties' turn reads nothing of the passes. So a watch that hands both calls over has each
+/// serving turn counted once and whole, and a late one is not cut in two.
+#[test]
+fn the_passes_are_read_in_the_call_behind_the_duties_turn_alone() {
+    let (shape, residents) = mixed(24);
+    let plan = Plan::new(&shape, &residents, 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let (setup, mut rig) = (owner_setup(), Sim::shaped(&arena, &shape));
+    let (stop, mut passes, mut moved) = (AtomicBool::new(false), Passes::default(), Vec::new());
+    let records = owner_records(&setup);
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+        // With no span open, `close` returns the instant of the last reading.
+        let last_us = passes.close();
+        passes.turn(last_us + 7, turn);
+        moved.push((turn.behind, passes.close() - last_us));
+        stop.store(moved.len() == 6, Ordering::Release);
+    });
+    assert_eq!(ended, Ok(Exit::Stopped));
+    assert_eq!(moved, [(false, 0), (true, 7)].repeat(3));
 }
 
 /// The tenure of a plan that times a span has its helpers' pools polled as a shipped build polls them, and one of another
