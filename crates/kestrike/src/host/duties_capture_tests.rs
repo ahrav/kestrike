@@ -7209,7 +7209,7 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
                             if opens.len() == 3 {
                                 assert_eq!(
                                     duties.open_at,
-                                    now.saturating_add(VIEW_US),
+                                    now.saturating_add(1),
                                     "{opens:?}"
                                 );
                                 assert!(
@@ -7265,7 +7265,7 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
         assert_eq!(origins, four, "{opens:?}");
         let retry_from = retry_from.expect("the third open settles unopened");
         assert!(
-            opens[3].1 >= retry_from + VIEW_US,
+            opens[3].1 == retry_from + ROUND_US,
             "{opens:?} from {retry_from}"
         );
         assert!(log_open(storage), "the retry opens the log");
