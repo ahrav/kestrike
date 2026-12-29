@@ -5,15 +5,16 @@
 use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::cell::ops::SHARDS;
-use super::super::cell::owner::{ENGINE_BUDGET, Shape};
-use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
+use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
+use super::super::cell::shape::Record;
+use crate::bind::{DeviceKind, identities, identity_reach};
+use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, Reach, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
 use crate::storage::{
-    EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
-    VolumeWatermarks,
+    EXTENT_PAYLOAD, HostGrant, IO_UNIT, Storage, StorageConfig, ValidatedConfig, VolumeWatermarks,
 };
 
 const GUARD_LIMIT: usize = 1 << 26;
@@ -61,6 +62,26 @@ impl std::ops::Deref for Wide<'_> {
     }
 }
 
+pub(crate) fn selected() -> Option<DeviceKind> {
+    let mut rows = identities().map(|(kind, _, pci)| (kind, pci));
+    let single = |&(kind, pci): &(DeviceKind, (u16, u16))| {
+        identity_reach(kind, pci) != Reach::Shared && crate::storage::device::serves_kind(kind, pci)
+    };
+    rows.find(single).map(|(kind, _)| kind)
+}
+
+pub(crate) fn grant() -> HostGrant {
+    selected().map_or(HostGrant::UNSTATED, HostGrant::planned)
+}
+
+pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
+    let Some(kind) = selected() else {
+        return Ok(shape);
+    };
+    let record = Record::selected(&kind.to_string(), None)?;
+    Ok(Shape { record, ..shape })
+}
+
 /// # Errors
 ///
 /// `sized` returns the first sizing error. Class sizing requires at least one class; each `metadata + body` sum must fit in `usize` and be at most `EXTENT_PAYLOAD`. The sum `pattern.fills + pattern.invalidations` must fit in `u64` and be at most `retired_slots(shape)`. The pool requires `max(shape.keys * EXTENTS, object_slots(shape)) <= CAPTURE_SLOTS`. Other errors include overflow in slot, entry-cap, or layout calculations, a `shape.bytes` off the unit, insufficient payload after the prefix, and a coverage page larger than `ITEM_LIMIT`.
@@ -82,17 +103,15 @@ pub(crate) fn sized(
         .max(slots);
     if cap > CAPTURE_SLOTS as u64 {
         return Err(format!(
-            "keys: a pool of {cap} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+            "{}: {} keys need a pool of {cap} slots, which passes the capture's slot bound of {CAPTURE_SLOTS}",
+            super::super::cell::inputs::Reader::name("KEYS"),
+            shape.keys
         ));
     }
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-    let margins = (bounds.step.checked_add(bounds.margin))
-        .and_then(|margins| margins.checked_mul(2))
-        .and_then(|margins| margins.checked_add(bounds.limits.uncertified));
-    let delta = (margins.and_then(|margins| records.checked_add(margins)))
-        .ok_or("pattern: the delta blocks")?;
+    let delta = log_bound(records, bounds)?;
     let units = (floor.checked_add(delta))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("pattern: the prefix")?;
@@ -118,6 +137,19 @@ pub(crate) fn sized(
         pages: NonZeroU16::MIN,
         page_cap,
     })
+}
+
+fn log_bound(records: u64, bounds: &SuffixBounds) -> Result<u64, String> {
+    (bounds.step.checked_add(bounds.margin))
+        .and_then(|margins| margins.checked_mul(2))
+        .and_then(|margins| margins.checked_add(bounds.limits.uncertified))
+        .and_then(|margins| margins.checked_add(records))
+        .ok_or_else(|| "pattern: the delta blocks".to_owned())
+}
+
+pub(crate) fn tenure_log(pattern: Pattern, bounds: &SuffixBounds) -> Result<u64, String> {
+    let records = pattern.fills.checked_add(pattern.invalidations);
+    log_bound(records.ok_or("pattern: the retired records")?, bounds)
 }
 
 /// `carried` accepts a recorded layout when its slot count, slot size, and entry cap match `needed` and its prefix
@@ -188,7 +220,7 @@ pub(crate) fn storage(
         ));
     }
     let slots = usize::try_from(layout.entries).map_err(|_| "keys: past usize")?;
-    let mut volume = shape.fixture(payload, layout.units, slots);
+    let mut volume = shape.fixture(payload, layout.units, slots)?;
     let record_units = record_units(shape)?;
     volume.alloc_search_words =
         crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
@@ -197,6 +229,7 @@ pub(crate) fn storage(
     volume.read_commands = values.read_commands;
     volume.read_ahead = values.read_ahead;
     volume.metadata_commands = values.metadata_commands;
+    super::super::cell::binding::joined(&mut volume, values.write_join)?;
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
     (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
@@ -256,8 +289,8 @@ pub(crate) fn storage(
     let total = charges.total().ok_or("storage: the engine charge")?;
     (validated.engine_budget().charge(total))
         .map_err(|error| format!("storage: {:?}", crate::storage::InitError::Envelope(error)))?;
-    let placement = PlacementConfig { control_home: 0 };
-    Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
+    let placement = shape.placement();
+    Storage::initialize_indexed(&validated, index, &placement, shape.platform())
         .map_err(|failure| format!("storage: {:?}", failure.error))
 }
 

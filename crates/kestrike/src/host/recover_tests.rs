@@ -5,7 +5,7 @@ use super::inputs::peers;
 use super::inputs_tests::inputs_of;
 use super::recover::{
     Reached, Recovery, Role, Sources, Tenure, fresh_exit, fresh_rerun_status, held_status, recover,
-    restart_exit, role,
+    restart_exit, role, uncompletable, uncompletable_status,
 };
 use super::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
@@ -1175,18 +1175,15 @@ fn the_roles_without_a_sequence_read_nothing_and_never_connect() {
     }
 }
 
-/// RecordsBeforeDevice: the fresh path connects only after its acknowledged bump. A bump whose reply is lost, whether
-/// it committed or not, parks before any connect or device command; an acknowledged bump has committed `E = 1`
-/// before the connect runs.
+/// RecordsBeforeDevice: the fresh path connects only after its acknowledged bump.
 #[test]
 fn the_fresh_path_connects_only_after_its_acknowledged_bump() {
     let arena = arena_with(16, 9);
     let clock = Ticking::default();
     for commit in [false, true] {
         let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
-            store.schedule(arm);
-        }
+        (0..3).for_each(|_| store.schedule(Arm::Pass));
+        fresh_tests::lose_first_bump(&store, Arm::Timeout { commit });
         let log = fresh_tests::Log::default();
         let unused = || -> Connected<Reserving> { panic!("a lost bump reply connected") };
         let fencer = Fencer::new(&HostGate::qualified(), unused, limits(), &arena, &clock);
@@ -1719,7 +1716,10 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 /// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
-/// failed takes the exit of the refusal it wraps.
+/// failed takes the exit of the refusal it wraps. Of the restart's refusals that park, the park of a record
+/// that no host can complete on is that of the named checkpoint and of the page cap alone: no other one, the
+/// other refusals of the coverage fence among them, gives its park the status of such a record, and neither does
+/// the fresh path's refusal of the page cap.
 #[test]
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
@@ -1807,11 +1807,29 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(exhausted)),
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
+        // The two other refusals of the fencing, in a form the sequence does not leave: it gives each a hint, and
+        // they end held.
+        Check::Coverage(FenceRefused::Fencing(FencingRefusal::Shard)),
+        Check::Coverage(FenceRefused::Fencing(FencingRefusal::Generation)),
         Check::Named,
         Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];
+    let on_the_record = [
+        Check::Coverage(FenceRefused::Fencing(page_cap)),
+        Check::Named,
+    ];
+    let holder = *inputs().holder();
+    let key = (&holder, inputs().shard(), crate::host::link::tests::run(2));
     for check in restart_parks {
-        let unbumped = matches!(check, Check::Local(_) | Check::Named | Check::PastLimit(_));
+        let unbumped = matches!(
+            check,
+            Check::Local(_)
+                | Check::Named
+                | Check::PastLimit(_)
+                | Check::Coverage(FenceRefused::Fencing(
+                    FencingRefusal::Shard | FencingRefusal::Generation
+                ))
+        );
         let recovery = (!unbumped).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
@@ -1821,7 +1839,35 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         let exit = restart_exit(&refused);
         assert_eq!(exit, parked(&check), "{check:?}");
         assert!(exit.parks(), "{check:?}");
+        // The recovery status as the sequence leaves it: one restart, refused with this refusal.
+        let mut attempt = RecoveryStatus::NO_ATTEMPT;
+        attempt.start(RecoveryKind::Restart, 0);
+        attempt.refuse(RecoveryRefusal::from(&refused));
+        let published = uncompletable_status(key, &exit, &attempt).map(|status| {
+            let entry = status.entry.expect("the parked status carries an entry");
+            (status.phase, status.ended, entry.recovery.check)
+        });
+        let on = on_the_record.contains(&check);
+        let label = match check {
+            Check::Named => RecoveryCheck::Named,
+            _ => RecoveryCheck::Coverage,
+        };
+        let parked_on = (
+            crate::failover::report::Phase::Parked,
+            Some(crate::failover::report::Ended::Refused),
+            Some(label),
+        );
+        assert_eq!(
+            (uncompletable(&exit), published),
+            (on, on.then_some(parked_on)),
+            "{check:?}: whether the park publishes the status of such a record and ends on a repaired one"
+        );
     }
+    let fresh_cap = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap));
+    assert!(
+        !uncompletable(&fresh_cap),
+        "the fresh path's refusal parks in the fresh role"
+    );
 
     let volume = inputs().holder().volume;
     let wrapped = |original: fresh::Check| fresh::Check::Retention {
@@ -2925,7 +2971,7 @@ impl Drop for BitterClock {
 }
 
 /// A serving clock for one run of a case that compares a clock whose drop unwinds with one that drops in quiet.
-fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
+pub(super) fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
     match sours {
         true => Box::new(SourClock),
         false => Box::new(ZeroClock),
@@ -3466,5 +3512,106 @@ fn a_recovery_outside_the_initial_time_namespace_ends_ahead_of_its_attempt_its_s
             assert!(recovered.commands.is_empty(), "{role:?}: no command");
             assert_eq!(recovered.attempts, earlier, "{role:?}: the earlier attempt");
         }
+    }
+}
+
+#[test]
+fn a_volume_record_that_names_another_shard_or_none_refuses_each_shared_sequence_with_no_command_to_a_device_that_holds_two_format_ids()
+ {
+    use crate::failover::retire::Trigger;
+    use crate::failover::takeover::tests::{self as takeover_tests, marked, stored_c, takeover_of};
+    use crate::host::serve::tests::{host_over, warm_volume};
+    use crate::storage::device::sim::Media;
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::{FormatId, Operation, Slot};
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let unsent = |media: &Media, planted: &[u8], control: &SimControl, registry: &Control| {
+        commands(registry).is_empty()
+            && control.accepted(Operation::Read) == 0
+            && control.accepted(Operation::Write) == 0
+            && *media.borrow() == planted
+    };
+    for named in [None, Some(another)] {
+        let (_, media) = warm_volume();
+        crate::storage::place_lower_root(&media, LOWER, Slot::A);
+        let [Some(LOWER), Some(kept)] = root_formats(&media, 4096) else {
+            panic!("premise: slot A holds the lower root of another ID");
+        };
+        assert_ne!(kept, LOWER, "premise: two format IDs");
+        let planted = media.borrow().clone();
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+
+        let held = VolumeRecord {
+            shard: named,
+            ..with_c()
+        };
+        let records = store(shard_record(4), held);
+        let registry = own_holds();
+        let (disk, control) = host_over(&registry, &media, own());
+        let (exit, _) = ended(recovered(Role::Restart, &records, disk, &arena, &clock));
+        let expected = match named {
+            None => Exit::Deposed,
+            Some(_) => Exit::Retire(Target::of(&shard_record(4))),
+        };
+        assert_eq!(exit, expected, "naming {named:?}: the restart");
+        assert_eq!(shard_now(&records), shard_record(4), "naming {named:?}");
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the restart sent its device a command"
+        );
+
+        let held = VolumeRecord {
+            shard: named,
+            ..fresh_tests::volume_record()
+        };
+        let records = fresh_tests::store(fresh_tests::shard_record(0), held);
+        let registry = shared_table(Vec::new());
+        let (disk, control) = host_over(&registry, &media, fresh_own());
+        let (exit, _) = ended(recovered(Role::Fresh, &records, disk, &arena, &clock));
+        let expected = match named {
+            None => Exit::Deposed,
+            Some(_) => Exit::Retire(Target::of(&fresh_tests::shard_record(0))),
+        };
+        assert_eq!(exit, expected, "naming {named:?}: the fresh acquisition");
+        assert_eq!(
+            fresh_tests::shard_now(&records),
+            fresh_tests::shard_record(0),
+            "naming {named:?}"
+        );
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the fresh acquisition sent its device a command"
+        );
+
+        let held = marked(VolumeRecord {
+            shard: named,
+            ..with_c()
+        });
+        let records = store(takeover_tests::shard_record(), held);
+        let registry = own_holds();
+        let (disk, control) = host_over(&registry, &media, c_pair());
+        let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+        let refused = takeover_of(&records, c_host())
+            .run(&mut client(&records), &stored_c(), &mut fencer)
+            .expect_err("the takeover over a volume record of another name");
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (
+                crate::failover::takeover::Check::Volume(Trigger::VolumeState),
+                None
+            ),
+            "naming {named:?}: the takeover"
+        );
+        assert_eq!(
+            shard_now(&records),
+            takeover_tests::shard_record(),
+            "naming {named:?}"
+        );
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the takeover sent its device a command"
+        );
     }
 }

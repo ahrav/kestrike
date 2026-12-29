@@ -284,7 +284,16 @@ pub(super) fn isolated_on(root: u64) {
         (Some(Cause::RecordedHolder), false),
         "{first:?}"
     );
-    assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");
+    let volume_reads: u64 = (first.requests.iter())
+        .filter(|(key, _)| matches!(key, Key::Volume(_)))
+        .map(|(_, sent)| sent.0)
+        .sum();
+    assert_eq!(
+        (first.sent_on(Key::Shard(shard)), volume_reads),
+        ((2, 0), 1),
+        "the one view over the offer meets the volume record at the version of its successor's enrollment, so it \
+         reads the shard record beside the volume record and once more: {first:?}"
+    );
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
             (of.published, of.acknowledged, of.changed()),
@@ -321,7 +330,10 @@ pub(super) fn isolated_on(root: u64) {
 /// successor's takeover wrote: the authority withdraws on `NewerFence`, the duties end `Exit::Deposed`, and they
 /// acknowledge nothing.
 pub(super) fn stale_view_on(root: u64) {
-    let report = passing(&Config::successive(root, Cell::StaleView));
+    let config = Config::successive(root, Cell::StaleView);
+    let ran = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(judged(&ran), None, "root {root}");
+    let report = passing(&config);
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     let deposed = &report.degraded.successive.deposed;
     let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();
@@ -686,7 +698,9 @@ fn stale_view_of(isolated: &Report) -> Report {
             version: first.map(|first| stored[first]),
             closed: (next.g, next.a),
             roll_due: false,
-            fenced: false,
+            fenced: None,
+            withdrawal: of.withdrawal,
+            lapse_verified: false,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));
@@ -1671,7 +1685,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let mut script = super::successive::script(Cell::Returning);
     script[1].heal = Some(super::degraded::FAULT_ROUNDS);
     let config = Config::successive(1, Cell::Returning);
-    let stopped = super::host_tests::scripted_with(&config, script, false);
+    let stopped = super::host_tests::scripted(&config, script);
     assert_eq!(oracles::successive_verdict(&stopped), None);
     assert_eq!(judged(&stopped), Some(oracles::UNSCRIPTED));
     let all = of_shard(&stopped);

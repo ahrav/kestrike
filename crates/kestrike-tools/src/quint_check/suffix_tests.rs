@@ -4,15 +4,17 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 #[cfg(target_os = "linux")]
-use std::{ffi::CString, os::fd::AsRawFd, thread};
+use std::{ffi::CString, os::fd::AsRawFd, os::unix::ffi::OsStrExt, thread};
 
 use super::*;
 use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::quint_check::case_tests::{array, count, fields, object, text};
+use crate::quint_check::keyops::tests::bound;
 use crate::quint_check::recorded_tests::{other_blob, unmutated};
-use crate::quint_check::{DISPATCH, recorded_tests};
+use crate::quint_check::sweep_tests::source_text;
+use crate::quint_check::{DISPATCH, Refused, SessionModel, judge, names_tests, recorded_tests};
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
 
@@ -49,6 +51,12 @@ fn argv(case: &Case) -> Result<Vec<String>, Refusal> {
 }
 
 const MODEL: &str = "quint/suffix.qnt";
+
+fn standing() -> String {
+    let mut text = source_text(&source(), "suffix.qnt");
+    text.truncate(forms::opening_end(text.as_bytes()));
+    text
+}
 
 fn recorded_model() -> String {
     let (path, id) = recorded_tests::blobs(RECORDED).unwrap().pop().unwrap();
@@ -101,8 +109,11 @@ fn case_texts_hold(source: &Path, same: bool) -> Result<(), String> {
     rows_hold(&paired(), source, same)
 }
 
+/// The cases that a recorded row holds: the family's less those of `added_cases.json`.
 fn generated() -> Vec<Case> {
-    cases(None).unwrap()
+    let mut cases = cases(None).unwrap();
+    cases.retain(|case| !names_tests::added(&case.fields().name));
+    cases
 }
 
 fn paired() -> Vec<(Case, &'static Object)> {
@@ -110,7 +121,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
         .cases(&source())
         .unwrap()
         .into_iter()
-        .filter(|c| c.fields().family == FAMILY)
+        .filter(|c| c.fields().family == FAMILY && !names_tests::added(&c.fields().name))
         .collect();
     assert_eq!(generated.len(), CASES.len());
     generated
@@ -146,6 +157,7 @@ fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_i
     let twins: Vec<_> = RUNS
         .iter()
         .map(|row| format!("suffix-run-{}-reached", row.0))
+        .filter(|twin| !names_tests::added(twin))
         .collect();
     assert_eq!(departed, twins);
     assert_eq!(departed.len(), 26);
@@ -156,9 +168,320 @@ fn each_case_s_input_texts_are_the_recorded_texts() {
     assert_eq!(case_texts_hold(&source(), OTHER.is_none()), Ok(()));
 }
 
+type Further = (&'static str, &'static str, usize, &'static [&'static str]);
+
+const CLOSED_CASES: &[Further] = &[
+    ("typecheck", "", 0, &[]),
+    ("safety", "closedSafety", 13, &[]),
+    (
+        "reach-neverClosedReleaseRecovered",
+        "neverClosedReleaseRecovered",
+        0,
+        &[],
+    ),
+    (
+        "reach-neverDrainedReleaseRecovered",
+        "neverDrainedReleaseRecovered",
+        0,
+        &[],
+    ),
+    (
+        "mutant-close-read-ahead-of-the-gate-alone",
+        "ClosedReturnUntaken",
+        9,
+        &["val closedUnderGate = false"],
+    ),
+    (
+        "mutant-placement-granted-with-the-close-unread",
+        "ClosedReturnUngranted",
+        10,
+        &["val closedAtGrant = false"],
+    ),
+    (
+        "mutant-placement-writes-with-the-close-unread",
+        "ClosedReleaseUnclaimed",
+        11,
+        &["val closedAtGrant = false", "val closedAtReceive = false"],
+    ),
+    (
+        "gate-unread-writes-nothing",
+        "ClosedReleaseUnclaimed",
+        11,
+        &["pure val BOUND = 10", "val closedUnderGate = false"],
+    ),
+    (
+        "grant-unread-writes-nothing",
+        "ClosedReleaseUnclaimed",
+        11,
+        &["pure val BOUND = 10", "val closedAtGrant = false"],
+    ),
+];
+
+const ATTEMPT_CASES: &[Further] = &[
+    ("typecheck", "", 0, &[]),
+    ("safety", "attemptSafety", 19, &[]),
+    ("removed-safety", "attemptSafety", 26, &[]),
+    ("reach-neverFreshHit", "neverFreshHit", 0, &[]),
+    ("reach-neverRecoveredHit", "neverRecoveredHit", 0, &[]),
+    ("reach-neverOldBytesRefused", "neverOldBytesRefused", 0, &[]),
+    (
+        "reach-neverOldHeaderRefused",
+        "neverOldHeaderRefused",
+        0,
+        &[],
+    ),
+    (
+        "reach-neverRecoveredOldBytesRefused",
+        "neverRecoveredOldBytesRefused",
+        0,
+        &[],
+    ),
+    (
+        "removed-reach-neverRecoveredOldBytesRefused",
+        "neverRecoveredOldBytesRefused",
+        12,
+        &[],
+    ),
+    (
+        "mutant-return-asks-no-right",
+        "FreeHoldsNoCommand",
+        4,
+        &["val counted = false"],
+    ),
+    (
+        "mutant-right-ends-at-the-first-terminal",
+        "FreeHoldsNoCommand",
+        6,
+        &["val last = true"],
+    ),
+    (
+        "mutant-return-asks-no-right-and-loses-the-entry",
+        "KeptContractKeepsEntry",
+        10,
+        &["val counted = false"],
+    ),
+    (
+        "mutant-read-asks-no-checksum",
+        "StaleAttemptServesNoHit",
+        13,
+        &["val summed = true"],
+    ),
+    (
+        "mutant-read-asks-the-key-alone",
+        "StaleAttemptServesNoHit",
+        16,
+        &["val named = read.header.key == read.key"],
+    ),
+    (
+        "mutant-hand-off-reads-the-unit-again",
+        "StaleAttemptServesNoHit",
+        13,
+        &["val handed = bytes.get(read.unit)"],
+    ),
+    (
+        "early-return-serves-no-hit",
+        "StaleAttemptServesNoHit",
+        13,
+        &["val counted = false"],
+    ),
+];
+
+fn changed(tree: &str, copy: &str) -> Vec<String> {
+    assert_eq!(tree.lines().count(), copy.lines().count());
+    let differs = tree
+        .lines()
+        .zip(copy.lines())
+        .filter(|(old, new)| old != new);
+    differs.map(|(_, new)| new.trim().to_owned()).collect()
+}
+
+fn further(prefix: &str) -> Vec<(CaseFields, InputTexts, String, usize)> {
+    let listed = cases(None).unwrap().into_iter();
+    let own = listed.filter(|case| case.fields().name.starts_with(prefix));
+    own.map(|case| {
+        let f = case.fields();
+        let depth = f.depth.as_ref().map(|depth| depth.as_str().to_owned());
+        let states = depth.or(f
+            .trace
+            .as_ref()
+            .or(f.after.as_ref())
+            .map(Integer::to_string));
+        let states = states.map_or(0, |states| states.parse().unwrap());
+        let texts = inputs(&case, &source()).unwrap();
+        (f.clone(), texts, argv(&case).unwrap().join(" "), states)
+    })
+    .collect()
+}
+
+fn searched(f: &CaseFields) -> String {
+    let head = "quint verify case.qnt --main suffixCase --server-endpoint 127.0.0.1:9999 --backend tlc \
+                --tlc-config /evidence/tlc.json --invariant";
+    let step = if f.recipe.is_empty() {
+        f.step.clone()
+    } else {
+        Some("recipe".into())
+    };
+    let step = step.map_or(String::new(), |step| format!(" --step {step}"));
+    format!("{head} {}{step}", f.invariant.as_deref().unwrap())
+}
+
+#[test]
+fn the_closed_cases_check_the_second_module_of_the_whole_file_and_no_other_case_reads_it() {
+    let whole = source_text(&source(), "suffix.qnt");
+    let pinned = "module suffixClosed {\n  pure val BOUND = 12\n  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S\n";
+    assert_eq!(whole.matches(pinned).count(), 1);
+    let found = further("suffix-closed-");
+    assert_eq!(found.len(), CLOSED_CASES.len());
+    for ((f, texts, argv, states), &(name, invariant, count, lines)) in
+        found.iter().zip(CLOSED_CASES)
+    {
+        assert_eq!(f.name, format!("suffix-closed-{name}"));
+        assert_eq!(f.invariant.as_deref().unwrap_or_default(), invariant);
+        assert_eq!(*states, count, "{name}");
+        assert!(f.recipe.is_empty() || f.recipe.len() + 1 == count, "{name}");
+        let [(model, text), (_, frame)] = &texts[..] else {
+            panic!("{name}: two texts")
+        };
+        assert_eq!(model, "suffix.qnt");
+        assert_eq!(changed(&whole, text), lines, "{name}");
+        let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
+        let recipe = grouped(Some(&recipe));
+        assert_eq!(
+            *frame,
+            format!(
+                "module suffixCase {{\n  import suffixClosed.* from \"./suffix\"\n{recipe}}}\n"
+            )
+        );
+        if name == "typecheck" {
+            assert_eq!(argv, "quint typecheck suffix.qnt");
+        } else {
+            assert_eq!(*argv, searched(f), "{name}");
+        }
+    }
+    for case in cases(None).unwrap() {
+        let f = case.fields();
+        if f.command != Command::Replay && !f.name.starts_with("suffix-closed-") {
+            let texts = inputs(&case, &source()).unwrap();
+            assert!(!texts[0].1.contains("module suffixClosed"), "{}", f.name);
+        }
+    }
+}
+
+#[test]
+fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case_s_bound() {
+    let model = source_text(&source(), "attempt.qnt");
+    let found = further("suffix-attempt-");
+    assert_eq!(found.len(), ATTEMPT_CASES.len());
+    for ((f, texts, argv, states), &(name, invariant, count, lines)) in
+        found.iter().zip(ATTEMPT_CASES)
+    {
+        assert_eq!(f.name, format!("suffix-attempt-{name}"));
+        assert_eq!(f.invariant.as_deref().unwrap_or_default(), invariant);
+        assert_eq!(*states, count, "{name}");
+        assert!(f.recipe.is_empty() || f.recipe.len() + 1 == count, "{name}");
+        let [(suffix, first), (file, text), (_, frame)] = &texts[..] else {
+            panic!("{name}: three texts")
+        };
+        assert_eq!(
+            (suffix.as_str(), file.as_str()),
+            ("suffix.qnt", "attempt.qnt")
+        );
+        assert_eq!(*first, standing(), "{name}");
+        assert_eq!(changed(&model, text), lines, "{name}");
+        let bound = match (f.trace.is_some(), name.starts_with("removed-")) {
+            (true, _) => count - 1,
+            (_, true) => 25,
+            _ if name.starts_with("early-") => 12,
+            _ => 18,
+        };
+        let opening = format!(
+            "module suffixCase {{\n  import suffixAttempt(BOUND = {bound}).* from \"./attempt\"\n"
+        );
+        assert!(frame.starts_with(&opening), "{name}: {frame}");
+        assert_eq!(
+            frame.contains("all { turn >= 11, step }"),
+            name.starts_with("removed-")
+        );
+        assert_eq!(frame.contains("  action recipe = any {"), f.trace.is_some());
+        if name == "typecheck" {
+            assert_eq!(argv, "quint typecheck attempt.qnt");
+        } else {
+            assert_eq!(*argv, searched(f), "{name}");
+        }
+    }
+}
+
+#[test]
+fn each_chain_search_reads_the_first_module_behind_its_root_and_the_second_one_reserves_one_block()
+{
+    let listed = cases(None).unwrap();
+    let inputs = |name: &str| {
+        inputs(
+            &Case::try_from(named(&listed, name).clone()).unwrap(),
+            &source(),
+        )
+    };
+    let whole = standing();
+    let reserves = "  pure val RESERVE = 3\n";
+    assert_eq!(whole.matches(reserves).count(), 1);
+    let short = whole.replace(reserves, "  pure val RESERVE = 1\n");
+    let mut names = Vec::new();
+    for (chain, model, lost, witness) in [
+        ("one", &whole, 1, "witnessClosedBlock"),
+        ("two", &short, 2, "witnessFourSuffixes"),
+    ] {
+        let safety = format!("suffix-chain-{chain}-safety");
+        let reach = format!("suffix-chain-{chain}-reach-{witness}");
+        let texts = [&safety, &reach].map(|name| inputs(name).unwrap());
+        for text in &texts {
+            assert_eq!(
+                &text[0],
+                &("suffix.qnt".to_owned(), model.clone()),
+                "{chain}"
+            );
+            assert_eq!(text[1].1.matches("lose }").count(), lost, "{chain}");
+            assert!(text[1].1.contains("all { turn >= 8, step }"), "{chain}");
+            assert!(text[1].1.contains("suffix(BOUND = 20, UNCERTIFIED = 4)"));
+        }
+        assert!(
+            texts[1][1]
+                .1
+                .contains(&format!("val unreached = not({witness})\n"))
+        );
+        let [safety_f, reach_f] = [&safety, &reach].map(|name| named(&listed, name));
+        assert_eq!(safety_f.depth, Some(Depth::after(&Integer::from(20u64))));
+        assert_eq!(safety_f.invariant.as_deref(), Some("safety"));
+        assert_eq!(reach_f.after, Some(Integer::from(9u64)));
+        names.extend([safety, reach]);
+    }
+    let chains = listed.iter().map(|case| case.fields().name.clone());
+    let chains: Vec<_> = chains
+        .filter(|name| name.starts_with("suffix-chain-"))
+        .collect();
+    assert_eq!(chains, names);
+}
+
+#[test]
+fn no_value_of_the_file_s_second_module_takes_the_name_of_one_of_its_first() {
+    let whole = source_text(&source(), "suffix.qnt");
+    let (first, second) = whole.split_at(standing().len());
+    let values = |text: &str| -> std::collections::BTreeSet<String> {
+        let named = |line: &str| {
+            let line = line.strip_prefix("  ")?;
+            let line = line.strip_prefix("pure ").unwrap_or(line);
+            let name = line.strip_prefix("val ")?;
+            Some(name.split([' ', ':']).next()?.to_owned())
+        };
+        text.lines().filter_map(named).collect()
+    };
+    let (first, second) = (values(first), values(second));
+    assert!(first.contains("safety") && second.contains("closedSafety"));
+    assert_eq!(first.intersection(&second).count(), 0);
+}
+
 #[test]
 fn a_model_with_another_blob_holds_each_case_text_and_passes_over_its_digest_and_mutations() {
-    let tree = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
+    let tree = standing();
     let appended = Scratch::new("quint-suffix-appended");
     fs::write(
         appended.0.join("suffix.qnt"),
@@ -374,8 +697,7 @@ fn compared(
                     assert!(nulls[last] && text(&recorded[last - 1]) == "--invariant");
                     agree(
                         &refusal(argv(&case), args)?,
-                        &"stray: a suffix command other than a typecheck needs an invariant"
-                            .to_owned(),
+                        &"stray: a suffix command needs an invariant".to_owned(),
                         args,
                     )?;
                 } else {
@@ -423,7 +745,7 @@ fn state_case(at: usize) -> Case {
 /// The tree's model as another blob that holds no mutation target of a `mutation` row recorded as
 /// `ok`: each of those rows refuses its mutations on this model.
 fn drifted_model() -> String {
-    let tree = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
+    let tree = standing();
     let mut drifted = format!("{tree}// another blob\n");
     for at in mutation_rows("ok") {
         for (target, _) in &state_case(at).fields().mutations {
@@ -549,7 +871,7 @@ fn named<'c>(cases: &'c [Case], name: &str) -> &'c CaseFields {
 
 #[test]
 fn original_mutants_use_their_runs_settings_and_the_selected_recipe() {
-    let generated = generated();
+    let generated = cases(None).unwrap();
     let mut own = 0;
     for &(name, run, property, mutations) in MUTANTS {
         let f = named(&generated, &format!("suffix-mutant-{name}"));
@@ -583,7 +905,8 @@ fn original_mutants_use_their_runs_settings_and_the_selected_recipe() {
 
 #[test]
 fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_states() {
-    let generated = generated();
+    let mut generated = cases(None).unwrap();
+    generated.retain(|case| !case.fields().name.starts_with(CLOSED) && !attempt::owns(case));
     for case in &generated {
         let f = case.fields();
         if !f.recipe.is_empty() {
@@ -596,10 +919,16 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
             );
         }
     }
-    let twins = RUNS.iter().chain(HANDOFF_RUNS).map(|row| row.0);
+    let twins = RUNS
+        .iter()
+        .chain(HANDOFF_RUNS)
+        .chain(RING_RUNS)
+        .chain(COMMAND_RUNS);
+    let twins = twins.map(|row| row.0);
     let twins = twins.map(|run| format!("suffix-run-{run}-reached"));
     let mutants = MUTANTS.iter().map(|row| row.0);
     let mutants = mutants.chain(HANDOFF_MUTANTS.iter().map(|row| row.0));
+    let mutants = mutants.chain(RING_MUTANTS.iter().map(|row| row.0));
     let mutants = mutants.map(|name| format!("suffix-mutant-{name}"));
     let declared: Vec<_> = twins.chain(mutants).collect();
     for name in &declared {
@@ -613,11 +942,22 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         let f = case.fields();
         assert_eq!(f.trace.is_some(), declared.contains(&f.name), "{}", f.name);
     }
-    for &(run, recipe, _) in RUNS.iter().chain(HANDOFF_RUNS) {
+    for &(run, recipe, _) in RUNS
+        .iter()
+        .chain(HANDOFF_RUNS)
+        .chain(RING_RUNS)
+        .chain(COMMAND_RUNS)
+    {
         let twin = named(&generated, &format!("suffix-run-{run}-reached"));
         assert_eq!(twin.recipe, recipe.concat(), "{run}");
     }
-    assert_eq!((RUNS.len(), HANDOFF_RUNS.len()), (26, 4));
+    let runs = (
+        RUNS.len(),
+        HANDOFF_RUNS.len(),
+        RING_RUNS.len(),
+        COMMAND_RUNS.len(),
+    );
+    assert_eq!(runs, (33, 5, 11, 1));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
@@ -685,7 +1025,7 @@ fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
 }
 
 #[test]
-fn the_dispatch_registers_the_suffix_defaults_without_witness_text_or_replay() {
+fn the_dispatch_registers_the_suffix_defaults_without_witness_text_and_with_bound_traces() {
     let loaded = DISPATCH.load_cases(&source()).unwrap();
     let case = loaded
         .cases()
@@ -702,14 +1042,197 @@ fn the_dispatch_registers_the_suffix_defaults_without_witness_text_or_replay() {
     );
     assert!(matches!(
         DISPATCH.family_checks(case).unwrap().binds_traces,
-        Traces::None
+        Traces::Bound(_)
     ));
-    assert!(
-        loaded
-            .cases()
-            .iter()
-            .all(|c| c.fields().family != FAMILY || c.fields().command != Command::Replay)
+}
+
+/// The family's last case, its one replay, with the fields a replay has and the argv that runs its test by name.
+fn replay() -> Case {
+    let listed = cases(None).unwrap();
+    let replays = |case: &&Case| case.fields().command == Command::Replay;
+    assert_eq!(listed.iter().filter(replays).count(), 1);
+    let replay = listed.last().unwrap().clone();
+    let fields = CaseFields {
+        command: Command::Replay,
+        family: "suffix".into(),
+        ..CaseFields::new("suffix-replay")
+    };
+    assert_eq!(replay.fields(), &fields);
+    replay
+}
+
+#[test]
+fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
+    let replay = replay();
+    let argv = command(
+        &replay,
+        OsStr::new("quint"),
+        Path::new("/run/x"),
+        None,
+        None,
     );
+    let test = "storage::suffix_replay_tests::generated_suffix_traces_replay";
+    assert_eq!(argv, Ok(forms::replay_argv(test)));
+    let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+    assert_eq!(
+        texts[1],
+        (
+            "case.qnt".into(),
+            "module suffixCase {\n  import suffix(BOUND = 12, UNCERTIFIED = 4).* from \"./suffix\"\n}\n"
+                .into()
+        )
+    );
+}
+
+/// The declaration names one committed trace for each run in the runs' order, with the run's recipe and its count of
+/// steps. `uncertifiedCap` records the uncertified limit 2, and every other run records 4.
+#[test]
+fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_model() {
+    let declared = DISPATCH.replay_traces(&replay()).unwrap().unwrap();
+    let key = (declared.directory(), declared.key());
+    assert_eq!(key, (FIXTURES, "suffix"));
+    let runs = RUNS.iter().chain(HANDOFF_RUNS);
+    assert_eq!(declared.traces().len(), 38);
+    assert_eq!(runs.clone().count(), 38);
+    let mut steps = 0;
+    for (trace, (name, recipe, _)) in declared.traces().iter().zip(runs) {
+        let recipe = recipe.concat();
+        steps += recipe.len();
+        let limit = if *name == "uncertifiedCap" { 2 } else { 4u64 };
+        let actions = recipe.iter().map(|&action| Value::String(action.into()));
+        let mut metadata = Object::new();
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+        metadata.insert("uncertified", Value::Integer(Integer::from(limit)));
+        assert_eq!((trace.name(), trace.model()), (*name, "suffix.qnt"));
+        assert_eq!(trace.metadata(), &metadata, "{name}");
+    }
+    assert_eq!(steps, 463);
+}
+
+/// The replay's result and its receipt state what each trace ran under and the steps driven of it, in the place of
+/// the case's constants: the run whose limit binds, one of the other limit, the one that drives no step, and the one
+/// that stops ahead of a step of an action the replay drives.
+#[test]
+fn the_replay_states_what_each_trace_ran_under_and_its_driven_steps() {
+    let (member, stated) = DISPATCH.stated(&replay()).unwrap();
+    assert_eq!(member, "trace_bounds");
+    assert_eq!(stated.iter().count(), 38);
+    for (trace, own) in [
+        (
+            "uncertifiedCap",
+            r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 9}"#,
+        ),
+        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 6}"#),
+        (
+            "handoffResumeAdmitsFill",
+            r#"{"BOUND": 3, "UNCERTIFIED": 4, "driven": 0}"#,
+        ),
+        (
+            "frontierBehindHole",
+            r#"{"BOUND": 11, "UNCERTIFIED": 4, "driven": 8}"#,
+        ),
+    ] {
+        assert_eq!(crate::json::line_sorted(stated.get(trace).unwrap()), own);
+    }
+}
+
+/// A trace's recorded limit is the one its case text binds, also where a run's settings name it twice: the last value
+/// stands in both.
+#[test]
+fn a_trace_records_the_uncertified_limit_that_its_case_text_binds() {
+    let limit = |value: u64| Value::Integer(Integer::from(value));
+    let twice = settings(3, &[("UNCERTIFIED", "3"), ("UNCERTIFIED", "2")]);
+    let text = case_text(&twice, "", &["seal"]);
+    assert!(
+        text.contains("suffix(BOUND = 3, UNCERTIFIED = 2)"),
+        "{text}"
+    );
+    assert_eq!(uncertified(&twice), limit(2));
+    assert_eq!(uncertified(&settings(3, &[])), limit(4));
+}
+
+#[test]
+fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    bound(&replay(), ("tombLost", FAMILY, super::MODEL));
+}
+
+fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
+    object(value).get(name).unwrap()
+}
+
+/// The leading steps of the committed trace `name` that take an action of `own`, as Quint recorded it, and no `land`
+/// of a pending block with another ahead of it.
+fn leading(name: &str, own: &[&str]) -> usize {
+    let written = source_text(&source().join(".."), &format!("{FIXTURES}/{name}.itf.json"));
+    let trace = crate::json::parse(&written).unwrap();
+    let lsn = |block: &Value| -> i64 {
+        let lsn = text(member(member(block, "lsn"), "#bigint"));
+        lsn.parse().unwrap()
+    };
+    let driven = |states: &&[Value]| {
+        let action = text(member(&states[1], "mbt::actionTaken"));
+        own.contains(&action)
+            && (action != "land" || {
+                let pending = member(&states[0], "suffixCase::suffix::pending");
+                let pending = array(member(pending, "#set"));
+                let pick = member(member(&states[1], "mbt::nondetPicks"), "b");
+                let block = member(pick, "value");
+                assert!(
+                    pending.contains(block),
+                    "{name}: a land of no pending block"
+                );
+                pending.iter().map(lsn).min() == Some(lsn(block))
+            })
+    };
+    let states = array(member(&trace, "states"));
+    states.windows(2).take_while(driven).count()
+}
+
+/// The 463 steps count complete recipes; `leading` counts each trace's driven prefix.
+#[test]
+fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
+ {
+    let replay = replay();
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+    assert_eq!(steps.len(), declared.traces().len());
+    let own = [
+        "certify",
+        "complete",
+        "evict",
+        "extend",
+        "fill",
+        "land",
+        "publish",
+        "publishPass",
+        "replace",
+        "seal",
+        "startPass",
+    ];
+    let manifest = ["lose", "recover", "stopFills", "stopMutations", "transfer"];
+    for (trace, driven) in declared.traces().iter().zip(&steps) {
+        let taken = match trace.name() {
+            "handoffSealed" | "appenderWrap" => [&own[..], &manifest].concat(),
+            _ => own.to_vec(),
+        };
+        let leading = leading(trace.name(), &taken);
+        assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
+    }
+    assert_eq!(Integer::sum(&steps), Some(Integer::from(276usize)));
+    let session = SessionModel::no_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    for (actions, held) in [(276, true), (277, false), (463, false), (194, false)] {
+        let log = format!(
+            "core replay: traces=38 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
+        );
+        let judged = judge(&DISPATCH, &replay, &log, &zero, &session);
+        let refused = "suffix-replay: core replay failed or reported no agreement";
+        match held {
+            true => assert!(judged.is_ok(), "{judged:?}"),
+            false => assert_eq!(judged, Err(Refused::Mismatch(refused.into()))),
+        }
+    }
 }
 
 #[test]
@@ -916,7 +1439,7 @@ fn a_temporal_case_passes_an_empty_invariant_on_and_refuses_an_unset_one() {
         argv(&Case::try_from(f.clone()).unwrap())
             .unwrap_err()
             .to_string(),
-        "stray: a suffix command other than a typecheck needs an invariant"
+        "stray: a suffix command needs an invariant"
     );
     f.invariant = Some(String::new());
     assert_eq!(

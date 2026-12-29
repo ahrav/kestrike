@@ -27,6 +27,18 @@ use spdk_sys as sys;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
 
+const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
+
+/// The driver holds an accepted read pending native submission.
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    pub(crate) index: u32,
+    pub(crate) pair: usize,
+    pub(crate) lba: u64,
+    pub(crate) count: u32,
+    pub(crate) payload: *mut c_void,
+}
+
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the
 /// driver reaches it only between native calls and through [`Slots::staging`].
@@ -37,6 +49,19 @@ pub(crate) struct Staging {
     len: usize,
     certified: usize,
     free: Vec<u32>,
+    placed: Box<[u32]>,
+    out: Box<[u32]>,
+    ranges: Box<[(u64, u64)]>,
+    commands: u32,
+    /// The cell retains accepted reads pending native submission so `drop_held` can release their records.
+    pub(crate) held: Vec<Held>,
+    /// `failed_write` is `true` once a write accepted since the last `discard` staged an error status.
+    pub(crate) failed_write: bool,
+    /// `polled` identifies the active completion poll's qpair.
+    polled: Option<usize>,
+    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
+    /// record's qpair in `placed`.
+    pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -64,7 +89,15 @@ pub(crate) struct Slots {
 
 impl Slots {
     /// Staging for `depth` accepted commands, with each record's stable callback context.
+    #[cfg(test)]
     pub(crate) fn new(depth: u32) -> Self {
+        Self::over(depth, 1, depth)
+    }
+
+    /// Staging for `depth` accepted commands over `pairs` qpairs that hold `commands` each, with `depth` at most
+    /// `pairs * commands`.
+    pub(crate) fn over(depth: u32, pairs: u32, commands: u32) -> Self {
+        debug_assert!(u64::from(depth) <= u64::from(pairs) * u64::from(commands));
         let staging = Staging {
             records: vec![Record::Free; depth as usize].into_boxed_slice(),
             fifo: vec![0; depth as usize].into_boxed_slice(),
@@ -72,6 +105,14 @@ impl Slots {
             len: 0,
             certified: 0,
             free: (0..depth).rev().collect(),
+            placed: vec![0; depth as usize].into_boxed_slice(),
+            out: vec![0; pairs as usize].into_boxed_slice(),
+            ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
+            commands,
+            held: Vec::with_capacity(depth as usize),
+            failed_write: false,
+            polled: None,
+            crossed: 0,
             strays: 0,
             timeouts: 0,
             last_timeout: None,
@@ -111,6 +152,15 @@ impl Slots {
         }
     }
 
+    /// A second handle to the same cell and contexts. The holders of the two handles agree which one of
+    /// them uses the cell at a time.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            cell: self.cell,
+            contexts: self.contexts,
+        }
+    }
+
     /// The timeout callback argument.
     pub(crate) fn timeout_arg(&self) -> *mut c_void {
         self.cell.as_ptr().cast()
@@ -138,19 +188,77 @@ impl Staging {
 
     /// Takes a free record for `token`, or `None` when every record is accepted.
     pub(crate) fn accept(&mut self, token: u64) -> Option<u32> {
+        let pair = match self.out[0] < self.commands {
+            true => 0,
+            false => self.least(),
+        };
+        self.accept_on(token, pair)
+    }
+
+    pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
+        let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
+        let beside = (self.ranges.iter().zip(&self.placed))
+            .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
+        let pair = beside.map_or_else(|| self.least(), |(_, &pair)| pair as usize);
+        self.accept_on(token, pair)
+    }
+
+    pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
+        self.ranges[index as usize] = range;
+    }
+
+    /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
+    /// `pairs * commands` commands are out, so this qpair holds fewer than `commands`.
+    fn least(&self) -> usize {
+        let mut least = 0;
+        for pair in 1..self.out.len() {
+            if self.out[pair] < self.out[least] {
+                least = pair;
+            }
+        }
+        least
+    }
+
+    fn accept_on(&mut self, token: u64, pair: usize) -> Option<u32> {
         let index = self.free.pop()?;
         debug_assert!(
             certify::takes(self.records[index as usize]),
             "a free-list record holds no command"
         );
+        debug_assert!(self.out[pair] < self.commands, "the qpair has room");
         self.records[index as usize] = Record::Accepted { token };
+        self.placed[index as usize] = pair as u32;
+        self.out[pair] += 1;
         Some(index)
+    }
+
+    pub(crate) fn placed(&self, index: u32) -> usize {
+        self.placed[index as usize] as usize
+    }
+
+    pub(crate) fn out(&self, pair: usize) -> u32 {
+        self.out[pair]
+    }
+
+    pub(crate) fn poll(&mut self, pair: Option<usize>) {
+        self.polled = pair;
     }
 
     /// Returns a record whose submission the native layer refused.
     pub(crate) fn refuse(&mut self, index: u32) {
+        if matches!(self.records[index as usize], Record::Accepted { .. }) {
+            self.out[self.placed[index as usize] as usize] -= 1;
+        }
         self.records[index as usize] = Record::Free;
+        self.ranges[index as usize] = NO_READ;
         self.free.push(index);
+    }
+
+    /// `drop_held` releases records for reads pending native submission.
+    pub(crate) fn drop_held(&mut self) {
+        while let Some(read) = self.held.pop() {
+            self.refuse(read.index);
+        }
     }
 
     /// Stages a terminal for `index`; called from the completion callback.
@@ -165,8 +273,12 @@ impl Staging {
         };
         *record = staged;
         if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
-            self.note_event(status);
+            self.note_event(index, status);
         }
+        self.ranges[index as usize] = NO_READ;
+        let pair = self.placed[index as usize] as usize;
+        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
+        self.out[pair] = self.out[pair].saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {
             slot -= self.fifo.len();
@@ -175,9 +287,11 @@ impl Staging {
         self.len += 1;
     }
 
+    /// `stage` calls `note_event` before clearing the range so `note_event` can use `NO_READ` to identify a failed write.
     #[cold]
     #[inline(never)]
-    fn note_event(&mut self, status: u16) {
+    fn note_event(&mut self, index: u32, status: u16) {
+        self.failed_write |= self.ranges[index as usize] == NO_READ;
         self.event = self
             .event
             .or(ControllerEvent::of_status(DeviceStatus::Nvme(status)));
@@ -221,6 +335,10 @@ impl Staging {
         self.records.fill(Record::Free);
         self.free.clear();
         self.free.extend((0..self.records.len() as u32).rev());
+        self.out.fill(0);
+        self.ranges.fill(NO_READ);
+        self.held.clear();
+        self.failed_write = false;
         (self.head, self.len, self.certified) = (0, 0, 0);
     }
 }

@@ -284,9 +284,9 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                 }
                 let after = |floor: u64| succeeded.iter().any(|&ordinal| ordinal >= floor);
                 if fence.floor.is_some_and(after) {
-                    first.get_or_insert(violation(O1));
+                    first.get_or_insert(violation(rule!(O1)));
                 } else if fence.withdrawn.is_some_and(|count| *accepted > count) {
-                    first.get_or_insert(violation(O2));
+                    first.get_or_insert(violation(rule!(O2)));
                 }
                 fence.accepted = *accepted;
             }
@@ -302,7 +302,7 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                 };
                 fence.recovered |= recovered && cut.is_some();
                 if !recovered {
-                    first.get_or_insert(violation(O3));
+                    first.get_or_insert(violation(rule!(O3)));
                 }
             }
             Step::Dropped { tenure, cut, cause } => {

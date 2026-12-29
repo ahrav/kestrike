@@ -579,13 +579,13 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     assert_eq!(
         counts.into_iter().collect::<Vec<_>>(),
         [
-            ("", 307),
+            ("", 306),
             ("l", 1),
             ("n", 4),
             ("o", 8),
             ("r", 2),
             ("t", 22),
-            ("v", 22),
+            ("v", 23),
             ("w", 11)
         ]
     );

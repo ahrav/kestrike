@@ -204,10 +204,8 @@ fn the_package_sources_are_its_files_then_their_includes() {
     assert_eq!(found, expected);
 }
 
-/// A directory the walk may not list is passed over. A process that lists it anyway, as root does,
-/// says so and checks nothing.
 #[test]
-fn a_walk_passes_over_a_directory_it_may_not_list() {
+fn a_walk_ends_with_the_error_of_a_directory_it_may_not_list() {
     let scratch = Scratch::new("genmc");
     let closed = scratch.0.join("closed");
     fs::create_dir_all(closed.join("inner")).expect("the directory is made");
@@ -216,12 +214,12 @@ fn a_walk_passes_over_a_directory_it_may_not_list() {
     let listable = fs::read_dir(&closed).is_ok();
     let found = walk(&scratch.0);
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("the mode is restored");
-    let mut found = found.expect("the walk reads");
-    found.sort();
     if listable {
         eprintln!(
-            "a_walk_passes_over_a_directory_it_may_not_list: this process lists a mode-000 directory; the listing is checked whole"
+            "a_walk_ends_with_the_error_of_a_directory_it_may_not_list: this process lists a mode-000 directory; the listing is checked whole"
         );
+        let mut found = found.expect("the walk reads");
+        found.sort();
         assert_eq!(
             found,
             [
@@ -232,7 +230,8 @@ fn a_walk_passes_over_a_directory_it_may_not_list() {
         );
         return;
     }
-    assert_eq!(found, [closed, scratch.0.join("open.rs")]);
+    let error = found.expect_err("the listing is refused");
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 /// A lookup refused permission is an error, not an absent file.

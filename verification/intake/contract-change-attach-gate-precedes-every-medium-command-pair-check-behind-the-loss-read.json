@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-attach-gate-precedes-every-medium-command-pair-check-behind-the-loss-read",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of attach-gate-precedes-every-medium-command. It promised Unfenced(NotHolder) on every arm for a gate value whose pair differs from a held token's, while a later clause of the same invariant says that a device loss the gate's pass reads stops the bootstrap Bootstrapping ahead of that check. The clause now holds where the gate's pass reads no device loss. No production code and no case changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-gate-precedes-every-medium-command",
+    "reason": "Volume::pass_gate reads the driver's loss ahead of its pair check, and storage::volume::loss_grant_tests::a_gate_or_a_publication_behind_a_latched_loss_is_refused reads both ends."
+  }
+}

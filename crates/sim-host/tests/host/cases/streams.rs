@@ -365,6 +365,31 @@ pub(super) fn a_report_that_standard_output_refuses_ends_status_and_check_unsucc
     }
 }
 
+/// When a write of the usage to stdout fails, `--help` exits 2 behind one line that names standard output. Over
+/// a descriptor closed at the start, which the runtime opens on the null device, it exits 0.
+pub(super) fn help_exits_2_where_standard_output_does_not_take_the_usage() {
+    let case = Case::new("refused-usage");
+    let help = || case.command(&["--help"]);
+    let open = help().output().expect("help runs");
+    assert_eq!(
+        (open.status.code(), open.stderr.as_slice()),
+        (Some(0), &[][..]),
+        "premise: the usage over open streams: {open:?}"
+    );
+    for (what, run) in over(&help, Stream::Output) {
+        let lost = what != CLOSED;
+        assert_eq!(
+            run.status.code(),
+            Some(if lost { 2 } else { 0 }),
+            "an exit 0 would report the usage printed to a reader that got none, on {what}: {run:?}"
+        );
+        match lost {
+            true => one_line(&run, "sim-host: standard output: ", what),
+            false => assert!(run.stderr.is_empty(), "{what}: {run:?}"),
+        }
+    }
+}
+
 /// With stdout on `/dev/full`, a watch stores a second report and a publisher stores the record of a
 /// published head, and each exits 0 at SIGTERM.
 pub(super) fn a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_output_refuses() {

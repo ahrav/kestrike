@@ -300,7 +300,14 @@ fn checkpoint_units_only_to_unnamed_slots() {
         );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         let done = finish_for(&mut dev, &mut stage);
-        assert_eq!(done, UnitDone::Read { slot, unit });
+        assert_eq!(
+            done,
+            UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            }
+        );
     }
     assert!(stage.verified(), "every unit reads back its staged bytes");
     assert_eq!(
@@ -430,7 +437,11 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
     dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
     assert_eq!(
         finish_for(&mut dev, &mut stage),
-        UnitDone::Read { slot, unit: 0 }
+        UnitDone::Read {
+            slot,
+            unit: 0,
+            count: 1
+        }
     );
     assert_ne!(
         dev.control.device(start, staged.len()),
@@ -1042,7 +1053,11 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         assert_eq!(
             finish_for(&mut dev, &mut first),
-            UnitDone::Read { slot, unit }
+            UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            }
         );
     }
     let written: Vec<u8> = first
@@ -1303,7 +1318,11 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
         );
         assert_eq!(
             finish_at(&mut dev, &mut stage, now),
-            UnitDone::Read { slot, unit }
+            UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            }
         );
         assert_eq!(
             share_counts(&dev),
@@ -1341,7 +1360,7 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
     let (share, tick) = dev.volume.recovery_io();
     assert_eq!(tick, now);
     let mut unit = [0; super::super::recovery::delta::UNIT_LEN];
-    let lsn = log
+    let (lsn, _) = log
         .take_within(share, tick, &mut unit)
         .expect("the bucket is empty");
     log.written(lsn);
@@ -1528,7 +1547,7 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
             log.flush_due(now);
             let (share, tick) = dev.volume.recovery_io();
             let mut unit = [0; super::super::recovery::delta::UNIT_LEN];
-            if let Some(lsn) = log.take_within(share, tick, &mut unit) {
+            if let Some((lsn, _)) = log.take_within(share, tick, &mut unit) {
                 log.written(lsn);
             }
         }
@@ -1643,7 +1662,11 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
     dev.control.fault(token, Fault::Status(whole));
     assert_eq!(
         finish_for(&mut dev, &mut stage),
-        UnitDone::Read { slot, unit: 0 }
+        UnitDone::Read {
+            slot,
+            unit: 0,
+            count: 1
+        }
     );
     assert!(
         !stage.unit_verified(0),

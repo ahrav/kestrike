@@ -14,8 +14,9 @@
 //!    an empty coverage page (`Fencing::page_bytes`, the judgment step 9's fencing makes). Both stand behind the
 //!    local record's read, so a retained refusal keeps its flip over such a record, and ahead of the first device
 //!    command and the bump.
-//! 3. Detect the driver: a held device address or device lock, which a live earlier incarnation or a bind holds, or a binding
-//!    other than the userspace driver refuses. Then wait for the controller to report ready.
+//! 3. Detect the driver: a held device address or device lock, which a live earlier incarnation or a bind holds, a binding
+//!    other than the userspace driver, or a mappings record that the attach cannot hold to the running host refuses.
+//!    Then wait for the controller to report ready.
 //! 4. Set the local record's host ID.
 //! 5. Report #1: the own pair registered and the one holder of a type-2 reservation, with one record carrying the own
 //!    host ID and every other registrant a recorded pair of the volume record or a registrant under the key of an
@@ -193,6 +194,7 @@
 use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
+use crate::failover::fresh::{close, resume::resumes};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
@@ -210,8 +212,6 @@ use crate::storage::{
     SpdkAttachError, WarmSource, parse_extended_report,
 };
 
-/// Rounds of `Fencing::fence_all` a fresh activation, a restart or a takeover runs before it refuses an unresolved
-/// page.
 pub const FENCE_ROUNDS: usize = 4;
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
@@ -306,12 +306,17 @@ pub enum Driver {
     LiveQueues,
     /// The attach found the function bound to a driver other than `vfio-pci`.
     KernelBinding,
+    /// The attach refused the mappings record as stale (`SpdkAttachError::Stale`): the record names another
+    /// instance or another boot, or the host showed no instance and boot to hold it to. The condition is that
+    /// error whole, so this value does not tell the three states apart.
+    StaleRecord,
 }
 
 impl Driver {
     pub fn of_attach(error: &SpdkAttachError) -> Option<Self> {
         match error {
             SpdkAttachError::KernelBinding => Some(Self::KernelBinding),
+            SpdkAttachError::Stale => Some(Self::StaleRecord),
             SpdkAttachError::AlreadyAttached
             | SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock) => Some(Self::LiveQueues),
             _ => None,
@@ -457,6 +462,7 @@ pub enum Check {
     /// malformed page, or a `C_page` below the encoded empty page, is shard-record state every replacement volume
     /// reads unchanged; the shard stays unavailable until an operator rewrites the page or the record.
     Coverage(FenceRefused),
+    Confirm(StoreError),
 }
 
 /// The step of the lineage arm that refused. Each one holds with `flip` `None`. `Full` refuses before the arm's bump
@@ -607,7 +613,7 @@ impl Restarted {
         let record = read.value();
         let fencing = Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?;
         let coverage = fencing
-            .coverage()
+            .shared()
             .expect("a complete fencing of a tenure not withdrawn holds its coverage");
         let warm = WarmSource::new(record, volume.layout, &session, coverage);
         let late = recorded.len().saturating_sub(volume.pairs.len());
@@ -848,7 +854,7 @@ impl Restart<'_> {
             })?;
             read
         } else {
-            committed
+            committed.clone()
         };
         let restarted = Restarted::complete(
             client,
@@ -857,8 +863,13 @@ impl Restart<'_> {
             self.intervals,
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
+        let read = match resumes() && shard.value().checkpoint.is_none() {
+            true => close(client, &committed).map_err(|error| refuse(Check::Confirm(error)))?,
+            false => read,
+        };
         Ok(Restarted {
             lineage: arm,
+            read,
             ..restarted
         })
     }
@@ -1207,8 +1218,10 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// command and the bump. Both judge the step-1 shard record, and a volume record keeps its layout, so no later
 /// volume read repeats them. The lineage arm repeats them on the record its shard read behind Report #2 returns,
 /// which its completion fences and reads the warm source from (LAST-READ-JUDGED); the sequence drops the record
-/// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
-fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+/// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone. The
+/// host's park behind a restart that ended refused `Check::Named` or the page cap's `Check::Coverage` judges each
+/// of its reads of the restart role by this function, and ends once one passes it (`host::incarnation`'s ONE-EXIT).
+pub(crate) fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     shard.within_limit().map_err(Check::PastLimit)?;
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {
@@ -1356,7 +1369,8 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::FirstReport(_)
         | Check::Bump(_)
         | Check::Preempt(_)
-        | Check::SecondReport(_) => Disposition::Hold,
+        | Check::SecondReport(_)
+        | Check::Confirm(_) => Disposition::Hold,
         Check::Records(_)
         | Check::Deposed
         | Check::Fresh

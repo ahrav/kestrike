@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use super::{BoundConfig, SoakConfig, SoakFailure};
-use crate::bind::NvmeBinding;
+use crate::bind::{InstanceMark, NvmeBinding};
 use crate::failover::records::Reach;
 use crate::storage::AttachShape;
 
@@ -9,6 +9,7 @@ use crate::storage::AttachShape;
 pub(super) struct RecordedHost {
     pub(super) instance: String,
     pub(super) boot: String,
+    pub(super) mark: Option<InstanceMark>,
 }
 
 pub(super) fn json_string(text: &str) -> String {

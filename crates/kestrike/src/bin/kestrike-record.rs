@@ -14,16 +14,17 @@ use std::process::ExitCode;
 
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::Key as ReservationKey;
-use kestrike::failover::loss::{FenceMark, JudgedTenure, Phase, Receipt, Request};
+use kestrike::failover::loss::{Cause, FenceMark, JudgedTenure, Phase, Receipt, Request};
 use kestrike::failover::records::{
     AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Label, LabelState,
-    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord, Suffix,
-    TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord,
+    StatedLimits, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
+use kestrike::storage::device::BlockWrite;
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
 use kestrike::version::{self, Access, Format};
@@ -322,10 +323,34 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
 }
 
 fn pair_line(recorded: &RecordedPair) -> String {
-    let RecordedPair { host, pair, attach } = *recorded;
+    let RecordedPair {
+        host,
+        pair,
+        attach,
+        limits,
+    } = *recorded;
     let Pair { exhid, key } = pair;
+    let stated = limits.map_or_else(String::new, |limits| {
+        let StatedLimits {
+            slots,
+            payload_units,
+            reserve_units,
+            chunk_len,
+            encoding,
+            largest_units,
+            admitted,
+        } = limits;
+        let encoding = match encoding {
+            BlockWrite::Atomic => "atomic",
+            BlockWrite::Sealed => "sealed",
+        };
+        format!(
+            " limits slots {slots} payload_units {payload_units} reserve_units {reserve_units} chunk_len \
+             {chunk_len} encoding {encoding} largest_units {largest_units} admitted {admitted}"
+        )
+    });
     format!(
-        "host {} exhid {} key {} attach {attach}",
+        "host {} exhid {} key {} attach {attach}{stated}",
         host.get(),
         hex(&exhid.bytes()),
         reservation(key)
@@ -458,6 +483,7 @@ fn receipt_lines(out: &mut String, receipt: &Receipt) {
         released,
         fence,
         judged,
+        cause,
     } = receipt;
     let Request {
         namespace,
@@ -502,6 +528,18 @@ fn receipt_lines(out: &mut String, receipt: &Receipt) {
         format!("owner {} attempts {attempts} label {label}", owner.get())
     });
     line(out, "judged", judged);
+    let cause = match *cause {
+        Cause::Loss => "loss".to_owned(),
+        Cause::OwnerLostUnfenced {
+            owner,
+            attempts,
+            run,
+        } => format!(
+            "owner-lost-unfenced owner {} attempts {attempts} run {run}",
+            owner.get()
+        ),
+    };
+    line(out, "cause", cause);
     line(out, "token", receipt.token());
 }
 
@@ -842,6 +880,11 @@ mod tests {
                 false,
             ),
         ];
+        let exit = Cause::OwnerLostUnfenced {
+            owner: Host::new(9).unwrap(),
+            attempts: 1,
+            run: 2,
+        };
         for (phase, wanted, held, released) in phases {
             let receipt = Receipt {
                 request: Request {
@@ -869,11 +912,18 @@ mod tests {
                     attempts: u32::from(released),
                     committed: released,
                 }),
+                cause: match held {
+                    true => exit,
+                    false => Cause::Loss,
+                },
             };
             let out = printed(|out| receipt_lines(out, &receipt));
-            let fence = match held {
-                true => "fence: volume vol-0a streak 3 origin_us 41",
-                false => "fence: none",
+            let (fence, cause) = match held {
+                true => (
+                    "fence: volume vol-0a streak 3 origin_us 41",
+                    "cause: owner-lost-unfenced owner 9 attempts 1 run 2",
+                ),
+                false => ("fence: none", "cause: loss"),
             };
             let judged = match (held, released) {
                 (true, _) => "judged: none",
@@ -882,6 +932,7 @@ mod tests {
             };
             assert_line(&out, fence);
             assert_line(&out, judged);
+            assert_line(&out, cause);
             assert_line(&out, wanted);
             assert_line(&out, &format!("held: {held}"));
             assert_line(&out, &format!("released: {released}"));

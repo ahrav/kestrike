@@ -535,7 +535,12 @@ fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start
             let principal = AsProvisioner(store.clone());
             let client = Client::open(principal, MemLog::default()).unwrap();
             let layout = fresh_fixture::volume_record().layout;
-            Reconciler::new(client).create_first(record, layout, ERA)
+            Reconciler::new(client).create_first(
+                record,
+                layout,
+                ERA,
+                Some(fresh_fixture::holder().instance),
+            )
         };
         let stored = || store.0.borrow().current(&Key::Volume(cut.active)).cloned();
         for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
@@ -1281,6 +1286,15 @@ fn lands(store: &Shared, landed: Lands) {
             ..held
         },
     };
+    if landed == Lands::Suffix {
+        assert!(matches!(
+            other.replace(&read, next),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        return crate::storage::store_tests::overwrite(store, &read, &next);
+    }
     other.replace(&read, next).unwrap();
 }
 
@@ -2144,6 +2158,56 @@ fn a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_
     );
 }
 
+#[test]
+fn the_start_admission_refuses_the_checkpoints_and_the_driver_limits_that_the_restart_refuses() {
+    use crate::net::ownership::session_of;
+    use crate::storage::StartRefusal;
+    let base = single(restart_fixture::shard_record(3), instance());
+    let ceiling = bounds_with(limits(), WINDOW_MAX_US, 0);
+    assert_eq!(
+        base.attempts, 3,
+        "the epochs a session of the record holds are 2, 4 and 6"
+    );
+    let generation = base.generation.get() as u32;
+    let named = |session, capture| ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            session,
+            capture,
+            ..named_checkpoint()
+        }),
+        cut: 5,
+        ..base
+    };
+    for (session, capture) in [
+        (session_of(generation + 1, 2), 3),
+        (session_of(generation, 3), 3),
+        (session_of(generation, 0), 3),
+        (session_of(generation, 8), 3),
+        (session_of(generation, 2), 0),
+    ] {
+        let record = named(session, capture);
+        let check = refused_before_device(record, restart_fixture::volume_record());
+        assert_eq!(check, SingleReachCheck::Named, "{session:#x} {capture}");
+        let admitted = admits(&record, &ceiling, None);
+        assert_eq!(admitted, Err(StartRefusal::Named), "{session:#x} {capture}");
+    }
+    for session in [session_of(generation, 2), session_of(generation, 6)] {
+        let admitted = admits(&named(session, 3), &ceiling, None);
+        assert_eq!(admitted, Ok(()), "{session:#x}");
+    }
+    assert_eq!(
+        admits(&base, &ceiling, None),
+        Ok(()),
+        "a record that names no checkpoint"
+    );
+    let reserved = StartRefusal::Reserved { driver: limits() };
+    assert_eq!(reserved.stage(), "ready");
+    assert_eq!(StartRefusal::Named.stage(), "shard-record");
+    for record in [base, named(session_of(generation, 2), 3)] {
+        assert_eq!(admits(&record, &ceiling, Some(limits())), Err(reserved));
+    }
+}
+
 /// The session `(g, 2)` is one a record at `E = 3` can have captured under, so the unit count alone decides each row.
 #[test]
 fn a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect() {
@@ -2436,6 +2500,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
             host,
             pair: pinned,
             attach: 0,
+            limits: None,
         }],
         ..fresh_fixture::volume_record()
     };
@@ -3235,8 +3300,8 @@ fn single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_w
         assert_eq!(refused.check, check, "{at}");
         assert_eq!(
             crate::host::recover::single_exit(&refused, Role::Fresh).0,
-            Exit::Refused(crate::host::Refusal::SingleReach(check)),
-            "{at}: the incarnation parks"
+            Exit::Rerun(crate::host::Rerun::Unactivated),
+            "{at}: the incarnation reruns before judging the name"
         );
         assert_eq!(fences(&store), fenced, "{at}: no page fenced");
         assert!(shard_now(&store).checkpoint.is_some(), "{at}");
@@ -3299,7 +3364,13 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
             .unwrap(),
             ..*read.value()
         };
-        other.replace(&read, suffixed).unwrap();
+        assert!(matches!(
+            other.replace(&read, suffixed),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        crate::storage::store_tests::overwrite(&writer, &read, &suffixed);
     });
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));
@@ -3560,7 +3631,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Bump(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Mint, "reruns"),
         (SingleReachCheck::Confirm(StoreError::Unknown), "reruns"),
-        (SingleReachCheck::Reread(StoreError::Unavailable), "parks"),
+        (SingleReachCheck::Reread(StoreError::Unavailable), "reruns"),
         (SingleReachCheck::Unsupplied, "parks"),
         (SingleReachCheck::Superseded, "deposed"),
         (SingleReachCheck::Named, "parks"),
@@ -4304,6 +4375,18 @@ fn a_window_above_the_ceiling_refuses_in_each_record_step_and_starts_once_correc
         assert_eq!((refused.check, refused.recovery), refusal, "{generation}");
         assert_eq!(restart_fixture::writes(&store), received, "no store write");
         assert!(script.calls().is_empty(), "no device call");
+        let held = crate::storage::StartRefusal::Window(10_000_001);
+        assert_eq!(held.stage(), "plan");
+        assert_eq!(
+            admits(&record, &bounds(10_000_001), None),
+            Err(held),
+            "{generation}: the start admission over the window the restart refuses"
+        );
+        assert_eq!(
+            admits(&record, &bounds(10_000_000), None),
+            Ok(()),
+            "{generation}: the start admission at the ceiling"
+        );
         let corrected = Restart {
             bounds: bounds(10_000_000),
             ..over

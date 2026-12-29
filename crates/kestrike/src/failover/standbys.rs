@@ -19,7 +19,8 @@
 //!   an earlier value, and a reservation reads the shard record after the census, so an entry's `(g, owner, E)` only
 //!   advances and a designation under a dropped entry's slot fails as stale. An entry whose reconciler stopped before
 //!   its designation stays, counted, until the shard's tenure moves, and an entry whose host is attached stays
-//!   counted while that attach is live.
+//!   counted while that attach is live, or, on a volume whose record names another shard, until that attach entry
+//!   reads gone (`reconcile::exit_awaits`).
 //! - HEADROOM: a new reservation names a candidate whose host report shows a recovery slot below its limit and,
 //!   unless the volume record shows its live attach of the active volume ([`Attach::Live`]), an attachment slot
 //!   below its limit after counting uncredited census entries from other shards that name the candidate's host. An

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-shard-ends-its-own-candidate-s-entry-the-slot-stays-to-the-gone-mark",
+  "kind": "contract-change",
+  "changed": "The invariant of a-shard-ends-its-own-candidate-s-entry-on-a-volume-whose-record-names-another-shard in verification/obligations.json, with reconcile::exit_awaits of crates/kestrike/src/failover/reconcile.rs, which Zone::releasing of crates/kestrike/src/failover/zone_loop/plan.rs and Reconciler::release ask. The invariant stated that the hold of the shard's census slot ends where the named shard's record comes to name the candidate standby behind the end, and its limits stated that a release of a shard the view does not hold asks no hold. Each left the ended entry attached with no step, since the detach and the gone mark prove the entry by that slot. The slot now stays until the gone mark in both, by the volume record alone and with no added read. The three tests of the exit, its steps and their writes stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-shard-ends-its-own-candidate-s-entry-on-a-volume-whose-record-names-another-shard",
+    "reason": "The record states the longer hold and lists its three cases. The case that held the slot's release under the role is turned: it now reads the slot kept under the role and the exit going on behind it."
+  }
+}

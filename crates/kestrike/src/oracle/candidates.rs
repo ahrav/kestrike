@@ -11,9 +11,9 @@ use super::outcome::{Outcome, VisibilityCause};
 use super::row::Row;
 use super::search::{Ceiling, Constraint, Placement};
 use super::tenure::{ActivationLog, Place, Reading};
-use super::verdict::{Activations, Inconclusive, Violation};
+use super::verdict::{Activations, Inconclusive, RuleText, Violation};
 
-const fn fail(obligation: Obligation, op: OpId, rule: &'static str) -> Violation {
+const fn fail(obligation: Obligation, op: OpId, rule: RuleText) -> Violation {
     Violation {
         obligation,
         op,
@@ -43,7 +43,7 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
             return Err(fail(
                 Obligation::History,
                 later.op,
-                "a clock sample regressed behind an earlier one",
+                rule!("a clock sample regressed behind an earlier one"),
             ));
         }
     }
@@ -57,7 +57,7 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
             return Err(fail(
                 Obligation::History,
                 publication.op,
-                "a publication acknowledged without a clock sample",
+                rule!("a publication acknowledged without a clock sample"),
             ));
         }
         let own = match publication.clock {
@@ -71,7 +71,7 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
             return Err(fail(
                 Obligation::History,
                 publication.op,
-                "a publication at or past its deadline",
+                rule!("a publication at or past its deadline"),
             ));
         }
         let completions = || {
@@ -88,7 +88,7 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
             return Err(fail(
                 Obligation::History,
                 publication.op,
-                "a publication before its writes completed",
+                rule!("a publication before its writes completed"),
             ));
         }
         // Device-boundary evidence: every write command the device accepted
@@ -115,7 +115,7 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
             return Err(fail(
                 Obligation::History,
                 publication.op,
-                "a publication before every write of its attempt delivered success",
+                rule!("a publication before every write of its attempt delivered success"),
             ));
         }
         // A length sum over overlapping ranges counts the same bytes twice.
@@ -131,7 +131,7 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
             return Err(fail(
                 Obligation::History,
                 publication.op,
-                "a publication whose write commands overlap on the device",
+                rule!("a publication whose write commands overlap on the device"),
             ));
         }
     }
@@ -139,14 +139,16 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
         let landed = row.outcome == Some(Outcome::Acknowledged);
         let rule = match row.kind {
             ActionKind::Lookup if row.outcome.is_some_and(|o| o.carries_information()) => {
-                "a lookup answered after the cache closed"
+                rule!("a lookup answered after the cache closed")
             }
             ActionKind::Publish | ActionKind::Replace if landed => {
-                "a publication after the cache closed"
+                rule!("a publication after the cache closed")
             }
-            ActionKind::Fill if landed => "a fill admitted after the cache closed",
-            ActionKind::Invalidate if landed => "an invalidation after the cache closed",
-            ActionKind::Receive if row.outcome.is_none() => "a receive after the cache closed",
+            ActionKind::Fill if landed => rule!("a fill admitted after the cache closed"),
+            ActionKind::Invalidate if landed => rule!("an invalidation after the cache closed"),
+            ActionKind::Receive if row.outcome.is_none() => {
+                rule!("a receive after the cache closed")
+            }
             _ => continue,
         };
         return Err(fail(Obligation::History, row.op, rule));

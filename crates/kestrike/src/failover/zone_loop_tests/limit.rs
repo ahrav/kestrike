@@ -5,7 +5,7 @@
 use crate::failover::records::Host;
 use crate::failover::zone_loop::config::ZoneConfig;
 use crate::failover::zone_loop::plan::{Step, Survey};
-use crate::failover::zone_loop::status::{EnrollPhase, Limit, ShardState};
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, Limit, ShardState};
 use crate::net::ownership::Shard;
 
 use super::actuate::{Cell, census_of};
@@ -132,4 +132,88 @@ fn a_start_that_the_operator_s_hold_stops_at_the_full_unit_count_names_no_limit(
     assert_eq!(reserved(&under), []);
     let rows = &under.status().shards;
     assert!(rows.iter().all(|row| row.limit.is_none()), "{rows:?}");
+}
+
+#[test]
+fn more_shards_than_the_window_admits_lose_their_standby_s_partition_and_the_rest_start_one_window_later()
+ {
+    use super::actuate::plant_volume;
+    use super::directory::instance;
+    use crate::failover::sim::host;
+    const HOSTS: u64 = 24;
+    const SHARDS: u32 = 18;
+    let bounds = config_of(SHARDS as usize).validate().unwrap();
+    let mut cell = Cell::with(HOSTS, SHARDS, true, bounds);
+    cell.fixture.waiting = true;
+    let config = cell.bounds.config();
+    let window = (config.attach_window_us / config.tick_us) as usize;
+    let admits = config.attach_starts_per_window as usize;
+    assert_eq!((admits, window, SHARDS as usize - admits), (16, 60, 2));
+    // Every shard's standby stands on a host of partition 0, which holds every third host.
+    let partition: Vec<u64> = (1..=HOSTS).filter(|number| number % 3 == 0).collect();
+    for number in 1..=SHARDS {
+        let owner = super::observe::owner_of(number, HOSTS).get();
+        let from = number as usize % partition.len();
+        let standby = (partition.iter().cycle().skip(from)).find(|at| **at != owner);
+        super::survey::designate_attached(&mut cell.fixture, number, host(*standby.unwrap()));
+        plant_volume(&cell, number, |held| {
+            for entry in &mut held.events {
+                entry.instance = Some(instance(entry.host.get()));
+            }
+        });
+    }
+    for _ in 0..20 {
+        cell.tick();
+    }
+    let settled = |survey: &Survey| {
+        let rows = survey.status().shards.iter();
+        let read = rows.map(|row| (row.state, row.blocker, row.limit));
+        read.filter(|row| *row == (ShardState::Protected, None, None))
+            .count()
+    };
+    assert_eq!(settled(&cell.survey()), SHARDS as usize);
+    for number in &partition {
+        cell.lose(*number);
+    }
+    let mut starts: Vec<(usize, Shard)> = Vec::new();
+    let mut waits: Vec<(usize, Vec<Shard>)> = Vec::new();
+    for tick in 0..2 * window {
+        let (survey, _) = cell.tick();
+        starts.extend(
+            reserved(&survey)
+                .into_iter()
+                .map(|(shard, _)| (tick, shard)),
+        );
+        let behind = waiting(&survey, Limit::AttachStartsPerWindow);
+        if !behind.is_empty() {
+            waits.push((tick, behind));
+        }
+    }
+    assert_eq!(starts.len(), SHARDS as usize, "{starts:?}");
+    let first = starts[0].0;
+    let (inside, later) = starts.split_at(admits);
+    assert!(
+        inside.iter().all(|(tick, _)| *tick < first + window),
+        "{inside:?}"
+    );
+    assert!(
+        later.iter().all(|(tick, _)| *tick == first + window),
+        "{later:?}"
+    );
+    // The two shards past the window's count read its limit on each tick from the first that names it to
+    // the last ahead of their start.
+    let rest: Vec<Shard> = later.iter().map(|(_, shard)| *shard).collect();
+    let named = waits[0].0;
+    assert!(named < first + window / 2, "{waits:?}");
+    let expected: Vec<(usize, Vec<Shard>)> = (named..first + window)
+        .map(|tick| (tick, rest.clone()))
+        .collect();
+    assert_eq!(waits, expected);
+    let last = cell.survey();
+    let owners = (1..=SHARDS).map(|number| super::observe::owner_of(number, HOSTS).get());
+    let orphaned = owners.filter(|owner| partition.contains(owner)).count();
+    let rows = last.status().shards.iter();
+    let stalled = rows.filter(|row| row.blocker == Some(Blocker::StandbyStalled));
+    let read = (settled(&last), stalled.count());
+    assert_eq!(read, (SHARDS as usize - orphaned, orphaned));
 }

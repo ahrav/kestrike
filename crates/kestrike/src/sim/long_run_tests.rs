@@ -417,7 +417,7 @@ mod tests {
     /// midpoint and held through the recovery.
     #[test]
     fn a_leaked_lease_fails_the_short_gate_by_name() {
-        let gate = Gate::parse(MANIFEST).unwrap().with(CHURN_ACTIONS, 2_000);
+        let gate = Gate::parse(MANIFEST).unwrap().with(CHURN_ACTIONS, 4_000);
         let unreturned = "unreturned_credits reached";
         let clean = run(&gate, Plants::default());
         assert!(clean.is_ok(), "{clean:?}");

@@ -116,7 +116,9 @@ other text after the owner answers; that correction is a minor bug fix.
   history's documentation.
 - Judge through existing rule texts and cataloged bounds, such as a request's
   one deadline. A new rule text enters with the citation of the property it
-  states and with its catalog line, in the same change.
+  states and with its catalog line, in the same change. A check makes its
+  text with `rule!`; a text that arrives at run time goes through
+  `cataloged`.
 - Keep premises apart from judgments. A premise that fails to form ends the
   run `Unsuccessful` under the premise's name. Read each premise from state
   that exists with and without the defect.
@@ -577,7 +579,7 @@ toolchain files from the checkout's top and the directories above it, as
 every Cargo call made there does, and none from the directories above the
 merge base's tree; Cargo reads a `config.toml` at a tree's top as its home's
 configuration. The launcher builds the tools crate
-on a checkout's first call, which took 36 s on a host of 32 processors, and
+on a checkout's first call, which took 104 s on a host of 64 processors, and
 each later call starts the built tool. The plant's line says
 `Cargo names no root file for the test target`, with the target as JSON text,
 only where no changed path names the plant: where the change holds a file
@@ -633,7 +635,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 36 modules a lane names in the library's target, which define their own,
+the 39 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -641,8 +643,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client` and
-`owner`, which define their own and keep their tests in the library's
+`net/mod.rs` declares above its `unit_test!` and those of `client`,
+`owner` and `takeover_history_tests::preserve_replay`, which define
+their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
@@ -772,7 +775,7 @@ takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
 `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
-`ColdFallback`, `Reaches` and the two
+`ColdFallback`, `Reaches`, `SingleLoss` and the two
 reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the
@@ -1234,7 +1237,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 36 modules that define their own
+`storage_unit`, but for those of the 39 modules that define their own
 `unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
@@ -1243,11 +1246,11 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 12
-minutes, the least whole minute that holds 1.8 times the step's 377 s in
-the lane's record of 2026-12-26 with 10 s added, the rule
+builds the target in its step `build-storage`, with a deadline of 15
+minutes, the least whole minute that holds 1.8 times the step's 484 s in
+the lane's record of 2026-12-28, the rule
 [the CI guide](ci.md) states for each build step; the
-lane's deadlines sum to 317 minutes, 14 above the workflow's 303-minute step. In
+lane's deadlines sum to 361 minutes, 58 above the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
@@ -1260,11 +1263,11 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 35 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 43 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 13 minutes.
+step `build-cell`, with a deadline of 18 minutes.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
@@ -1346,9 +1349,11 @@ cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml 
 ```
 
 `sync` adds an `unmeasured` row for each new variant, removes the row of
-each deleted one, and leaves every other row as it stands; it also keeps
-every reason row, so delete a reason row that no row names before you
-commit. `sync --status`
+each deleted one, and writes the source's `sites` into every other row. That
+row's state, count, `measured`, reason and cause stay those of the named run,
+so its `sites` can name a function that the run's commit did not hold. `sync`
+also keeps every reason row, so delete a reason row that no row names before
+you commit. `sync --status`
 prints the number of `unmeasured` rows and the rows. This line reads the
 date of the oldest `unmeasured` row of any family on `main`:
 
@@ -1368,10 +1373,11 @@ verification/reach/measure.sh storage /data/dst/reach-1 "$TMPDIR/reach-1"
 ```
 
 The second argument is a new directory that meets the supervisor's state
-requirements and receives the coverage-instrumented archive and three sweep
+requirements and receives the coverage-instrumented archive and four sweep
 roots that freeze the manifests: default counts, `restarts=20` for the
-profiles the worker's listing marks `class=recovery`, and `turns`,
-`records` and `bytes` raised for `cluster-long`. The third is a new
+profiles the worker's listing marks `class=recovery`, `turns`,
+`records` and `bytes` raised for `cluster-long`, and `same_time=800` for
+`cluster-extent`. The third is a new
 scratch directory, which the script creates with mode 0700, for the
 build, the profiles and the export. The named run is roots 1 to 50 of each live and
 recovery profile the worker lists. The script starts the batches of five

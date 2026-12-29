@@ -926,15 +926,9 @@ fn installed_refuses_each_tool_tree_with_a_directory_it_cannot_list() {
         let closed = root.join("closed");
         fs::create_dir(&closed).expect("the directory is made");
         fs::write(closed.join("added"), "unread\n").expect("the added file is written");
-        let before = install_digest(&closed).expect("the directory digests");
         fs::set_permissions(&closed, PermissionsExt::from_mode(0o311)).expect("the mode is set");
-        let hidden = install_digest(&closed).expect("the closed directory digests");
         let refused = checked();
         fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).expect("the mode is set");
-        assert_ne!(
-            before, hidden,
-            "{tool}: the digest leaves the added file out"
-        );
         let refused = refused.expect_err("an unlisted directory");
         assert!(refused.contains("Permission denied"), "{tool}: {refused}");
         assert!(

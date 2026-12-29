@@ -773,9 +773,11 @@ const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) 
             };
             return ExitCode::from(install(&order));
         }
+        Command::FormatSet => return ExitCode::from(print::word("kestrike-reconciler")),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::Marks { file } => return ExitCode::from(marks(&file)),
         Command::Help => return ExitCode::from(help()),
     };
     let service = match load(&config) {
