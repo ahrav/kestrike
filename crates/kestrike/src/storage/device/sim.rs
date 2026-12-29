@@ -1639,7 +1639,10 @@ impl Core {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        let transfer = self.part;
+        let transfer = match device.byte_len() > self.config.max_transfer {
+            true => self.config.max_transfer,
+            false => self.part,
+        };
         let count = parts::count(device.byte_len(), transfer);
         let full = self.device_records() + count as usize > self.room();
         if !self.gone && (full || !self.parts.room()) {
@@ -1711,7 +1714,11 @@ impl Core {
         let (depth, transfer) = (self.config.queue_depth, self.config.max_transfer);
         let long = self.long_write.max(transfer);
         let parts = match self.part < transfer {
-            true => parts::of_table(depth, transfer, long, self.part),
+            true => parts::of_table(
+                depth,
+                parts::count(transfer, self.part),
+                parts::count(long, transfer),
+            ),
             false => None,
         };
         parts.unwrap_or(depth) as usize
