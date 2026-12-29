@@ -690,3 +690,6 @@ fn negative_control_a_holder_that_needs_room_in_the_reply_ring_leaves_no_holder_
     let _planted = plant(Plant::HolderInTheRing);
     a_question_that_meets_a_full_reply_ring();
 }
+
+#[path = "outside_store_back.rs"]
+mod outside_store_back;
