@@ -4,12 +4,13 @@ use super::watermark::Watermark;
 use super::{FileLog, Key, Version, WatermarkLog};
 use crate::bind::fixture::temp_base;
 use crate::net::ownership::Shard;
-/// A record keeps the handle of the file it wrote for in-place raises only where the path names that file when
-/// the record returns, and a raise writes that file and refuses `NotFound` once the path names another: a later
-/// load of the path reads none of the raise. Here another writer renames its file over the path during the
-/// record, at the record's directory open, after the record's own rename: the record refuses `NotFound`, the
-/// path holds the other file, and the case makes no raise. The sibling renames after the record returns, and
-/// its raise refuses `NotFound` with the other file intact; the control renames nothing, and the raise is loaded.
+/// A record keeps the handle of the file it wrote for in-place raises only where the path names that file at
+/// the record's look behind its directory sync, and a raise writes that file and refuses `NotFound` once the
+/// path names another: a later load of the path reads none of the raise. Here another writer renames its file
+/// over the path during the record, at the record's directory open, after the record's own rename: the record
+/// refuses `NotFound`, the path holds the other file, and the case makes no raise. The sibling renames after
+/// the record returns, and its raise refuses `NotFound` with the other file intact; the control renames
+/// nothing, and the raise is loaded.
 #[test]
 fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_file() {
     use std::cell::Cell;
