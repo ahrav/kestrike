@@ -302,6 +302,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         unpublished: held,
         entry: entry.or(Some(100 + owner as u64)),
         last: false,
+        held: false,
     }
 }
 
@@ -323,6 +324,16 @@ fn ran_over<'t>(
     script: &mut dyn FnMut(),
     body: &Body<'_, Seat<'t>, u64>,
 ) -> Over {
+    ran_naming(stage, ranges, dies, script, body).0
+}
+
+fn ran_naming<'t>(
+    stage: &'t Stage,
+    ranges: &[Owned<'_>],
+    dies: bool,
+    script: &mut dyn FnMut(),
+    body: &Body<'_, Seat<'t>, u64>,
+) -> (Over, Vec<usize>) {
     let holder = Held {
         stage,
         owners: ranges.len(),
@@ -342,7 +353,8 @@ fn ran_over<'t>(
         now_us: &mut now_us,
         park: &mut park,
     };
-    run(owners, body).unwrap().0
+    let ran = run(owners, body).unwrap();
+    (ran.over, ran.held)
 }
 
 pub(crate) fn ran<'t>(
@@ -351,12 +363,21 @@ pub(crate) fn ran<'t>(
     script: &mut dyn FnMut(),
     body: &Body<'_, Seat<'t>, u64>,
 ) -> Over {
+    ran_held(stage, owners, script, body).0
+}
+
+pub(crate) fn ran_held<'t>(
+    stage: &'t Stage,
+    owners: usize,
+    script: &mut dyn FnMut(),
+    body: &Body<'_, Seat<'t>, u64>,
+) -> (Over, Vec<usize>) {
     let owned = |owner: usize| Owned {
         stop: &stage.words[owner],
         cell: &stage.cells[owner],
     };
     let ranges: Vec<Owned<'_>> = (0..owners).map(owned).collect();
-    ran_over(stage, &ranges, false, script, body)
+    ran_naming(stage, &ranges, false, script, body)
 }
 
 pub(crate) fn began(owner: usize) -> impl Fn(&Line) -> bool {
