@@ -10,9 +10,13 @@
 //!   dispatches the encode, and the encode carries that reservation and the cut alone, so the set stays on the
 //!   owner thread while the helpers encode and a suffix step may take it to the lane meanwhile. The Publish moves
 //!   the set to the lane and holds the duties' one shard-record slot while it runs. A reservation, a refused
-//!   stage's release and a unit command read the set on the owner thread: the pass waits in its dispatch, its
-//!   encode's adoption and its unit commands while a suffix step holds the set, and a unit command fails the
-//!   single-holder check while any other job holds it.
+//!   stage's release and the end of a stage take the set on the owner thread: the pass waits in its dispatch, its
+//!   encode's adoption and at [`Unit::Ended`] while a suffix step holds the set.
+//! - RESERVED-APART: a suffix step leaves the duties a [`UnitTerms`], and the pass's unit commands go on over it while the
+//!   step runs. The step changes neither the layout nor the reservation, and the owner thread reads the stray mark
+//!   itself. The set that returns judges the stage again at its next write and at its Publish. A certify leaves no
+//!   [`UnitTerms`], so the pass's commands wait for it, and a unit command fails the single-holder check while a Publish,
+//!   a Confirm or an Open holds the set.
 //! - STORE-OFF-POLL: the encode runs on a helper thread and the Publish on the lane thread. The walk, the unit
 //!   commands and the proof run on the owner thread, and the lane thread runs the pass's one store request.
 //! - `ReservedBeforeWrite`, `VerifiedBeforePublish`: every unit write goes to the stage's reserved slot under the
@@ -71,7 +75,7 @@ use crate::failover::report::{Captures, Gauge, Pressure};
 use crate::net::{Datagrams, INVALIDATIONS, Owner};
 use crate::storage::checkpoint::{
     self, Checkpoint, Cut, PER_UNIT, PossiblyNamed, ReserveRefusal, StageRefusal, StagedCheckpoint,
-    Units, WriteRefused,
+    UnitTerms, Units, WriteRefused,
 };
 use crate::storage::store::{Read, Store, WatermarkLog};
 use crate::storage::{
@@ -614,7 +618,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 unit: Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..),
                 behind,
                 ..
-            } if dropped && self.set_here() => self.give_up((counter, staged), behind),
+            } if dropped => self.give_up((counter, staged), behind),
             Pass::Proving { counter, staged } if dropped && !self.writing && self.set_here() => {
                 self.end_stage(staged);
                 self.abandon(counter)
@@ -1267,9 +1271,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         (unit, mut retries, mut behind): (Unit, u32, Behind),
         (now, dropped): (u64, bool),
     ) -> Pass {
-        if self.stepping {
-            // A suffix step or a certify holds the set on the lane. Staging a unit command and ending the stage over
-            // the set wait for its return; the volume keeps a unit command's result until the pass takes it.
+        if self.stepping && !matches!(self.possible, Set::Away(Some(_))) {
+            // A certify holds the set on the lane. Staging a unit command and ending the stage over the set wait for
+            // its return; the volume keeps a unit command's result until the pass takes it.
             return Pass::Writing {
                 counter,
                 staged,
@@ -1319,7 +1323,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let (run, count) = ((staged.slot(), at), end.saturating_sub(at));
                 self.price_units(owner);
                 if owner.unit_share_holds(count) {
-                    match owner.stage_unit_read_run(self.here(), run, count) {
+                    match owner.stage_unit_read_run(self.held(owner), run, count) {
                         Ok(()) => Some(Unit::Reading(at, end)),
                         Err(refused) => self.later(refused).then_some(unit),
                     }
@@ -1416,11 +1420,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if !due || !owner.unit_share_holds(count) {
             return Some(false);
         }
-        let possible = self.here();
+        let held = self.held(owner);
         let staging = storage.hold_capture(counter).and_then(|()| {
-            storage.submit_capture_unit(counter, || {
-                owner.stage_unit_run(possible, staged, (at, count))
-            })
+            storage.submit_capture_unit(counter, || owner.stage_unit_run(held, staged, (at, count)))
         });
         match staging {
             Ok(Ok(())) => {
@@ -1460,10 +1462,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// Ends the pass abandoned once no write behind is out, and holds it at [`Unit::Ended`] until then, so a stage ends
-    /// with no command of its own on the device.
+    /// Ends the pass abandoned once the set is here and no write behind is out, and holds it at [`Unit::Ended`] until
+    /// then, so a stage ends over the set and with no command of its own on the device.
     fn give_up(&mut self, (counter, staged): (u32, StagedCheckpoint), behind: Behind) -> Pass {
-        if let Behind::Written(_) = behind {
+        if matches!(behind, Behind::Written(_)) || !self.set_here() {
             return Pass::Writing {
                 counter,
                 staged,
@@ -1703,19 +1705,39 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn here_mut(&mut self) -> &mut PossiblyNamed {
         match &mut self.possible {
             Set::Here(possible) => possible,
-            Set::Unbuilt | Set::Away => {
+            Set::Unbuilt | Set::Away(_) => {
                 panic!("PossNamedCoversStore: a reservation ends over the set on the owner thread")
             }
         }
     }
 
+    #[cfg(test)]
     pub(super) fn here(&self) -> &PossiblyNamed {
         match &self.possible {
             Set::Here(possible) => possible,
-            Set::Unbuilt | Set::Away => {
-                panic!("PossNamedCoversStore: a unit command reads the set on the owner thread")
-            }
+            Set::Unbuilt | Set::Away(_) => panic!("the set is on the owner thread"),
         }
+    }
+
+    /// What the pass's unit commands read of the set: from the set while it is here, and from what a suffix step left
+    /// of it, under the storage's stray mark as it stands now, while the step holds it.
+    pub(super) fn held<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> UnitTerms {
+        let mut held = match &self.possible {
+            Set::Here(possible) => return UnitTerms::from(possible),
+            Set::Away(Some(held)) => *held,
+            Set::Unbuilt | Set::Away(None) => {
+                panic!(
+                    "PossNamedCoversStore: a unit command reads the set or a suffix step's copy of it"
+                )
+            }
+        };
+        if owner.storage().strayed() {
+            held.stray();
+        }
+        held
     }
 
     /// Ends `staged` over the set, which quarantines its slot once a unit write exposed it, refreshes the gauge, and

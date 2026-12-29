@@ -103,7 +103,8 @@ fn passes(reach: Reach, failing: Option<(u32, Unit)>, ended: impl Fn(&Passes) ->
                 turns += 1;
                 let exit = duties.turn(owner, now);
                 if !reached && matches!(duties.possible, Set::Here(_)) {
-                    let Set::Here(set) = std::mem::replace(&mut duties.possible, Set::Away) else {
+                    let Set::Here(set) = std::mem::replace(&mut duties.possible, Set::Away(None))
+                    else {
                         unreachable!()
                     };
                     duties.possible = Set::Here(set.drained(reach != Reach::Shared));

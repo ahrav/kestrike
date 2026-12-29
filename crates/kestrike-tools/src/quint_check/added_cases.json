@@ -384,6 +384,9 @@
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand-reached", "after": "suffix-run-lostBlockInsideItsCommand"},
 {"family": "suffix", "name": "suffix-replay", "after": "suffix-run-lostBlockInsideItsCommand-reached"},
 {"family": "suffix", "name": "suffix-run-appenderWrap", "after": "suffix-run-damagedTail-reached"},
-{"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"}
+{"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"},
+{"family": "saturation", "name": "saturation-reach-witnessWriteBesideStep", "after": "saturation-reach-witnessSettledByWrite"},
+{"family": "saturation", "name": "saturation-mutant-write-moves-the-reserved-slot", "after": "saturation-mutant-extend-past-capacity"},
+{"family": "saturation", "name": "saturation-mutant-stage-ends-beside-a-step", "after": "saturation-mutant-write-moves-the-reserved-slot"}
 ]
 }

@@ -2304,6 +2304,10 @@ fn a_later_tenure_in_a_view_sent_ahead_of_the_transfer_reads_overtaken_with_no_a
         |slot| {
             let duties = slot.as_mut().unwrap();
             if duties.roll_certifying() && taken_at.get().is_none() {
+                assert!(
+                    matches!(duties.possible, super::Set::Away(None)),
+                    "a certify leaves a pass nothing to stage over"
+                );
                 rewrite(&store, |record| taken(&record, record.standby.unwrap()));
                 taken_at.set(Some(duties.views));
                 duties.view_at = 0;

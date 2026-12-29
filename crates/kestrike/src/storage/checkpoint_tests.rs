@@ -2674,6 +2674,80 @@ fn landed(
     (stage, entries)
 }
 
+/// The terms a step leaves admit the stage of the reservation they were taken over, and no stage of an earlier capture
+/// in the same slot.
+#[test]
+fn the_terms_a_step_leaves_admit_the_reserved_capture_alone() {
+    let layout = layout(2);
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(named(0, 1)));
+    let staged = |possible: &mut PossiblyNamed, capture| {
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture,
+        };
+        StagedCheckpoint::reserved_at(possible, checkpoint, 1, vec![Box::new([0; UNIT_LEN])])
+    };
+    let earlier = staged(&mut possible, 2);
+    let before = UnitTerms::from(&possible);
+    let later = staged(&mut possible, 3);
+    let terms = UnitTerms::from(&possible);
+    assert_eq!(
+        (before.admits(&earlier), before.admits(&later)),
+        (true, false)
+    );
+    assert_eq!(
+        (terms.admits(&earlier), terms.admits(&later)),
+        (false, true)
+    );
+    assert_eq!(terms.layout(), &layout);
+}
+
+/// The owner thread copies up to 262,144 bytes under the capture mutex while a step runs beside it. A step whose
+/// sample took one try would lose each of these; the bound of half leaves room for a holder that the host's
+/// scheduler keeps off its CPU for longer than the step waits.
+#[test]
+fn a_step_loses_no_sample_behind_a_holder_of_the_capture_mutex_for_a_copy_s_time() {
+    const STEPS: u64 = 20;
+    const COPY: std::time::Duration = std::time::Duration::from_micros(100);
+    let attached = attached_as(BlockWrite::Atomic, Some((shard(), SESSION)));
+    let store = opened_record(shard(), 1);
+    let mut host = client(&store);
+    let loaded = *suffix_set(1).layout();
+    let mut lost = LostTries::default();
+    for _ in 0..STEPS {
+        let current = read(&mut host);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
+        let (held, holding) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let hold = || {
+                attached.with_suffix(|_| {
+                    held.send(()).unwrap();
+                    std::thread::sleep(COPY);
+                })
+            };
+            scope.spawn(hold);
+            holding.recv().unwrap();
+            let tenure = (current, own());
+            let bounds = SuffixBounds {
+                step: 6,
+                margin: 5,
+                ..open_bounds()
+            };
+            let (stepped, _) = super::suffix_step(
+                &mut host,
+                &mut possible,
+                tenure,
+                &attached,
+                bounds,
+                &mut lost,
+            );
+            assert!(stepped.is_ok(), "{stepped:?}");
+        });
+    }
+    assert!(lost.sample <= STEPS / 2, "{lost:?} of {STEPS} steps");
+}
+
 /// A Publish whose reply is unknown is superseded by a later Publish that commits and is acknowledged: the earlier
 /// slot leaves the set for quarantine, the next placement skips it, and the delayed Publish fails on the version.
 #[test]
