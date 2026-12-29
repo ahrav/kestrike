@@ -259,7 +259,7 @@
 //!   replacing while a current, undeparted attempt's key has its
 //!   fingerprint; the fill table keeps each attempt's fingerprint beside its
 //!   key for that check.
-//!   The commit tries the pool gate under the shard gate only when an in-flight pass needs the member's entry or a required suffix its identity, one nonblocking try whose failure refuses the commit. A found commit retires the
+//!   The commit tries the pool gate under the shard gate only when an in-flight pass needs the member's entry, one nonblocking try whose failure refuses the commit; the hold that chose the candidate copied the identity a required suffix records. A found commit retires the
 //!   object through the ordinary path. A hold that records a resident's
 //!   retirement also applies the mark; a parked retirement leaves one
 //!   pending mark, applied only while the slot still

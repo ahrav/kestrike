@@ -97,7 +97,7 @@ use super::publish::{
     Found, Place, Refusal, Retirement, Tables, fail_closed, find, fingerprint_matches, take_gate,
     terminate_if_exhausting,
 };
-use super::recovery::delta::Cause;
+use super::recovery::delta::{Cause, Identity};
 use super::shards::{Hold, ShardImage};
 use crate::index::{
     BucketView, Busy, Key, KeyRoute, OverflowLink, Prefetch, RouteError, ShardIndex, TERMINAL,
@@ -263,6 +263,8 @@ enum Step<'k> {
         refuse: bool,
         /// The time of the removal's suffix record; `None` reads the clock for it.
         at: Option<u64>,
+        /// The pair's identity as the caller copied it under the pool gate; `None` takes that gate for it.
+        named: Option<&'k Identity>,
     },
     /// The step commits either way: the ordering point of an invalidation
     /// of `key`. The hold revokes `key`'s current attempt when `spares`
@@ -277,7 +279,7 @@ enum Step<'k> {
     Required,
 }
 
-impl Step<'_> {
+impl<'k> Step<'k> {
     /// The cause the suffix records for a removal under this step: an invalidation's, an eviction's (which refuses
     /// a replacing key), an expiry's (whose incumbent can never serve, so it refuses none); `None` for the close's
     /// drain, which ends a mapping without excluding its entry from the recoverable set.
@@ -293,6 +295,13 @@ impl Step<'_> {
     fn at(self) -> Option<u64> {
         match self {
             Self::OnlyIfFound { at, .. } => at,
+            Self::Always { .. } | Self::Required => None,
+        }
+    }
+
+    fn named(self) -> Option<&'k Identity> {
+        match self {
+            Self::OnlyIfFound { named, .. } => named,
             Self::Always { .. } | Self::Required => None,
         }
     }
@@ -332,6 +341,10 @@ impl<P: Platform> Storage<P> {
     /// attempt can still publish. The attempt is
     /// never revoked either way; only an invalidation revokes.
     ///
+    /// `named` is the identity of `id` as the pool-gate hold that chose it read it, for the suffix's record. The
+    /// mapping the walk finds names `id` with its incarnation, whose key, session and version stay as they were
+    /// bound until its slot returns, so the copy is the identity the record must carry.
+    ///
     /// # Errors
     ///
     /// [`RemoveError`]; no mapping changes on any of them, and a refusal
@@ -340,7 +353,7 @@ impl<P: Platform> Storage<P> {
         &self,
         fingerprint: u64,
         id: AllocationId,
-        (refuse_replacing, at): (bool, Option<u64>),
+        (refuse_replacing, at, named): (bool, Option<u64>, Option<&Identity>),
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Retirement<'_, P>, RemoveError> {
@@ -359,6 +372,7 @@ impl<P: Platform> Storage<P> {
             Step::OnlyIfFound {
                 refuse: refuse_replacing,
                 at,
+                named,
             },
             |candidate, budget| {
                 budget.debit(WorkKind::Comparison)?;
@@ -390,7 +404,7 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
     ) -> Result<RetireOutcome, RemoveError> {
         let fingerprint = self.route(key).map_or(0, |route| route.fingerprint());
-        self.remove_exact(fingerprint, id, (false, None), tries, budget)
+        self.remove_exact(fingerprint, id, (false, None, None), tries, budget)
             .map(Retirement::record)
     }
 
@@ -638,7 +652,10 @@ impl<P: Platform> Storage<P> {
                     found => Ok(found),
                 }
             });
-        if let Ok(Some(found)) = &found {
+        // The hold that chose a named victim hinted these lines.
+        if let Ok(Some(found)) = &found
+            && step.named().is_none()
+        {
             // Prefetching the slot lets cache-line fetches for membership removal, retirement, and slot return overlap the commit.
             self.pool().prefetch_slot(found.id.slot().0);
             self.pool().prefetch_retirement(found.id.slot().0);
@@ -815,7 +832,7 @@ fn settle<P: Platform>(guard: GateGuard<'_>, ended: &Result<Ended<'_, P>, Ending
     }
 }
 
-/// Runs [`clear`] under capture serialization when `found` names a member. The caller holds the shard gate while `clear_member` tries the pool gate if capture needs the member's entry or a required suffix its identity; a hold taken for the identity alone ends before the clear. With the suffix required, the removal's REMOVE record is appended at a sample of `now` inside the bracket, after every check and before any store, so a refused append, `History`, removes nothing (REFUSE-BEFORE-ACK).
+/// Runs [`clear`] under capture serialization when `found` names a member. The caller holds the shard gate while `clear_member` tries the pool gate if capture needs the member's entry, or a required suffix an identity that the step does not carry; a hold taken for the identity alone ends before the clear. With the suffix required, the removal's REMOVE record is appended at a sample of `now` inside the bracket, after every check and before any store, so a refused append, `History`, removes nothing (REFUSE-BEFORE-ACK).
 #[inline(always)]
 fn clear_member(
     (pool, now): (&Pool, impl FnOnce() -> Option<u64>),
@@ -833,16 +850,19 @@ fn clear_member(
     let saving = capture.needs_save(pool.capture_step(&capture, slot), slot);
     let cause = step.cause().filter(|_| capture.suffix.required());
     // Every returning path below ends the pool hold through `release`, so the hold's drop is a panic under it, in the identity read, the commit or the entry copy, and that drop poisons the gate also when a thread that was already unwinding took it.
-    let mut access = ((saving || cause.is_some())
+    let named = step.named();
+    let mut access = ((saving || (cause.is_some() && named.is_none()))
         .then(|| {
             pool.try_lock_quiet()
                 .map(|access| access.poison_on_unwind())
         })
         .transpose())
     .map_err(Refusal::from)?;
-    let removal = cause
-        .zip(access.as_mut())
-        .map(|(cause, access)| (pool.capture_identity(&access.tables(), id), cause));
+    let read = match (cause, named, access.as_mut()) {
+        (Some(_), None, Some(access)) => Some(pool.capture_identity(&access.tables(), id)),
+        _ => None,
+    };
+    let removal = named.or(read.as_ref()).zip(cause);
     // The mapping names the member under the shard gate, so its identity stays fixed after the pool hold ends.
     if !saving && let Some(access) = access.take() {
         access.release();
@@ -851,14 +871,13 @@ fn clear_member(
     // From the commit on, a panic under the capture guard interrupts a membership change: after the suffix append the record names a removal whose mapping may still stand, and after the commit the member's step word may still be set. The walk guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex. Every path below returns through `returned`.
     let walk = PoisonOnUnwind(&mut capture);
     let cleared = clear(tables, found, step, joint, budget, || {
-        let Some((identity, cause)) = &removal else {
+        let Some(removal) = removal else {
             return Ok(());
         };
         let Some(now) = now() else {
             return Err(Ending::History);
         };
-        (pool.capture_record(&mut *walk.0, now, Some((identity, *cause)), None))
-            .map_err(|_| Ending::History)
+        (pool.capture_record(&mut *walk.0, now, Some(removal), None)).map_err(|_| Ending::History)
     });
     let removed = match &cleared {
         Ok(cleared) => cleared.removed,

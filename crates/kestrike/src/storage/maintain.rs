@@ -121,7 +121,7 @@
 //! roots and never held together; under the root, exactly one of the pool
 //! gate, a shard gate or the grace maintenance gate is held at a time, every one by a
 //! single try, except that a removal's commit makes one pool-gate try under its shard gate when an in-flight pass
-//! needs the member's entry or a required suffix its identity. A panic under the root gate poisons it: later calls refuse
+//! needs the member's entry. A panic under the root gate poisons it: later calls refuse
 //! `Poisoned` until admission closes, after which they delegate to the close
 //! service. A panic between inner gates poisons only the root, and
 //! reservation, close and drain keep working; one under the pool gate or a shard
