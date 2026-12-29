@@ -1614,7 +1614,7 @@ fn a_witnessed_publication_from_a_revoked_fill_makes_no_entry_live_only() {
 /// that carries the witness and a deadline at second five. `t0` scripts what
 /// the publishing tenure records behind the captures and `t1` what T1
 /// records behind its activation from the cut.
-fn live_only_beside_c(t0: Rows, t1: impl Fn(&mut Script)) -> History {
+fn live_only_beside_c(t0: Rows, t1: impl FnOnce(&mut Script)) -> History {
     use super::tenure_golden::{CUT, T1};
     let mut s = Script::new();
     witnessed_attempt(&mut s, Some(5));
@@ -2550,6 +2550,96 @@ fn an_end_that_nothing_else_explains_selects_a_resident_member() {
                 assert_eq!(failed, due, "{cause:?} {form}: {opposed}");
             }
         }
+    }
+}
+
+/// Several ends of the live-only A in T1. What excuses them is one legal
+/// order that holds a cover of A ahead of them all.
+///
+/// In the first table two ends by the end of a grace overlap a timed-out
+/// cover that T1 opens behind the restore of C, so one order lets both of
+/// them report it, or the first one alone. An end by eviction that closes
+/// ahead of the restore, under a fill of B that nothing publishes, takes
+/// nothing out and closes too early to report the cover. It can only report
+/// that another end selected A. Each of the two can still report the cover
+/// where the other one did, and no order lets both.
+///
+/// In the second table the end by eviction overlaps the restore, and B's
+/// fill ends behind it. Ahead of the restore it can only report the end by a
+/// grace, and behind the restore it may take A out itself, ahead of a cover
+/// that the other end then reports. So each of the two is excused where the
+/// other one is not, unless the cover opens before the end by eviction
+/// closes. With no fill that end takes A out ahead of the restore, as the
+/// recovery's refusal.
+#[test]
+fn one_legal_order_excuses_every_end_of_a_live_only_entry() {
+    use super::outcome::VisibilityCause::{Eviction, GraceEnd};
+    use super::tenure_golden::{CUT, T1};
+    let judged = |case: &str, history: &History, shown: Option<OpId>| {
+        let failed = match check(history) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(failed) => Some((failed.rule.text(), failed.op)),
+            verdict @ Verdict::Inconclusive(_) => panic!("{case}: {verdict:?}"),
+        };
+        let due = shown.map(|end| ("a recovery restored a live-only entry", end));
+        assert_eq!(failed, due, "{case}");
+    };
+    let covers = |s: &mut Script, lo: u64, hi: u64| {
+        let mut cover = s.begin_invalidate(K);
+        cover.set_covers(Cover::Range { lo, hi });
+        cover
+    };
+    for (evicted, both) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut s = Script::new();
+        s.publish(J, C, BODY);
+        let mut other = s.begin_publish(K, B, BODY, None);
+        other.set_version(1);
+        s.untrusted_next(K);
+        attempt(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (J, C), CUT, (0, 2));
+        s.close(other, Some(ACK));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        let first = s.begin_ended(K, A, GraceEnd);
+        s.fill(K, B, BODY);
+        let eviction = evicted.then(|| s.begin_ended(K, A, Eviction));
+        let second = both.then(|| s.begin_ended(K, A, GraceEnd));
+        if let Some(eviction) = eviction {
+            s.close(eviction, None);
+        }
+        restore_c(&mut s);
+        let cover = covers(&mut s, 2, 3);
+        let first = s.close(first, None);
+        s.close_custody(cover, TIMED_OUT);
+        if let Some(second) = second {
+            s.close(second, None);
+        }
+        let case = format!("ended by eviction {evicted}, both ends {both}");
+        judged(&case, &s.finish(), evicted.then_some(first));
+    }
+    for (filled, late) in [(true, true), (true, false), (false, true)] {
+        let mut first = None;
+        let history = live_only_beside_c(OMITS, |s| {
+            let end = s.begin_ended(K, A, GraceEnd);
+            let fill = filled.then(|| s.fill(K, B, BODY));
+            let eviction = s.begin_ended(K, A, Eviction);
+            restore_c(s);
+            let publication = fill.map(|fill| {
+                let mut publication = s.open(fill, ActionKind::Publish, K, Some(B));
+                publication.set_version(8);
+                publication
+            });
+            let early = (!late).then(|| covers(s, 1, 1));
+            s.close(eviction, None);
+            let cover = early.unwrap_or_else(|| covers(s, 1, 1));
+            first = Some(s.close(end, None));
+            if let Some(publication) = publication {
+                s.close(publication, Some(REFUSED));
+            }
+            s.close(cover, Some(ACK));
+        });
+        let case = format!("ended across the restore, B filled {filled}, a late cover {late}");
+        judged(&case, &history, first.filter(|_| filled && late));
     }
 }
 

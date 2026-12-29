@@ -121,7 +121,9 @@
 //! resident label or reports what took the label out before it, so it shows
 //! the member unless one legal order lands a witnessed publication of the cut
 //! and holds an earlier refusal or cover ahead of the end
-//! ([`judge_live_only`]). The use stands where a publication
+//! ([`judge_live_only`]). One order has to excuse every visibility end of the
+//! entry together: where only separate orders excuse them, each legal order
+//! holds an end that selected the member. The use stands where a publication
 //! that takes hold in the activated tenure, with the witness or without it,
 //! lands alone in the same search and so explains it. A publication that
 //! takes hold above the activated tenure explains no use of that tenure. An
@@ -210,9 +212,6 @@
 //!   one legal order need join two omissions.
 //! - The key search holds no capture row, so a publication of the activated
 //!   tenure can explain a use of a label that the cut already holds.
-//! - Each visibility end of an entry asks for an order of its own, and no one
-//!   legal order need excuse two ends of one entry. So two ends can each pass
-//!   by an order in which the other one selected the entry.
 //! - A search that stops at its bound leaves the entry neither required nor
 //!   live-only. Where the class turns on its answer, its reason is the
 //!   verdict unless a judgment fails: it is Inconclusive and never a pass.
@@ -3073,11 +3072,13 @@ fn judge_cut(
 /// ([`refuses_at_recovery`]) in any order that lands a witnessed publication
 /// of the cut ([`held`]). A visibility end of any cause is no use where
 /// it reports what took the label out before it. The key search says whether
-/// one legal order lands such a publication and
-/// holds ahead of the end a refusal, or an invalidation that covers that
-/// publication, below the tenure or in it. The refusal has to take the label
-/// out itself, so an end by eviction that a current fill leaves to report
-/// excuses no other end. Each end asks for an order of its own. A search that
+/// one legal order lands such a publication and holds ahead of every end of
+/// the entry a refusal, or an invalidation that covers that publication,
+/// below the tenure or in it. The refusal has to take the label out itself,
+/// so an end by eviction that a current fill leaves to report excuses no
+/// other end, and a cover has to stand ahead of it too. The ends join the
+/// order one at a time as `live` lists them, so the use is the first end that
+/// no order excuses beside those listed ahead of it. A search that
 /// stops without an answer lets the end stand, and `bound` keeps its reason.
 ///
 /// The use stands where a publication of the key and label that takes hold
@@ -3149,29 +3150,34 @@ fn judge_live_only(
         refusals.extend(refuses.then_some(row));
     }
     let refusal = |row: &Row| refusals.iter().any(|&known| std::ptr::eq(known, row));
-    // Whether some legal order lands a witnessed publication of the cut and
-    // holds what took `entry` out ahead of `end`.
-    let reports = |end: &Row, entry: &Row, search: KeySearch<'_>| {
-        let ordered = |first: &Row, last: &Row| {
-            if first.interval().1 < last.interval().0 {
-                vec![(first.clone(), last.clone())]
-            } else {
-                ahead_of(live, log, first, last)
-            }
-        };
+    // Whether one legal order lands a witnessed publication of the cut and
+    // holds what took `entry` out ahead of all its ends in the tenure, the
+    // first of which responds at `closed`.
+    let reports = |closed: Option<Ordinal>, entry: &Row, search: KeySearch<'_>| {
         let mut orders: Vec<Vec<(&Row, Row)>> = Vec::new();
         for (published, origin) in witnessed(entry) {
             for &row in live {
                 let removals = if row.kind == ActionKind::Invalidate && row.key() == entry.key() {
                     let covers = |rows: &[&Row], landed: &Row| {
-                        invalidated(rows, row, landed, tenure, end.responded, log)
+                        invalidated(rows, row, landed, tenure, closed, log)
                     };
                     let segments = landing(live, log, published, covers).unwrap_or_default();
-                    let taken = |segment| taken_hold(live, log, row, segment);
+                    // A cover of the tenure was invoked ahead of that
+                    // response, and here it ends no later. Each of the ends
+                    // can then follow it: a row that real time places behind
+                    // one of them stands behind the cover too.
+                    let taken = |segment| {
+                        let mut cover = taken_hold(live, log, row, segment)?;
+                        if segment == tenure {
+                            cover.responded = cover.responded.min(closed);
+                        }
+                        Some(cover)
+                    };
                     segments.into_iter().filter_map(taken).collect()
                 } else if names(row, entry) && row.records_event() && refusal(row) {
                     // An end by eviction that can only report takes nothing
-                    // out, so the refusal is read as the eviction itself.
+                    // out, so the refusal is read as the eviction itself. It
+                    // selects a resident label, so every end follows it.
                     let mut removal = row.clone();
                     (removal.kind, removal.cause) = (ActionKind::Evict, None);
                     removal.responded = row.responded.min(first_restore.or(row.responded));
@@ -3180,44 +3186,45 @@ fn judge_live_only(
                     Vec::new()
                 };
                 for removal in removals {
-                    let segment = log.tag(&removal);
-                    let anywhere = row.covers.is_some() || segment > log.tag(&origin);
-                    let behind = if anywhere {
+                    let anywhere = row.covers.is_some()
+                        || log.tag(&removal) > log.tag(&origin)
+                        || origin.interval().1 < removal.interval().0;
+                    let placed = if anywhere {
                         vec![(origin.clone(), removal)]
                     } else {
-                        ordered(&origin, &removal)
+                        ahead_of(live, log, &origin, &removal)
                     };
-                    for (origin, removal) in behind {
-                        if segment < tenure {
-                            orders.push(vec![(published, origin), (row, removal)]);
-                            continue;
-                        }
-                        orders.extend(ordered(&removal, end).into_iter().map(|(removal, last)| {
-                            vec![(published, origin.clone()), (row, removal), (end, last)]
-                        }));
-                    }
+                    let order = |(origin, removal)| vec![(published, origin), (row, removal)];
+                    orders.extend(placed.into_iter().map(order));
                 }
             }
         }
         any_held((orders.iter()).map(|order| lands_together(live, log, order, &mut *search)))
     };
-    let mut uses = |row: &Row, entry: &Row| {
-        names(row, entry)
-            && names_label(row, entry.key(), entry.label)
-            && match row.kind {
-                ActionKind::Restore => false,
-                _ if refusal(row) => false,
-                ActionKind::VisibilityEnded => {
-                    let reported = reports(row, entry, &mut *search).unwrap_or_else(|reason| {
-                        bound.set(Some(reason));
-                        true
-                    });
-                    !reported
+    let used = (live_only.iter()).map(|&entry| {
+        // One order has to excuse the ends by eviction that count as
+        // refusals, and every other end from its own row on.
+        let refused = (refusals.iter())
+            .filter(|row| row.kind == ActionKind::VisibilityEnded && names(row, entry));
+        let mut closed = refused.filter_map(|end| end.responded).min();
+        live.iter().position(|&row| {
+            names(row, entry)
+                && names_label(row, entry.key(), entry.label)
+                && match row.kind {
+                    ActionKind::Restore => false,
+                    _ if refusal(row) => false,
+                    ActionKind::VisibilityEnded => {
+                        closed = [closed, row.responded].into_iter().flatten().min();
+                        let reported = reports(closed, entry, &mut *search);
+                        !reported.unwrap_or_else(|reason| {
+                            bound.set(Some(reason));
+                            true
+                        })
+                    }
+                    _ => true,
                 }
-                _ => true,
-            }
-    };
-    let used = (live_only.iter()).map(|&entry| live.iter().position(|row| uses(row, entry)));
+        })
+    });
     let used: Vec<Option<usize>> = used.collect();
     let mut lands = |labels: &[&[&Row]]| lands_one_of_each(live, log, labels, &mut *search);
     let mut credited: Vec<Credited<'_>> = Vec::new();
