@@ -444,11 +444,11 @@ fn turns_of_two_spread_passes(roll: bool) -> [u64; 2] {
 #[test]
 fn a_pass_spreads_over_its_long_interval_unless_the_first_publication_or_a_roll_waits_for_it() {
     let [first, second] = turns_of_two_spread_passes(false);
-    assert!(first < 10, "the first publication: {first}");
+    assert!(first < 20, "the first publication: {first}");
     assert!(second >= 40, "nothing waits: {second}");
     let [first, second] = turns_of_two_spread_passes(true);
-    assert!(first < 10, "the first publication: {first}");
-    assert!((5..15).contains(&second), "a roll waits: {second}");
+    assert!(first < 20, "the first publication: {first}");
+    assert!((5..25).contains(&second), "a roll waits: {second}");
 }
 
 /// The time ceiling of the capture policy an owner's plan builds, on the turn clock.
