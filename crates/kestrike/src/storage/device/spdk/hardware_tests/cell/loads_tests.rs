@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Map, Value, json};
 
 use super::loads::{
-    Answer, Ask, End, Flags, LAY_ROUNDS, Load, Pace, Peer, Planned, Stated, Tenure, Times, Waits,
-    alike, clock, record, tenure,
+    Answer, Ask, End, Flags, LAY_ROUNDS, Load, Pace, Peer, Planned, Said, Stated, Tenure, Times,
+    Waits, alike, clock, record, tenure,
 };
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
 use super::timed::Row;
@@ -132,7 +132,7 @@ impl Flags for Flagged {
 
 fn ran(
     load: &mut Load,
-    asks: &[Ask],
+    asks: &[Ask<'_>],
     peer: &mut impl Peer,
 ) -> (Tenure<&'static str>, Vec<u32>, bool) {
     let flags = Flagged::default();
@@ -256,7 +256,7 @@ fn a_refused_fill_counts_under_its_reason_and_is_no_end() {
     assert_eq!(counts, (3, 3, 1, 0));
     assert_eq!(stated.failed, None);
     assert_eq!(stated.fills.iter().map(Times::count).sum::<usize>(), 1);
-    let said = stated.json(json!(1.5));
+    let said = stated.json(json!(1.5), json!({}));
     assert_eq!(
         said["refused"],
         json!({"StoragePressure": 1, "InProgress": 1})
@@ -465,6 +465,7 @@ fn report() -> Value {
         "plan": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
         "ran": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
         "drive_seconds": [1.5, 2.25],
+        "owner_refused": [{"journal": 2}, {}],
     })
 }
 
@@ -479,7 +480,7 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     let base: Map<String, Value> = [("run".to_owned(), json!("made-run"))]
         .into_iter()
         .collect();
-    let made = record(base.clone(), &report(), &mut phases(), None).unwrap();
+    let made = record(base.clone(), &said(), &report(), &mut phases(), None).unwrap();
     assert_eq!(made["run"], "made-run");
     let words = ["owner_code", "card", "network"].map(|name| made[name].clone());
     assert_eq!(words, ["of the product", "left out", "left out"]);
@@ -496,10 +497,20 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     assert_eq!(made["phases"][1]["stated_rate"], 1_000);
     assert_eq!(made["phases"][1]["pace"], "half");
     assert_eq!(made.get("drive_seconds"), None);
+    assert_eq!(made["phases"][0]["owner_refused"], json!({"journal": 2}));
+    assert_eq!(made["phases"][1]["owner_refused"], json!({}));
+    assert_eq!(made.get("owner_refused"), None);
+    assert_eq!(made["conditioned"], "once, at the begin of the boot");
+    assert_eq!(made["since_trim_bytes"], 1_u64 << 40);
+    assert_eq!(made["executable"], "test");
+    assert_eq!(made["beside_release"], "a release run of the pair");
+    let unsaid = "the load: a test executable states no beside_release";
+    assert_eq!(Said::checked(0, None), Err(unsaid.to_owned()));
+    assert_eq!(Said::checked(0, Some(Value::Null)), Err(unsaid.to_owned()));
     let spoiled = |edit: &dyn Fn(&mut Value)| {
         let mut report = report();
         edit(&mut report);
-        record(base.clone(), &report, &mut phases(), None)
+        record(base.clone(), &said(), &report, &mut phases(), None)
     };
     let differing = spoiled(&|report| report["ran"]["puts"] = json!(4)).unwrap();
     assert_eq!(
@@ -517,7 +528,10 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 7] = [
+    let refused: [&dyn Fn(&mut Value); 10] = [
+        &|report| report["owner_refused"] = json!([{}]),
+        &|report| report["owner_refused"] = json!([{}, 3]),
+        &|report| report["owner_refused"] = json!([{"journal": null}, {}]),
         &|report| report["drive_seconds"] = json!([1.5]),
         &|report| report["drive_seconds"] = json!([1.5, null]),
         &|report| report["store_ms"] = Value::Null,
@@ -529,20 +543,20 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     for (at, edit) in refused.into_iter().enumerate() {
         assert!(spoiled(edit).is_err(), "{at}");
     }
-    let cut = record(base, &report(), &mut phases(), Some("hits: late")).unwrap();
+    let cut = record(base, &said(), &report(), &mut phases(), Some("hits: late")).unwrap();
     assert_eq!(
         (&cut["exit"], &cut["cut"]),
         (&json!(1), &json!("hits: late"))
     );
     let mut failed = phases();
     failed[1].failed = Some("late".to_owned());
-    let failed = record(Map::new(), &report(), &mut failed, None).unwrap();
+    let failed = record(Map::new(), &said(), &report(), &mut failed, None).unwrap();
     assert_eq!(failed["exit"], 1);
     let twice: Map<String, Value> = [("card".to_owned(), json!("left out"))]
         .into_iter()
         .collect();
     assert_eq!(
-        record(twice, &report(), &mut phases(), None),
+        record(twice, &said(), &report(), &mut phases(), None),
         Err("the record holds card twice".to_owned())
     );
 }
@@ -591,7 +605,7 @@ fn an_owner_whose_life_ends_ahead_of_the_stop_cuts_the_run() {
 }
 
 #[test]
-fn a_phase_states_a_fill_s_own_time_and_fails_past_one_copied_body_in_a_thousand() {
+fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither() {
     let mut load = load(4, Compare::Whole);
     let fills = Ask::Fills {
         pace: Pace::Closed,
@@ -617,7 +631,7 @@ fn a_phase_states_a_fill_s_own_time_and_fails_past_one_copied_body_in_a_thousand
     let mut one = state(1);
     assert_eq!((one.lead, one.offered, one.copied), (4, 1_000, 1));
     assert_eq!(one.failed, None);
-    let said = one.json(json!(3));
+    let said = one.json(json!(3), json!({}));
     let own = &said["fills_own"];
     assert_eq!(
         (&own[0]["count"], &own[1]["count"]),
@@ -628,9 +642,12 @@ fn a_phase_states_a_fill_s_own_time_and_fails_past_one_copied_body_in_a_thousand
         (&json!(200), &json!(5_000))
     );
     assert_eq!(said["fills_from_data"][0]["p99_ns"], 89_990);
+    let mut many = state(500);
+    assert_eq!((many.copied, many.failed.clone()), (500, None));
+    let said = many.json(json!(3), json!({}));
     assert_eq!(
-        state(2).failed.as_deref(),
-        Some("2 of 1000 fills had their bodies copied behind the READY")
+        (&said["copied"], &said["fills_offered"]),
+        (&json!(500), &json!(1_000))
     );
 }
 
@@ -669,4 +686,130 @@ fn an_answer_that_contradicts_its_send_fails_the_phase() {
         counted(pace, &sends, &good[..1]).failed,
         Some("the peer answered 1 of 2 sends".to_owned())
     );
+}
+
+fn said() -> Said {
+    Said::checked(1 << 40, Some(json!("a release run of the pair"))).expect("a test's words")
+}
+
+fn given(offset_us: u64, op: Op, key: u64, version: u64) -> Row {
+    let class = (key % 2) as usize;
+    Row {
+        offset_us: Some(offset_us),
+        request: Request {
+            op,
+            key,
+            version,
+            class,
+        },
+    }
+}
+
+#[test]
+fn a_given_phase_sends_its_rows_at_their_own_instants() {
+    let mut load = load(4, Compare::Whole);
+    let mut peer = Scripted::new(|_, index, send: &Planned| match index {
+        3 => answered(send, 2_000, 40_000),
+        _ => answered(send, 0, 40_000),
+    });
+    let rows = [
+        given(0, Op::Get, 1, 1),
+        given(250, Op::Get, 9, 1),
+        given(250, Op::Fill, 9, 1),
+        given(1_000, Op::Get, 2, 1),
+    ];
+    let steady = Ask::Given {
+        name: "steady",
+        sends: &rows,
+    };
+    let hits = Ask::Hits {
+        pace: Pace::Closed,
+        sends: 4,
+    };
+    let (mut tenure, ..) = ran(&mut load, &[Ask::Standing, steady, hits], &mut peer);
+    assert_eq!(
+        tenure.cut.as_deref(),
+        Some("steady: 1 of 4 sends began more than 1000 ns behind their planned instants")
+    );
+    let [lay, sent] = peer.offered.as_slice() else {
+        panic!("the run ends at its failed phase");
+    };
+    let at: Vec<u64> = sent.iter().map(|send| send.at).collect();
+    assert_eq!(at, [0, 250_000, 250_000, 1_000_000]);
+    let asked: Vec<(Op, [u8; 32])> = sent.iter().map(|send| (send.op, send.key)).collect();
+    let keys = [1, 9, 9, 2].map(key_bytes);
+    let ops = [Op::Get, Op::Get, Op::Fill, Op::Get];
+    assert_eq!(asked, ops.into_iter().zip(keys).collect::<Vec<_>>());
+    assert_eq!((sent[0].body, sent[3].body), (lay[1].body, lay[2].body));
+    let steady = &mut tenure.phases[1];
+    assert_eq!((steady.name, steady.pace), ("steady", Pace::Given));
+    assert_eq!((steady.offered, steady.ended, steady.late), (4, 4, 1));
+    assert_eq!(steady.gets[0].quantile(1_000), Some(42_000));
+    assert!(load.evicting());
+    let refused = [
+        [given(0, Op::Fill, 2, 1)],
+        [given(0, Op::Fill, 9, 2)],
+        [given(0, Op::Invalidate, 2, 1)],
+        [Row {
+            offset_us: None,
+            ..given(0, Op::Get, 1, 1)
+        }],
+    ];
+    for (at, sends) in refused.iter().enumerate() {
+        let name = "steady";
+        assert!(load.phase(Ask::Given { name, sends }).is_err(), "{at}");
+    }
+    let backward = [given(5, Op::Get, 1, 1), given(4, Op::Get, 2, 1)];
+    let backward = Ask::Given {
+        name: "steady",
+        sends: &backward,
+    };
+    assert!(load.phase(backward).is_err());
+}
+
+#[test]
+fn the_phases_variable_reads_each_phase_strictly() {
+    let named = |text: &'static str| {
+        let var = move |name: &str| (name == "KESTRIKE_CELL_LOADS").then(|| text.into());
+        Ask::named(&var)
+    };
+    let read = named("hits:closed:1000,fills:half:800:400:2,mix:nine-tenths:500000:100:0");
+    let asked = [
+        Ask::Hits {
+            pace: Pace::Closed,
+            sends: 1_000,
+        },
+        Ask::Fills {
+            pace: Pace::Half(800),
+            sends: 400,
+            passes: 2,
+        },
+        Ask::Mix {
+            pace: Pace::NineTenths(500_000),
+            sends: 100,
+            lead: 0,
+        },
+    ];
+    assert_eq!(read, Ok(asked.to_vec()));
+    assert_eq!(Ask::named(&|_| None), Ok(Vec::new()));
+    let refused = [
+        "",
+        "hits:closed:1000,",
+        "hits:closed",
+        "hits:closed:0",
+        "hits:closed:01",
+        "hits:closed:+1",
+        "hits:closed:1:2",
+        "hits:half:1000",
+        "hits:half:0:1000",
+        "hits:tenth:5:1000",
+        "fills:closed:1000",
+        "mix:closed:1000:",
+        "lay:closed:4",
+        "hits:closed:268435457",
+        "hits: closed:1",
+    ];
+    for text in refused {
+        assert!(named(text).is_err(), "{text}");
+    }
 }
