@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-body-check-hold-outlives-the-pass-and-an-old-epoch-counts-nothing",
+  "kind": "contract-change",
+  "changed": "verification/obligations.json gains the record body-check-hold-outlives-the-pass-and-an-old-epoch-counts-nothing with the Loom module body_check_model. The owner can hand the pass over an arrived PUT body to a checking thread (crates/kestrike/src/net/body_check/): it pushes a job with the hold of the packet's bytes, the thread runs the pass and pushes a verdict, and the owner takes the verdict in push order and then drops the hold. A verdict counts for a frame only under the key epoch that the job was pushed under.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "body-check-hold-outlives-the-pass-and-an-old-epoch-counts-nothing",
+    "reason": "The record states three orders and names the kernel and the control of each: a pop behind the slot's write, a hold that outlives the pass's last read, and a verdict of an old key epoch that authenticates nothing. The control of the hold must fail on Loom's conflict on the packet's custody cell; the checker's own panic at an empty hold does not pass for it."
+  }
+}
