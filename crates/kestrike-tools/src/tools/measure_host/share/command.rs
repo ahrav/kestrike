@@ -60,7 +60,8 @@ large object's second piece ahead of its first and the raw side writes in order,
 by that alone.
 A pair is void, by one word: absent, cut, late (a release other than 60 to 61 seconds behind the condition or
 a first request over 10 behind it), failed (more than 1 in 1,000 requests of the phase refused or failed),
-short (a side with under five seconds behind the burst, the cache's own fault where the raw side ran whole), idle (a drive under half of an even share, or a phase that counts nothing), band
+short (a side with under five seconds behind the burst, the cache's own fault where the raw side ran whole), idle (a drive under half of an even
+share, a phase that counts nothing, or a host whose steady had no get due while each owner was offered load), band
 (the raw side outside 0.85 to 1.15 of the ceiling or of the offered load), segment-untrusted (a clock that
 lost a segment in this pair, beside a whole side of the clock segment or scripted), or the word by which
 measure-host judge refused the cache's
@@ -70,7 +71,8 @@ sides' mean is outside 0.97 to 1.05 of the ceiling at saturation.
 A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
   unlike     sides, ceiling, series or builds of different settings, two metrics in one call, or a raw side
-             of half or ninety that left out a burst of its own, by its settled or its load_ahead_s
+             of half or ninety that left out a burst of its own, by its settled or its load_ahead_s; or
+             fills at saturation over several drives, whose two sides leave out unlike parts of the burst
   ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
              states a load_ahead_s under the series' burst_s, a count that takes in the rung's own
              warm-up, or a point that was paced, late, too short or left a drive idle

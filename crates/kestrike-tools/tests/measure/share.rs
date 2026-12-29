@@ -2156,6 +2156,76 @@ fn nine_void_pairs_leave_one_whole_pair_of_one_order_and_the_row_names_the_first
 }
 
 #[test]
+fn a_host_whose_steady_had_no_get_due_gives_no_figure_and_no_share() {
+    let undue: Edit = |name, text| match text.contains("\"extent\"") && name != "series" {
+        true => swapped(
+            text,
+            "\"extent\"",
+            "\"delivered\": {\"requests\": 0, \"ppm\": null}, \"extent\"",
+        ),
+        false => text,
+    };
+    for load in ["half", "saturation"] {
+        let (_, record) = judged(&edited("hit", load, undue));
+        assert_eq!(
+            states(&record, 0, 0),
+            ["no verdict", "no verdict"],
+            "{load}"
+        );
+        for figure in ["ratio", "bound", "share"] {
+            let path = format!("rows.0.builds.0.{figure}");
+            assert_eq!(*at(&record, &path), Value::Null, "{load}: {figure}");
+        }
+        stated(&record, &[("rows.0.builds.0.voids", "10")]);
+        let why = said(&record, "rows.0.builds.0.unjudged");
+        let first = "0 whole pairs, under 10; pair 1 is void first, as idle: ";
+        let reason = "had no get of steady due while each owner was offered load";
+        assert!(why.starts_with(first) && why.ends_with(reason), "{why}");
+        let own = at(&record, "series.0.voids.0.cache");
+        assert_eq!(*own, Value::Bool(true), "{load}");
+    }
+    let one: Edit = |_, text| {
+        text.replace(
+            "\"extent\"",
+            "\"delivered\": {\"requests\": 1, \"ppm\": 0}, \"extent\"",
+        )
+    };
+    let (_, record) = judged(&edited("hit", "saturation", one));
+    assert_eq!(
+        states(&record, 0, 0),
+        ["met", "met"],
+        "a share of 0 is a figure"
+    );
+}
+
+#[test]
+fn a_settled_count_of_fills_over_several_drives_is_refused_by_name() {
+    let seconds: Edit = |name, text| match name {
+        "ceiling-point" => {
+            let bytes = format!("\"burst_s\": null, \"burst_bytes\": {}", 40 * CEILING);
+            swapped(text, &bytes, "\"burst_s\": 20, \"burst_bytes\": null")
+        }
+        _ => text,
+    };
+    let over = |metric, load, edit| {
+        [Made {
+            drives: 2,
+            point_share: Some(1.0),
+            edit,
+            ..made(metric, load)
+        }]
+    };
+    let reasons = [
+        "over 2 drives",
+        "leaves out each drive's own part of the burst's bytes",
+        "the first bytes of all owners together",
+    ];
+    refused("unlike", &reasons, &over("fill", "saturation", seconds));
+    judged(&over("hit", "saturation", same));
+    judged(&[made("fill", "saturation")]);
+}
+
+#[test]
 fn a_fill_s_limit_reads_the_fills_in_flight_and_not_the_workload_s_concurrency() {
     let slow = |edit| {
         [Made {

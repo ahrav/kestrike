@@ -230,7 +230,14 @@ impl Series {
             _ => ("owners", record.number("latency.count")?),
         };
         let nothing = (counted == 0).then(|| format!("{} counts nothing in {phase}", record.name));
+        let undue = matches!(record.at("delivered.ppm"), Ok(Value::Null)).then(|| {
+            format!(
+                "{} had no get of steady due while each owner was offered load",
+                record.name
+            )
+        });
         let idle = idle(record, &format!("{phase}.{owners}"))?.or(nothing);
+        let idle = idle.or(undue);
         Ok(idle.map(|why| fault("idle", why, true)))
     }
 
@@ -429,6 +436,15 @@ impl Series {
                  {PAIRS_LEAST} are the least"
             );
             return Err(refusal("count", why));
+        }
+        let drives = self.sweeps.len();
+        if (self.metric, self.load) == (Metric::Fill, Load::Saturation) && drives > 1 {
+            let why = format!(
+                "a fill at saturation over {drives} drives: the raw side leaves out each drive's \
+                 own part of the burst's bytes and the cache side the first bytes of all owners \
+                 together, so an owner that lags is counted inside its own drive's burst"
+            );
+            return Err(refusal("unlike", why));
         }
         self.ordered()?;
         self.distinct()?;
