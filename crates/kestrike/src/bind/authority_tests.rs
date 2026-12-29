@@ -8678,3 +8678,66 @@ fn the_path_rule_refuses_a_directory_put_back_at_its_path_behind_a_walk_that_rea
          parent's path while the walk read it"
     );
 }
+
+/// The rule judges owner and mode on the descriptor its walk holds and reads neither by the path's name. An
+/// act at the walk's open of the state directory moves that directory aside and puts another of the same user
+/// at its path. Where the walk opened a directory of mode 0700 and one of mode 0755 stands at the path behind
+/// it, the rule admits, and the directory it returns is the one the walk opened. Where the walk opened one of
+/// mode 0750, which the walk admits as an entry, and one of mode 0700 stands at the path behind it, the rule
+/// refuses. A rule that read the mode by the path's name behind its walk would refuse the first and admit the
+/// second. The case calls `admitted_directory` and not the path rule over it: that rule's comparison of the
+/// path's own entry with the walk's directory refuses both readings, wherever the mode was read.
+#[test]
+fn the_rule_judges_owner_and_mode_on_the_directory_its_walk_opened() {
+    use std::os::unix::fs::DirBuilderExt;
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let base = crate::scratch::own_dir(&states(owner), "judged-on-the-walk", 0o700);
+    let base = fs::canonicalize(base).unwrap();
+    let (state, other, aside) = (base.join("state"), base.join("other"), base.join("aside"));
+    let place = |entry: fs::Metadata| (entry.dev(), entry.ino());
+    let judged = |walked: u32, named: u32| {
+        for (directory, mode) in [(&state, walked), (&other, named)] {
+            fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+            fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let opened = place(fs::metadata(&state).unwrap());
+        let (at, from, to, put) = (state.clone(), state.clone(), aside.clone(), other.clone());
+        let mut act = Some(move || {
+            fs::rename(&from, &to).unwrap();
+            fs::rename(&put, &from).unwrap();
+        });
+        super::binder::OPENED.set(Some(Box::new(move |entry: &Path| {
+            if entry == at {
+                act.take().into_iter().for_each(|act| act());
+            }
+        })));
+        let admitted = super::authority::admitted_directory(&state);
+        super::binder::OPENED.set(None);
+        let admitted =
+            admitted.map(|(owner, held)| (owner, place(held.metadata().unwrap()) == opened));
+        let at_the_path = fs::metadata(&state).map(|entry| entry.mode() & 0o777).ok();
+        let moved = fs::metadata(&aside)
+            .map(|entry| place(entry) == opened)
+            .ok();
+        for directory in [&state, &aside] {
+            fs::remove_dir(directory).unwrap();
+        }
+        (admitted, at_the_path, moved)
+    };
+    let (private_walked, shared_named, first_moved) = judged(0o700, 0o755);
+    let (shared_walked, private_named, second_moved) = judged(0o750, 0o700);
+    fs::remove_dir(&base).unwrap();
+    assert_eq!(
+        (shared_named, first_moved, private_named, second_moved),
+        (Some(0o755), Some(true), Some(0o700), Some(true)),
+        "the premise: (the mode of the directory at the path behind the first walk, the directory that walk \
+         opened stands aside, the same two behind the second walk)"
+    );
+    assert_eq!(
+        (private_walked, shared_walked),
+        (Ok((owner, true)), Err(AdmissionError::StateDirectory)),
+        "(the rule where its walk opened a directory of mode 0700 and one of mode 0755 stands at the path \
+         behind it, with whether it returns the directory the walk opened; the rule where its walk opened \
+         one of mode 0750 and one of mode 0700 stands at the path behind it)"
+    );
+}
