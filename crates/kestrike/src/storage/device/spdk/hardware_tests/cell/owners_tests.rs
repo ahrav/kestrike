@@ -362,7 +362,6 @@ impl Ranges for Simulated {
         owner: &Member,
         lease: Lease<'_, '_, '_, TestPlatform, Seat>,
     ) -> (Result<Report, String>, Option<DeviceStopped>) {
-        let _supplied = crate::storage::device::assume_supplies(DeviceKind::Nvme);
         let setup = self.setups[at]
             .lock()
             .unwrap_or_else(PoisonError::into_inner);

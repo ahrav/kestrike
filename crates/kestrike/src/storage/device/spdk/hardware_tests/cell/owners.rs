@@ -25,6 +25,7 @@ use crate::host::owners::{Holding, Owned as Range, Owners, Ran};
 use crate::host::several::{self, Serial, Serialized, guarded};
 use crate::host::time_namespace::Source;
 use crate::native::{ArenaRegistration, DeviceStopped, Watchdog};
+use crate::storage::device::assume_label;
 use crate::storage::{
     BootClock, BufferArena, CpuSet, EngineBudget, PROOF_BOUND_US, PhysicalClock, Platform,
     ServingClock, Storage, Turn,
@@ -324,6 +325,9 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> owner_body::Tenure<(), ()> {
         let (at, owner) = (held.owner, &self.owners[held.owner]);
+        // The serving gate reads the selection of a single-reach kind from the calling thread, and the command's own
+        // selection stands on the thread that holds the drive.
+        let _selected = assume_label(owner.plan.mapped().kind);
         let quiet = Quiet(self, at);
         let budget = (owner.budget.lock().unwrap_or_else(PoisonError::into_inner)).take();
         let (lived, proof) = match budget {
@@ -756,15 +760,15 @@ fn sums(lives: &[(Tenure<Report>, Vec<Round>)]) -> Vec<Value> {
         .collect()
 }
 
+/// Gives an owner's part of the record, and whether that part stands.
+pub(super) type Made<'m> = &'m mut dyn FnMut(usize, Tenure<Report>) -> (bool, Value);
+
 /// The record of one process: the part that `made` gives of each owner, and what the owners share. It says whether each owner's part
 /// stands, every end was clean and the controller read off ahead of the return of each arena.
 pub(super) fn record(
     mut served: Served,
     owners: &[Member],
-    (seats, made): (
-        &Value,
-        &mut dyn FnMut(usize, Tenure<Report>) -> (bool, Value),
-    ),
+    (seats, made): (&Value, Made<'_>),
     (shared_medium, closed): (&str, &Result<(), String>),
 ) -> (bool, Value) {
     let returned = served.off_ahead_of_each_arena();
