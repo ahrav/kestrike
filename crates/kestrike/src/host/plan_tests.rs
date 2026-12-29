@@ -986,25 +986,26 @@ fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_twice_that_on_an_in
         assert_eq!((share.interval, share.owners), (1_000_000, 1), "{entry:?}");
         let plane = Plane(Box::new(fresh_tests::plane()));
         let serving = plan.serving(plane, config.periods, hosted(&plan, &Rc::default()));
-        let (capture, _, _) = serving.capture.expect("the plan gives a capture policy");
-        (share.bytes, capture.paced_unit_ns, capture.fast_unit_ns)
+        let (capture, _, shape) = serving.capture.expect("the plan gives a capture policy");
+        let intervals = (capture.paced_unit_ns, capture.fast_unit_ns);
+        (share.bytes, intervals.0, intervals.1, shape.spread_unit_ns)
     };
     assert_eq!(
         paced(Some(mapped(DeviceKind::Nvme))),
-        (200_000_000, 40_960, 20_480)
+        (200_000_000, 40_960, 20_480, 0)
     );
     for entry in [None, Some(mapped(DeviceKind::Ebs))] {
         assert_eq!(
             paced(entry.clone()),
-            (67_108_864, 122_071, 30_518),
+            (67_108_864, 122_071, 30_518, 0),
             "{entry:?}: 8,192 bytes over 256 MiB a second are 30,517.6 ns"
         );
     }
     for entry in [Some(mapped(DeviceKind::Hdd)), Some(direct_hdd())] {
         assert_eq!(
             paced(entry.clone()),
-            (67_108_864, 122_071, 122_071),
-            "{entry:?}"
+            (67_108_864, 122_071, 122_071, 3_906_250),
+            "{entry:?}: 8,192 bytes over 2 MiB a second are 3,906,250 ns where nothing waits for the pass"
         );
     }
 }

@@ -1023,6 +1023,16 @@ impl AttachShape {
         }
     }
 
+    /// The bytes a second that a capture pass on `kind` takes while nothing waits for it, or `None` where it takes
+    /// [`pass_share`](Self::pass_share). A rotating volume carries 500 commands a second to another place than the last,
+    /// and a load of fills at nine tenths of its rate leaves some 40: a pass at 64 MiB a second makes 366 in one burst.
+    pub(crate) const fn pass_spread(kind: DeviceKind) -> Option<u64> {
+        match kind {
+            DeviceKind::Hdd => Some(2 << 20),
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
     /// The units and the object slots that removals on a device of `kind` hold until the store acknowledges a
     /// certified end above them, over a payload of `units` units and `slots` slots: what the kind's greatest rate of
     /// removals retires in [`Rest::WAIT_MS`] milliseconds, and at most one part in [`Rest::SHARE`] of each count.
@@ -1463,6 +1473,8 @@ mod tests {
             assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
         }
         assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 268_435_456));
+        let spread = rows.map(|(kind, _)| AttachShape::pass_spread(kind));
+        assert_eq!(spread, [None, None, Some(2_097_152)]);
     }
 
     #[test]

@@ -526,6 +526,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(shared),
         crate::storage::AttachShape::SHARED_PASS.0 >> 20
     ));
+    let spread = crate::storage::AttachShape::pass_spread(DeviceKind::Hdd).unwrap();
+    let spread_ns = super::super::unit_ns(spread);
+    page.states(&format!(
+        "Any other pass there takes {} MiB a second, one unit each {} nanoseconds: {} s for {} entries, and above \
+         {} entries longer than the capture ceiling.",
+        spread >> 20,
+        grouped(spread_ns),
+        410_000_u64.div_ceil(unit_entries) * spread_ns / 1_000_000_000,
+        grouped(410_000),
+        grouped(super::super::CAPTURE_CEILING_NS / spread_ns * unit_entries),
+    ));
     page.states(&format!(
         "Above {} entries its paced writes alone pass the roll cap of {} seconds.",
         grouped(super::super::ROLL_PASS_ENTRIES),
@@ -2935,10 +2946,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         paced / 1_000_000
     ));
     page.states(&format!(
-        "On a rotating disk the pressed rate is the paced one. On an EBS volume a pass goes on at twice its \
-         share once the journal has less than half of its region left to its capacity, and at {} MiB a \
+        "On a rotating disk a pressed pass goes at {} MiB a second and one that nothing presses or waits for at \
+         {}. On an EBS volume a pass goes on at twice its share once the journal has less than half of its region left to its capacity, and at {} MiB a \
          second, four times its share, once it has less than a quarter left or at most the blocks a paced \
          pass lets in.",
+        crate::storage::AttachShape::pass_share(DeviceKind::Hdd).1 >> 20,
+        crate::storage::AttachShape::pass_spread(DeviceKind::Hdd).unwrap() >> 20,
         crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1 >> 20
     ));
     assert_eq!(

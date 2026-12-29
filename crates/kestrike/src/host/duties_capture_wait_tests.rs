@@ -397,6 +397,60 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
     );
 }
 
+/// Runs a tenure of two passes under a policy that spreads a pass, and returns the turns on which each held a unit
+/// write to stage. The first pass publishes the tenure's first checkpoint. With `roll` a roll falls due on the
+/// second pass's fifth such turn.
+fn turns_of_two_spread_passes(roll: bool) -> [u64; 2] {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let policy = policy_every(NEVER).spreading(INTERVALS.0);
+        let duties = step_duties_on(&stage, stage.store.clone(), Some(policy), 2 * ROUND_US);
+        let cap = crate::failover::planned::Deadline::new(10_000_000).unwrap();
+        let mut duties = duties.rolling(cap, u64::MAX);
+        duties.period_only = true;
+        let storage = stage.storage;
+        let mut turns = [0_u64; 2];
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let opened = duties.open == Open::Opened;
+                let capture = duties.capture.as_mut().unwrap();
+                assert_eq!(capture.abandoned, 0);
+                let pass = capture.published as usize;
+                if pass == 2 {
+                    ended.set(true);
+                } else if staging(&capture.pass).is_some() {
+                    turns[pass] += 1;
+                    duties.roll_due |= roll && turns[1] == 5;
+                } else if opened && matches!(capture.pass, Pass::Idle) {
+                    let appended = storage.probe_append(now * 1_000);
+                    assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                    capture.policy.changed_bytes(u64::MAX);
+                }
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        turns
+    })
+}
+
+#[test]
+fn a_pass_spreads_over_its_long_interval_unless_the_first_publication_or_a_roll_waits_for_it() {
+    let [first, second] = turns_of_two_spread_passes(false);
+    assert!(first < 10, "the first publication: {first}");
+    assert!(second >= 40, "nothing waits: {second}");
+    let [first, second] = turns_of_two_spread_passes(true);
+    assert!(first < 10, "the first publication: {first}");
+    assert!((5..15).contains(&second), "a roll waits: {second}");
+}
+
 /// The time ceiling of the capture policy an owner's plan builds, on the turn clock.
 const CEILING_US: u64 = 60_000_000;
 /// What the turn clock advances on each turn of the span in which records arrive and keep the pass's first unit
