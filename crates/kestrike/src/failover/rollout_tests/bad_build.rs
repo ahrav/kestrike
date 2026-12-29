@@ -14,6 +14,7 @@ enum Build {
     Rolls { every_us: u64 },
     Ends { after_us: u64 },
     NeverServes,
+    NamesNone,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +38,7 @@ struct Told {
     halt: Option<Reason>,
     reached: usize,
     done: usize,
+    alarmed: bool,
 }
 
 impl Zone {
@@ -95,9 +97,10 @@ impl Zone {
                 let (end_us, ended) = match build {
                     Build::Ends { after_us } => (opened_us + after_us, Ended::Fault),
                     Build::Rolls { every_us } => (opened_us + every_us, Ended::Rerun),
-                    Build::Good | Build::NeverServes => (u64::MAX, Ended::Rerun),
+                    _ => (u64::MAX, Ended::Rerun),
                 };
-                let named_us = if named { u64::MAX } else { opened_us + NAMED };
+                let names = !named && build != Build::NamesNone;
+                let named_us = if names { opened_us + NAMED } else { u64::MAX };
                 if named_us.min(end_us) > now_us {
                     return false;
                 }
@@ -163,9 +166,10 @@ impl Zone {
 
     fn wave(&mut self, ticks: usize) -> Told {
         let mut commands = vec![lasting(A)];
-        let mut done = 0;
+        let (mut done, mut alarmed) = (0, false);
         for _ in 0..ticks {
             let read = self.tick(std::mem::take(&mut commands));
+            alarmed |= read.hold_alarm;
             if read.state == State::Halted {
                 break;
             }
@@ -179,6 +183,7 @@ impl Zone {
             halt: self.gate.halt(),
             reached: reached.count(),
             done,
+            alarmed,
         }
     }
 }
@@ -193,28 +198,31 @@ fn lasting(color: Color) -> Command {
 
 #[test]
 fn a_build_whose_owners_end_halts_the_wave_and_one_whose_owners_roll_does_not() {
-    let told = |halt, reached, done| Told {
+    let told = |halt, reached, done, alarmed| Told {
         halt,
         reached,
         done,
+        alarmed,
     };
     let ended = Some(Reason::OwnerEnded);
+    let late = Some(Reason::ProgressUnverified);
     let after = |seconds: u64| Build::Ends {
         after_us: seconds * S,
     };
+    let every = |seconds: u64| Build::Rolls {
+        every_us: seconds * S,
+    };
     for (build, first, wanted) in [
-        (Build::Good, 1, told(None, 0, 2)),
-        (Build::Rolls { every_us: 70 * S }, 1, told(None, 24, 2)),
-        (Build::Rolls { every_us: 10 * S }, 1, told(None, 1, 0)),
-        (after(100), 1, told(ended, 7, 0)),
-        (after(30), 1, told(ended, 1, 0)),
-        (after(30), 2, told(ended, 3, 0)),
-        (after(12), 2, told(ended, 2, 0)),
-        (
-            Build::NeverServes,
-            2,
-            told(Some(Reason::ProgressUnverified), 1, 0),
-        ),
+        (Build::Good, 1, told(None, 0, 2, false)),
+        (every(70), 1, told(None, 24, 2, false)),
+        (every(10), 1, told(None, 1, 0, true)),
+        (after(100), 1, told(ended, 7, 0, false)),
+        (after(30), 1, told(ended, 1, 0, false)),
+        (after(30), 2, told(ended, 3, 0, false)),
+        (after(12), 2, told(ended, 2, 0, false)),
+        (Build::NeverServes, 2, told(late, 1, 0, true)),
+        (Build::NamesNone, 1, told(None, 1, 0, true)),
+        (Build::NamesNone, 2, told(None, 11, 0, true)),
     ] {
         let mut zone = Zone::new(build, first);
         assert_eq!(zone.wave(400), wanted, "{build:?} from restart {first}");
