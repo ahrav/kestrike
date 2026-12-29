@@ -383,7 +383,15 @@ has left, and the units of one pass more behind a cut outside that reach,
 are written inside 10 seconds, beside the walk of the pool's slots. Above
 the first count of its device kind a pass's paced writes alone take longer,
 so a request received at such a pass's start, over a cut outside that
-reach, ends `resumed-deadline`. An
+reach, ends `resumed-deadline`. The walk and the publication take their part
+of the same 10 seconds, so a request that runs a pass of its own ends inside
+its cap under a lower count: on an NVMe device, whose walk visits 410 slots
+a turn of the owner there, some 9.7 million entries at a turn of 10
+microseconds and some 8.0 million at 100. In runs of another session on a
+simulated NVMe device at a turn of 10 microseconds, one run each, the pass
+of such a request published 10.31 s behind the request over 10,004,160
+entries, where the request had ended `resumed-deadline` at its cap, and over
+8,010,064 entries the request ended planned in 8.24 s. An
 operator reads that status in the owner's `entries.exit.status` and sends
 the request again, and a wave halts `resumed-twice` where the second
 resumes too
@@ -458,9 +466,9 @@ left in 8.1 s. One with 18.1 s left ended `resumed-deadline` at 10 s with
 its fills open. Under the same journal a request waited 4.7 s for the pass
 under way, stopped fills for 5.3 s inside its own pass and ended
 `resumed-deadline`; the request sent again at that resume ended planned
-4.8 s later with no further pass, 14.8 s from the first. So under the
-NVMe device's first count each request that ran ended inside its cap, and
-above it a request ends where no pass is owed or the pass's rest fits;
+4.8 s later with no further pass, 14.8 s from the first. So at 8,000,000
+keys each request that ran ended inside its cap, and at 20,000,000 a request
+ends where no pass is owed or the pass's rest fits;
 where it does not, the shard goes on and the operator sends the request
 again, which ended it in the row that ran. The start behind each exit
 opened warm, and so did the start behind a kill of the owner at a resume
@@ -1248,10 +1256,12 @@ keeps the layout of its first start and no start lays one out again. A
 build from before those slots lays out `keys_max` and 64 entries alone.
 Over a volume that holds the slots above them its start ends refused ahead
 of every write. Its words name a `keys_max` of the record's entries less
-64 where the record's delta region stands at a limit that build admits,
-from 16,384 keys on `nvme` and `hdd` and from 4,096 on `ebs`, and with that
+64 where the record's delta region stands at a limit that build admits:
+on `nvme` and `hdd` at 4,096 keys and from 16,384 on, and on `ebs` from
+4,096 on. With that
 key it starts over the volume and keeps the slots of its removals among
-its keys. Below those keys its words say that no `keys_max` plans the
+its keys. At the other counts of 58 keys or more its words say that no
+`keys_max` plans the
 record, so a return to that build takes a new volume, which starts cold.
 
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to
@@ -2046,18 +2056,20 @@ Two rules for a planner follow from the two bounds:
   seconds, since the plan holds no answer time of a device. A roll that has
   not withdrawn the tenure inside 10 seconds resumes it in place.
 - **The time a suffix step takes bounds the changes a second.** A suffix
-  step reserves the log 256 blocks above its head, and
+  step reserves the log 2,048 blocks above its head, and
   the owner sends a step ahead of its period once the head stands within
-  128 blocks of the reserved end (`SUFFIX` in
+  1,024 blocks of the reserved end (`suffix_bounds` in
   `crates/kestrike/src/host/plan.rs`; `Duties::needed` in
-  `crates/kestrike/src/host/duties.rs`). In a delta region of fewer than
-  1,024 blocks the two counts are 64 and 32, and each 128 below reads 32
-  (`SUFFIX_SMALL`). A change that arrives alone takes
+  `crates/kestrike/src/host/duties.rs`). Those are the counts of a delta
+  region of 8,192 blocks or more. In a smaller one of 1,024 blocks or more
+  the two are 256 and 128 (`SUFFIX`), in one of fewer 64 and 32
+  (`SUFFIX_SMALL`), and each 1,024 below reads the second of the two. A
+  change that arrives alone takes
   a block, and the log admits a change only up to the reserved end. So
   from that step's submit until the log takes its new end the log admits at
-  most 128 such changes. That time holds the wait for the store lane, the
+  most 1,024 such changes. That time holds the wait for the store lane, the
   step's store request and the apply behind its commit, and an owner whose
-  changes arrive apart faster than about 128 in that time has the rest
+  changes arrive apart faster than about 1,024 in that time has the rest
   refused until the log takes the new end. `view_us` paces the steps where the step by need is held: behind
   an early step that stored nothing, and behind the second store error of a
   run, the next step waits for its period (`Duties::stepped`). No case
@@ -2531,8 +2543,11 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   about two thirds as many PUTs as its blocks; with objects of two
   lifetimes, down to about half.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
-  gives the reads that each shard adds to a tick of the reconciler, and
-  the rent of a zone's starts. Each
+  gives the reads that each shard adds to a tick of the reconciler, what
+  the owners ask of the table while objects change, and the capacity of one
+  start. An owner whose tenure takes its blocks again starts at no pace of
+  its changes. The count here is of owners whose every tenure meets a failed
+  write of its metadata area and so takes each block once. Each
   start writes every page of its shard
   ([Invalidated keys](#invalidated-keys)), so `N` owners whose tenures
   last `T` seconds ask the table `N x U / T` write units a second for
@@ -2543,8 +2558,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   provider's default quota for one table is 40,000 write units a second,
   by its quotas page as read on 28 December 2026, and it is adjustable: it
   carries the starts of 630 such owners on full pages and of 837 at three
-  quarters. Those tenures take each block once, so their starts follow the
+  quarters. Their starts follow the
   blocks, and at 54 blocks a second they ask
-  nine times as much ([Invalidated keys](#invalidated-keys)). An owner whose
-  tenure takes its blocks again starts at no pace of its changes.
+  nine times as much ([Invalidated keys](#invalidated-keys)).
   No store of a provider was called for these figures.

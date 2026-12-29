@@ -575,6 +575,31 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(super::super::ROLL_US * 1_000 / paced * unit_entries),
         grouped(ceiling_ns / paced * unit_entries)
     ));
+    let walked = u64::from(crate::storage::AttachShape::walk_slots(DeviceKind::Nvme));
+    let publication_ns = 70_000_000;
+    let pass_ns = |entries: u64, turn_ns: u64| {
+        let units = 1 + entries.div_ceil(unit_entries);
+        units * paced + entries.div_ceil(walked) * turn_ns + publication_ns
+    };
+    let cap_ns = super::super::ROLL_US * 1_000;
+    let hundred_thousands = |turn_ns: u64| {
+        let within = |entries: u64| pass_ns(entries, turn_ns) <= cap_ns;
+        (largest(within, 1 << 20, 1 << 24) + 50_000) / 100_000
+    };
+    assert_eq!(
+        (walked, pass_ns(10_004_160, 10_000) / 10_000_000),
+        (410, 1_030)
+    );
+    assert_eq!([10_000, 100_000].map(hundred_thousands), [97, 80]);
+    page.states(
+        "on an NVMe device, whose walk visits 410 slots a turn of the owner there, some 9.7 million entries at a \
+         turn of 10 microseconds and some 8.0 million at 100.",
+    );
+    page.states(
+        "the pass of such a request published 10.31 s behind the request over 10,004,160 entries, where the \
+         request had ended `resumed-deadline` at its cap, and over 8,010,064 entries the request ended planned \
+         in 8.24 s.",
+    );
     page.states(&format!(
         "a volume of more keys than {} bytes admit has no plan under an earlier build",
         grouped(ENGINE_BYTES)
@@ -2143,6 +2168,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (row.limits.uncertified, row.step, row.margin)
     );
     page.states(&format!(
+        "A suffix step reserves the log {} blocks above its head, and the owner sends a step ahead of its period \
+         once the head stands within {} blocks of the reserved end (`suffix_bounds` in \
+         `crates/kestrike/src/host/plan.rs`; `Duties::needed` in `crates/kestrike/src/host/duties.rs`). Those \
+         are the counts of a delta region of {} blocks or more. In a smaller one of {} blocks or more the two \
+         are {step} and {ahead} (`SUFFIX`), in one of fewer {} and {} (`SUFFIX_SMALL`)",
+        grouped(row.step),
+        grouped(row.margin),
+        grouped(held),
+        grouped(threshold),
+        small.step,
+        small.margin
+    ));
+    page.states(&format!(
         "A rotating disk holds {} and {} over such a region, with the step and the margin of an NVMe device, \
          and {above} and {waiting} over a smaller one of {} blocks or more.",
         grouped(turning.limits.uncertified),
@@ -3121,6 +3159,29 @@ fn the_sizing_page_states_the_plan_s_figures() {
          the one of its kind or the {} blocks that every volume held before a kind had a region of its own.",
         grouped(delta - 3)
     ));
+    let earlier_keys = |keys: u64, kind: DeviceKind| {
+        let record = local(keys, kind, false).layout();
+        let named = u64::from(record.entries) - 64;
+        let config = configured(64 * GIB, named, 1_024, ENGINE_BYTES).expect("the sizing configures");
+        let laid = |most| Plan::laid(&config, super::super::Form { most, top: false });
+        let limits = [super::super::JOURNAL_MAX, super::super::JOURNAL_LONG];
+        limits.iter().any(|most| laid(*most) == Some(record)).then_some(named)
+    };
+    for kind in [nvme, hdd] {
+        assert_eq!(
+            [57, 58, 4_095, 4_096, 4_097, 16_383, 16_384].map(|keys| earlier_keys(keys, kind)),
+            [Some(64), None, None, Some(4_356), None, None, Some(17_412)]
+        );
+    }
+    assert_eq!(
+        [57, 58, 4_095, 4_096, 4_097].map(|keys| earlier_keys(keys, DeviceKind::Ebs)),
+        [Some(64), None, None, Some(4_356), Some(4_357)]
+    );
+    page.states(
+        "Its words name a `keys_max` of the record's entries less 64 where the record's delta region stands at a \
+         limit that build admits: on `nvme` and `hdd` at 4,096 keys and from 16,384 on, and on `ebs` from 4,096 on.",
+    );
+    page.states("At the other counts of 58 keys or more its words say that no `keys_max` plans the record");
     let prefix = |earlier: bool| local(million, hdd, earlier).layout().units * unit;
     let charged = |kind, earlier| local(million, kind, earlier).allowance() as u64;
     let more = charged(hdd, false) - charged(hdd, true);
