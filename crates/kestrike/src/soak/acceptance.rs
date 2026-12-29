@@ -12,15 +12,15 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started_within,
-    startup_notice, torn_down,
+    Recorded, SPDK, core_below, frames_held, inspection_arena, owner_lock, recorded,
+    registration_refusal, release, started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
-    ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
-    write_signals_blocked,
+    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, NativeDma, Reserved,
+    Watchdog, pci_address, write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
@@ -172,21 +172,24 @@ pub const CORE_AT_ZERO: &str = "the hard limit of 0 bytes stays, since this proc
 #[derive(Debug, PartialEq, Eq)]
 pub enum Selected<T> {
     Ran(T),
-    /// `Version` takes precedence over `Help` and `Refused`.
+    /// `Version` takes precedence over `Help`, `FormatSet` and `Refused`.
     Version,
     /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
     Help,
     Clock,
-    /// `Refused` stores a lossy string conversion of the second word if the first is `--help` or `-h`, and of the
-    /// first word otherwise.
+    /// `FormatSet` requires `words` to contain exactly `format-set` as its sole element.
+    FormatSet,
+    /// `Refused` stores a lossy string conversion of the second word if the first is `--help`, `-h`,
+    /// `clock-reading` or `format-set`, and of the first word otherwise.
     Refused(String),
 }
 
-/// `selected` calls `limits_as_errors` before it reads `words`, and calls `soak` or `acceptance` only when `words`
-/// is empty.
+/// `selected` calls `limits_as_errors` before it reads `words`, and calls `selector`, and then `soak` or
+/// `acceptance`, only when `words` is empty: a command line that holds a word reads no selector and starts no
+/// mode.
 pub fn selected<T>(
     words: impl IntoIterator<Item = std::ffi::OsString>,
-    selector: Option<&std::ffi::OsStr>,
+    selector: impl FnOnce() -> Option<std::ffi::OsString>,
     soak: impl FnOnce() -> T,
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
 ) -> std::io::Result<Selected<T>> {
@@ -197,7 +200,7 @@ pub fn selected<T>(
 pub(super) fn selected_behind<T>(
     install: impl FnOnce() -> std::io::Result<()>,
     words: impl IntoIterator<Item = std::ffi::OsString>,
-    selector: Option<&std::ffi::OsStr>,
+    selector: impl FnOnce() -> Option<std::ffi::OsString>,
     soak: impl FnOnce() -> T,
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
 ) -> std::io::Result<Selected<T>> {
@@ -208,18 +211,24 @@ pub(super) fn selected_behind<T>(
     }
     let mut words = words.into_iter();
     let Some(first) = words.next() else {
-        return Ok(Selected::Ran(match selector {
+        return Ok(Selected::Ran(match selector() {
             None => soak(),
-            Some(selector) => acceptance(selector),
+            Some(selector) => acceptance(&selector),
         }));
     };
-    let help = first == "--help" || first == "-h";
-    let clock = first == "clock-reading";
-    Ok(match words.next() {
-        None if help => Selected::Help,
-        None if clock => Selected::Clock,
-        Some(second) if help || clock => Selected::Refused(second.to_string_lossy().into_owned()),
-        _ => Selected::Refused(first.to_string_lossy().into_owned()),
+    let word = if first == "--help" || first == "-h" {
+        Some(Selected::Help)
+    } else if first == "clock-reading" {
+        Some(Selected::Clock)
+    } else if first == "format-set" {
+        Some(Selected::FormatSet)
+    } else {
+        None
+    };
+    Ok(match (word, words.next()) {
+        (Some(word), None) => word,
+        (Some(_), Some(second)) => Selected::Refused(second.to_string_lossy().into_owned()),
+        (None, _) => Selected::Refused(first.to_string_lossy().into_owned()),
     })
 }
 
@@ -250,8 +259,10 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance,
         boot,
         nvme,
+        mark,
     } = recorded(host, lock)?;
     let device = Named::of(&nvme).map_err(|error| format!("mappings: {error:?}"))?;
+    let device = device.marked(mark);
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
@@ -293,7 +304,7 @@ pub(super) fn claimed(
     device: Named<'_>,
     out: &mut dyn Sink,
 ) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
-    DeviceClaim::acquire(host, device.entry()).map_err(|error| {
+    DeviceClaim::acquire_marked(host, device.entry(), device.mark()).map_err(|error| {
         let (judged, printed) = reported(out, provenance, device, Err(&error));
         printed.map(|()| judged)
     })
@@ -319,8 +330,9 @@ pub(super) fn opened(
         Err(ended) => return ended,
     };
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
+    frames_held(DmaObserved::read(&NativeDma), allow_no_iommu)?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
     let config = EnvConfig {
         core,
@@ -336,7 +348,7 @@ pub(super) fn opened(
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {}", error.refusal()),
+                registration_refusal(&error, allow_no_iommu),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),

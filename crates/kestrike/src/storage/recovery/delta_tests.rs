@@ -86,6 +86,33 @@ pub(crate) fn packed_at<'a>(
     units
 }
 
+pub(crate) fn packed_in<'a>(
+    command: u64,
+    first: Block,
+    records: impl IntoIterator<Item = (u64, &'a Record)>,
+) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let crc = Crc32c::detect();
+    let mut packer = Packer::default();
+    for (seq, record) in records {
+        let (kind, body) = record.body().unwrap();
+        push(&mut packer, seq, (kind, &body));
+    }
+    packer.seal();
+    let mut units = Vec::new();
+    while let Some(mut payload) = packer.sealed.pop_front() {
+        let lsn = first.lsn + units.len() as u64;
+        name(&mut payload, lsn - command);
+        units.push(seal(crc, Block { lsn, ..first }, &payload));
+    }
+    units
+}
+
+pub(crate) fn renamed(block: Block, command: u64, unit: &[u8]) -> Box<[u8; UNIT_LEN]> {
+    let mut payload = unit[UNIT_LEN - room()..].to_vec();
+    name(&mut payload, block.lsn - command);
+    seal(Crc32c::detect(), block, &payload)
+}
+
 pub(crate) fn packed_sectored(first: u64, records: &[Record]) -> Vec<Box<[u8; UNIT_LEN]>> {
     packed_sectored_from(first, 0, records)
 }
@@ -554,4 +581,118 @@ fn the_sealed_opener_reads_a_slice_of_another_length_than_one_unit_as_unread() {
         Err(BlockHole::Content),
         "a whole unit that holds no part"
     );
+}
+
+pub(crate) fn earlier_parts(payload: &[u8]) -> Result<usize, BlockHole> {
+    let u16_at = |at: usize| u16::from_le_bytes([payload[at], payload[at + 1]]);
+    let u64_at = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
+    let (total, mut at, mut open) = (usize::from(u16_at(8)), 10, false);
+    let mut last = None::<u64>;
+    for _ in 0..total {
+        if at + 16 > payload.len() {
+            return Err(BlockHole::Content);
+        }
+        let (kind, zero, len) = (payload[at], payload[at + 1], usize::from(u16_at(at + 2)));
+        let (seq, index, count) = (u64_at(at + 4), u16_at(at + 12), u16_at(at + 14));
+        if at + 16 + len > payload.len() {
+            return Err(BlockHole::Content);
+        }
+        let framed = zero == 0 && (1..=3).contains(&kind) && index < count && len != 0;
+        let continues = match last {
+            Some(last) => index == 0 && last.checked_add(1) == Some(seq),
+            None => seq == u64_at(0),
+        };
+        if open || !framed || !continues {
+            return Err(BlockHole::Content);
+        }
+        (open, last) = (index + 1 < count, Some(seq));
+        at += 16 + len;
+    }
+    let short = last.is_none() || open && at != payload.len();
+    if short || payload[at..].iter().any(|&byte| byte != 0) {
+        return Err(BlockHole::Content);
+    }
+    Ok(total)
+}
+
+#[test]
+fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_kind_and_in_both_encodings()
+ {
+    use crate::storage::device::BlockWrite::{Atomic, Sealed};
+    let crc = Crc32c::detect();
+    let block = block(70);
+    let earlier_damage = |below: bool, passed: bool, behind: Option<u64>, run: u64| {
+        below || passed || behind.is_some_and(|apart| apart >= run)
+    };
+    for write in [Atomic, Sealed] {
+        let mut packer = Packer::under(write);
+        for (seq, slot) in (0..).zip([1, 2, 3]) {
+            let (kind, body) = Record::Insert(wide(slot, 8 * slot as u64, 1))
+                .body()
+                .unwrap();
+            push(&mut packer, seq, (kind, &body));
+        }
+        packer.seal();
+        let payload = packer.sealed.pop_front().unwrap();
+        let mut today = [0; UNIT_LEN];
+        seal_under(crc, write, block, &payload, &mut today);
+        for distance in 0..COMMAND_BLOCKS {
+            let mut named = payload.clone();
+            name(&mut named, distance);
+            let mut unit = [0; UNIT_LEN];
+            seal_under(crc, write, block, &named, &mut unit);
+            assert_eq!(
+                unit == today,
+                distance == 0,
+                "{write:?}, distance {distance}"
+            );
+            assert_eq!(command(block.lsn, &unit), block.lsn - distance, "{write:?}");
+            assert!(
+                verifies(crc, write, block, SESSION, &unit),
+                "{write:?}, {distance}"
+            );
+            let mut opened = unit;
+            let parts = open(crc, write, block, SESSION, &mut opened, Vec::new());
+            assert_eq!(
+                parts.map(|parts| parts.len()),
+                Ok(3),
+                "{write:?}, {distance}"
+            );
+            let read = &opened[UNIT_LEN - room()..][..room_under(write)];
+            let earlier = earlier_parts(read);
+            match distance {
+                0 => assert_eq!(earlier, Ok(3), "{write:?}: a block of today's form"),
+                _ => {
+                    assert_eq!(earlier, Err(BlockHole::Content), "{write:?}, {distance}");
+                    for (kind, run) in [("ebs", 1), ("nvme", 1), ("hdd", 64)] {
+                        assert!(
+                            earlier_damage(false, true, None, run),
+                            "{kind}: a hole in a block that passed its identity and crc checks is damage"
+                        );
+                    }
+                }
+            }
+        }
+        for (lsn, stated) in [(70, COMMAND_BLOCKS), (70, 255), (3, 4), (0, 1)] {
+            let mut past = payload.clone();
+            past[9] = stated as u8;
+            let at = Block { lsn, ..block };
+            let mut unit = [0; UNIT_LEN];
+            seal_under(crc, write, at, &past, &mut unit);
+            assert!(verifies(crc, write, at, SESSION, &unit));
+            let parts = open(crc, write, at, SESSION, &mut unit, Vec::new());
+            assert_eq!(
+                parts.map(|parts| parts.len()),
+                Err(BlockHole::Content),
+                "{write:?}: a distance of {stated} at LSN {lsn}"
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "a command holds its blocks")]
+fn a_distance_of_64_blocks_is_named_by_no_writer() {
+    let mut payload = vec![0; room()];
+    name(&mut payload, COMMAND_BLOCKS);
 }

@@ -30,6 +30,7 @@ use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
 use crate::tools::measure_drive::{Plan, printed};
 use crate::tools::measure_raw_pair::behind::Behind;
+use crate::tools::measure_raw_pair::plan::within_ceilings;
 use crate::verify_receipts::{DESCRIPTORS, open_followed};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
@@ -138,7 +139,8 @@ classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fil
 Beside a driver's file a workload file is refused at exit 1, beside --plan and without it,
 where one of its object_bytes or of its metadata_bytes stands above 4,294,967,296, the most
 bytes a driver's plan holds for a size: no driver ran such a workload, and the command derives
-no cap for it.
+no cap for it. Beside a samples file of either form a workload file whose sizes.volume_gib is
+above 95 or whose rates.requests_per_second is above 13,900 is refused at exit 1.
 Beside each latency line it prints from a driver's file the command writes one note on standard
 error that names the row and the phase steady and states how far the client's counter
 fetch.get_retries rose over the phase, its closing reading less its opening one, or the word
@@ -529,12 +531,14 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
 ///
 /// # Errors
 ///
-/// The reason of an input refused or unread, or of a record not written.
+/// The reason of an input refused or unread, a workload file above the span's or the rate's
+/// ceiling among them, or of a record not written.
 fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
         .map_err(|refusal| named(&asked.workload, refusal.to_string()))?;
+    within_ceilings(&workload).map_err(|reason| named(&asked.workload, reason))?;
     let targets = match &asked.targets {
         Some(path) => {
             let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind());
@@ -647,8 +651,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     // it, so no computation of the run stands between a record that is linked and the return.
     if let Some(path) = &asked.record {
         let text = record::text(&workload, &run, &taken, plan.as_deref(), wire);
-        let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
-        created(path, write, File::sync_all, linked, File::metadata)?;
+        published(path, &text)?;
     }
     Ok((ended, observed))
 }
@@ -738,6 +741,11 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
             "the plan holds bytes behind its seventh line".to_owned(),
         )),
     }
+}
+
+pub(crate) fn published(path: &Path, text: &str) -> Result<(), String> {
+    let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
+    created(path, write, File::sync_all, linked, File::metadata)
 }
 
 /// Publishes the record at `path`, which holds no entry: the record's directory is opened once

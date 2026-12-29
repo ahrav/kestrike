@@ -12,18 +12,20 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::agent::tests::{answer, directory, keys, reader_key, reporting, slices};
 use super::agent::{Agent, Inputs, Outputs, RESTART_GRACE_US, STALE_US, Synced};
 use super::duties::tests::{periods, records};
-use super::duties::{Duties, Linked, Records};
+use super::duties::{Duties, Linked, Records, STATUS_US};
 use super::fencer_tests::fencer_of;
+use super::incarnation::tests::{Slow, Watched};
 use super::inputs_tests::inputs_of;
 use super::lane::Lane;
 use super::lane::tests::bounds as suffix_bounds;
 use super::link::tests::run;
-use super::link::{Inbound, Link, Status};
-use super::recover::{Recovery, Role, Signals, role, stand_by};
+use super::link::{Inbound, Link, Status, StatusCell};
+use super::recover::{Recovery, Role, Signals, gaining, role, stand_by};
 use super::recover_tests::{Identity, restarted_over};
 use super::serve::loop_tests::{
     CLIENT_END, OWNER_END, ROUND_US, Rounds, Stage, TestOwner, staged_by, staged_over,
@@ -36,6 +38,7 @@ use crate::failover::detect::beat;
 use crate::failover::detect::host::{Reading, WatchBounds};
 use crate::failover::detect::tests::{DECLARED, SILENT, key, planted};
 use crate::failover::detect::{DetectBounds, Failure, Liveness};
+use crate::failover::fencing_tests::watched_start;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, Namespace, ShardRecord};
 use crate::failover::report::{
@@ -299,6 +302,22 @@ fn succeed_beside(
     standby: &mut Standby,
     beside: &mut dyn FnMut(u64, &Standby),
 ) -> Succeeded {
+    succeed_through(
+        &mut client(store),
+        (store, media),
+        registry,
+        standby,
+        beside,
+    )
+}
+
+fn succeed_through<S: Store>(
+    client: &mut Client<S, MemLog>,
+    (store, media): (&Shared, &Media),
+    registry: &Control,
+    standby: &mut Standby,
+    beside: &mut dyn FnMut(u64, &Standby),
+) -> Succeeded {
     let stop = AtomicBool::new(false);
     let periods = Cell::new(0);
     let link = standby.link;
@@ -324,7 +343,7 @@ fn succeed_beside(
                     &Source::INITIAL,
                 ),
                 (&inputs_of(c_host()), &instance, &mut |_, _, _, _| Ok(())),
-                (&mut client(store), &mut plane),
+                (client, &mut plane),
                 &stored_c(),
                 (
                     |_| panic!("the named standby persists nothing"),
@@ -477,6 +496,40 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     assert_eq!(succeeded.served, expected, "C serves the retained set");
     let next = role(&mut client(&store), shard(), &holder_of(a_host()));
     assert_eq!(next, Ok(Role::Unnamed), "A's next incarnation");
+}
+
+#[test]
+fn a_takeover_whose_fence_fenced_a_page_a_status_period_behind_its_begin_publishes_a_recovering_status_and_a_quicker_one_none()
+ {
+    for (call_us, phase) in [(STATUS_US, Phase::Recovering), (1, Phase::Standby)] {
+        let volume = warm_volume_certified(0);
+        let store = volume.0.clone();
+        let (registry, media, exit, _, mut standby) = serve_beside(volume, &store);
+        assert_eq!(exit, Exit::Stopped);
+        standby.fence = Some(store.clone());
+        let slow = Slow {
+            now_us: 0,
+            call_us,
+            throttles: 1,
+        };
+        let watched = Watched {
+            inner: store.clone(),
+            first: None,
+            slow: Some(slow),
+        };
+        let mut client = Client::open(watched, MemLog::default()).unwrap();
+        let both = (&store, &media);
+        let succeeded = succeed_through(&mut client, both, &registry, &mut standby, &mut |_, _| {});
+        assert_eq!(succeeded.exit, Exit::Stopped, "calls of {call_us} us");
+        assert_eq!(shard_now(&store).owner, c_host(), "calls of {call_us} us");
+        let last = standby.link.status.take().expect("a status");
+        assert_eq!(
+            (last.phase, last.run()),
+            (phase, run(3)),
+            "calls of {call_us} us"
+        );
+        assert_eq!(last.entry.is_none(), phase == Phase::Recovering);
+    }
 }
 
 /// The status A's agent turns over once A's process has stopped: a process of A's shard and volume that reports
@@ -632,6 +685,114 @@ fn a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominate
     let (nominations, bits) = unheld_park_turns(true);
     assert!(bits.iter().all(|healthy| *healthy), "a standing park");
     assert_eq!(nominations, 0, "a standing park");
+}
+
+const TURN_US: u64 = 100 * H;
+
+fn agent_turning_each(own: Host, store: &Shared) -> Agent {
+    let fast = watch_bounds();
+    let bounds = WatchBounds {
+        detect: DetectBounds {
+            h: TURN_US,
+            jitter: 100 * fast.detect.jitter,
+            peer_grace: 100 * fast.detect.peer_grace,
+            dwell: 100 * fast.detect.dwell,
+            ..fast.detect
+        },
+        arbiter: ArbiterBounds {
+            h: TURN_US,
+            holder_grace: 100 * fast.arbiter.holder_grace,
+            clock_age: 100 * fast.arbiter.clock_age,
+            dwell: 100 * fast.arbiter.dwell,
+            ..fast.arbiter
+        },
+        ..fast
+    };
+    let boot = super::agent::tests::boot_of(own);
+    let mut agent = Agent::new(
+        (&HostGate::qualified(), &Source::INITIAL),
+        (own, boot, 1_000),
+        bounds,
+        keys(own),
+        reporting(own, 3 * TURN_US),
+    )
+    .unwrap();
+    resync(&mut agent, store, 0);
+    agent
+}
+
+fn fence_statuses() -> (Vec<(u64, Status)>, u64) {
+    let recovering = Status::idle(shard(), volume_id(), run(2), Phase::Recovering);
+    let cell = StatusCell::default();
+    let mut publish = gaining(&cell, recovering);
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let (taken, log) = (cell.clone(), Arc::clone(&published));
+    let watch = move |begun_us: u64, at_us: u64| {
+        publish(begun_us, at_us);
+        if let Some(status) = taken.take() {
+            log.lock().unwrap().push((at_us - begun_us, status));
+        }
+    };
+    let (ended, end_us) = watched_start(1_024, (4_000, 400), Box::new(watch));
+    assert!(ended, "the fence ended refused at {end_us}");
+    let published = published.lock().unwrap().clone();
+    (published, end_us)
+}
+
+fn fence_turns(published: &[(u64, Status)], end_us: u64) -> (usize, Vec<bool>) {
+    let store = warm_volume_certified(0).0.clone();
+    let mut owner = Owner {
+        agent: agent_turning_each(a_host(), &store),
+        link: Box::leak(Box::default()),
+    };
+    let mut standby = Standby {
+        agent: agent_turning_each(c_host(), &store),
+        reading: DECLARED,
+        ..Standby::new(&store)
+    };
+    let starting = Status::idle(shard(), volume_id(), run(2), Phase::Starting);
+    let mut published = published.iter().peekable();
+    let mut bits = Vec::new();
+    for n in 1..=end_us / TURN_US + 1 {
+        let now = n * TURN_US;
+        let mut statuses: Vec<Status> = (n == 1).then_some(starting).into_iter().collect();
+        while let Some((_, status)) = published.next_if(|(at, _)| TURN_US + at <= now) {
+            statuses.push(*status);
+        }
+        let inputs = Inputs {
+            statuses: &statuses,
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        let out = owner.agent.turn(now, inputs);
+        (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+        bits.push(owner.agent.healthy(now));
+        standby.turn(now);
+    }
+    (standby.nominations.get(), bits)
+}
+
+#[test]
+fn a_fence_that_gains_for_102_s_keeps_its_host_healthy_and_its_standby_unnominated_and_one_with_no_status_is_nominated_past_the_grace()
+ {
+    let (published, end_us) = fence_statuses();
+    assert!((101_400_000..103_400_000).contains(&end_us), "{end_us}");
+    let gaps = published.windows(2).map(|pair| pair[1].0 - pair[0].0);
+    assert!(gaps.clone().all(|gap| gap >= STATUS_US), "{published:?}");
+    assert!(gaps.max().unwrap() < 2 * STATUS_US, "{published:?}");
+    let phases = published.iter().map(|(_, status)| status.phase);
+    assert!(phases.clone().all(|phase| phase == Phase::Recovering));
+    assert!((90..=102).contains(&phases.count()), "{}", published.len());
+
+    let (nominations, bits) = fence_turns(&published, end_us);
+    assert!(bits.iter().all(|healthy| *healthy), "a fence that gains");
+    assert_eq!(nominations, 0, "a fence that gains");
+
+    let (nominations, bits) = fence_turns(&[], end_us);
+    let silent_from = ((TURN_US + RESTART_GRACE_US) / TURN_US) as usize;
+    assert_eq!(bits.iter().position(|healthy| !healthy), Some(silent_from));
+    assert!(bits[silent_from..].iter().all(|healthy| !healthy));
+    assert!(nominations >= 1, "C's agent nominates A's target");
 }
 
 /// One GET of A's client: the object, the request, whether the client issued it after C's preempt, the network

@@ -3,19 +3,19 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 76 |
+| Revision | 86 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's check of the store table requires `{store_read_role}` for each run of step R1 whose rollback left the unit under another run's hold and for which no later checked start of that unit on that host is recorded. The record reads ahead of a removal from the list `disks` (step 3) require it as well. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's check of the store table requires `{store_read_role}` for each run of step R1 whose rollback left the unit under another run's hold and for which no later checked start of that unit on that host is recorded. The record reads ahead of a removal from the list `disks` (step 3) require it as well. `{host_change_record}`, with the right to read it, for each condition of steps 2 and 3 that rules out a mount, by the reading that [Parameters](README.md#parameters) states. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 and 126 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4 126`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. `status.json` prints those two fields as `part.hosts.silent` and `part.events.refused.tag` ([reading the reconciler status](README.md#reading-the-reconciler-status)); or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
 | Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_store}` for an overrun whose store reads took the tick's time ([a late status](#a-late-status)); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 2, a listing's `failed at Connect` beside a passing CLI listing; step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
-| Entry points | `enumeration-unlisted`, `status-absent`, `status-late` (ticket, this slug); the control-plane guide's rows `sources-unread`, `instances-unread` and `volumes-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`); `moved-unserved` (page, through the standby-capacity guide `RB-route-standby-capacity`), to step 3. |
+| Entry points | `enumeration-unlisted`, `status-absent`, `status-late`, `surveys-late` (ticket, this slug); the control-plane guide's rows `sources-unread`, `instances-unread` and `volumes-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`); `moved-unserved` (page, through the standby-capacity guide `RB-route-standby-capacity`), to step 3. |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
 ## What the code does
@@ -102,6 +102,14 @@
   output and names its cause on standard error, and a run that exits 5 names there the first failure of a
   listing that failed
   ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
+- The command `format-set` is no service and the unit never starts it. It reads no configuration, opens neither
+  the state directory nor the store table and sends no request: it prints on standard output the format set its
+  build declares, under the SHA-256 of the file the kernel started, which is the program's executable where it is started by its path, and in the form
+  `kestrike-inspect format-set` prints its own, and, once the program's startup is done, exits 0, or 2 where it could not read its executable, with no
+  set, where it could not write its set, and for a word behind `format-set`, with no set, except `--version` and
+  `-V`, which answer the version; where the startup cannot set the core limit or the file size signal's action, the program first writes that step's line to standard error, exits 1 once that write returns and prints no set, for this word as for every command. No step
+  of this runbook runs it
+  ([the reconciler guide](../../agents/reconciler.md#commands)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
   succession chain start again, and tick numbers count from 1. Each shard's count of owner changes, its marks and
   the latch of `moved-unserved` start again too
@@ -187,6 +195,7 @@
     reads `tick <n> took <d> us, longer than tick_us (<t> us)`, and [a late status](#a-late-status) tells it from the
     gap line and both from the `status_schema=<n>` line.
   - `status-late` fired beside a unit that is active: [a late status](#a-late-status) routes it.
+  - `surveys-late` fired: [a late status](#a-late-status) reads the run of late surveys.
   - A document that counts reads `refused` or `unread` under `directory_read.outcome`, beside a null
     `directory_version` and, where it lists a shard, rows that read `Unobserved` with source `Directory` or
     `Succession`: the loop refused, or could not read, the directory file it rereads at each tick (`fn read_directory` in
@@ -546,8 +555,17 @@
   principal lost an action. A listing that ran past
   `pages` in one of its describe actions, or past its deadline, rests on the setting or the provider's pace: EC2
   may return fewer items a page than it is asked for, and slow pages spend the listing's one deadline, so the
-  loop can fail where the CLI's listing and its counts pass. Compare the counts with what `pages` covers, name no
-  cause they do not show, and escalate to `{escalation_owner}` with the counts and the status lines. A run of
+  loop can fail where the CLI's listing and its counts pass. Compare the counts with what `pages` covers and name
+  no cause they do not show. While `complete.volumes` reads false the loop judges no volume,
+  and no alarm row tells of one that fails, whatever ended the listing: make
+  [the joined volume listings](README.md#joining-the-zones-two-volume-listings) under `{ec2_read_profile}`
+  first. Then escalate to `{escalation_owner}` with the counts, the status lines and each row of those listings
+  that reads state `error`, or status `impaired` or `warning`, with its volume ID. A `pages`
+  stop ends with a higher `pages` in `{config}` and a new start of the unit, and no step of this runbook makes
+  either: name the stop in the escalation. The owner of the unit's configuration raises `pages` by the copy, the
+  proposed file, the locks and the rename of [RB-census step 3](RB-census.md#step-3-raise-the-cap), and starts
+  the unit again: the service reads `{config}` at its
+  next start ([the reconciler guide](../../agents/reconciler.md#configuration-file)). A run of
   `verdict` that exits 5 shows one read of the volume listing that was incomplete, and its line of standard
   error names the first failure that read met. The line is the run's: it shows what a process of
   `{reconciler_user}` met on this host at the run, and the unit's own listing can have failed for another
@@ -588,7 +606,7 @@
   so each is read behind the entry it holds. Such a change moves with every entry made or removed in its
   directory, so this rule stops on an unrelated change there as well. Neither reading shows a mount made over a component, or taken
   off one, since the
-  start: where the host's change record does not rule one out, or a reading fails, `{config}` is not shown
+  start: where `{host_change_record}` does not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
   once ahead of the document read before the run, once behind that document and ahead of the run, and once
   behind the last document this comparison uses,
@@ -737,7 +755,7 @@
   `{config}` to have changed after the
   run as well where a component is a symbolic link, the name included, where one of those directories'
   changes reads at or above that reading less 1, where one of these readings fails, where a change is one that a
-  file server stamped and so no reading of the host's clock, and where the host's change record does
+  file server stamped and so no reading of the host's clock, and where `{host_change_record}` does
   not rule out a mount made over a component, or taken off one, since that reading. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
@@ -1057,8 +1075,8 @@
     (`ProtectHome=yes` and `PrivateTmp=yes` in `kestrike-reconciler.service`). They count only where neither
     path passes one of those five directories, where one reply of
     `systemctl show -p RootDirectory -p RootImage -p MountImages -p ExtensionImages -p ExtensionDirectories -p BindPaths -p BindReadOnlyPaths -p TemporaryFileSystem -p InaccessiblePaths kestrike-reconciler`
-    prints each of the nine with no value, so that the unit puts no other tree at a path, and where the host's
-    change record rules out a mount made over a component, or taken off one, since the start. Record the file's
+    prints each of the nine with no value, so that the unit puts no other tree at a path, and where
+    `{host_change_record}` rules out a mount made over a component, or taken off one, since the start. Record the file's
     device and inode with the readings (`sudo stat -c '%d:%i' -- <file>`) and read the pair again immediately
     ahead of the repair, which acts only on the same pair. Where a
     reading fails or shows anything else, or a step of the wall clock behind the start is not ruled out, the
@@ -1159,7 +1177,9 @@
       `report_period_us` at or below 3000000, the three seconds for which a host's agent seals one status
       of an owner (`STALE_US`). Its repair writes the period at which the zone's hosts seal their reports, in
       microseconds; where the hosts seal every three seconds or faster, keep the unit stopped and escalate to
-      `{escalation_owner}` with the line. `Name` and `Directory`
+      `{escalation_owner}` with the line. The check of `ReportPeriod` stands ahead of the check of `Tick`, so a
+      file whose period is at or below 3000000 reads `ReportPeriod` also where its `tick_us` is above the
+      period, as in a file with no `tick_us`, which takes 10 s. `Name` and `Directory`
       name the fields `name`
       and `directory`, whose change is no repair of this step. `Zero(PopulationCap)` names a field of
       `{config}` only where the file holds `population_cap`: with the field absent the cap is the directory
@@ -1432,7 +1452,7 @@
     on this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), so a false
     `complete.reports` does not show that the repair failed.
   - A running unit that prints no line (step 1): the silence by itself shows no stall. The run prints a tick's
-    status line behind that tick's publish, a tick makes its reads in series, and no deadline bounds a whole
+    status line behind that tick's publish, a tick makes its calls in series, and no deadline bounds a whole
     tick ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)): a tick of many shards
     under slow reads prints no status line for its whole length while each read answers. This branch reads
     `status.json` by step 1's rule, on what the journal proves of the file. Where the journal of the running
@@ -1530,7 +1550,9 @@
     with the line and the reply. `the watermark file has more than one hard link` and
     `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`: the branch below for exit 4 with the same
     text applies. `entity not found`: the name `watermark` holds another file than the one the service wrote,
-    which is a replaced file. `No such file or directory (os error 2)`: the name `watermark` is gone, which is
+    which is a replaced file. `invalid data`: the file `watermark` has another length than the service
+    gave it, so another writer cut it or lengthened it, and it can lack marks that the client raised: treat it as
+    a replaced file, whatever its link count reads. `No such file or directory (os error 2)`: the name `watermark` is gone, which is
     a lost file. Record the line whole with what each read printed. Another
     error, or no such line, as a build that prints none leaves it: the cause is not named, and the disk under
     `{state_dir}` is one cause among those above. The line names the first failed step of one write and rules
@@ -1557,8 +1579,12 @@
     the disk under `{state_dir}` where it named an error of the disk or no line stands;
     start once only when the original table is unchanged,
     `{state_dir}/watermark` is the file the service last wrote (no restore, snapshot or rename touched it since the
-    service started), and you have established, from the host's change record, that no mount covered the entry
-    since the service started. A readable file does not show this. Where the third condition stays open: keep the
+    service started), and you have established, from `{host_change_record}`, that no mount was made over the
+    entry or taken off it since the service started: the record covers the whole time from the service's start
+    to this reading, and no entry of that time names a mount made over, or taken off, `{state_dir}/watermark`,
+    `{state_dir}` or a directory above it, each by its resolved path where a component is a symbolic link.
+    A readable file does not show this. Where the third condition stays open, as on a host whose site keeps
+    no such record: keep the
     unit stopped and escalate to `{escalation_owner}` with the journal's line and the reading. A lost or replaced
     file, or a cause you cannot confirm:
     keep the unit stopped and follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file).
@@ -1567,8 +1593,8 @@
     bytes under that name too, so it refuses the file
     ([the reconciler guide](../../agents/reconciler.md#state-directory)). An exit 3 with `Log` whose file reads a
     link count above 1 arrives here too, and its start keeps the `Log` branch's three conditions: the original table
-    is unchanged, no restore, snapshot or rename touched the file since the service started, and the host's
-    change record shows that no mount covered the entry since the service started. The refused file
+    is unchanged, no restore, snapshot or rename touched the file since the service started, and
+    `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started. The refused file
     decodes and holds every raise the service recorded, so it is the watermark to keep: restore nothing, run no
     `init`, and leave the entry `{state_dir}/watermark` itself as it is. Read the count
     (`sudo stat -c %h {state_dir}/watermark`) and the file's mount point
@@ -1605,6 +1631,18 @@
     A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
     move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
     keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
+  - 4 with `the mount of the file /proc/thread-self/fd/<n>/. or of its directory could not be read`: the open
+    of `{state_dir}` itself was refused, ahead of the directory's lock, of the staging sweep and of every read of
+    an entry. The service opened the directory, then opened the path of that descriptor in its own thread's
+    descriptor table, `/proc/thread-self/fd/<n>/.`, and compared the two. The line ends with
+    `the path reached another directory than the held one` where the path led elsewhere, as under a mount over
+    `/proc/thread-self/fd` in the unit's mount namespace, and with the failure's own error where the path's open
+    or the comparison failed. The line opens with `state directory <path>:`, the configured directory, and
+    `<n>` is a descriptor number of the service's process: look it up in no shell. The line shows no fault of
+    `{state_dir}` or of an entry in it. A line of this form that ends with `Too many open files (os error 24)`
+    is this branch's and takes no start: read the unit's descriptor limit by the `Log` branch's command and
+    add the reply to the escalation. Restore nothing and run no `init`; keep the unit stopped and escalate to
+    `{escalation_owner}` with the journal's line.
   - 4 with
     `the file watermark.tmp stands on another mount (mount ID <m>) than its directory (mount ID <n>)` or
     `the kernel reports no mount ID for the file watermark.tmp or for its directory` as the cause of a kept
@@ -1632,19 +1670,24 @@
     and keep the unit stopped. The build that wrote the file reads it or names its damage
     ([the reconciler guide](../../agents/reconciler.md#state-directory)); this step installs no build, so
     escalate to `{escalation_owner}` with the journal's line.
-  - 4 with `kept the staging entry "<name>" in <directory>: <cause>;` and, behind it, an act that opens
-    `with the service stopped, move no kept staging entry` and ends `see RB-control-plane step 3`: the open's
+  - 4 with `kept the staging entry "<name>" in <directory>: <cause>;` and no branch above for the line: the
+    kept entry enters this branch, and the words of the line's act do not. This build's line prints, behind
+    the cause, an act that opens
+    `with the service stopped, move no kept staging entry` and ends `see RB-control-plane step 3`. The line of
+    an earlier build, as a kept executable that went back prints it, can end with another act for the same
+    state, one that says to move the entry among them: the act is this branch's and not the line's, and it
+    moves nothing. The open's
     sweep found an entry
     at the watermark's staging name, or under another spelling of it, that it could not show to be the
     service's own whole or empty leftover, and left that entry and the `watermark` as they stood
-    ([the reconciler guide](../../agents/reconciler.md#commands)). A kept line that ends otherwise is not this
-    branch's: one whose cause names a mount, one whose act opens `with the service stopped, keep the` and
-    one that names a format version of the `watermark` each go by their own branch above, and each moves
+    ([the reconciler guide](../../agents/reconciler.md#commands)). A kept line with a branch of its own above
+    goes by that branch: one whose cause names a mount, one whose act opens `with the service stopped, keep the`
+    and one that names a format version of the `watermark`, and each moves
     nothing. A kept line whose cause ends with `Too many open files (os error 24)` is this branch's, and no
     start follows it: a start needs the descriptors that the line says are gone. Keep the unit
     stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so. Each start
-    of the unit ends at exit 4 with this line while the entry stands, and this branch is the act the line
-    names. Move nothing:
+    of the unit ends at exit 4 with this line while the entry stands, and this branch is the act for
+    it. Move nothing:
     the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation moves an entry
     with `kestrike-bind --move-kept`, which takes a directory that holds a `bind.lock`, and this directory
     holds none. Escalate to `{escalation_owner}` with the journal's line.
@@ -1696,8 +1739,8 @@
     `{state_dir}` is read, moved or removed here: keep the unit stopped and escalate to `{escalation_owner}`
     with the line.
   - 4 with `Too many open files (os error 24)`, behind the path alone, behind the name of a status file, as
-    `status.json:`, or at the end of another cause than a kept staging entry's, whose branch stands
-    above: an open of the run met the unit's descriptor limit, at the start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
+    `status.json:`, or at the end of another cause than a kept staging entry's or the descriptor path's
+    (`/proc/thread-self/fd/<n>/.`), whose branches stand above: an open of the run met the unit's descriptor limit, at the start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
     the limit by the `Log` branch's command,
     `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, and the lines of the ended run
     ahead of the exit, as the branch below for any other exit status reads a run's own lines, by its
@@ -1953,14 +1996,18 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
   own length. Behind those words the line holds
   the time of each source's reads on the loop's clock,
-  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`
+  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`,
+  and it ends with `, store calls: <c>`
   ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)): `<i>` holds the instance
   listing with the reads of the directory file and of the hosts' reports ahead of it, `<v>` the volume
-  listing, `<s>` the tick's `<k>` store reads, a read that the tick sent a second time counted once for
-  each send, and `<w>` the tick's `<n>` watermark writes in `{state_dir}`, one behind each store read that raised
-  a mark. Where the tick sent store reads a second time, the line ends with `, second sends: <r>`, their
-  count. It shows which source took the tick's time and no cause
-  of it; a line that ends at `(<t> us)` is an earlier build's and names no source. A tick that stood still
+  listing, `<s>` the tick's `<c>` store calls, which sent `<k>` reads, up to 16 a call, a read that the tick
+  sent a second time counted once for
+  each send, and `<w>` the tick's `<n>` watermark writes in `{state_dir}`, one behind each store call whose
+  reads raised
+  a mark. Where the tick sent store reads a second time, the line holds `, second sends: <r>`, their
+  count, ahead of `, store calls: <c>`. It shows which source took the tick's time and no cause
+  of it; a line that ends at `(<t> us)` is an earlier build's and names no source, and a line that ends at
+  `<n> raises` or at `second sends: <r>` is an earlier build's, which sent one read a call. A tick that stood still
   prints the overrun line beside the line on no progress.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`: a slow publish. The
   publish of the tick's status files and the print of its lines took `<p>` behind the tick's reads, and the
@@ -2015,7 +2062,24 @@ the excess, and two publishes inside the window read late where the later status
 longer by more than the rest of the window. The unit's journal gives the loop's share alone: where the lines'
 times do not reach the window, the rest is the delivery's, which step 1's Deviation routes.
 
-An overrun of an active unit is by itself no ground for a stop, a start or a repair. This section reads only. It
+One overrun of an active unit is by itself no ground for a stop, a start or a repair. A run of them is a ground
+for the escalation that the items below name by the source that took the time: a step of the loop acts only within
+`tick_us` of its survey's time, so while each tick's survey takes `tick_us` or longer every step is discarded, and
+the zone takes no lost owner's shard over, replaces no standby and writes no end
+([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). The run reads as `overran` true on
+consecutive documents of one run and as the overrun line of each of those ticks. `overran` and the line's `<d>` hold
+the tick's whole time, the seal included, so the journal is no clock of the survey: a slow seal alone prints the
+line behind a survey in time, and a survey of exactly `tick_us` counts where the tick prints no line. The zone
+part holds the run: `part.surveys_late` counts the ticks in a row that made no step, by a survey of `tick_us` or
+longer or by an act that the loop refused as too late, and reads 0 in a new run and from a survey in time that
+follows no such refusal. The line's `<i>`, `<v>`, `<s>` and `<w>` say which source took the time. The row
+`surveys-late` fires on the status whose count reads above 2, so one late survey, or two in a row, raise
+nothing. `status-late` fires at the first status or evaluation instant more than its window behind the zone's
+last accepted status. What
+fires later is what the missing steps leave behind them, `enrolling-past-stuck-bound` and `shard-unserved` among
+them: in the loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store call, whose every survey outlasts
+its tick, raises `surveys-late` at tick 4, `no-standby-past-target` at tick 61, `enrolling-past-stuck-bound` at
+tick 96 and `shard-unserved` at tick 111 behind the loss of one host. This section reads only. It
 gives no start and no repair: each of those is step 3's, behind that step's read of the unit's holds
 under the unit's lock, immediately ahead of it, as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) states the rule.
@@ -2038,7 +2102,8 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   service still pages again for a volume that stays lost ([What the code does](#what-the-code-does)).
   Leave the unit running.
 - The unit is active and its ticks printed overrun lines, with or without lines on a slow publish, and neither
-  a gap line nor a line on no progress: the zone's ticks run long. Record each
+  a gap line nor a line on no progress: the zone's ticks run long, and a `surveys-late` ticket names this
+  item. Record `part.surveys_late` of the last document with its `tick`. Record each
   line whole and, from the document whose `tick` equals that line's `<n>`, `ended_us - observed_us`,
   `overran`, `complete` and the count of shard rows. Record each line `tick <n>: store: ...` of those ticks as
   well: the absence of that line shows that every store read of the tick answered, and `complete.store` true
@@ -2056,16 +2121,19 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   listings for `<v>`: where it is slow or fails as well, with no denial or throttle of the read profile,
   escalate to `{escalation_provider}`, and in every other case to `{escalation_owner}`, each with the lines
   and the CLI listing's time, as step 2's item on `failed at Exchange` goes.
-  Where `<s>` is the greatest, the store's reads took the time, and `<s>` divided by `<k>` is the mean time
-  of one store read of that tick. Escalate to `{escalation_store}` with the lines and that mean, as
+  Where `<s>` is the greatest, the store's reads took the time, and `<s>` divided by `<c>` is the mean time
+  of one store call of that tick, which sends up to 16 reads at once; on a line of an earlier build, which
+  prints no `<c>`, divide by `<k>`. Escalate to `{escalation_store}` with the lines and that mean, as
   [RB-store-degraded](RB-store-degraded.md) step 1 sends a fault of the store that its list does not name,
   and tell `{escalation_owner}`. `<k>` is the tick's own count: one read for the census, one for each shard
   whose row reads `Initial` and three for each other shard, so 3,001 for 1,000 shards with records, and the
-  added reads of [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) on top.
+  added reads of [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) on top. `<c>`
+  counts the calls that sent them, 190 for those 1,000 shards.
   Where `<w>` is the greatest, the watermark's writes took the time, and the store's table answered in
   `<s>`. Divide `<w>` by `<n>` first: the quotient is the mean time of one watermark write of that tick with
-  its sync. A tick raises a mark for
-  each shard record that changed, and the first tick behind `init` one for each shard record, so `<n>`
+  its sync. A tick makes one such write for
+  each call that read a shard record that changed, and the first tick behind `init` one for each call of
+  shard records, so `<n>`
   reads 0 on most ticks, and on that first tick `<w>` can be the greatest over a disk that answers in time.
   Where the mean is long, the disk under `{state_dir}` answers late: read `df -h {state_dir}` and
   `journalctl -k -n 100` for that disk. Escalate to `{escalation_owner}` with the lines, that mean and both

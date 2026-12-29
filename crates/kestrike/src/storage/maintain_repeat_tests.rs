@@ -260,7 +260,12 @@ fn a_busy_pool_gate_behind_the_second_victim_ends_the_stage_unfinished() {
         (2, 1, false, true),
         "{report:?}"
     );
-    assert_eq!(open(storage, &mut generous()).evicted, 3);
+    let behind = [(); 2].map(|()| open(storage, &mut generous()).evicted);
+    assert_eq!(
+        behind,
+        [2, 1],
+        "three free units are half of the mark, so the three victims the mark lacks leave two a call"
+    );
 }
 
 #[test]
@@ -283,7 +288,12 @@ fn a_busy_capture_mutex_behind_the_second_victim_ends_the_stage_with_no_third_se
         (2, 1, 2, false, true),
         "{report:?}"
     );
-    assert_eq!(open(storage, &mut generous()).evicted, 3);
+    let behind = [(); 2].map(|()| open(storage, &mut generous()).evicted);
+    assert_eq!(
+        behind,
+        [2, 1],
+        "three free units are half of the mark, so the three victims the mark lacks leave two a call"
+    );
 }
 
 #[test]
@@ -733,6 +743,7 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
         queue_blocks: QUEUE,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let own = Suffix {
         session,
@@ -1767,8 +1778,8 @@ fn the_newest_member_that_alone_fits_the_room_stays_and_each_call_names_the_allo
 }
 
 #[test]
-fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_two_slots() {
-    let mut scene = sized_members_under(2, &[2, 2, 1, 1], &[2], 4, 2);
+fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_three_slots() {
+    let mut scene = sized_members_under(3, &[2, 2, 1, 1], &[2], 4, 2);
     let storage = scene.storage;
     let round = open(storage, &mut generous());
     assert_eq!(
@@ -1780,7 +1791,7 @@ fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_two_
         ),
         (0, 4, true, true),
         "one unit of room refuses the two two-unit members, and the two one-unit members fit and are \
-         the two newest of five objects bound with no met reading, so the round takes none: {round:?}"
+         among the three objects bound last with no met reading, so the round takes none: {round:?}"
     );
     for call in 0..4 {
         let report = open(storage, &mut generous());

@@ -737,7 +737,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         views.find(|view| Some(view.entry.host) == record.standby)
     }
 
-    /// When `Self::binding` returns `Ok(Some(_))` and [`Self::newest`] returns `None`, `end` returns `Wait(Unlisted)`.
+    /// When `Self::binding` returns `Ok(Some(_))` and [`Self::shown`] returns `None`, `end` returns `Wait(Unlisted)`.
     /// `end` returns `Alarm(Binding)` where `Reconciler::end_attach_bound` returns `RowUnlisted`.
     pub(super) fn end(
         &mut self,
@@ -1140,6 +1140,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// `settle_marks` writes the record of each volume in `doubts` back unchanged. A volume leaves `doubts` once that
     /// write commits or finds the record moved, so a write in flight at an earlier version fails its condition.
+    /// `ZoneLoop::designate` returns `Wait(Unknown)` when `doubts.volumes` contains the shard's active volume: a
+    /// write in flight can still end an attach at the volume version read by `designate`.
     pub(super) fn settle_marks(&mut self, gate: &StandbyGate) -> Marks {
         let mut marks = Marks::new();
         for volume in self.doubts.volumes.clone() {
