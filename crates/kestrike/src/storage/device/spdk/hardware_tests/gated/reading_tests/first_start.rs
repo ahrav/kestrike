@@ -7,20 +7,23 @@
 use std::collections::HashMap;
 
 use super::super::super::cell::channel::{Call, Replied};
-use super::super::super::cell::commands::{self, Var, readied};
-use super::super::super::cell::exercise::Exercise;
+use super::super::super::cell::commands::{self, Seam, Seen, Var, readied};
+use super::super::super::cell::exercise::{Ended, Exercise, end_record};
 use super::super::super::cell::inputs::Reader;
 use super::super::super::cell::ledger::{Book, LEDGER};
 use super::super::super::cell::measure::clock_us;
 use super::super::super::cell::ops::{Op, Request};
 use super::super::super::cell::pattern::{Act, Pattern as Acts};
-use super::super::super::cell::rules::Opening;
-use super::super::check::check_under;
+use super::super::super::cell::rules::{OPENED_FRESH, OPENED_WARM, Opening};
+use super::super::check::{check_under, held_ahead};
 use super::super::commands_tests::{KEYS, SPAN};
 use super::super::hold::PENDING;
 use super::super::owner_tests::SEED;
 use super::super::replace_tests::{Cell, opening_of};
+use super::super::status::{STATUS, kept, last};
 use super::*;
+use crate::failover::zone_loop::tests::observe;
+use crate::host::link::Status;
 
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 const PATTERN_RECORD: &str = "cell-pattern";
@@ -243,7 +246,11 @@ fn cut<T: Send>(
     let scratch = Scratch::new();
     if reader == 2 && unit != Unit::Unread {
         let host = hosted(&scratch);
-        let node = prebind(&host, &medium, Fault::None);
+        let bytes = cell.base.bytes;
+        let node = Prebind {
+            bytes,
+            ..prebind(&host, &medium, Fault::None)
+        };
         bound(setup, &scratch, &host, Some(node));
     }
     // The records the cell's owner command leaves of the start beside the simulated tenure's own.
@@ -269,6 +276,7 @@ fn cut<T: Send>(
             while !open.exists() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            assert!(open.exists(), "{name}: no open record of start {reader}");
             commands(&cut)
         });
         let run = Run {
@@ -287,6 +295,9 @@ fn cut<T: Send>(
 /// One part of the proof made wrong: what is wrong, the entry, the bytes planted at it, or none where it is
 /// taken away, and the bytes put back behind the check, or none where no entry stood.
 type Wrong<'w> = (&'static str, &'w str, Option<Vec<u8>>, Option<&'w [u8]>);
+
+/// The row of the proof's table whose writes record the proof still takes.
+const INSIDE: &str = "a read's line that ends at the exercise's last byte";
 
 const STATES: [Instant; 2] = [Instant::RootSlotWrite, Instant::ActivationWrite];
 const REFUSED: (i32, Option<(bool, String)>) = (2, None);
@@ -334,8 +345,11 @@ fn judged_with_no_fill(instant: Instant) {
 
         let gated = record_name("gated", 2);
         let mut named = cut.record(&gated);
-        assert_eq!(named["checkpoint_named"], json!(false), "{name}");
+        // The owner states the note and the first Publish's cause from one value, so the case changes both.
+        let stated = (&named["checkpoint_named"], &named["first_publish"]["cause"]);
+        assert_eq!(stated, (&json!(false), &json!("cold-open")), "{name}");
         named["checkpoint_named"] = json!(true);
+        named["first_publish"]["cause"] = json!("time-ceiling");
         state::publish(dir, &gated, format!("{named}\n").as_bytes()).unwrap();
         let printed = cut.checked();
         assert_eq!(printed.read(), failed("check:3"), "{name}: {printed:?}");
@@ -384,11 +398,12 @@ fn without_its_trip_record_the_cut_cycle_keeps_the_refusal_for_a_missing_pattern
 }
 
 /// The proof with one thing wrong at a time, each over the records that pass before it and behind it: a
-/// writes record of another cycle; a start record at the writer's ordinal that is not the one the header
+/// writes record with a read's line past the exercise's bytes, where one whose read ends at their last byte
+/// is still taken and judged; a writes record of another cycle; a start record at the writer's ordinal that is not the one the header
 /// states; no tenure record of the writer; a trip record of another tenure and, where the state admits a
 /// second range, one for another hold than the record's last line; the mark of a pending publish, at its name
-/// and moved aside; and an entry at the name of start 1's open, ready or endings record. Each keeps the
-/// refusal, exit 2 with no line.
+/// and moved aside; an entry at the name of start 1's open, ready or endings record; and a writes record
+/// that states no hold beside no trip record. Each keeps the refusal, exit 2 with no line.
 #[test]
 fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
     for instant in STATES {
@@ -432,7 +447,31 @@ fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
             let (started, tripped) = (other_start.into_bytes(), other_tenure.line().into_bytes());
             let mark = b"pending\n".to_vec();
             let blank = b"{}\n".to_vec();
+            // A root read's line ahead of the held line, which is the record's last: one that ends at the
+            // exercise's last byte, and one that ends a unit past it.
+            let held = writes[..writes.len() - 1]
+                .iter()
+                .rposition(|byte| *byte == b'\n');
+            let held = held.expect("a line ahead of the held line") + 1;
+            let reading_to = |end: u64| {
+                let len = u32::try_from(end).expect("a read's length");
+                let line = format!("{}\n", json!({ "read": { "start": 0, "len": len } }));
+                [&writes[..held], line.as_bytes(), &writes[held..]].concat()
+            };
+            let (inside, past) = (cut.base.bytes, cut.base.bytes + PIECE as u64);
             let mut rows: Vec<Wrong<'_>> = vec![
+                (
+                    INSIDE,
+                    WRITES,
+                    Some(reading_to(inside)),
+                    Some(writes.as_slice()),
+                ),
+                (
+                    "a read's line past the exercise's bytes",
+                    WRITES,
+                    Some(reading_to(past)),
+                    Some(writes.as_slice()),
+                ),
                 (
                     "a writes record of another cycle",
                     WRITES,
@@ -505,6 +544,18 @@ fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
                 }
                 read.push(("restored", cut.checked().read()));
             }
+            // The writes record cut back ahead of its held line, beside no trip record: a record that states no
+            // hold, which the trip record's reader takes as one.
+            put(WRITES, &writes[..held]);
+            std::fs::remove_file(dir.join(TRIP)).unwrap();
+            let unheld = reading::record(dir, &super::start(2), cut.base.bytes);
+            let unheld = unheld.unwrap_or_else(|why| panic!("{name}: {why}"));
+            let stated = reading::tripped(dir, &unheld);
+            assert!(matches!(stated, Ok(None)), "{name}: {stated:?}");
+            read.push(("no held line and no trip record", cut.checked().read()));
+            put(WRITES, &writes);
+            put(TRIP, &trip);
+            read.push(("restored", cut.checked().read()));
             read
         }) else {
             return;
@@ -512,6 +563,8 @@ fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
         for (at, (what, read)) in read.into_iter().enumerate() {
             let expected = match what {
                 "ahead of the rows" | "restored" => passed(),
+                // The proof takes the record, and the reading's report states another record's digest.
+                INSIDE => failed("check:reading"),
                 _ => REFUSED,
             };
             assert_eq!(read, expected, "{name}: row {at}: {what}");
@@ -528,7 +581,7 @@ fn a_cut_cycle_whose_last_start_is_the_third_keeps_the_refusal() {
         let name = instant.name();
         let Some(()) = cut(instant, (3, Unit::Unread), |cut| {
             let dir = cut.dir();
-            let replay = reading::record(dir, &start(3), u64::MAX);
+            let replay = reading::record(dir, &start(3), cut.base.bytes);
             let replay = replay.unwrap_or_else(|why| panic!("{name}: {why}"));
             assert_eq!(replay.header.ordinal, 1, "{name}: the writer");
             let trip = reading::tripped(dir, &replay);
@@ -709,6 +762,236 @@ fn the_proof_of_a_cut_cycle_is_taken_under_the_cycle_s_own_words_alone() {
                 _ => REFUSED,
             };
             assert_eq!(read, expected, "{name}: {what}");
+        }
+    }
+}
+
+/// A `fill` that ran between the check's read of the pattern record's absence and its lock of the ledger, and
+/// that ended behind its first act and ahead of that act's row, leaves the pattern record beside a ledger of
+/// its header alone. The proof is asked between those two reads, so the case leaves the two entries from the
+/// proof's place and hands the cell's check that proof. The check then reads the record's absence again
+/// behind the ledger's lock and keeps a refusal, exit 2 with no line and no report: judged on the first
+/// read, the cycle would count as one that sent no act.
+#[test]
+fn a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal() {
+    for instant in STATES {
+        let name = instant.name();
+        let Some(()) = cut(instant, (2, Unit::Left), |cut| {
+            let (dir, exercise) = (cut.dir(), cut.exercise());
+            let seen = Seen {
+                boot: None,
+                host_time: false,
+            };
+            let asked = std::cell::Cell::new(0);
+            let filled = |exercise: &Exercise, last: u64, open: &Opening| {
+                asked.set(asked.get() + 1);
+                drop(Book::create(dir, &exercise.header()).unwrap());
+                let workload = std::fs::read(fixture()).unwrap();
+                let (record, stands) = commands::patterned(exercise, &workload).unwrap();
+                assert!(!stands, "{name}: no pattern record ahead of the proof");
+                state::publish(dir, PATTERN_RECORD, record.as_bytes()).unwrap();
+                held_ahead(instant, exercise, last, open)
+            };
+            let mut out = Vec::new();
+            let seams = (commands::answering, commands::remote);
+            let proving = Seam::proving(&filled);
+            let exit = commands::checked(&exercise, &seen, seams, &mut clock_us, &mut out, proving);
+            assert_eq!(asked.get(), 1, "{name}: the proof was asked");
+            assert_eq!((exit, out.as_slice()), (2, &[][..]), "{name}");
+            let report = dir.join(record_name("check", 2));
+            assert!(!report.exists(), "{name}: no report");
+            let (ledger, _) = Book::open(dir, &exercise.header())
+                .unwrap()
+                .expect("the ledger the fill left");
+            assert!(ledger.lines.is_empty(), "{name}: {:?}", ledger.lines);
+        }) else {
+            return;
+        };
+    }
+}
+
+/// The row of the further records' table whose status record the proof still takes.
+const UNSERVED: &str = "a status of start 1 with no entry";
+
+/// The rows of a second open that is no restart's cold open: behind a first start whose store named no
+/// checkpoint, and behind one whose record names one or left none.
+const WARM: &str = "a warm second open behind a first start that named no checkpoint";
+const WARM_NAMED: &str =
+    "a warm second open behind a first start that named a checkpoint or left no record";
+const FRESH: &str = "a second open coded as a first acquisition's behind a held first start";
+
+/// A held first start of the cell's own gated owner leaves three records that the simulated tenure does not:
+/// the took record, which the cell's owner writes behind its tenure record and ahead of the hold; the gated
+/// start's record in its form ahead of the open, with no first Publish and the start's seed and key count;
+/// and the failed end record of the interrupted unit. With the three standing the cycle is judged as it is
+/// without them, also beside a status of start 1 that holds no entry. Over them each of these keeps the
+/// refusal, exit 2 with no line, one at a time: a gated record of start 1 under another seed, under another
+/// key count, short of a member, and with a first Publish, with its turn or with none; an entry at the name
+/// of start 1's check report; a status of start 1 that holds an entry; and an entry at the name of start 2's
+/// endings record. And the second open is held to what such a first start leaves: behind a first start whose
+/// record names no checkpoint, a warm second open and a cold one coded as a first acquisition's read
+/// `check:3`, exit 0; the same warm open passes behind a first start whose record names a checkpoint, and
+/// behind one that left no such record.
+#[test]
+fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_proof() {
+    for instant in STATES {
+        let name = instant.name();
+        let Some(read) = cut(instant, (2, Unit::Left), |cut| {
+            let dir = cut.dir();
+            let put = |entry: &str, bytes: &[u8]| state::publish(dir, entry, bytes).unwrap();
+            let line = |record: &Value| format!("{record}\n").into_bytes();
+            let launch = cut.record(&record_name("start", 1));
+            let boot = launch["boot_id"].as_str().expect("the start record's boot");
+            let took = commands::took_record(1, boot);
+            put(&record_name("took", 1), took.as_bytes());
+            let end = end_record(&cut.base, 1, Ended::Failed);
+            put(&record_name("end", 1), end.as_bytes());
+            // The owner writes its start's record ahead of its open: here the record of start 2 as its owner
+            // wrote it, at start 1's ordinal, with no checkpoint named and no first Publish.
+            let mut ahead = cut.record(&record_name("gated", 2));
+            ahead["ordinal"] = json!(1);
+            ahead["checkpoint_named"] = json!(false);
+            ahead["first_publish"] = Value::Null;
+            let (gated, check, status, endings) = (
+                record_name("gated", 1),
+                record_name("check", 1),
+                record_name(STATUS, 1),
+                record_name("endings", 2),
+            );
+            let whole = line(&ahead);
+            put(&gated, &whole);
+            let with = |member: &str, value: Value| {
+                let mut other = ahead.clone();
+                other[member] = value;
+                line(&other)
+            };
+            let published = |turn: Value| {
+                let first = json!({ "cause": "cold-open", "turn_us": turn });
+                with("first_publish", first)
+            };
+            let mut short = ahead.clone();
+            short.as_object_mut().unwrap().remove("why");
+            // The second start's status as its owner wrote it, with no entry of the volume and with one.
+            let (read, _) = last(dir, &cut.base, 2).expect("a status of the second start");
+            let entry = observe::entry(read.volume.as_str(), read.shard.get(), 1, 1);
+            let (unserved, served) = (
+                Status {
+                    entry: None,
+                    ..read
+                },
+                Status {
+                    entry: Some(entry),
+                    ..read
+                },
+            );
+            let stated = |status: &Status| {
+                let of = (cut.base.run.as_str(), cut.base.cycle, 1);
+                kept((status, false), of).unwrap().into_bytes()
+            };
+            let blank = b"{}\n".to_vec();
+            let rows: Vec<Wrong<'_>> = vec![
+                (UNSERVED, status.as_str(), Some(stated(&unserved)), None),
+                (
+                    "a gated record of start 1 under another seed",
+                    gated.as_str(),
+                    Some(with("seed", json!(SEED + 1))),
+                    Some(whole.as_slice()),
+                ),
+                (
+                    "a gated record of start 1 under another key count",
+                    gated.as_str(),
+                    Some(with("keys", json!(KEYS + 1))),
+                    Some(whole.as_slice()),
+                ),
+                (
+                    "a gated record of start 1 short of a member",
+                    gated.as_str(),
+                    Some(line(&short)),
+                    Some(whole.as_slice()),
+                ),
+                (
+                    "a gated record of start 1 with a first Publish and its turn",
+                    gated.as_str(),
+                    Some(published(json!(1))),
+                    Some(whole.as_slice()),
+                ),
+                (
+                    "a gated record of start 1 with a first Publish and no turn",
+                    gated.as_str(),
+                    Some(published(Value::Null)),
+                    Some(whole.as_slice()),
+                ),
+                (
+                    "a check report of start 1",
+                    check.as_str(),
+                    Some(blank.clone()),
+                    None,
+                ),
+                (
+                    "a status of start 1 with an entry",
+                    status.as_str(),
+                    Some(stated(&served)),
+                    None,
+                ),
+                (
+                    "an endings record of start 2",
+                    endings.as_str(),
+                    Some(blank),
+                    None,
+                ),
+            ];
+            let mut read = vec![("ahead of the rows", cut.checked().read())];
+            for (what, entry, planted, restored) in rows {
+                match planted {
+                    Some(bytes) => put(entry, &bytes),
+                    None => std::fs::remove_file(dir.join(entry)).unwrap(),
+                }
+                read.push((what, cut.checked().read()));
+                match restored {
+                    Some(bytes) => put(entry, bytes),
+                    None => std::fs::remove_file(dir.join(entry)).unwrap(),
+                }
+                read.push(("restored", cut.checked().read()));
+            }
+            // The second open as other records would state it, over the same records of the first start: a
+            // warm open, as a start whose store named a checkpoint leaves it, and a cold one with the code of
+            // a first acquisition.
+            let (opened, started) = (record_name("open", 2), record_name("gated", 2));
+            let (cold, second) = (cut.record(&opened), cut.record(&started));
+            let (mut warm, mut fresh, mut loaded) = (cold.clone(), cold.clone(), second.clone());
+            warm["open"] = json!("warm");
+            warm["reason_code"] = json!(OPENED_WARM);
+            if warm.get("warm_reads_peak").is_some() {
+                warm["warm_reads_peak"] = json!(1);
+            }
+            fresh["reason_code"] = json!(OPENED_FRESH);
+            loaded["checkpoint_named"] = json!(true);
+            loaded["first_publish"]["cause"] = json!("time-ceiling");
+            put(&opened, &line(&warm));
+            put(&started, &line(&loaded));
+            read.push((WARM, cut.checked().read()));
+            put(&gated, &with("checkpoint_named", json!(true)));
+            read.push((WARM_NAMED, cut.checked().read()));
+            std::fs::remove_file(dir.join(&gated)).unwrap();
+            read.push((WARM_NAMED, cut.checked().read()));
+            put(&gated, &whole);
+            put(&opened, &line(&fresh));
+            put(&started, &line(&second));
+            read.push((FRESH, cut.checked().read()));
+            put(&opened, &line(&cold));
+            read.push(("restored", cut.checked().read()));
+            read
+        }) else {
+            return;
+        };
+        for (at, (what, read)) in read.into_iter().enumerate() {
+            let expected = match what {
+                "ahead of the rows" | "restored" | UNSERVED => passed(),
+                WARM | FRESH => failed("check:3"),
+                WARM_NAMED => (0, Some((true, OPENED_WARM.to_owned()))),
+                _ => REFUSED,
+            };
+            assert_eq!(read, expected, "{name}: row {at}: {what}");
         }
     }
 }

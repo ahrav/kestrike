@@ -296,6 +296,9 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     ] {
         assert_eq!(command.matches(call).count(), 1, "{call}: {command}");
     }
+    // The cell's check takes the instant the witness carries, in the call's own line and from no other value.
+    let handed = "let instant = seen.instant;\n        super::covered::checked(var, caller, seams, remote, instant,";
+    assert_eq!(command.matches(handed).count(), 1, "{command}");
     // ONE-DIRECTORY: the case names the state directory once, in the hold it takes ahead of the cell's check,
     // and the reading's judgment takes that hold and no words.
     let by = &source[source.find("\npub(crate) fn check_by(").unwrap()..];

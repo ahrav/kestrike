@@ -24,10 +24,12 @@
 //!   holds no pattern record, since its held owner opened nothing and no fill ran. The cell's check refuses
 //!   a warm or cold open with no pattern record, and takes such a cycle only behind the proof this module
 //!   hands it ([`held_ahead`]), read from the first start's records under the instant [`check_by`] admitted:
-//!   the writes record of start 1, the trip record of its hold, and no open of that start. Behind the proof
-//!   the cell's check credits no version of any key, so a hit fails the cycle, and the reading is judged as
-//!   in every other cycle. Where the proof fails the cell's refusal stands, exit 2, and the case prints no
-//!   line.
+//!   the writes record of start 1, the trip record of its hold, no open of that start, and no record of it
+//!   that states a serve or another pattern. The proof reads those records through the directory the cell's
+//!   check holds; the case's judgment reads them again through its own descriptor (ONE-DIRECTORY), and
+//!   [`Witness`] and [`tied`] hold the two to one directory and start. Behind the proof the cell's check
+//!   credits no version of any key, so a hit fails the cycle, and the reading is judged as in every other
+//!   cycle. Where the proof fails the cell's refusal stands, exit 2, and the case prints no line.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -40,7 +42,7 @@ use super::super::cell::binding::Host;
 use super::super::cell::commands::{
     self, Var, answering, own_euid, pinned, remote, state_held, told,
 };
-use super::super::cell::exercise::{Exercise, last_start, record_name};
+use super::super::cell::exercise::{Exercise, last_start, record_name, unpublished};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{clock_us, tagged};
 use super::super::cell::owner::Opened;
@@ -52,6 +54,7 @@ use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
+use super::status;
 
 /// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
 /// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
@@ -193,19 +196,26 @@ pub(crate) fn check_by(
 
 /// `held_ahead` is whether the records of the state directory of `exercise` prove that the cycle's first
 /// start was held at `instant` ahead of its open, so that its owner opened nothing and sent no act. The cell's
-/// check asks it where the last start `last` left the open record `opening` and no pattern record stands.
+/// check asks it where the last start `last` left a warm or cold open record, `opening`, and no pattern
+/// record stands.
 /// The proof is read from the first start's records, and from no missing record alone:
 ///
 /// - the check's words name no event and the event arm, `instant` is a state whose write the open issues
 ///   and the hold keeps, `activation-write` or `root-slot-write`, and `last` is start 2 with a warm or cold
 ///   open of the gated owner;
-/// - the writes record replays for start 2 ([`reading::record`]) under `instant` and under no point, as the
-///   record of start 1, whose start record stands with the digest the header states and whose tenure record
-///   stands ([`written`]);
+/// - the writes record replays for start 2 ([`reading::record`]) under `instant`, under no point and with no
+///   line past the exercise's bytes, as the record of start 1, whose start record stands with the digest
+///   the header states and whose tenure record stands ([`written`]);
 /// - the trip record stands as a reader takes it, for the hold that the record's last line states
 ///   ([`reading::tripped`]);
-/// - no entry stands at the name of start 1's open, ready or endings record, where only a lookup that
-///   answers that no entry stands counts.
+/// - no entry stands at the name of start 1's open, ready, endings or check record, nor at the name of
+///   start 2's endings record, where only a lookup that answers that no entry stands counts;
+/// - the gated start's record of start 1, where one stands, is whole, holds the seed and the key count of
+///   the check's words and states no first Publish ([`unpublished`]), and a status record of start 1, where
+///   one stands, reads as its reader takes it and holds no entry of the volume ([`status::last`]).
+///
+/// An endings record is written by a tenure that its start's words arm for it, at the first fill or
+/// invalidation it ends, so its absence at start 2 shows no act there only for such a tenure.
 ///
 /// The hold then stood ahead of the open, and the wrapper's record is latched from the hold's line on, so no
 /// later command reached the device and no completion reached the cache. The took record, which the owner
@@ -229,7 +239,9 @@ pub(crate) fn held_ahead(
         cycle: base.cycle,
         ordinal: last,
     };
-    let Ok(replay) = reading::record(dir, &by, u64::MAX) else {
+    // No report ties this replay to a reading made under the exercise's bytes, so the proof holds the record's
+    // lines to them itself.
+    let Ok(replay) = reading::record(dir, &by, base.bytes) else {
         return false;
     };
     let writer = replay.header.ordinal;
@@ -237,13 +249,21 @@ pub(crate) fn held_ahead(
         && !replay.pointed
         && writer == 1
         && written(Armed::Later(instant, writer), base).is_ok();
-    let absent = |kind: &str| {
-        let entry = std::fs::symlink_metadata(dir.join(record_name(kind, writer)));
+    let absent = |kind: &str, ordinal: u64| {
+        let entry = std::fs::symlink_metadata(dir.join(record_name(kind, ordinal)));
         matches!(entry, Err(error) if error.kind() == io::ErrorKind::NotFound)
     };
+    // The owner's duties can publish a status ahead of the open, which holds no entry of the volume.
+    let unserved = absent(status::STATUS, writer)
+        || matches!(status::last(dir, base, writer), Ok((status, _)) if status.entry.is_none());
     recorded
         && matches!(reading::tripped(dir, &replay), Ok(Some(_)))
-        && ["open", "ready", "endings"].into_iter().all(absent)
+        && ["open", "ready", "endings", "check"]
+            .into_iter()
+            .all(|kind| absent(kind, writer))
+        && absent("endings", last)
+        && unpublished(exercise, writer)
+        && unserved
 }
 
 /// The state directory a check under an instant holds across the cell's check and its own judgment, with the

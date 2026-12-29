@@ -43,7 +43,7 @@ use super::owner::{
 use super::pattern::Pattern;
 #[cfg(test)]
 use super::record::Released;
-use super::rules::{Boundary, Case, Event, Opening, Peer};
+use super::rules::{Boundary, Case, Event, OPENED_FRESH, Opening, Peer};
 use super::state;
 use super::tools::{
     Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
@@ -3599,7 +3599,24 @@ fn checked_held_with<'p, C: Call>(
     exit
 }
 
+/// `cut_ruled` is `result` for a cycle that was cut ahead of its first open, where `unnamed` states that the
+/// first start's gated record names no checkpoint of its store. That start was held at a write of its open,
+/// which stands behind its acknowledged bump of the attempt counter, and it served and published nothing. So
+/// the second start is a restart that finds no checkpoint, and it opens cold with the restart's code: a warm
+/// open, and a cold one with the code of a first acquisition, are opens no such start gives, and a result
+/// that passed reads `check:3`. Where that record names a checkpoint or does not stand, `result` is returned
+/// as it is.
+fn cut_ruled(mut result: serde_json::Value, opening: &Opening, unnamed: bool) -> serde_json::Value {
+    let unread = opening.open == Opened::Warm || opening.reason_code == OPENED_FRESH;
+    if unnamed && unread && result["ok"] == true {
+        result["ok"] = false.into();
+        result["reason_code"] = "check:3".into();
+    }
+    result
+}
+
 const LEDGER_TAKEN: &str = "the ledger's name was taken behind check's read of its absence";
+const PATTERN_WRITTEN: &str = "the pattern record was written behind check's read of its absence";
 
 fn unknown_creation() -> String {
     format!(
@@ -3719,11 +3736,16 @@ pub(crate) fn check_report(
 /// takes the lock over with the ledger, so that its publication runs under the same hold.
 ///
 /// A warm or cold open with no pattern record is refused, exit 2, with one exception beside the takeover's:
-/// where the seam's proof answers that the cycle sent no act ([`Unsent`]), `checked` reads the ledger
-/// there, once and under the lock it then keeps, and takes the cycle where the ledger is absent or holds its
-/// header alone ([`Book::unwritten`]). It then judges as in every other cycle, except that rule 1 credits no
-/// version, so a hit of any key reads `check:1`. With no proof, and with a ledger that holds a row or a torn
-/// tail or does not read, the refusal stands as it reads for every such open and the ledger stays as it stood.
+/// where the seam's proof answers that the cycle sent no act ([`Unsent`]), `checked` takes the cycle where
+/// the ledger is absent or holds its header alone ([`Book::unwritten`]): a standing ledger is read there,
+/// once and under the lock the check then keeps, and an absent one is created as every check creates it.
+/// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill` wrote
+/// since its first read. It then judges as in every other cycle, except that no version was issued: a hit is
+/// resolved against none and rule 1 credits none, so a hit of any key reads `check:1`; and that, where the
+/// first start's gated record names no checkpoint, a second open that is no restart's cold open reads
+/// `check:3` ([`cut_ruled`]). With no proof, and with
+/// a ledger that holds a row or a torn tail or does not read, the refusal stands as it reads for every such
+/// open and the ledger stays as it stood.
 pub(crate) fn checked<'p, C: Call>(
     exercise: &Exercise,
     seen: &Seen,
@@ -3764,6 +3786,13 @@ pub(crate) fn checked<'p, C: Call>(
                     "the owner of start {last} opened and no pattern record stands"
                 ));
             };
+            // `fill` publishes the pattern record under the ledger's lock, so behind a standing ledger's lock
+            // this second read settles the record's absence: a fill that ran between the two reads and ended
+            // ahead of its first row left the record beside a header alone. Where no ledger stands, a fill
+            // that follows takes the ledger's name, which the creation refuses.
+            if patterned(exercise, &workload)?.1 {
+                return Err(PATTERN_WRITTEN.to_owned());
+            }
             blank = Some(read);
         }
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
@@ -3811,6 +3840,8 @@ pub(crate) fn checked<'p, C: Call>(
         Err(reason) => return usage(&reason),
     };
     let unsent = blank.is_some();
+    // Behind the proof the cycle's first start is start 1, the one that was held.
+    let unnamed = unsent && super::exercise::uncheckpointed(dir, 1, base);
     let read = match blank {
         Some(held) => booked(held, exercise, &pattern, &opening, (peered, boundary)),
         None => ledgered(exercise, &pattern, &opening, (peered, boundary)),
@@ -3854,6 +3885,7 @@ pub(crate) fn checked<'p, C: Call>(
     let held = (ledger, &mut book);
     match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm, unsent) {
         Ok((result, unanswered, invalidated)) => {
+            let result = cut_ruled(result, &opening, unnamed);
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
