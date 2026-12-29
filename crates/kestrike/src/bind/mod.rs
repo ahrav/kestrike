@@ -182,8 +182,8 @@
 //!   the host holds them, each main-table route whose preferred source is
 //!   one of them. That lock is taken last, behind the owner lock and the
 //!   device locks, and nothing is acquired under it.
-//!   It waits for its holder, for 180 seconds at the most, where every
-//!   other lock of the module refuses at once. A replay keeps it for one
+//!   It waits for its holder, for 180 seconds at the most, where the owner
+//!   lock and the device locks refuse at once. A replay keeps it for one
 //!   route read and the route commands behind it, and a bind for the
 //!   ENI's second check and the driver writes of its move. A route of the
 //!   recorded key that
@@ -464,7 +464,7 @@ mod record_reads_tests;
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
-mod refusal_marker_tests;
+pub(crate) mod refusal_marker_tests;
 #[cfg(test)]
 mod release_listing_tests;
 #[cfg(test)]
@@ -588,7 +588,7 @@ pub(crate) use held_directory::{
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use held_memory::ScratchStart;
-pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing};
+pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing, apart};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -616,7 +616,8 @@ pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
 };
 pub use mappings::{
-    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NvmeBinding,
+    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NOT_THE_WRITER,
+    NvmeBinding, left_in_place,
 };
 pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
@@ -627,7 +628,7 @@ pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use owner_budgets::node_of;
-pub use owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seat, Seating};
+pub use owner_budgets::{BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seat, Seating};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

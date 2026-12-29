@@ -23,9 +23,9 @@ use kestrike_tools::json::{Object, Value};
 use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::restart::executable;
+use crate::rust_lane::Lane;
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::lock::LOCK_REASON;
-use crate::rust_lane::{Lane, led_by};
 
 /// `BUILT_WITHIN` bounds the launcher's build of the binary under `target/tools`.
 const BUILT_WITHIN: Duration = Duration::from_secs(1800);
@@ -191,7 +191,7 @@ fn checker_lane(lane: &Lane, resolve: &str) -> (Run, PathBuf) {
     written(&lock, "# tracked\n");
     let mut path = OsString::from(&stubs);
     path.push(":");
-    path.push(led_by(&lane.bin()));
+    path.push(lane.led_by(&lane.bin()));
     let mut command = lane.lane(&root, &checkout(SCRIPT), &["rc11"]);
     command
         .env("PATH", &path)

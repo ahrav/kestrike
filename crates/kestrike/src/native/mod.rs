@@ -166,7 +166,9 @@
 //!   reads the clear back where a port of its environment shows it to
 //!   control the function, and it reads the function's command register,
 //!   writing nothing, where none does. Where
-//!   that is not shown, the start does not return
+//!   that is not shown, the process is held: a linked start returns
+//!   `Contained` while its polling thread parks for good, and the client
+//!   program's starter parks for good in its place
 //!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
 //!   registration, caller's attach or port's attach its release stops the
 //!   allowed functions itself, or is held there, and behind a failed
@@ -241,10 +243,15 @@ pub(crate) mod mock;
 mod pci;
 #[cfg(test)]
 pub(crate) mod pci_tests;
+mod pin;
+#[cfg(test)]
+pub(crate) mod pin_tests;
 mod recovery;
 mod registration;
 #[cfg(test)]
 pub(crate) mod registration_tests;
+#[cfg(test)]
+mod registration_threads_tests;
 mod watchdog;
 #[cfg(test)]
 pub(crate) mod watchdog_tests;
@@ -269,8 +276,8 @@ pub use burst::{
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, start_port,
-    stations, stop_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, marked_eni,
+    start_port, stations, stop_port,
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
@@ -285,7 +292,7 @@ pub use ena::{
 };
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
-pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
+pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;
@@ -298,6 +305,7 @@ pub use mempool::{MempoolError, OpsReport, PacketMempool};
 pub(crate) use mempool::{OpsState, Role};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
+pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
     ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,

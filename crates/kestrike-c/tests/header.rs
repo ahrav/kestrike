@@ -115,13 +115,16 @@ type Script = (
 
 /// What the first program does behind each answer of the start, of the get
 /// and of the stop, read off the header's table "When the process may end".
-/// It holds behind the answers the table reads "stays alive": a start that
-/// panicked and a stop that panicked. It holds as well behind a stop the
-/// library refused, which shows no stopped runtime. It prints no line
-/// between such an answer and its hold. Behind every other answer it ends:
+/// The process stays alive when start or stop returns `KESTRIKE_PANICKED`:
+/// the library returns that number for a caught panic and for a
+/// containment. The process also stays alive when `kestrike_stop` returns
+/// `KESTRIKE_REFUSED`, since a refused stop leaves the runtime as it stood.
+/// The program enters each hold silently.
+/// The program exits on every other return code:
 /// with 0 where each call answered, a start refused ahead of any native
 /// step or at a stage among them, each of which the table reads "may end",
-/// and a stop that left a stage held, with its outcome or with none; and
+/// and a stop that left a stage held, beside the contained outcome or the
+/// stopped one; and
 /// with 1 behind a get the hosted client refused, whose cause it prints.
 /// The refused stages are the first and the last number of each row of
 /// stages in the table, and three between.
@@ -150,7 +153,7 @@ const SCRIPTS: [Script; 16] = [
         &["start", "get-outcome", "stop-outcome-present"],
     ),
     (
-        &[("KESTRIKE_SCRIPT_STOP", "held-with-outcome")],
+        &[("KESTRIKE_SCRIPT_STOP", "held-stopped")],
         0,
         &["start", "get-outcome", "stop-outcome-present"],
     ),

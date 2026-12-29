@@ -12,6 +12,7 @@ use super::super::seeded::SplitMix64;
 use super::allocator_tests::snapshot;
 use super::ordered_tests::{CHARGE, METADATA_UNITS, Tables, release, reserve};
 use super::parts::{PERIOD_UNITS, part_around, part_begin, part_count};
+use super::plan::SATURATED;
 use super::{
     ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, HoldFloor, RunNode,
     empty_placeable, index_capacity,
@@ -1114,4 +1115,191 @@ fn trace(ordered: bool) -> (u64, usize) {
 fn a_volume_of_one_part_places_one_trace_unit_for_unit_by_best_fit_and_in_address_order() {
     assert_eq!(trace(false), (0x7b3d_4bfd_d062_5826, 114_903));
     assert_eq!(trace(true), (0x7bf5_c512_ce9c_5cb2, 145_049));
+}
+
+impl Model {
+    /// The run the index names its longest, from the model's free runs alone: of the runs of 256 units and more
+    /// the one of the greatest length, as a key holds it, at the highest start; where every run is shorter, the
+    /// lowest start of the greatest length.
+    fn longest(&self) -> Option<(u64, u64)> {
+        let runs = self.runs();
+        let long = runs.iter().filter(|run| run.1 >= 256);
+        let long = long.map(|&(start, len)| (start, len.min(SATURATED)));
+        (long.max_by_key(|run| (run.1, run.0))).or_else(|| {
+            let short = runs.iter().copied();
+            short.max_by_key(|run| (run.1, std::cmp::Reverse(run.0)))
+        })
+    }
+}
+
+/// What a history of [`kept_history`] met: the fills and the evictions that moved the kept run, the steps
+/// behind which it was shorter than 256 units and the steps behind which it was longer, and the parts it
+/// stood in.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Kept {
+    by_fill: usize,
+    by_eviction: usize,
+    short: usize,
+    long: usize,
+    parts: std::collections::BTreeSet<usize>,
+}
+
+/// Holds the kept run behind one step to the run a walk of the trees names. With `exact`, the index holds
+/// every free run of the model, and the kept run is also the model's, the bound of a reservation is its
+/// length, and the domain's reading is that length.
+fn kept_run(
+    allocator: &ExtentAllocator<'_>,
+    model: &Model,
+    exact: bool,
+    at: &dyn Fn() -> String,
+) -> Option<(u64, u64)> {
+    let kept = allocator.index_longest();
+    let walked = allocator.longest_walk();
+    let walked = (walked != 0).then(|| super::plan::key_run(walked));
+    assert_eq!(kept, walked, "{}: the kept run and the walk's", at());
+    if exact {
+        assert_eq!(kept, model.longest(), "{}: the model's run", at());
+        let longest = model.runs().iter().map(|run| run.1).max().unwrap_or(0);
+        let read = (allocator.run_bound(), allocator.longest_part_run());
+        assert_eq!(read, (longest, longest), "{}: the two readings", at());
+    }
+    kept
+}
+
+/// A seeded history of fills and evictions on a pool of `asked` parts that stays full: each step reserves an
+/// extent of one of `sizes` units where one fits and otherwise returns a held extent, so a reservation splits
+/// the run it takes and a return joins its free neighbours. The `walls` are ranges that stay held from the
+/// first step, and the pool's free units lie between them. [`kept_run`] holds the kept run behind every step.
+/// Behind half the steps the tables are restored from the held extents, as a warm load restores them, and the
+/// history goes on over the restored tables.
+fn kept_history(
+    (units, asked, slots): (u64, u64, usize),
+    walls: &[(u64, u64)],
+    sizes: &[u32],
+    (steps, seed): (usize, u64),
+) -> Kept {
+    let exact = index_capacity(slots) >= 1024;
+    let (mut cold, mut warm) = (Tables::new(units, slots), Tables::new(units, slots));
+    let mut model = Model::new(units, asked);
+    model
+        .taken
+        .extend(walls.iter().map(|&(start, end)| (start, end - start)));
+    let held_ranges = |model: &Model| {
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for (&start, &len) in &model.taken {
+            match ranges.last_mut() {
+                Some(last) if last.1 == start => last.1 = start + len,
+                _ => ranges.push((start, start + len)),
+            }
+        }
+        ranges
+    };
+    let mut allocator = match walls.is_empty() {
+        true => cold.parted(asked),
+        false => {
+            cold.parted(asked);
+            cold.restored(&held_ranges(&model))
+        }
+    };
+    let mut rng = SplitMix64::new(seed);
+    let mut held: Vec<(u64, u32)> = Vec::new();
+    let mut seen = Kept::default();
+    for step in 0..steps {
+        if step == steps / 2 {
+            warm.parted(asked);
+            allocator = warm.restored(&held_ranges(&model));
+        }
+        let before = allocator.index_longest();
+        let n = sizes[rng.below(sizes.len() as u64) as usize];
+        let fills = held.is_empty() || rng.below(3) != 0;
+        let placed = fills.then(|| reserve(&mut allocator, n)).flatten();
+        if let Some(start) = placed {
+            let last = start + u64::from(n) - 1;
+            let below = model.taken.range(..=last).next_back();
+            let clear = below.is_none_or(|(&at, &len)| at + len <= start);
+            assert!(clear, "step {step}: the fill takes free units");
+            model.taken.insert(start, u64::from(n));
+            held.push((start, n));
+        } else if !held.is_empty() {
+            let (start, n) = held.swap_remove(rng.below(held.len() as u64) as usize);
+            release(&mut allocator, start, n);
+            model.taken.remove(&start);
+        }
+        let at = || format!("step {step} of seed {seed} on {asked} parts");
+        let kept = kept_run(&allocator, &model, exact, &at);
+        match (kept != before, placed.is_some()) {
+            (true, true) => seen.by_fill += 1,
+            (true, false) => seen.by_eviction += 1,
+            (false, _) => {}
+        }
+        if let Some((start, len)) = kept {
+            *(if len < 256 {
+                &mut seen.short
+            } else {
+                &mut seen.long
+            }) += 1;
+            seen.parts.insert(model.part(start));
+        }
+        if step % 512 == 0 {
+            allocator.check(METADATA_UNITS);
+        }
+    }
+    allocator.check(METADATA_UNITS);
+    assert_eq!(exact, allocator.drops() == 0, "premise: the index's drops");
+    seen
+}
+
+/// The ranges that leave the first 3,000 units of each of the eight parts of [`UNITS`] free.
+fn windows() -> Vec<(u64, u64)> {
+    let begins = begins(UNITS, 8);
+    let ends = begins.iter().skip(1).copied().chain([UNITS]);
+    (begins.iter().zip(ends))
+        .map(|(&begin, end)| (begin + 3000, end))
+        .collect()
+}
+
+/// The index keeps the key of its longest run beside its roots, and each insertion and removal holds it to the
+/// run a walk of the trees names. A kept key that only an insertion moves, one that the removal of another
+/// run's key moves, and one that a restore leaves where the fill's last long run put it each differ from the
+/// walk behind a step of these histories, and from the model's run where the index holds every run.
+///
+/// Four pools: eight parts whose free units are a window of 3,000 units at the start of each part; eight open
+/// parts; one part of 20,000 units; and the eight windows under an index of eight keys, which drops runs. The
+/// windows and the one part fill up, so their kept run is first a long run that fills split and then a short
+/// run of an exact tree, and it moves by fills and by evictions on both sides of the restore. In the windows
+/// it stands in each of the eight parts.
+#[test]
+fn the_kept_longest_run_is_the_walk_s_and_the_model_s_behind_every_fill_eviction_and_restore() {
+    let sizes = [2, 3, 4, 59];
+    for seed in 1..=3 {
+        let full = kept_history((UNITS, 8, 8192), &windows(), &sizes, (6000, seed));
+        let open = kept_history((UNITS, 8, 32768), &[], &[1, 7, 59, 600], (3000, seed));
+        let one = kept_history((20_000, 1, 8192), &[], &sizes, (6000, seed));
+        let dropping = kept_history((UNITS, 8, 64), &windows(), &sizes, (6000, seed));
+        for (pool, seen) in [
+            ("windows", &full),
+            ("one part", &one),
+            ("dropping", &dropping),
+        ] {
+            assert!(
+                seen.by_fill >= 500
+                    && seen.by_eviction >= 100
+                    && seen.short >= 1000
+                    && seen.long >= 1000,
+                "premise: in the {pool} pool of seed {seed} fills and evictions moved the kept run, which was \
+                 a long run and a short one: {seen:?}"
+            );
+        }
+        assert!(
+            open.by_fill >= 500 && open.by_eviction >= 20 && open.long == 3000,
+            "premise: in the open pool of seed {seed} fills and evictions moved a long kept run: {open:?}"
+        );
+        for seen in [&full, &dropping] {
+            assert_eq!(
+                seen.parts.len(),
+                8,
+                "premise: the kept run stood in each of the eight parts: {seen:?}"
+            );
+        }
+    }
 }
