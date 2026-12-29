@@ -456,6 +456,14 @@ fn a_standing_test_that_loses_its_attribute_blocks_until_a_reason_stands() {
         assert_eq!(run.lines().len(), 1, "{}", run.stdout);
         repo.reset(&repo.base);
     }
+    let text = repo.edit("src/a_tests.rs", "#[test]\n", "");
+    let head = repo.change(&[("src/a_tests.rs", &text)]);
+    let both = ["first", "second"]
+        .map(|name| format!("blocks {key} {name}: #[test] -> no test attribute\n"))
+        .concat();
+    let run = repo.scan_head(&head);
+    assert_eq!(run.outcome(), (Some(1), both.as_str()), "{}", run.stderr);
+    repo.reset(&repo.base);
     let text = repo.edit("src/a_tests.rs", "#[test]\nfn second", "fn second");
     let message = format!("change\n\nWeakens-Test: {key}: a helper of the first case");
     let head = repo.commit(&[("src/a_tests.rs", &text)], &message, &[]);
@@ -513,6 +521,7 @@ fn an_attribute_is_read_in_each_spelling_and_ahead_of_each_form_of_fn() {
     for (mark, rest) in [
         ("#[test]\n", "#[doc = stringify!([1])]\nfn second"),
         ("#[test]\n", "const fn second"),
+        ("#[test]\n", "pub fn second"),
         (
             "#[test]\n",
             "pub(in crate::a) unsafe extern \"C\" fn second",
@@ -578,6 +587,19 @@ fn a_lost_attribute_is_counted_over_the_fns_of_one_name_and_of_one_cfg() {
             "one of two under one cfg, and a third takes it",
             &[test.as_str(), &test, &plain].concat(),
             twin(a, "") + &test + &twin(b, "#[test]\n"),
+            lost,
+        ),
+        (
+            "two cfgs written with other blanks",
+            &["#[cfg(unix)]\n", &test, &plain].concat(),
+            "#[ cfg( unix ) ]\n#[cfg(feature=\"a\")]\nfn twin() {}\n".to_owned()
+                + &twin(b, "#[test]\n"),
+            lost,
+        ),
+        (
+            "a cfg_attr that leaves beside the cfg",
+            &["#[cfg_attr(unix, allow(dead_code))]\n", &test, &plain].concat(),
+            twin(a, "") + &twin(b, "#[test]\n"),
             lost,
         ),
         ("a literal", &quoted("#[test] "), quoted(""), ""),
@@ -717,6 +739,77 @@ fn a_macro_template_that_gains_an_ignore_on_its_fn_blocks_under_the_written_name
     let run = repo.scan_parent(&head);
     let cleared = format!("acknowledged {gained} (Weakens-Test: the corpus waits on a fixture)\n");
     assert_eq!(run.outcome(), (Some(0), cleared.as_str()), "{}", run.stderr);
+}
+
+#[test]
+fn a_fragment_between_a_template_s_attributes_and_its_fn_is_passed() {
+    let repo = Repo::new("attribute-fragment");
+    let path = "src/row_tests.rs";
+    let lost =
+        format!("blocks attribute-lost:{path} {{}}::{{}}::$name: #[test] -> no test attribute\n");
+    let row = |matcher: &str, ahead: &str| {
+        format!(
+            "macro_rules! row {{\n    ({matcher}) => {{\n        {ahead}fn $name() {{}}\n    }};\n}}\n"
+        )
+    };
+    let swapped = CASES_TEMPLATE.replace(
+        "            $(#[$meta])*\n            #[test]\n",
+        "            #[test]\n            $(#[$meta])*\n",
+    );
+    assert_ne!(swapped, CASES_TEMPLATE);
+    let every = "$(#[$meta:meta])* $vis:vis $name:ident";
+    let mut rows = vec![
+        (
+            "the attribute moves ahead of the repetition",
+            CASES_TEMPLATE.to_owned(),
+            swapped.clone(),
+            "",
+        ),
+        (
+            "the attribute ahead of the repetition leaves",
+            swapped.clone(),
+            swapped.replace("            #[test]\n", ""),
+            lost.as_str(),
+        ),
+        (
+            "a fragment arrives behind the attribute",
+            row("$name:ident", "#[test]\n"),
+            row("$vis:vis $name:ident", "#[test]\n$vis "),
+            "",
+        ),
+        (
+            "the attribute ahead of a fragment leaves",
+            row("$vis:vis, $name:ident", "#[test]\n$vis "),
+            row("$vis:vis, $name:ident", "$vis "),
+            lost.as_str(),
+        ),
+        (
+            "an attribute inside a repetition leaves",
+            row(every, "$(#[test])*\n"),
+            row(every, ""),
+            "",
+        ),
+    ];
+    for between in [
+        "$vis const ",
+        "pub $(const)? unsafe ",
+        "$(#[$meta])+\n",
+        "$(#[$meta]),*\n",
+        "$(#[cfg(any($($flag),+))])?\n",
+        "$(#[$meta])*\n#[cfg(unix)]\n$vis ",
+    ] {
+        let marked = row(every, &format!("#[test]\n{between}"));
+        rows.push((between, row(every, "#[test]\n"), marked.clone(), ""));
+        rows.push((between, marked, row(every, between), lost.as_str()));
+    }
+    for (case, base, head, reported) in rows {
+        repo.change(&[(path, &base)]);
+        let head = repo.change(&[(path, &head)]);
+        let run = repo.scan_parent(&head);
+        let code = Some(i32::from(!reported.is_empty()));
+        assert_eq!(run.outcome(), (code, reported), "{case}: {}", run.stderr);
+        repo.reset(&repo.base);
+    }
 }
 
 #[test]
