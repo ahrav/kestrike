@@ -409,7 +409,8 @@ impl Journal {
         if paced.0 == 0 {
             return Ok(None);
         }
-        crate::host::plan::recovery(recovery.cpus, slots, payload, paced)
+        let owners = u8::try_from(recovery.io.owners).map_err(|error| error.to_string())?;
+        crate::host::plan::recovery(recovery.cpus, slots, payload, paced, owners)
             .map(|limits| Some(limits.io))
     }
 
