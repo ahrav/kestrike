@@ -345,7 +345,9 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
 }
 
 /// A `start` line as one child, from its head and its own fields: the process ID, the tick the process
-/// started in or `none`, and the command line to the line's end.
+/// started in or `none`, and the command line to the line's end. A line whose command holds no byte is no
+/// child: the process table shows a command line of no bytes for a process that has ended and for a thread
+/// of the kernel, so the kill's comparison of the command line would hold for either.
 fn begun(head: &Head, own: &[u8]) -> Option<Run> {
     let start = started(head, own)?;
     let mut fields = own.splitn(3, |byte| *byte == b' ').skip(1);
@@ -354,6 +356,9 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
         tick => Some(tick.parse().ok()?),
     };
     let command = fields.next()?.strip_prefix(b"command=")?.to_vec();
+    if command.is_empty() {
+        return None;
+    }
     Some(Run {
         start,
         tick,

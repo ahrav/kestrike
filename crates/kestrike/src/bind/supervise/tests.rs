@@ -3068,17 +3068,20 @@ fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_word
 
 /// The exercise's kill signals the process that a descriptor names, opened for the process ID of the
 /// record's newest child, and sends nothing unless that process's start tick and command line are the
-/// record's; its note names that child. While the first child serves, the script lays seven records in a
+/// record's; its note names that child. While the first child serves, the script lays eight records in a
 /// second state directory, each the first child's `start` line with one thing changed: a start tick one
 /// greater, one less, another word in the command line, no start tick, an `end` line behind it, a `start`
-/// line behind it whose process ID does not read, and behind it the `start` line and the `end` line of a
-/// newer child under another process ID. A kill over each is refused by its own cause, writes no kill
+/// line behind it whose process ID does not read, behind it the `start` line and the `end` line of a
+/// newer child under another process ID, and behind it its own `start` line with a command of no bytes.
+/// A kill over each is refused by its own cause, writes no kill
 /// file, and leaves the child running, which a descriptor of the child shows: a kill that signalled the
 /// recorded process ID, with no comparison of the tick and the command line, would end the child under
 /// the first three, and one that compared the tick by its order under the first or the second; a kill
 /// that fell back to the child ahead of a start it cannot read would end it under the sixth, where the
 /// record's newest child is another process, and a kill that took the newest child with no end, in the
-/// place of the newest child, would end it under the last. The first child has started a process that
+/// place of the newest child, would end it under the seventh; under the last, a reader that took a
+/// command of no bytes for a child's would answer that the process is not the recorded child, and not
+/// that the record shows none. The first child has started a process that
 /// sleeps, a child of its shell and no child of the case's process. A kill over a record that names that
 /// process by its ID, its start tick and its command line ends it, which a descriptor opened ahead of the
 /// kill shows: a kill that could hold a child of its caller alone would refuse it, as it would refuse
@@ -3126,6 +3129,8 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let newer = format!(
                     "{line}\n{newer}\nend volume=vol-0a incarnation={next} at_us=2 exit=0 label=stopped"
                 );
+                let (words, _) = line.split_once("command=").expect("the line's command");
+                let empty = format!("{line}\n{words}command=");
                 let changed = [
                     (line.replace(&tick, &format!(" started={later} ")), "unheld"),
                     (
@@ -3137,6 +3142,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     (end, "no child"),
                     (unread, "no child"),
                     (newer, "no child"),
+                    (empty, "no child"),
                 ];
                 for (record, cause) in changed {
                     assert_ne!(record, line, "{cause}");

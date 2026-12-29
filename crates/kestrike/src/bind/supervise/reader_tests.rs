@@ -495,7 +495,10 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
 /// end, stays as it was, where a reader that gave a line to the first child with no end that it names
 /// would end the first. An `end` line that names another incarnation, behind a child with no end, ends
 /// no child. A `start` line whose tick is neither `none` nor a number, one with no command field, and one
-/// that its line feed does not end, are no child either.
+/// that its line feed does not end, are no child either. A `start` line whose command holds no byte is no
+/// child and ends the child ahead of it as every whole `start` line does: the `status` behind it, which
+/// names that child, is read for none, where a reader that took the line would give a second child. One
+/// whose command begins with a space is a child, with that space.
 #[test]
 fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_order() {
     let record = concat!(
@@ -570,6 +573,16 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         "end volume=vol-0a incarnation=8 at_us=1420 exit=0 label=stopped\n",
     );
     assert_eq!(runs(format!("{third}{headless}").as_bytes()), alone);
+    let empty = concat!(
+        "start volume=vol-0a incarnation=9 at_us=1400 pid=44 started=4 command=\n",
+        "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n",
+    );
+    assert_eq!(runs(format!("{third}{empty}").as_bytes()), alone);
+    let spaced = "start volume=vol-0a incarnation=9 at_us=1400 pid=44 started=4 command= run\n";
+    let commands: Vec<Vec<u8>> = (runs(spaced.as_bytes()).into_iter())
+        .map(|run| run.command)
+        .collect();
+    assert_eq!(commands, [b" run".to_vec()]);
     let again = concat!(
         "start volume=vol-0a incarnation=8 at_us=1500 pid=47 started=none command=/bin/owner run\n",
         "status volume=vol-0a incarnation=8 at_us=1510 phase=Serving\n",
