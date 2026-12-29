@@ -2992,6 +2992,108 @@ fn receive_buffers_cover_every_fill_s_first_segment_and_one_more() {
     }
 }
 
+fn arena_classed(receive: (u32, u32), small: u32) -> super::device::BufferArena<TestPlatform> {
+    use super::volume_fixture::{arena_of, maintenance_len, specs_with};
+    let mut pools = specs_with((4, BUFFER), receive, maintenance_len(), 0);
+    pools.push(super::device::PoolSpec {
+        kind: super::device::PoolKind::ReceiveSmall,
+        count: small,
+        buffer_len: super::device::SMALL_EXTENT,
+    });
+    arena_of(TestPlatform::heap(4096), &pools)
+}
+
+#[test]
+fn a_fill_of_one_unit_stages_on_a_small_buffer_and_a_fill_of_five_units_on_a_receive_write_buffer()
+{
+    use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
+    let storage = wide(4, 8);
+    let buffers = arena_classed((3, BUFFER), 2);
+    let mut dev = Device::new(&storage, &buffers);
+    let free = |kind| buffers.report(kind).free;
+    assert_eq!((free(ReceiveSmall), free(ReceiveWrite)), (2, 3));
+    let short = bytes(1_000, 3);
+    let mut small: Vec<_> = (1..=3)
+        .map(|n| reserve(&storage, &key(n), 0, short.len()).unwrap())
+        .collect();
+    let taken = small
+        .iter_mut()
+        .map(|fill| fill.receive(&mut dev.volume, &short[..500], &mut ample_io()));
+    let taken: Vec<_> = taken.collect();
+    assert_eq!(
+        taken,
+        [Ok(500), Ok(500), Err(ReceiveError::PoolExhausted)],
+        "two small buffers stage two fills of one unit, and the third finds none"
+    );
+    assert_eq!((free(ReceiveSmall), free(ReceiveWrite)), (0, 3));
+    let long = bytes(BUFFER as usize + 1_000, 4);
+    let mut large = reserve(&storage, &key(4), 0, long.len()).unwrap();
+    let first = large.receive(&mut dev.volume, &long[..500], &mut ample_io());
+    assert_eq!(first, Ok(500));
+    assert_eq!(
+        (free(ReceiveSmall), free(ReceiveWrite)),
+        (0, 2),
+        "a record of 17,504 bytes stages on a receive-write buffer"
+    );
+    let mut out = Vec::with_capacity(16);
+    let mut sent = [500, 500, 0, 500];
+    let payloads = [&short, &short, &short, &long];
+    small.push(large);
+    for _ in 0..64 {
+        for ((fill, sent), payload) in small.iter_mut().zip(&mut sent).zip(payloads) {
+            if let Ok(count) = fill.receive(&mut dev.volume, &payload[*sent..], &mut ample_io()) {
+                *sent += count;
+            }
+        }
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    assert_eq!((free(ReceiveSmall), free(ReceiveWrite)), (2, 3));
+    for (fill, payload) in small.into_iter().zip(payloads) {
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        assert_eq!(&dev.read(&lease), payload);
+    }
+}
+
+#[test]
+fn two_small_fills_side_by_side_leave_in_one_joined_command_on_a_receive_write_buffer() {
+    use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
+    let mut config = wide_config(8, 128);
+    config.volume.write_join = 2 * BUFFER;
+    let storage = wide_from(2, &config);
+    let buffers = arena_classed((2, 2 * BUFFER), 2);
+    let (volume, control) = attach_with(&storage, &buffers, 2 * BUFFER);
+    let mut dev = Device { volume, control };
+    let free = |kind| buffers.report(kind).free;
+    let payload = bytes(3 * IO_UNIT - 200, 6);
+    let mut fills: Vec<_> = (1..=2)
+        .map(|n| reserve(&storage, &key(n), 0, payload.len()).unwrap())
+        .collect();
+    let before = dev.control.accepted(Operation::Write);
+    for fill in &mut fills {
+        let taken = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+        assert_eq!(taken, Ok(payload.len()));
+    }
+    assert_eq!(
+        (free(ReceiveSmall), free(ReceiveWrite)),
+        (2, 1),
+        "the run of six units holds one receive-write buffer of 32,768 bytes"
+    );
+    assert_eq!(dev.volume.waiting_runs(), 1);
+    dev.volume.flush_writes();
+    assert_eq!(dev.control.accepted(Operation::Write) - before, 1);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!((free(ReceiveSmall), free(ReceiveWrite)), (2, 2));
+    for fill in fills {
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        assert_eq!(dev.read(&lease), payload);
+    }
+}
+
 /// A refused submit on the call that takes the last payload byte: the call
 /// still takes every byte and returns them, the refused segment stays
 /// staged with the header's segment behind it, and `progress` shows nothing

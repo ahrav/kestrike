@@ -143,14 +143,14 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OBegin",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "5cf0e54c094058835e9b3d726246c9332ab08a7b1e5c5f6b606a8f783c4b6ac9"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "9e42ef7b39892af391164ee3adb9041c9d77911295a77ed0cf14458f9a2f8a97"}
       ],
       "note": "`PutCore::take` routes a fresh BEGIN to `begin`, which takes the fill attempt through `begin_fill` and admits the PUT in `Authority`, and the arm answers PUT AUTHORITY. A refused BEGIN answers ERROR, which the model omits."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "354f1b4831531e1b76895cb4fffc5e13b877eea7d7778e34a04aa1f24dac2e3b"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "c436fcb9018e52f3944dfede36a4c779eddae6f159d89989632b7a8b39876e11"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a42dc41ca76ed37607eba6f98b693b516be4bb61fbe0d10b95e5c7b06742778d"}
       ],
       "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY. A PUT whose claim of one extent finds no free run or free units short of the clean reserve, a PUT of one extent whose PREPARE arrives while another PUT waits for a run below the waiter cap, a PUT of one extent whose PREPARE finds the suffix log short of a record's room for each PUT that holds a grant and for itself, and a PUT whose placement finds no free run stay in the model's `authority` stage: `claim` or `place` completes the reservation on a progress turn, and `prime` answers then."
@@ -169,11 +169,11 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "82e7627501339747c06146bfd7deaf956f1be681788bc9e72216c0f2e7205a5b"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "c7cc491d56a4e599ae8806d3e1a982ee2049c1877d8e13d6a3b0d1ac7c34ba42"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "77dabd3aeb822c17d814a2de481c028ecbf9cd18ad8b85270ffb6c8b43ad78f8"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "f57821f532fa2818ac2b60545910a8183cddd80642ab3f1662703cd51b653db2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "b29edc70c91fe52a1fee6c37620c5bc377abbc14efa569e18a17a3383915e6e5"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "35b9241a33447226dc2cb24a4e940847d604ac2bfb58443f43a6240496253a4d"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "a0fee54e25a115fb69cd320683568733c406283ce8855a29aadc6b1de515582f"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "23b3121ffbd1a9aeeb3d7c2068fa77c3f4a91854e24b6e2af3d0a8988a152d7e"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "76b8399e277818a22e7885c1386b4bcc581760b7dd336b6425efdfb3d0631321"}
@@ -242,7 +242,7 @@
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "f57821f532fa2818ac2b60545910a8183cddd80642ab3f1662703cd51b653db2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "b29edc70c91fe52a1fee6c37620c5bc377abbc14efa569e18a17a3383915e6e5"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "35b9241a33447226dc2cb24a4e940847d604ac2bfb58443f43a6240496253a4d"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "a0fee54e25a115fb69cd320683568733c406283ce8855a29aadc6b1de515582f"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "23b3121ffbd1a9aeeb3d7c2068fa77c3f4a91854e24b6e2af3d0a8988a152d7e"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "76b8399e277818a22e7885c1386b4bcc581760b7dd336b6425efdfb3d0631321"}
@@ -361,7 +361,7 @@
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "fn settled(&self, at: usize, generation: u64) -> bool", "digest": "7627d2da6b222ebc63b5ce0fa51f6ecdeb5f86c2718e7bfa2e5fc7ad8227fdfb"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn room(&self, peer: PeerId) -> Result<(), RequestPressure>", "digest": "62e7243e38b65604140077cb3355da55d9ec2d02faeb13aab74f9eeccddf4def"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn admit(&mut self, peer: PeerId, state: T) -> Result<RequestId, (RequestPressure, T)>", "digest": "1d4099bcc2aac4dd222a3b39ce48c21e2e2b989f416245c87a8460c1b223c406"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "5cf0e54c094058835e9b3d726246c9332ab08a7b1e5c5f6b606a8f783c4b6ac9"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "9e42ef7b39892af391164ee3adb9041c9d77911295a77ed0cf14458f9a2f8a97"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn get_backlogged<T>(&self, table: &RequestTable<T>, peer: PeerId) -> bool", "digest": "facd832844fc5d48182d2f3ac2555537b78dea78a6edcb7081b7ddeee471ea4c"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "c48cf5ef672286287d392f2cae011347a083992dc6581e845f5c4fdada500469"}
       ],
@@ -377,7 +377,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn settle(&mut self, peer: PeerId, wire: RequestId, cached: Option<Cached<T>>)", "digest": "0bf44952b128997648632abb910cf9f3927e96800c16bf03998f16adb819e818"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn settle_begin<C, P: Platform>(", "digest": "dfed897503db059551e1b013c164971132c37b1cbaebd3d009da3640a81b57d8"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "5cf0e54c094058835e9b3d726246c9332ab08a7b1e5c5f6b606a8f783c4b6ac9"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "9e42ef7b39892af391164ee3adb9041c9d77911295a77ed0cf14458f9a2f8a97"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "c48cf5ef672286287d392f2cae011347a083992dc6581e845f5c4fdada500469"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn duplicate<C: Chunk, F>(", "digest": "b88b11ab9e01b58ddc29e7a03433547b137a6f0728b24c8ad4d348e3c08da803"}
       ],
@@ -419,7 +419,7 @@
         {"path": "crates/kestrike/src/records.rs", "quote": "pub(crate) fn drop_with<R>(", "digest": "7d60f6c7f500c91615fe7b7532bf64d9bc37cb4a4ebb95f4489c50673e615942"},
         {"path": "crates/kestrike/src/records.rs", "quote": "fn vacate(&mut self, slot: u32)", "digest": "b547eee3c56bef0b7a2ab7c19a3cb61e943105e09ee5cc4ee7d52af960f273b0"},
         {"path": "crates/kestrike/src/records.rs", "quote": "pub(crate) fn get(&self, slot: u32, generation: u64) -> Option<&T>", "digest": "ca45860046fc0bee119fc1c68026879aac629ca987580e008f539d00fe06472f"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn release<C, P: Platform>(", "digest": "fa1cbc0b1defb697afa5d38430329c132cac8cc0244225abf6bcfd68d6f3afd2"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn release<C, P: Platform>(", "digest": "9bdc1c9f8dedd789599deb8d75421c1737a73946b012ae1bca84187805f2d719"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn release_drained<C: Chunk, F>(", "digest": "5d404c652fa7e531319d3b7fb0e46d99bfb328780e9d14e4fefbb5ac593242b6"}
       ],
       "note": "`Namespace::release` acts only on the handle the wire slot binds (`Mark::binds`) or the peer's handle marked unbound, and only on a record live for the peer (`RequestTable::peer`, through `Records::get`); `discard`, through `discard_with`, drops the record only under the generation the handle names (`Records::drop_with`) and advances it (`vacate`), the model's table generation `tg`, and `free` clears the binding and, for a generation refused while it was held, raises the watermark to it and drops the retained row, where the model's `Release` keeps the watermark and row. A stale handle frees nothing. `PutCore::release` and `ServeCore::release_drained` call it once a PUT's or a GET's custody drained, and `release_drained` lowers the serve core's counts of live GET records, of every peer and of the record's peer, at each release, counts the model's GET admission does not read."
@@ -590,9 +590,9 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Submission => \"accepted-submission\","},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "42ba350cd9094dc78172eddf7eb27bcf49bb5a11c7a8cc99c03be2dcfafb287e"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "592540a61240572a62359267925f36c3fab6560488d8daa66235365db84b52b3"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "c7cc491d56a4e599ae8806d3e1a982ee2049c1877d8e13d6a3b0d1ac7c34ba42"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "77dabd3aeb822c17d814a2de481c028ecbf9cd18ad8b85270ffb6c8b43ad78f8"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "b29edc70c91fe52a1fee6c37620c5bc377abbc14efa569e18a17a3383915e6e5"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "35b9241a33447226dc2cb24a4e940847d604ac2bfb58443f43a6240496253a4d"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "a0fee54e25a115fb69cd320683568733c406283ce8855a29aadc6b1de515582f"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "23b3121ffbd1a9aeeb3d7c2068fa77c3f4a91854e24b6e2af3d0a8988a152d7e"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "76b8399e277818a22e7885c1386b4bcc581760b7dd336b6425efdfb3d0631321"},

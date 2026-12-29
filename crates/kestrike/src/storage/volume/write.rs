@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, Disk, Failure, IO_UNIT, PoolExhausted, PoolKind, ReadShare, Refusal, RefusalReason,
-    Rejected, SubmitRefusal, Terminal,
+    Buffer, Disk, Failure, IO_UNIT, PoolExhausted, PoolKind, PutClass, ReadShare, Refusal,
+    RefusalReason, Rejected, SMALL_EXTENT, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
@@ -436,6 +436,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.table.pools().acquire_unclaimed(PoolKind::ReceiveWrite)
     }
 
+    /// Acquires a buffer for the first fill segment. `units` counts the entire extent.
+    pub(crate) fn acquire_fill_buffer(&self, units: u32) -> Result<Buffer<'a>, PoolExhausted> {
+        let pools = self.table.pools();
+        let small = pools.report(PoolKind::ReceiveSmall).buffer_len >= SMALL_EXTENT;
+        let kind = match PutClass::of(u64::from(units) * IO_UNIT as u64) {
+            PutClass::Small if small => PoolKind::ReceiveSmall,
+            PutClass::Small | PutClass::Large => PoolKind::ReceiveWrite,
+        };
+        pools.acquire_unclaimed(kind)
+    }
+
     /// Begins the write set of the fill that owns `id`'s object of `units` units, whose first extent is `locator` and whose attempt record is `attempt` under `serial`.
     /// A full array first reclaims every set with nothing outstanding whose fill ended.
     ///
@@ -813,6 +824,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(index) = self.idle_runs.pop() else {
             unreachable!("the check above found a free run record")
         };
+        if buffer.kind() == PoolKind::ReceiveSmall
+            && buffer.capacity() < join as usize
+            && let Ok(mut held) = self.table.pools().acquire_unclaimed(PoolKind::ReceiveWrite)
+        {
+            let len = member.units as usize * IO_UNIT;
+            held.bytes_mut()[..len].copy_from_slice(&buffer.bytes()[..len]);
+            buffer = held;
+        }
         let run = &mut self.runs[index as usize];
         debug_assert_eq!(run.state, RunState::Idle);
         *run = Run {

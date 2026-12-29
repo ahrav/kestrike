@@ -1129,7 +1129,7 @@ pub use budget::{
 };
 pub use config::{ConfigError, StorageConfig, ValidatedConfig};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use config::{PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX};
+pub(crate) use config::{PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX, SMALL_UNITS};
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 pub use fill::SERIAL_MAX;
 pub use layout::{AllocationLayout, LayoutError};
@@ -1198,7 +1198,8 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, ReportShare, SMALL_EXTENT,
+    ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{

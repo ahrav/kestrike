@@ -1058,6 +1058,42 @@ fn the_sizing_page_states_the_plan_s_figures() {
         caps.put.run_waiters
     ));
     assert_eq!(rotating.index.fills(), [caps.put.puts as usize]);
+    let keyed = |keys_max: u64| {
+        let config = Config {
+            keys_max,
+            ..two.clone()
+        };
+        Plan::of(&config, CpuSet::empty(), Some(&entry)).expect("the key count plans on hdd")
+    };
+    let most = crate::storage::PUTS_ALL - shaped.puts;
+    let none = largest(|keys| keyed(keys).shaped().small_puts == 0, 1024, 1 << 20);
+    let fewer = largest(|keys| keyed(keys).shaped().small_puts < most, 1024, 1 << 20);
+    let full = keyed(fewer + 1);
+    let marks = full.storage.volume().maintenance.expect("watermarks");
+    let pools = full
+        .dataplane()
+        .arena
+        .validate()
+        .expect("the arena validates");
+    page.states(&format!(
+        "From {} keys on an owner on `hdd` also holds small puts, each of a record of at most {} bytes: one \
+         for each two object slots that its maintenance keeps free past {}, and {} of them from {} keys on, \
+         {} for each of two clients. Its arena then holds a small buffer of {} bytes for each small put and \
+         {} receive buffers in all, and its low-unit mark is {} units.",
+        grouped(none + 1),
+        grouped(u64::from(crate::storage::SMALL_EXTENT)),
+        super::super::SPARE,
+        full.shaped().small_puts,
+        grouped(fewer + 1),
+        full.owner.put.peer_small_puts,
+        grouped(u64::from(
+            pools.pool(crate::storage::PoolKind::ReceiveSmall).buffer_len
+        )),
+        grouped(u64::from(
+            pools.pool(crate::storage::PoolKind::PacketReceive).count
+        )),
+        grouped(marks.low_units)
+    ));
     let plans = |mib: u64, kind| {
         let entry = crate::host::recover_reach_tests::mapped(kind);
         (configured(mib << 20, 1024, 253_888, ENGINE_BYTES).ok())
@@ -1307,7 +1343,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "A plan on a rotating disk whose delta region holds {} blocks or more lets {} sealed blocks await their \
-         write, where a plan on a device of another kind lets {}",
+         write, where a plan on an EBS volume lets {}",
         grouped(threshold),
         hdd.limits.queue_blocks,
         SUFFIX.limits.queue_blocks
