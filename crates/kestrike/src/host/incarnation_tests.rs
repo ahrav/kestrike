@@ -9502,7 +9502,7 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
  {
     use crate::bind::DeviceKind;
     use crate::host::plan::Plan;
-    use crate::host::plan::tests::{configured, cpus};
+    use crate::host::plan::tests::{configured, cpus, shared_by};
     use crate::host::ranges::first_start;
     use crate::host::recover_reach_tests::mapped;
     use crate::storage::device::connect::Connected;
@@ -9514,7 +9514,7 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
         ..mapped(DeviceKind::Nvme)
     };
     let whole = Plan::of(&configured(), cpus(), Some(&entry(DRIVE))).unwrap();
-    let ranged = Plan::of_range(&configured(), cpus(), &entry(LAST)).unwrap();
+    let ranged = Plan::of_range(&shared_by(2), cpus(), &entry(LAST)).unwrap();
     for (plan, own, other) in [(&whole, DRIVE, LAST), (&ranged, LAST, DRIVE)] {
         let named = |name: &str| VolumeRecord {
             volume: VolumeId::new(name).unwrap(),

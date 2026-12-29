@@ -624,9 +624,16 @@ impl AttachShape {
     }
 
     pub(crate) const fn splits(kind: DeviceKind) -> bool {
+        Self::owners_most(kind) > 1
+    }
+
+    pub(crate) const NVME_OWNERS: u8 = 4;
+
+    /// The configuration's `owners` key specifies the owner count; `kind` determines its upper limit.
+    pub(crate) const fn owners_most(kind: DeviceKind) -> u8 {
         match kind {
-            DeviceKind::Nvme => true,
-            DeviceKind::Ebs | DeviceKind::Hdd => false,
+            DeviceKind::Nvme => Self::NVME_OWNERS,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
         }
     }
 
