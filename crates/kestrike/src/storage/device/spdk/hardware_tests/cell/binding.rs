@@ -2330,7 +2330,7 @@ pub(crate) fn node_of(processor: u32) -> Option<u32> {
 pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {
     node.map_or_else(
         || TestPlatform::heap(4096),
-        |_| TestPlatform::placed_heap(4096),
+        |_| TestPlatform::linux(),
     )
 }
 

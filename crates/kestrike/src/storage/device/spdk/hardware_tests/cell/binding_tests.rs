@@ -3291,7 +3291,7 @@ const REPLACEMENTS: [(&str, &str, &str); 84] = [
             "pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {\n",
             "    node.map_or_else(\n",
             "        || TestPlatform::heap(4096),\n",
-            "        |_| TestPlatform::placed_heap(4096),\n",
+            "        |_| TestPlatform::linux(),\n",
             "    )\n",
             "}\n",
             "\n",
