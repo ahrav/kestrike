@@ -1667,6 +1667,61 @@ fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_
 }
 
 #[test]
+fn a_callback_of_a_sibling_s_command_inside_a_stop_s_poll_certifies_nothing_for_the_sibling() {
+    for dropped in [false, true] {
+        let mut drive = lender(&format!("crossed-sibling-{dropped}"));
+        let (mut stopping, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
+        let from = calls().len();
+        stall();
+        assert_eq!(stopping.submit(true, 0, 0), Ok(()));
+        assert_eq!(sibling.submit(true, 1, 5), Ok(()));
+        assert_eq!(sibling.submit(true, 2, 6), Ok(()));
+        assert_eq!(
+            pairs_of(Call::Submit, from),
+            [0, 2, 2],
+            "premise: each command is out on the first pair of its own range"
+        );
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.clear();
+            script
+                .queued
+                .retain(|&submission| submission != HEAD_READS + 1);
+            script.replay.push_back((HEAD_READS + 1, Some(0)));
+        });
+        let from = calls().len();
+        let Owner {
+            mut disk, pages, ..
+        } = stopping;
+        match dropped {
+            false => assert_eq!(
+                disk.quiesce(),
+                QuiesceStatus::Stopped,
+                "the stop certifies its own write"
+            ),
+            true => {
+                drop(disk);
+                assert_eq!(drive.turn(0), Turn::Lending);
+            }
+        }
+        assert_eq!(
+            pairs_of(Call::Poll, from),
+            [0],
+            "dropped {dropped}: the stop's poll ran both callbacks"
+        );
+        assert!(
+            sibling.pick(4).is_empty(),
+            "dropped {dropped}: no terminal comes from a callback that no poll of its own pair ran"
+        );
+        assert!(
+            sibling.disk.lost(),
+            "dropped {dropped}: the sibling reads the callback as the controller's loss"
+        );
+        assert_eq!(drive.turn(1), Turn::Closing, "dropped {dropped}");
+        drop(pages);
+    }
+}
+
+#[test]
 fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
     for list in [false, true] {
         let mut drive = lender(match list {
