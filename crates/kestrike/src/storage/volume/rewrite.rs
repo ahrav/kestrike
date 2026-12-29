@@ -9,12 +9,12 @@ use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
-use super::read::{ReadOp, ReadRecord, ReadStatus, Stage};
+use super::read::{ReadOp, ReadRecord, ReadStatus, Stage, Tail};
 use super::tick::{WithdrawOnUnwind, lost};
 
 pub(super) const REWRITES: usize = 2;
 
-pub(super) const REWRITE_WAIT: u64 = 200;
+pub(super) const REWRITE_WAIT: u64 = 2_000;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Rewrite {
@@ -108,11 +108,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return false;
         };
         let object = (id.slot().0, record.expected.len_units);
-        touches.due_now(object, self.session, record.whole(), record.command.len)
+        let whole = record.whole() && record.command.tail != Tail::Kept;
+        touches.due_now(object, self.session, whole, record.command.len)
     }
 
     pub(super) fn rewrite_admits(&self, object: AllocationId) -> Option<bool> {
-        if self.rewrites.names(object) {
+        let waits = (0..self.reads.high_water())
+            .filter_map(|slot| self.reads.slot(slot))
+            .any(|read| read.right == Some(object) && matches!(read.stage, Stage::Next));
+        if waits || self.rewrites.names(object) {
             return None;
         }
         Some(
@@ -154,6 +158,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 Step::GiveUp { waited } => self.rewrite_give_up(index, entry, waited),
                 Step::Gone => {
                     self.rewrites.take(index);
+                    self.write_held -= 1;
                     if let Some(touches) = self.touches.as_mut() {
                         touches.gave_up();
                     }
@@ -177,17 +182,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return Step::GiveUp { waited: false };
         }
         let object = entry.object;
-        if !self.rewrite_room()
-            || !listed(self.storage, object)
-            || self.ending_before_submit(authority).is_some()
-        {
+        if !listed(self.storage, object) || self.ending_before_submit(authority).is_some() {
             return Step::GiveUp { waited: false };
         }
         let open = (0..self.reads.high_water())
             .filter(|other| *other != slot)
             .filter_map(|other| self.reads.slot(other))
             .any(|read| read.right == Some(object) && read.outstanding());
-        if open || self.seconds.reads(object) || !quota {
+        if open || self.seconds.reads(object) || !quota || self.turn_write_room() == 0 {
             let waited = now.saturating_sub(entry.due) >= REWRITE_WAIT;
             return match waited {
                 true => Step::GiveUp { waited },
@@ -209,7 +211,6 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if let Some(held) = self.rewrites.held[index].as_mut() {
             held.submitting = true;
         }
-        self.write_held += 1;
         debug_assert!(self.scratch.is_empty(), "terminals apply before submits");
         let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         let result = self.table.submit_write(buffer, entry.range);
@@ -247,6 +248,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     fn rewrite_give_up(&mut self, index: usize, entry: Rewrite, waited: bool) {
         self.rewrites.take(index);
+        self.write_held -= 1;
         let slot = entry.read.slot;
         let Some(record) = self.reads.get_mut(slot, entry.read.generation) else {
             return;
