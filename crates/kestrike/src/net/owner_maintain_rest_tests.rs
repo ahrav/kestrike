@@ -11,8 +11,8 @@
 //!
 //! The wake test turns one scene of a wire PUT in three arms. A fill's departed record stays until a maintenance
 //! call finds no follower observing it, and the call of the fill's last turn finds a parked GET still observing.
-//! The wake visit that observes the fill as ended and takes the last follower the owner parked on it out of the
-//! parked table clears the rest deadline, so the call of the wake's own turn frees the record.
+//! A wake pass in which a parked GET leaves its fill clears the rest deadline, so the maintenance call of that
+//! pass's own turn frees the record.
 
 use std::cell::Cell;
 
@@ -200,7 +200,9 @@ struct Observed {
 /// `publishes`, and otherwise ends by its uploader's CANCEL. The fill's last turn releases the PUT, which ends the
 /// rest, and its maintenance call finds no more work and rests again: that call frees an unfollowed fill's record
 /// and keeps a followed one, which the parked GET still observes. The next turn takes the follower out, and a
-/// BEGIN of the key arrives one turn later. The scene's audit holds every turn to one maintenance call at most.
+/// BEGIN of the key arrives one turn later at wire slot 0, which peer 1's upload at slot 1 leaves free inside
+/// `OWNER`'s session cap of two slots, since the owner refuses a slot at or above the cap `InvalidRequest` ahead
+/// of any read of the fill records. The scene's audit holds every turn to one maintenance call at most.
 fn fill_ends(followed: bool, publishes: bool) -> Observed {
     let mut observed = None;
     scene(&PRINCIPALS, |mut scene| {
@@ -255,7 +257,7 @@ fn fill_ends(followed: bool, publishes: bool) -> Observed {
         let left = scene.owner.parked_view().ends.last().map(|(_, end)| *end);
         // The upload's own answers leave the link ahead of the BEGIN's.
         scene.replies(1);
-        let begin = scene.frame(1, Kind::PutBegin, request(2, 1), UPLOADED, |_| {});
+        let begin = scene.frame(1, Kind::PutBegin, request(0, 1), UPLOADED, |_| {});
         scene.inject(1, &begin);
         scene.turns(1);
         let answers = scene.replies(1);
@@ -270,14 +272,13 @@ fn fill_ends(followed: bool, publishes: bool) -> Observed {
     observed.expect("the scene ran")
 }
 
-/// The wake visit that observes a fill as ended and takes the last follower the owner parked on it clears the rest
-/// deadline, so that turn's own maintenance call frees the fill's departed record. With no GET parked, the turn
-/// behind a cancelled fill makes no call, its record already free, and a BEGIN of the key is admitted. With one
-/// GET parked, the turn of its wake makes one call and frees the record: behind a fill that ended by its uploader's
-/// CANCEL, where the visit ends the GET with the fill's `Missing`, and behind a fill that published, where the
-/// visit acquires the read. A record left through the rest refuses the BEGIN `InProgress` behind the cancelled
-/// fill. Behind the published fill the BEGIN is admitted either way, since a publication revokes its record's
-/// association.
+/// A wake pass in which a parked GET leaves its fill clears the rest deadline, so that turn's own maintenance
+/// call frees the fill's departed record. With no GET parked, the turn behind a cancelled fill makes no call, its
+/// record already free, and a BEGIN of the key is admitted. With one GET parked, the turn of its wake makes one
+/// call and frees the record: behind a fill that ended by its uploader's CANCEL, where the visit ends the GET with
+/// the fill's `Missing`, and behind a fill that published, where the visit acquires the read. A record left
+/// through the rest refuses the BEGIN `InProgress` behind the cancelled fill. Behind the published fill the BEGIN
+/// is admitted either way, since a publication revokes its record's association.
 #[test]
 fn the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest() {
     let admitted = (Kind::PutAuthority, None);
