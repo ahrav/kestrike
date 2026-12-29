@@ -4,11 +4,12 @@
 use std::fs::{self, File};
 use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::super::state::pinned;
-use super::drive::{Host, held_name};
+use super::drive::Host;
 use crate::hardware_host;
 use crate::tools::measure_judge;
 
@@ -27,8 +28,9 @@ pub(super) fn lay(state: &Path, boot: &str) -> Result<(), String> {
 
 fn boot_of(mark: &File) -> Option<String> {
     let regular = mark.metadata().ok()?.is_file();
-    let id = regular.then(|| held_name(mark))?.ok()?;
-    hardware_host::boot_id(&id)?.to_str().map(str::to_owned)
+    let id = Path::new("/proc/self/fd").join(mark.as_raw_fd().to_string());
+    let id = regular.then(|| hardware_host::boot_id(&id))??;
+    id.to_str().map(str::to_owned)
 }
 
 pub(super) fn unmarked(host: &Host, boot: &str) -> Result<(), String> {
