@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use super::super::cell::ops::{Class, Op, Outcome, Request, content};
 use super::super::cell::owner::{Cut, Shape};
+use super::super::cell::sim::Sim;
 use super::super::gated::owner::boot_ticks;
 use super::super::io2::tenure::Counted;
 use super::client::{Flight, Handed, Objects, WAIT_US, config, fetched, uploaded};
@@ -23,7 +24,6 @@ use crate::net::{
     Caps, FRAGMENT_LEN, HEADER_LEN, Header, KIND_AT, Kind, Outcome as Fetched, OwnerConfig, Status,
     UploadOutcome, parse,
 };
-use crate::storage::device::spdk::hardware_tests::cell::sim::Sim;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Crc32c, EXTENT_PAYLOAD};
 
