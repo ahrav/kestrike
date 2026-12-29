@@ -4,7 +4,7 @@ use super::handover::successor;
 use super::host_move::{host_move, ownerless};
 use super::rules::{gate_with, handoff};
 use super::*;
-use crate::failover::report::Restart;
+use crate::failover::report::{EndedExit, Restart};
 
 const FREE: (State, Option<Reason>) = (State::Admitting, None);
 const FULL: (State, Option<Reason>) = (State::Verifying, Some(Reason::HostCap));
@@ -344,5 +344,47 @@ fn a_rollback_restarts_each_owner_whose_roll_outlasted_its_longest_time() {
             world.later(20);
         }
         assert_eq!(order, wanted, "{name}");
+    }
+}
+
+#[test]
+fn a_rolling_host_counts_beside_an_owner_entry_that_states_no_roll() {
+    let unread = |states: Option<bool>, first: bool| {
+        let mut world = World::new();
+        world.put(shard_record(7, 2, Some(4)));
+        world.entry(2).roll_active = Some(first);
+        world.entry(7).roll_active = states;
+        started(&mut gate(), &mut world)
+    };
+    for (states, first, wanted) in [
+        (None, true, FULL),
+        (Some(false), true, FREE),
+        (Some(true), true, FREE),
+        (None, false, FREE),
+    ] {
+        assert_eq!(unread(states, first), wanted, "{states:?} beside {first}");
+    }
+}
+
+#[test]
+fn an_ended_exit_neither_counts_a_rolling_host_nor_leaves_it_out() {
+    for (present, kept, wanted) in [
+        (None, ExitStatus::Draining, FREE),
+        (Some(ExitStatus::Draining), resumed(), FULL),
+    ] {
+        let mut world = World::new();
+        roll(&mut world, 2);
+        let entry = world.entry(2);
+        entry.exit = present.and_then(|status| exit(operation(9), status));
+        entry.ended_exit = Some(EndedExit {
+            exit: exit(operation(8), kept).unwrap(),
+            tenure: entry.tenure.unwrap(),
+            withdrawal: None,
+        });
+        assert_eq!(
+            started(&mut gate(), &mut world),
+            wanted,
+            "{present:?} over {kept:?}"
+        );
     }
 }
