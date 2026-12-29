@@ -217,6 +217,9 @@ enum Again {
     Persisted,
     Queued,
     Shut,
+    /// `Failure::Unsent` sets `metadata.delta_shut` and ends metadata processing with
+    /// `MetadataOutcome::MetadataFailed`.
+    Unsent,
     Lost,
 }
 
@@ -1609,6 +1612,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         ..
                     }
                     | Terminal::Quiesced { .. } => Again::Shut,
+                    Terminal::Failed {
+                        failure: Failure::Unsent,
+                        ..
+                    } => Again::Unsent,
                     Terminal::Abandoned { .. }
                     | Terminal::Read { .. }
                     | Terminal::Reservation { .. } => Again::Lost,
@@ -1616,10 +1623,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 metadata.commands[cell] = None;
                 drop(ended);
                 metadata.delta = Some((lsn, again == Again::Persisted));
-                metadata.delta_shut |= matches!(again, Again::Shut | Again::Lost);
+                metadata.delta_shut |= matches!(again, Again::Shut | Again::Unsent | Again::Lost);
                 if again == Again::Lost {
                     self.lost = true;
                     self.halt_metadata();
+                }
+                if again == Again::Unsent {
+                    self.end(MetadataOutcome::MetadataFailed);
                 }
             }
             (Terminal::Read { done, .. }, Target::Probe { slot, .. })

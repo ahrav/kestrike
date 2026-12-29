@@ -3252,17 +3252,24 @@ fn a_waiting_run_goes_at_its_length_at_its_wait_at_a_cut_at_an_ask_at_half_the_q
 
 /// The command that the log's own writer sends from LSN `first` over a region of 1,024 blocks, block `at` holding the
 /// REMOVE of `base[at]`, and behind its completion the command of one block that removes `last`.
+fn wide_limits() -> super::load_guard::LoadLimits {
+    super::load_guard::LoadLimits {
+        slot_count: 512,
+        ..super::delta_replay_tests::limits()
+    }
+}
+
 fn sent_commands(
     first: u64,
     base: &[CaptureEntry],
     last: &CaptureEntry,
 ) -> (Vec<Box<[u8; UNIT_LEN]>>, Box<[u8; UNIT_LEN]>) {
     let limits = SuffixLimits {
-        queue_blocks: 144,
-        uncertified: 256,
+        queue_blocks: 1_100,
+        uncertified: 2_048,
         ..LIMITS
     };
-    let mut log = opened((limits, 1 << 10), (first, first + 256), first);
+    let mut log = opened((limits, 1 << 10), (first, first + 512), first);
     log.runs(COMMAND_BLOCKS as usize, 0);
     for entry in base {
         log.append(5, &remove(entry, Cause::Evict)).unwrap();
@@ -3283,7 +3290,7 @@ fn sent_commands(
 }
 
 #[test]
-fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_torn_and_as_damage_where_a_block_is_lost_under_a_later_command()
+fn commands_of_13_of_64_and_of_256_blocks_from_the_log_s_writer_read_as_the_tail_where_torn_and_as_damage_where_a_block_is_lost_under_a_later_command()
  {
     const REGION: u64 = 1 << 10;
     let zeros = || Box::new([0_u8; UNIT_LEN]);
@@ -3292,9 +3299,9 @@ fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_
     let lsns = |holes: &[super::delta_replay::Hole]| -> Vec<u64> {
         holes.iter().map(|hole| hole.lsn).collect()
     };
-    let last = wide(100, 1001, 1);
+    let last = wide(300, 3001, 1);
     let mut replays = 0;
-    for n in [13, COMMAND_BLOCKS as usize] {
+    for n in [13, 64, 256] {
         let base: Vec<CaptureEntry> = (0..n).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
         let (lap, lap_later) = sent_commands(0, &base, &last);
         for first in [0, REGION] {
@@ -3320,13 +3327,13 @@ fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_
                 session: SESSION,
                 start: first,
                 certified: first,
-                end: first + 256,
+                end: first + 512,
             };
             let mut read_back = |read: &dyn Fn(usize) -> Box<[u8; UNIT_LEN]>| {
                 replays += 1;
                 replay(
                     (Crc32c::detect(), shard(), SESSION),
-                    (&layout(REGION), &super::delta_replay_tests::limits()),
+                    (&layout(REGION), &wide_limits()),
                     base.clone(),
                     first,
                     &[own],
@@ -3412,7 +3419,7 @@ fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_
     }
     assert_eq!(
         replays,
-        2 * 10 * (13 + 64),
+        2 * 10 * (13 + 64 + 256),
         "in a first lap and in a turned one: four landings behind each first hole of a torn command, and each block \
          lost three ways with and without a later command"
     );
@@ -3673,4 +3680,159 @@ fn a_publication_waits_for_room_that_a_write_a_certification_an_extension_or_a_r
     assert!(!log.awaits_room(), "the wrong form waits at a closed log");
     assert_ne!(log.room_stamp(), stamp, "the close moves the stamp");
     assert_eq!(log.append(1, &widest()), Err(SuffixRefusal::Closed));
+}
+
+#[test]
+fn a_command_carries_at_most_256_blocks_at_distances_up_to_255_and_ends_at_the_region_s_last_unit()
+{
+    let limits = SuffixLimits {
+        queue_blocks: 1_100,
+        uncertified: 2_048,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 1 << 10), (0, 512), 0);
+    log.runs(1_000, 0);
+    sealed_blocks(&mut log, 257);
+    let (lsn, units) = take_run(&mut log, 300).expect("the command");
+    assert_eq!(
+        (lsn, units.len()),
+        (0, 256),
+        "of 257 sealed blocks one command carries 256"
+    );
+    for distance in [0_u64, 63, 64, 255] {
+        let unit = &units[distance as usize][..];
+        assert_eq!(command(distance, unit), 0, "distance {distance}");
+        let parts = decode(Crc32c::detect(), block(distance), SESSION, unit, Vec::new());
+        assert_eq!(parts.map(|parts| parts.len()), Ok(1), "distance {distance}");
+    }
+    log.written(0);
+    assert_eq!(log.durable(), 256);
+    let (lsn, units) = take_run(&mut log, 300).expect("the 257th block");
+    assert_eq!((lsn, units.len()), (256, 1));
+    assert_eq!(command(256, &units[0][..]), 256, "it names its own command");
+    log.written(256);
+
+    let mut log = opened((limits, 2_048), (1_900, 1_900 + 2_048), 1_900);
+    log.turns();
+    log.runs(256, 0);
+    sealed_blocks(&mut log, 300);
+    let first = crate::failover::records::FIRST_SLOT_UNIT;
+    assert_eq!(
+        [2_047, 2_048].map(|lsn| log.unit(lsn)),
+        [first + 2_047, first].map(Some),
+        "premise: LSN 2,048 lies on the region's first unit"
+    );
+    let (lsn, units) = take_run(&mut log, 256).expect("the blocks up to the region's last unit");
+    assert_eq!((lsn, units.len()), (1_900, 148));
+    log.written(1_900);
+    let (lsn, units) = take_run(&mut log, 256).expect("the blocks from the region's first unit");
+    assert_eq!((lsn, units.len()), (2_048, 152));
+    assert_eq!(command(2_048 + 151, &units[151][..]), 2_048);
+    log.written(2_048);
+    assert_eq!((log.durable(), log.idle()), (2_200, true));
+}
+
+#[test]
+fn every_subset_of_the_four_parts_of_a_command_of_256_blocks_whole_or_torn_reads_as_the_tail_at_the_lowest_block_that_did_not_land()
+ {
+    const REGION: u64 = 1 << 10;
+    const N: usize = 256;
+    const PART: usize = 64;
+    let zeros = || Box::new([0_u8; UNIT_LEN]);
+    let ids =
+        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
+    let base: Vec<CaptureEntry> = (0..N).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
+    let (blocks, _) = sent_commands(0, &base, &wide(300, 3001, 1));
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 512,
+    };
+    let mut rows = 0;
+    for landed in 0_usize..16 {
+        for torn in [None, Some(17), Some(63)] {
+            for tears in 0..4 {
+                let lands = |at: usize| {
+                    let part = at / PART;
+                    let whole = landed >> part & 1 == 1;
+                    let cut = torn.filter(|_| part == tears);
+                    whole && cut.is_none_or(|cut| at % PART < cut)
+                };
+                let absent = torn.is_some() && landed >> tears & 1 == 0;
+                if absent || torn.is_none() && tears > 0 {
+                    continue;
+                }
+                rows += 1;
+                let row = format!("parts {landed:04b}, part {tears} torn at {torn:?}");
+                let load = replay(
+                    (Crc32c::detect(), shard(), SESSION),
+                    (&layout(REGION), &wide_limits()),
+                    base.clone(),
+                    0,
+                    &[own],
+                    |lsn, unit| {
+                        let at = lsn as usize;
+                        *unit = match at < N && lands(at) {
+                            true => *blocks[at],
+                            false => *zeros(),
+                        };
+                        true
+                    },
+                )
+                .unwrap();
+                let hole = (0..N).find(|at| !lands(*at)).unwrap_or(N);
+                let behind = (hole..N).filter(|at| lands(*at)).count() as u64;
+                let tails: Vec<u64> = load.report.tails.iter().map(|hole| hole.lsn).collect();
+                assert_eq!(tails, [hole as u64], "{row}");
+                assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+                assert_eq!(load.report.excluded, ids(&base[..hole]), "{row}");
+                assert_eq!(load.entries, base[hole..], "{row}");
+                let counted: Vec<(u64, u64)> = (behind > 0)
+                    .then_some((hole as u64, behind))
+                    .into_iter()
+                    .collect();
+                assert_eq!(load.report.behind, counted, "{row}");
+            }
+        }
+    }
+    assert_eq!(
+        rows,
+        16 + 2 * 32,
+        "each subset whole, and each landed part torn at two blocks"
+    );
+}
+
+#[test]
+fn a_build_that_reads_run_forms_0_to_2_reads_a_command_of_256_blocks_as_a_content_hole_from_its_65th_block()
+ {
+    let crc = Crc32c::detect();
+    let limits = SuffixLimits {
+        queue_blocks: 1_100,
+        uncertified: 2_048,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 1 << 10), (0, 512), 0);
+    log.runs(256, 0);
+    sealed_blocks(&mut log, 256);
+    let (_, units) = take_run(&mut log, 256).expect("the command");
+    let mut refused = Vec::new();
+    for (lsn, unit) in (0_u64..).zip(&units) {
+        assert!(verifies(
+            crc,
+            BlockWrite::Atomic,
+            block(lsn),
+            SESSION,
+            &unit[..]
+        ));
+        let payload = &unit[UNIT_LEN - room()..];
+        if u64::from(payload[9]) >= 64 {
+            refused.push(lsn);
+        }
+    }
+    assert_eq!(
+        refused,
+        Vec::from_iter(64..256),
+        "the distances a form 2 reader refuses"
+    );
 }

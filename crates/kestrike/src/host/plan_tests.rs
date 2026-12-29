@@ -8634,17 +8634,18 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_sh
 }
 
 /// The maintenance pool is the attach shape's own count and the recovery funds two read windows, on each kind.
-/// A plan of `ebs` and one of `hdd` hold 16 maintenance buffers of 262,144 bytes and fund two windows of that
-/// length; a plan of `nvme` holds 16 of 131,072 bytes and funds two of that length. Sixteen is the reads a warm
+/// A plan of `ebs` holds 16 maintenance buffers of 262,144 bytes and funds two windows of that length; a plan of
+/// `nvme` holds 16 of 131,072 bytes and funds two of that length. A plan of `hdd` holds 16 of 1,048,576 bytes,
+/// the bytes of one journal command of 256 blocks, and funds two windows of 262,144 bytes, one transfer each. Sixteen is the reads a warm
 /// load keeps outstanding at the most, under each kind's table of 16 and of 24. A pool that held the funded
 /// windows alone would hold 2, and funds that followed the pool would charge sixteen windows.
 #[test]
 fn each_kind_s_plan_holds_sixteen_maintenance_buffers_and_funds_two_read_windows() {
     let config = configured();
-    for (kind, buffer) in [
-        (DeviceKind::Ebs, 262_144),
-        (DeviceKind::Hdd, 262_144),
-        (DeviceKind::Nvme, 131_072),
+    for (kind, held, buffer) in [
+        (DeviceKind::Ebs, 262_144, 262_144),
+        (DeviceKind::Hdd, 1_048_576, 262_144),
+        (DeviceKind::Nvme, 131_072, 131_072),
     ] {
         let plan = planned_on(&config, kind).expect("the kind plans");
         let arena = plan
@@ -8653,7 +8654,7 @@ fn each_kind_s_plan_holds_sixteen_maintenance_buffers_and_funds_two_read_windows
             .validate()
             .expect("the arena validates");
         let pool = arena.pool(PoolKind::Maintenance);
-        assert_eq!((pool.count, pool.buffer_len), (16, buffer), "{kind}");
+        assert_eq!((pool.count, pool.buffer_len), (16, held), "{kind}");
         assert_eq!(plan.shaped().maintenance_buffers(), 16, "{kind}");
         let limits = plan.storage.volume().recovery;
         let funded = 2 * buffer as usize;

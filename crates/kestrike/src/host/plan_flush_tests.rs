@@ -60,7 +60,7 @@ fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond
 }
 
 #[test]
-fn an_hdd_plan_queues_144_blocks_and_holds_256_uncertified_over_a_region_of_1024_blocks_or_more() {
+fn an_hdd_plan_queues_256_blocks_and_holds_256_uncertified_over_a_region_of_1024_blocks_or_more() {
     let sized = |keys_max| {
         let config = Config {
             keys_max,
@@ -72,7 +72,7 @@ fn an_hdd_plan_queues_144_blocks_and_holds_256_uncertified_over_a_region_of_1024
     };
     let wide = SuffixBounds {
         limits: SuffixLimits {
-            queue_blocks: 144,
+            queue_blocks: 256,
             uncertified: 256,
             ..SUFFIX.limits
         },
@@ -121,7 +121,7 @@ const SMALL_ROW: (u64, usize, u64, u64) = (64, 8, 64, 32);
 fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_of_128_over_a_region_of_1024_blocks_or_more()
  {
     assert_eq!(2 * (256 + 128) + 256, 1_024);
-    let queued = (WIDE.0, 144, WIDE.2, WIDE.3);
+    let queued = (WIDE.0, 256, WIDE.2, WIDE.3);
     let kinds = [
         (None, WIDE, 1),
         (Some(DeviceKind::Ebs), WIDE, 1),
@@ -138,9 +138,10 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
 /// The row of `nvme` is 2,048 blocks above the certified end and 128 blocks not yet durable; its step is the first
 /// and its margin half of it, so the region it needs is `2 * (2,048 + 1,024) + 2,048` blocks. A layout holds four
 /// delta blocks a key and three more, so 2,048 keys are the fewest whose region holds the row. A volume keeps 256
-/// and 8 and a rotating disk 256 and 144 over every region of 1,024 blocks or more.
+/// and 8 over every region of 1,024 blocks or more. The row of `hdd` is 2,048 and 1,100, and below the region of
+/// its row a rotating disk keeps 256 and 256, the queue held to the blocks above the certified end.
 #[test]
-fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queue_128_and_144_and_a_volume_keeps_256_and_8()
+fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queue_128_and_1100_and_a_volume_keeps_256_and_8()
  {
     assert_eq!(2 * (2_048 + 1_024) + 2_048, 8_192);
     let nvme = Some(DeviceKind::Nvme);
@@ -149,10 +150,10 @@ fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_81
     assert_eq!(sized(2_048, nvme), (8_195, row, 250_000));
     assert_eq!(sized(2_047, nvme), (8_191, WIDE, 250_000));
     let hdd = Some(DeviceKind::Hdd);
-    let row = (2_048, 144, 2_048, 1_024);
+    let row = (2_048, 1_100, 2_048, 1_024);
     assert_eq!(sized(4_096, hdd), (16_387, row, 1));
     assert_eq!(sized(2_048, hdd), (8_195, row, 1));
-    let queued = (WIDE.0, 144, WIDE.2, WIDE.3);
+    let queued = (WIDE.0, 256, WIDE.2, WIDE.3);
     assert_eq!(sized(2_047, hdd), (8_191, queued, 1));
     for kind in [None, Some(DeviceKind::Ebs)] {
         assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
@@ -169,7 +170,7 @@ fn a_new_volume_s_plan_lays_out_four_delta_blocks_a_key_up_to_65536_on_nvme_and_
     );
     let rows = [
         (DeviceKind::Nvme, (2_048, 128, 2_048, 1_024), 250_000),
-        (DeviceKind::Hdd, (2_048, 144, 2_048, 1_024), 1),
+        (DeviceKind::Hdd, (2_048, 1_100, 2_048, 1_024), 1),
     ];
     for (kind, row, flush_ns) in rows {
         let kind = Some(kind);

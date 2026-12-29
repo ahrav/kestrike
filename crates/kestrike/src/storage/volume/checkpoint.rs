@@ -536,7 +536,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let kind = self.table.attach_facts().map(|facts| facts.kind);
         let most = kind.map_or(1, AttachShape::suffix_run);
         log.runs(
-            most.min(u64::from(self.pass_run)) as usize,
+            most.min(u64::from(self.journal_run)) as usize,
             kind.map_or(0, AttachShape::suffix_wait_ns),
         );
         let mut failures = self.metadata.delta_retry.1;

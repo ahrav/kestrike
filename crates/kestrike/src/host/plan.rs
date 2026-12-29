@@ -409,7 +409,7 @@ fn suffix_bounds(
         },
         (false, true) if run > 1 => SuffixBounds {
             limits: SuffixLimits {
-                queue_blocks: queue,
+                queue_blocks: queue.min(SUFFIX.limits.uncertified as usize),
                 ..SUFFIX.limits
             },
             ..SUFFIX
@@ -1299,7 +1299,8 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let pools = pools(commands, report, &shaped);
+        let maintenance = AttachShape::maintenance_bytes(kind, shaped.shape.buffer_bytes);
+        let pools = pools(commands, report, &shaped, maintenance);
         let backing = arena_of(&storage, &pools).validate();
         let backing = backing
             .map(|arena| arena.charge())
@@ -2031,7 +2032,7 @@ fn receive(shaped: &Shaped) -> u32 {
 /// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the
 /// attach shape's length, `commands` buffers for the reservation commands, each long enough for a report of
 /// `report` bytes, and the two packet kinds.
-fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
+fn pools(commands: u32, report: u32, shaped: &Shaped, maintenance: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -2047,7 +2048,7 @@ fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
         pool(
             PoolKind::Maintenance,
             shaped.maintenance_buffers(),
-            buffer_bytes,
+            maintenance,
         ),
         pool(PoolKind::PacketReceive, receive(shaped), BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
