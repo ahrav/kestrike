@@ -12,7 +12,7 @@ use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     CROSSING, ESCALATE, HeldStart, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError,
-    NOT_THE_WRITER, NvmeBinding, OwnerLock, Trusted, VfioPosture, escaped_path,
+    NOT_THE_WRITER, NodePages, NvmeBinding, OwnerLock, Trusted, VfioPosture, escaped_path,
     held_authority_directory, mappings_path, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -32,10 +32,11 @@ use crate::storage::device::{ARENA, MAX_COMMAND};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
-    CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, LinuxPlatform, Native,
-    NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, Released,
-    SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig, StoreLabel,
-    TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks,
+    CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, InitError, InitPhase,
+    LinuxPlatform, Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec,
+    RecordConfig, Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage,
+    StorageConfig, StoreLabel, TickConfig, ValidatedBufferConfig, ValidatedConfig, Volume,
+    VolumeConfig, VolumeWatermarks,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -603,7 +604,31 @@ fn pooled<P: Platform>(
             BufferArena::initialize_held(&validated, files, platform, budget)
         }
     };
-    made.map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
+    made.map_err(|failure| {
+        let refused = format!("arena: {}", failure.refusal(&validated));
+        match files.filter(|_| short(&failure.error)) {
+            Some(files) => format!("{refused}; {}", stands(files, &validated)),
+            None => refused,
+        }
+    })
+}
+
+fn short(error: &InitError) -> bool {
+    use InitPhase::{Map, Populate};
+    let InitError::Os { phase, code, .. } = error else {
+        return false;
+    };
+    matches!(
+        (phase, code.0),
+        (Map, libc::ENOMEM) | (Populate, libc::EFAULT)
+    )
+}
+
+fn stands(files: &HeldStart, arena: &ValidatedBufferConfig) -> String {
+    let page = arena.hugepage().bytes();
+    let wanted = arena.backing_len() / page;
+    let free = NodePages::read(&Host::system());
+    files.short_pool(wanted as u64, page as u64, free.total(), &free.each())
 }
 
 /// `recovery` is the result of [`recovery`], whose CPU set is the calling thread's affinity mask at that call

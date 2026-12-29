@@ -538,6 +538,52 @@ fn a_mark_and_files_belong_to_a_listed_host_whose_devices_take_physical_frames_a
 }
 
 #[test]
+fn an_arena_refused_for_want_of_pages_names_what_stands_in_the_pool_and_no_other_refusal_does() {
+    use crate::storage::HugepageSize::TwoMiB;
+    let place = Place::new();
+    let earlier = place.files();
+    let left = fs::File::create(earlier.directory().unwrap().path().join("arena")).unwrap();
+    left.set_len(3 * PAGE).unwrap();
+    let files = place.files();
+    let refused = |(op, code), files| {
+        let platform = TestPlatform::heap(4096);
+        platform.fail_at(Fail {
+            op,
+            ordinal: 1,
+            code: OsCode(code),
+            region: None,
+        });
+        arena_with(platform, Some(reservation_limits()), &EBS, files)
+            .map(|_| ())
+            .expect_err("the platform refuses the arena")
+    };
+    for (fail, short) in [
+        ((Op::MapHuge(TwoMiB), libc::ENOMEM), true),
+        ((Op::Populate, libc::EFAULT), true),
+        ((Op::MapHuge(TwoMiB), libc::EINVAL), false),
+        ((Op::Populate, libc::EIO), false),
+    ] {
+        let (own, line) = (refused(fail, None), refused(fail, Some(&files)));
+        let more = line.strip_prefix(own.as_str());
+        let more = more.unwrap_or_else(|| panic!("{fail:?}: the arena's own words: {line}"));
+        let pool = format!("; the hugepage pool {} ", place.pool.display());
+        let held = format!(
+            "; earlier starts of this owner left 1 file of 6291456 bytes in length under {}",
+            place.starts().display()
+        );
+        assert_eq!(
+            [more.starts_with(&pool), more.contains(&held)],
+            [short; 2],
+            "{fail:?}: a short pool's line that names no file asks for more pages where files hold them: {line}"
+        );
+        assert!(
+            short || more.is_empty(),
+            "{fail:?}: the pool is not short: {line}"
+        );
+    }
+}
+
+#[test]
 fn a_start_whose_directory_holds_the_arena_alone_is_refused_ahead_of_its_registration() {
     let place = Place::new();
     let files = place.files();
