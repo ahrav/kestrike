@@ -639,8 +639,11 @@ Two commands print a line for the hold: `INSTANT` and the state's word, one flus
 record stands confirmed and states the command's run, cycle, start and state, by the start record's digest.
 The line is the signal for a power cut, so the command syncs the state directory behind that record and
 prints only behind a sync that succeeded: the owner takes its pending mark away and then syncs the directory,
-and a cut between the two could bring the mark back. The line says that the write is held and the record
-stands on stable storage. The owner parks behind its own sync, so the line can come shortly ahead of the
+and a cut between the two could bring the mark back. The line says that a confirmed record of the held write
+stands on stable storage and that the owner had not ended when the command looked: the `start` reads its unit
+as active in the units' listing, and the `fill` looks once at the end of its own connection to the owner,
+ahead of its line. The line says nothing of the owner behind that look, so it does not say that the owner
+lives when the line is read. The owner parks behind its own sync, so the line can come shortly ahead of the
 park.
 Under `activation-write` and `root-slot-write` the start of the cycle's first tenure prints it, with no open
 record, beside a row of the units' listing that shows its unit as active: `start` sends that unit no stop,
@@ -662,7 +665,9 @@ owner opened with no hold, where the directory's sync failed and where its line 
 `FILLED` and exits 1 with no `INSTANT`. While a call of the fill is outstanding, the fill's limit is the end
 of that call: one limit behind a reading of the clock that the fill takes ahead of the request, so no later
 than the end the channel holds the call to. A hold whose confirmed record the fill first reads at or behind
-that end gives no line: the call ends at its limit and the fill exits 1. Behind a pattern it sent whole the
+that end gives no line: the call ends at its limit and the fill exits 1. An owner whose end of the fill's
+connection reads as closed at the fill's look gives no line either: the call ends with no reply and the fill
+exits 1. Behind a pattern it sent whole the
 fill waits one limit more for the record. A fill behind a start that armed no such hold, or under another
 word, is the plain fill, and so is one under a mistyped word. The plain fill watches for no hold: beside an
 owner that the start armed, the owner can still hold the write, and the fill's call then ends at its limit

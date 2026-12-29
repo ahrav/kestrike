@@ -11937,7 +11937,7 @@ fn last_turn(
         (instant, Some(SESSION), cycle.exercise.keys),
         (&asked, &raised),
         (&raised, word),
-        (&Mutex::new(limit), now),
+        (&Mutex::new(limit), now, &|| false),
         (lines, &mut out),
     );
     let open = word.get().is_none();

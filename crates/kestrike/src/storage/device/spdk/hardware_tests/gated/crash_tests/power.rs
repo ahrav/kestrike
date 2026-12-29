@@ -424,11 +424,17 @@ fn foreign(at: (&Path, &Base), state: State) -> [Trip; 5] {
 }
 
 /// A connection to no owner whose first call runs `plant` behind the fill's whole request. Each call is then
-/// acknowledged by `acks`, or with none ends as a channel that ended.
+/// acknowledged by `acks`, or with none ends as a channel that ended. Its look at the peer's end is `ended`'s
+/// first flag, and each look raises the second.
 struct Planting<'c, P> {
     plant: Option<P>,
     acks: Option<Counting<'c>>,
+    ended: Option<Ended>,
 }
+
+/// The two flags of a connection's look at its peer's end: whether the peer has ended, and whether the look was
+/// taken.
+type Ended = (Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl<P: FnOnce()> Call for Planting<'_, P> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
@@ -440,16 +446,24 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
             None => Err("the channel ended".to_owned()),
         }
     }
+
+    fn ending(&self) -> Option<Box<dyn Fn() -> bool + Send>> {
+        let (gone, looked) = self.ended.clone()?;
+        Some(Box::new(move || {
+            looked.store(true, Ordering::Release);
+            gone.load(Ordering::Acquire)
+        }))
+    }
 }
 
 /// `planted` runs the cell's fill under the state and word `at`, [`commands::filled_on`], behind a first tenure
 /// that armed the state, over a connection to no owner whose first call runs `plant` with the cycle's state
 /// directory and base and the flag that the fill's one line raises, and that acknowledges every act where
-/// `acks` is set. With a clock `now` the fill is the relay's on that clock, [`held_fill_at`]. It returns the
-/// fill's exit and what it wrote.
+/// `acks` is set. With a clock `now` the fill is the relay's on that clock, [`held_fill_at`], and with `ended`
+/// the connection gives the look of those flags at its peer's end. It returns the fill's exit and what it wrote.
 fn planted(
     ((state, name), acks): ((State, &str), bool),
-    now: Option<Shared<'_>>,
+    (now, ended): (Option<Shared<'_>>, Option<Ended>),
     plant: impl FnOnce((&Path, &Base), &AtomicBool) + Send,
 ) -> (i32, String) {
     let cycle = Cycle::new();
@@ -466,6 +480,7 @@ fn planted(
             Ok(Planting {
                 plant: Some(|| plant(at, &seen)),
                 acks: acks.then_some(Counting(&sent, session)),
+                ended,
             })
         };
         let word = [("INSTANT", name)];
@@ -506,7 +521,7 @@ fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_cal
                 Some(reading)
             }
         };
-        let filled = planted((at, false), Some(&now), |(dir, base), seen| {
+        let filled = planted((at, false), (Some(&now), None), |(dir, base), seen| {
             let trip = trip_of((dir, base), (1, at.0));
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
             let begun = Reading::now();
@@ -522,6 +537,44 @@ fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_cal
         assert!(
             read.load(Ordering::Acquire),
             "read at {reading}: the watcher read the clock behind the record"
+        );
+    }
+}
+
+/// Ahead of its take of the word the fill looks once whether its owner has ended, by the end of its own
+/// connection. An owner that ended behind its confirmed record and ahead of that look gives no `INSTANT` line,
+/// and the fill exits 1 behind its call, which ends with no reply. Beside an owner that has not ended at the
+/// look, the same record gives the line and the fill exits 0 behind its cut. The connection's flag of the end
+/// stands ahead of the record here, so the look that follows the record's read finds it. The call stays
+/// outstanding until the look was taken or the line stands, or until [`SPAN`] of the real clock, which bounds a
+/// watcher that does neither: the row holds that the look was taken.
+#[test]
+fn a_fill_prints_no_line_for_an_owner_that_ended_behind_its_confirmed_record_and_ahead_of_the_fill_s_look()
+ {
+    let at = FILLS[0];
+    for (ends, exit, line) in [(true, 1, ""), (false, 0, "\nINSTANT segment-write\n")] {
+        let (gone, looked) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let ended = (Arc::clone(&gone), Arc::clone(&looked));
+        let filled = planted((at, false), (None, Some(ended)), |(dir, base), seen| {
+            gone.store(ends, Ordering::Release);
+            let trip = trip_of((dir, base), (1, at.0));
+            state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+            let begun = Reading::now();
+            let decided = || match ends {
+                true => seen.load(Ordering::Acquire) || looked.load(Ordering::Acquire),
+                false => seen.load(Ordering::Acquire),
+            };
+            while !decided() && begun.elapsed() < SPAN {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        assert_eq!(filled, (exit, line.to_owned()), "the owner ended: {ends}");
+        assert!(
+            looked.load(Ordering::Acquire),
+            "the owner ended: {ends}: the fill looked at its connection's end"
         );
     }
 }
@@ -564,7 +617,7 @@ fn a_fill_prints_no_line_for_a_trip_record_beside_its_pending_mark_and_its_line_
         let gone = turned(&cycle, state, &word);
         assert_eq!(gone, (Ok(true), line.clone(), false), "{mark}: gone");
         let outstanding = AtomicBool::new(false);
-        let (exit, out) = planted((at, false), None, |(dir, base), seen| {
+        let (exit, out) = planted((at, false), (None, None), |(dir, base), seen| {
             std::fs::write(dir.join(mark), b"").unwrap();
             let trip = trip_of((dir, base), (1, state));
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
@@ -600,7 +653,7 @@ fn a_fill_prints_no_line_for_a_trip_record_of_another_run_cycle_start_state_or_s
         let why = refused.expect_err(name);
         assert!(why.starts_with(TRIP) || why.starts_with(WRITES), "{why}");
         assert_eq!((out.as_str(), open), ("", true), "{name}");
-        let (exit, out) = planted((FILLS[0], true), None, |(dir, base), _| {
+        let (exit, out) = planted((FILLS[0], true), (None, None), |(dir, base), _| {
             let trip = foreign((dir, base), state)[row].clone();
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
         });

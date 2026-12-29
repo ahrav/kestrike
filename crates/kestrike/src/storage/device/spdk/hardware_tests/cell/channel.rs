@@ -92,6 +92,30 @@ pub(crate) trait Call {
         sent();
         self.call(request)
     }
+
+    /// `ending` hands out a look at whether the connection's peer has ended. Another thread than the caller's may
+    /// take the look while a call is outstanding: it reads none of the connection's bytes and waits for nothing.
+    /// `None` where the connection gives no such look.
+    #[cfg(test)]
+    fn ending(&self) -> Option<Box<dyn Fn() -> bool + Send>> {
+        None
+    }
+}
+
+/// Whether the peer of `stream` has closed its end, or the socket holds an error, asked with no read and no
+/// wait: bytes that the peer wrote ahead of its close stay with the stream's reader.
+#[cfg(test)]
+pub(super) fn hung_up(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let gone = libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR;
+    let mut asked = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLRDHUP,
+        revents: 0,
+    };
+    // SAFETY: `asked` is one initialized entry that lives through the call, and the count passed is 1.
+    let polled = unsafe { libc::poll(&raw mut asked, 1, 0) };
+    polled > 0 && asked.revents & gone != 0
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -891,5 +915,11 @@ impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
         let id = self.send(request)?;
         sent();
         self.reply(id)
+    }
+
+    #[cfg(test)]
+    fn ending(&self) -> Option<Box<dyn Fn() -> bool + Send>> {
+        let stream = self.stream.as_ref()?.try_clone().ok()?;
+        Some(Box::new(move || hung_up(&stream)))
     }
 }

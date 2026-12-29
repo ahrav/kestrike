@@ -2315,3 +2315,37 @@ fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_ch
     let server = Server::bind(scratch.path(), Desk::new("run", 4, 9));
     assert!(server.is_ok(), "a stale socket is replaced");
 }
+
+/// The look a remote hands out at its peer's end reads as not ended beside a peer that holds its socket, also
+/// while a reply waits unread, and it reads no byte: the remote's own read then takes that reply whole. Once the
+/// peer closed its socket the look reads as ended.
+#[test]
+fn a_remote_s_look_at_its_peer_s_end_reads_no_byte_of_a_reply_and_reads_ended_once_the_peer_left() {
+    let scratch = state_scratch();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let (tell, told_so) = std::sync::mpsc::channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let (stream, mut reader) = probed(&listener);
+        reader.read_line(&mut String::new()).unwrap();
+        let acked = format!("{}\n", told(0, 9, "acked"));
+        (&stream).write_all(acked.as_bytes()).unwrap();
+        tell.send(()).unwrap();
+        gone.recv().unwrap();
+        drop((stream, reader));
+        tell.send(()).unwrap();
+    });
+    let mut remote = remote(scratch.path());
+    let look = remote.ending().expect("a connected remote's look");
+    assert!(!look(), "a peer that holds its socket");
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    told_so.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(!look(), "a reply that waits unread is no end");
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Acked)], "the look read no byte");
+    go.send(()).unwrap();
+    told_so.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(look(), "the peer closed its socket");
+    peer.join().unwrap();
+}

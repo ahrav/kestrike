@@ -91,8 +91,9 @@ durable, replaces cell-trip, takes the mark away once that publish returned, and
 removal does not return, it parks where no entry is seen at the mark's name, and beside an entry there it
 does not park and withdraws the cell-trip it published. Once cell-trip stands confirmed and states the
 command's run, cycle, start and state, one command syncs the state directory and prints INSTANT and the
-state's word as one flushed line: the line is the signal for a power cut, and it says that the write is held
-and the record stands on stable storage.
+state's word as one flushed line: the line is the signal for a power cut, and it says that a confirmed record
+of the held write stands on stable storage and that the owner had not ended when the command looked, by the
+units' listing for the start and by the end of its own connection for the fill.
 Under activation-write and root-slot-write that is the start of the cycle's first tenure, whose owner parks
 ahead of its open: beside a row of the units' listing that shows its unit as active it prints no OPEN, sends
 its unit no stop, releases nothing and exits 3. Under the six states of a fill

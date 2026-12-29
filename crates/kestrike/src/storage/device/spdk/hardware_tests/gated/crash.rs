@@ -220,6 +220,10 @@ pub(crate) type Timing<'t> = (
 /// The clock of a fill's wait for its relay, which the fill's thread and its watcher's both read.
 pub(super) type Shared<'t> = &'t (dyn Fn() -> Option<u64> + Sync);
 
+/// The watcher's look at whether the fill's owner has ended, as the fill's connection gives it
+/// ([`Call::ending`]): `false` where the connection gives none.
+pub(super) type Look<'t> = &'t (dyn Fn() -> bool + Sync);
+
 /// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it, one
 /// `pause` of `WATCH` between two reads. It reads the clock behind each read of the record, and takes a record
 /// only where that reading lies inside the limit: an answer first read behind the limit is refused as one that
@@ -478,6 +482,10 @@ impl Drop for Ended<'_> {
 /// record that finds no limit there was read ahead of that wait. Under [`Lines::Instant`] the fill's [`Relay`]
 /// also writes the end of each call it is about to make into `limit`, so the watcher relays no record that it
 /// first read at or behind the end of the call that is outstanding.
+///
+/// Behind a record inside the limit and ahead of its take of the word it asks `ended` once, and relays no record
+/// beside an owner whose connection reads as ended: the line then says that the owner had not ended at that look,
+/// and nothing of the owner behind it.
 /// Beside a held instant it refuses a matching record that counts fewer acknowledged acts than a watch over `keys`
 /// keys is armed behind, as [`halfway`] reads it, and beside `streaming` a matching record that names a range or
 /// counts fewer acts than the fill asked behind. It refuses a matching record of either that states another act in
@@ -496,7 +504,7 @@ pub(super) fn watched(
     (instant, session, keys): (Instant, Option<u64>, u64),
     (asked, sent): (&AtomicU64, &AtomicBool),
     (done, word): (&AtomicBool, &OnceLock<Word>),
-    (limit, now): (&Mutex<Option<u64>>, Shared<'_>),
+    (limit, now, ended): (&Mutex<Option<u64>>, Shared<'_>, Look<'_>),
     (lines, out): (Lines, &mut impl Write),
 ) -> Result<bool, String> {
     loop {
@@ -539,7 +547,7 @@ pub(super) fn watched(
         if let Some(record) = read {
             let limit = limit.lock().unwrap();
             let late = limit.is_some_and(|end| !inside(now(), end));
-            if late || word.set(Word::Taken).is_err() {
+            if late || ended() || word.set(Word::Taken).is_err() {
                 return Ok(false);
             }
             drop(limit);
@@ -985,8 +993,10 @@ fn plain(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
 /// exercise `power-interruption`. The arm's word and the instant's word select it where they name such a state
 /// ([`filled_state`]). Under its own hold of the state directory it then reads what the last start armed
 /// ([`powered`]). Where that is the state `var` names, it sends the pattern as [`filling`] does at a point,
-/// waits for the confirmed trip record of that start and state ([`super::point::synced`]) and prints `INSTANT`
-/// with the state's word. Where it is not, it sends nothing and hands a connection back: the caller's fill is
+/// waits for the confirmed trip record of that start and state ([`super::point::synced`]), looks once whether
+/// its connection to the owner has ended ([`Call::ending`]) and prints `INSTANT` with the state's word. An owner
+/// that had ended at that look gives no line, and the fill exits 1 behind its call. Where the last start armed
+/// another state or none, it sends nothing and hands a connection back: the caller's fill is
 /// the plain one, and that connection asks once more as the plain fill makes it ([`plain`]).
 ///
 /// A fill that printed its `INSTANT` line exits 0 where every act was acknowledged, whichever of `FILLED` and
@@ -1073,10 +1083,11 @@ where
 /// `relaying` is the fill of an exercise that admitted it: the standing fill behind the last start `last`, in
 /// the state directory that `hold` holds and `exercise` is pinned to, with the watcher that relays the record
 /// of `given`'s instant in `lines`, the wait for that relay, and the exits [`filling`] states. Under
-/// [`Lines::Instant`] the standing fill writes its `FILLED` line to `out` as the watcher writes its own, and its
-/// relay bounds the watcher by the end of each call; under
+/// [`Lines::Instant`] the standing fill writes its `FILLED` line to `out` as the watcher writes its own, its
+/// relay bounds the watcher by the end of each call, and the watcher looks at the end of the fill's connection
+/// ahead of its take of the word; under
 /// [`Lines::Both`] it writes it to the process's standard output, and the watcher reads no limit while a call is
-/// outstanding. `now` and
+/// outstanding and takes no such look. `now` and
 /// `spawn` are those of [`filling_with`].
 fn relaying<C: Call>(
     (exercise, hold, last): (&Exercise, std::fs::File, u64),
@@ -1108,6 +1119,8 @@ fn relaying<C: Call>(
     let (asking, done) = (&asked, &finished);
     let (sent, word) = (&noted.sent, &noted.word);
     let limit = &Mutex::new(None);
+    let gone: &Mutex<Option<Box<dyn Fn() -> bool + Send>>> = &Mutex::new(None);
+    let departed = || gone.lock().unwrap().as_ref().is_some_and(|look| look());
     let unrelayed = &noted.lost;
     let half = asks_behind(exercise.keys);
     let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
@@ -1170,6 +1183,9 @@ fn relaying<C: Call>(
         if stands()? != last {
             return Err(another());
         }
+        if lines == Lines::Instant {
+            *gone.lock().unwrap() = call.ending();
+        }
         *noted.call.borrow_mut() = Some(call);
         *noted.under.borrow_mut() = Some((pattern.clone(), opening.session));
         let claim = second.then(|| {
@@ -1194,7 +1210,14 @@ fn relaying<C: Call>(
             let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
                 let of = (instant, session, exercise.keys);
-                let relayed = watched(at, of, asks, ends, (limit, now), (lines, &mut InTurn(out)));
+                let relayed = watched(
+                    at,
+                    of,
+                    asks,
+                    ends,
+                    (limit, now, &departed),
+                    (lines, &mut InTurn(out)),
+                );
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
             })
