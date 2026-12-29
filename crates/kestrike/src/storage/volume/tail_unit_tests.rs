@@ -411,6 +411,21 @@ fn a_promised_page_opens_in_a_pool_whose_every_claim_is_refused_and_an_unused_pr
 }
 
 #[test]
+fn no_page_opens_on_unit_zero_which_no_entry_can_name() {
+    let storage = sharing();
+    let whole = free(&storage);
+    let page = open_page(&storage, 1);
+    assert_eq!((page.unit(), free(&storage)), (1, whole - 1));
+    let fill = joined(&storage, page);
+    assert_eq!(
+        fill.locator().start_unit(),
+        0,
+        "unit 0 stays free for a fill"
+    );
+    assert_eq!(judged(&storage), Ok(()));
+}
+
+#[test]
 fn a_failed_page_reaches_the_hold_set_at_its_last_leave_and_a_full_record_keeps_its_unit() {
     for full in [false, true] {
         let storage = sharing();
@@ -434,38 +449,4 @@ fn a_failed_page_reaches_the_hold_set_at_its_last_leave_and_a_full_record_keeps_
         assert_eq!(free(&storage), before - 1, "{full}: the unit stays taken");
         assert_eq!(judged(&storage), Ok(()), "{full}");
     }
-}
-
-#[test]
-fn one_failed_command_of_members_and_their_pages_takes_one_place_of_the_hold_set() {
-    let mut volume = test_volume(1100 * IO_UNIT, 128);
-    volume.shared_tails = true;
-    let config = StorageConfig {
-        volume,
-        ..storage_config(128)
-    };
-    let index = index_config(&[128], (1, 1), 1);
-    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
-    let pages = [open_page(&storage, 31), open_page(&storage, 31)];
-    let mut units: Vec<u64> = pages.iter().map(|page| page.unit()).collect();
-    let mut members = Vec::new();
-    for page in pages {
-        for _ in 0..31 {
-            let member = joined(&storage, page);
-            let marks = record_failed_write(&storage, member.locator());
-            let word = &storage.pool().records()[member.id().slot().0].ident;
-            word.fetch_or(marks, Ordering::Relaxed);
-            units.push(member.locator().start_unit());
-            members.push(member);
-        }
-    }
-    units.sort_unstable();
-    assert_eq!(units, (0..64).collect::<Vec<u64>>(), "premise: one run");
-    for page in pages {
-        end_page(&storage, page, 0, true);
-    }
-    for member in members {
-        assert_eq!(member.cancel(), Ok(()));
-    }
-    assert_eq!(write_holds(&storage), (vec![(0, 64)], 64));
 }

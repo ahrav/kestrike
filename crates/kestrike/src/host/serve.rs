@@ -1600,12 +1600,11 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let warm = report.warm;
     let _ = write!(
         line,
-        " installed {} omitted {} omitted-places {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
-         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} failed-reads {} \
+        " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
+         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} omitted-places {} failed-reads {} \
          failed-read-units {}",
         warm.installed,
         warm.omitted,
-        warm.omitted_places,
         warm.expired,
         warm.failed_units,
         warm.unread_units,
@@ -1615,6 +1614,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.suffix_unread,
         warm.slot_superseded,
         warm.slot_withheld,
+        warm.omitted_places,
         warm.failed_reads.count(),
         warm.failed_reads
     );

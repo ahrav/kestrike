@@ -55,6 +55,13 @@ pub struct Hole {
     pub cause: BlockHole,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Member {
+    pub allocation: u64,
+    pub session: u64,
+    pub unit: u64,
+}
+
 /// What a replay found beside its live entries. A caller installs the entries only once the report is
 /// [`installable`](Self::installable), and reports the holes.
 #[must_use]
@@ -99,6 +106,7 @@ pub struct SuffixReport {
     pub first_missed: Option<u64>,
     /// `wide` counts otherwise live INSERTs that exceed [`LoadLimits::extents`].
     pub wide: u64,
+    pub members: Vec<Member>,
 }
 
 impl SuffixReport {
@@ -563,7 +571,7 @@ pub fn replay(
     let (entries, levels, mut report, _, wide) = records(
         BlockWrite::Atomic,
         reader,
-        (layout, limits),
+        (layout, limits, false),
         entries,
         cut,
         ancestry,
@@ -584,7 +592,7 @@ pub fn replay(
 pub fn patch(
     write: BlockWrite,
     reader: (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
+    (layout, limits, members): (&Layout, &LoadLimits, bool),
     cut: u64,
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
@@ -592,7 +600,7 @@ pub fn patch(
     let (entries, levels, mut report, checked, wide) = records(
         write,
         reader,
-        (layout, limits),
+        (layout, limits, members),
         Vec::new(),
         cut,
         ancestry,
@@ -646,6 +654,10 @@ const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
 // count `e`.
 const _: () = assert!(EXTENT * (PART_HEADER + INSERT_FIXED) >= RECORD * LOCATOR);
 const _: () = assert!(
+    size_of::<u64>() * RECORD >= 3 * size_of::<Member>() * (PART_HEADER + INSERT_FIXED),
+    "the eight bytes of an INSERT's place are charged for its `Member` in a vector that grows"
+);
+const _: () = assert!(
     WIDE_EXTENT * (PART_HEADER + INSERT_FIXED) <= RECORD * LOCATOR,
     "`bytes` charges an INSERT's payload bytes at `RECORD / (PART_HEADER + INSERT_FIXED)` or more, which covers \
      `RECORD` and `WIDE_EXTENT` for each extent of an INSERT of any extent count"
@@ -696,7 +708,7 @@ type Records = (
 fn records(
     write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
+    (layout, limits, members): (&Layout, &LoadLimits, bool),
     mut entries: Vec<CaptureEntry>,
     cut: u64,
     ancestry: &[Suffix],
@@ -814,6 +826,12 @@ fn records(
                     failed.get_or_insert((BlockHole::Content, limited, Some(start)));
                     continue;
                 }
+                let named = inserted.as_ref().zip(place).filter(|_| members);
+                load.members.extend(named.map(|(entry, unit)| Member {
+                    allocation: entry.allocation,
+                    session: entry.session,
+                    unit,
+                }));
                 let wide = |entry: &CaptureEntry| entry.extents.len() > limits.extents;
                 #[cfg(test)]
                 let first = first.filter(|_| !planted(Plant::SkipHoles));
@@ -890,6 +908,13 @@ fn records(
         }
         checked.extend(range);
         levels.push(entries.len());
+    }
+    if !load.members.is_empty() {
+        let gone = load.excluded.iter();
+        let mut gone: Vec<_> = gone.map(|gone| (gone.allocation, gone.session)).collect();
+        gone.sort_unstable();
+        let kept = |member: &Member| (member.allocation, member.session);
+        (load.members).retain(|member| gone.binary_search(&kept(member)).is_err());
     }
     Ok((entries, levels, load, checked, wide_at))
 }

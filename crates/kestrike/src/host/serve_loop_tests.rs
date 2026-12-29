@@ -1010,7 +1010,6 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
         let counts: [(&str, u64); 12] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
-            ("omitted-places", warm.omitted_places),
             ("expired", warm.expired),
             ("failed-units", warm.failed_units.into()),
             ("unread-units", warm.unread_units.into()),
@@ -1020,6 +1019,7 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             ("suffix-unread", warm.suffix_unread),
             ("slot-superseded", warm.slot_superseded),
             ("slot-withheld", warm.slot_withheld),
+            ("omitted-places", warm.omitted_places),
         ];
         let failed = ["failed-reads", "0", "failed-read-units", "-"].map(str::to_owned);
         let held = held.expect("a warm tenure whose log is closed holds its fills");

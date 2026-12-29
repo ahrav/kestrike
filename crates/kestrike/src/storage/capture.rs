@@ -372,6 +372,7 @@ impl Pool {
         Ok(())
     }
     fn place_named(&self, entry: &CaptureEntry) -> Option<u64> {
+        super::tail_page::tail_len(entry.tail)?;
         let slot = AllocationId::of_record_tag(entry.allocation).slot_index();
         self.tail_places().get(slot).map(|place| place.unit())
     }

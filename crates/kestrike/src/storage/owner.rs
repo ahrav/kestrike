@@ -1146,7 +1146,7 @@ impl Pool {
     }
 
     #[inline(always)]
-    fn tail_work(&self) -> usize {
+    pub(super) fn tail_work(&self) -> usize {
         match self.image.tables.shares_tails() {
             true => self.image.extent_bound,
             false => 0,
