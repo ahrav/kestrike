@@ -23,7 +23,7 @@ use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -70,27 +70,33 @@ pub enum Source {
 }
 
 /// The command a fetch is running, shared with threads that may stop it.
-/// The stopped flag preserves cancellation across the gap between spawning
-/// a command and registering its pid.
+/// The condition variable signals the end of a spawn.
 #[derive(Debug, Clone, Default)]
-pub struct InFlight(Arc<Mutex<Slot>>);
+pub struct InFlight(Arc<(Mutex<Slot>, Condvar)>);
 
 #[derive(Debug, Default)]
 struct Slot {
     pid: Option<libc::pid_t>,
+    /// `starting` covers the spawn attempt through the update of `pid`,
+    /// including when the attempt fails.
+    starting: bool,
     stopped: bool,
 }
 
 impl InFlight {
     fn slot(&self) -> MutexGuard<'_, Slot> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `kill` permanently marks this handle stopped, so later `start`
-    /// calls return false.
+    /// After `kill`, `start` returns `Ok(None)`. `kill` waits up to
+    /// [`REAP_WAIT`] for a spawn under way so it can signal the group if
+    /// `start` records its pid in time.
     pub fn kill(&self) {
         let mut slot = self.slot();
         slot.stopped = true;
+        let (slot, _) = (self.0.1)
+            .wait_timeout_while(slot, REAP_WAIT, |slot| slot.starting)
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(group) = slot.pid {
             // SAFETY: `kill` reads no memory; a negative pid names the
             // process group the unreaped command leads.
@@ -98,10 +104,24 @@ impl InFlight {
         }
     }
 
-    fn start(&self, child: &Child) -> bool {
+    /// `start` returns `None` for a handle stopped ahead of the spawn, and
+    /// `false` beside the child for one stopped during it.
+    fn start(
+        &self,
+        spawn: impl FnOnce() -> std::io::Result<Child>,
+    ) -> std::io::Result<Option<(Child, bool)>> {
         let mut slot = self.slot();
-        slot.pid = libc::pid_t::try_from(child.id()).ok();
-        !slot.stopped
+        if slot.stopped {
+            return Ok(None);
+        }
+        slot.starting = true;
+        drop(slot);
+        let child = spawn();
+        let mut slot = self.slot();
+        slot.starting = false;
+        slot.pid = (child.as_ref().ok()).and_then(|child| libc::pid_t::try_from(child.id()).ok());
+        self.0.1.notify_all();
+        Ok(Some((child?, !slot.stopped)))
     }
 
     /// `try_wait` on `child` with the slot held, clearing the slot when it
@@ -213,17 +233,23 @@ impl Source {
         limits: Limits,
         running: &InFlight,
     ) -> Result<Vec<u8>, String> {
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
+            .process_group(0);
+        let stopped = || Err(printable(&format!("`{}` was stopped", self.describe())));
+        let started = running
+            .start(|| command.spawn())
             .map_err(|error| printable(&format!("{program}: {error}")))?;
-        if !running.start(&child) {
+        let Some((mut child, unstopped)) = started else {
+            return stopped();
+        };
+        if !unstopped {
             stop(child, false, running);
-            return Err(printable(&format!("`{}` was stopped", self.describe())));
+            return stopped();
         }
         let stdout = child.stdout.take().expect("stdout is piped");
         let mut stderr = child.stderr.take().expect("stderr is piped");
@@ -575,6 +601,7 @@ fn remote_word(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -1109,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kill_before_the_fetch_starts_stops_the_command_it_starts() {
+    fn a_kill_before_the_fetch_starts_keeps_its_command_from_starting() {
         let pid = scratch("stopped-pid");
         let _ = std::fs::remove_file(&pid);
         let source = shell(&format!(
@@ -1126,11 +1153,48 @@ mod tests {
         assert!(source.fetch_tracked(limits, &running).is_err());
         assert!(source.fetch_tracked(limits, &running).is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
-        let written = std::fs::read_to_string(&pid).unwrap_or_default();
-        if !written.trim().is_empty() {
-            assert!(!alive(&pid));
-        }
-        let _ = std::fs::remove_file(pid);
+        assert!(!pid.exists());
+        let later = running.start(|| panic!("a stopped handle spawns a command"));
+        assert!(later.unwrap().is_none());
+    }
+
+    #[test]
+    fn a_kill_during_the_spawn_kills_the_command_that_the_spawn_starts() {
+        let running = InFlight::default();
+        let starting = running.clone();
+        let (entered, enters) = mpsc::channel();
+        let start = thread::spawn(move || {
+            starting.start(|| {
+                entered.send(()).unwrap();
+                thread::sleep(Duration::from_millis(200));
+                Command::new("/bin/sleep").arg("5").process_group(0).spawn()
+            })
+        });
+        enters.recv().unwrap();
+        running.kill();
+        let (mut child, unstopped) = start.join().unwrap().unwrap().unwrap();
+        assert!(!unstopped);
+        let ended = child.wait().unwrap();
+        assert_eq!(ended.signal(), Some(libc::SIGKILL), "{ended:?}");
+    }
+
+    #[test]
+    fn a_kill_returns_while_a_spawn_hangs() {
+        let running = InFlight::default();
+        let starting = running.clone();
+        let (entered, enters) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let start = thread::spawn(move || {
+            starting.start(|| {
+                entered.send(()).unwrap();
+                let _ = held.recv_timeout(Duration::from_secs(30));
+                Err(std::io::ErrorKind::NotFound.into())
+            })
+        });
+        enters.recv().unwrap();
+        running.kill();
+        assert!(release.send(()).is_ok(), "the kill waited for the spawn");
+        assert!(start.join().unwrap().is_err());
     }
 }
 
