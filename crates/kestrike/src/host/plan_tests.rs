@@ -5873,13 +5873,14 @@ fn a_plan_s_receive_pools_hold_each_put_class_of_its_caps_and_one_buffer_fewer_i
         let write = count(PoolKind::ReceiveWrite).map_or(0, |pool| pool.count);
         let held = count(PoolKind::ReceiveSmall).map(|pool| pool.count);
         assert_eq!(held, (small_puts > 0).then_some(small_puts), "{kind:?}");
-        assert_eq!(put.short_class((write, held)), None, "{kind:?}");
+        let records = put.puts as usize;
+        assert_eq!(put.short_class(records, (write, held)), None, "{kind:?}");
         let short = Some((PutClass::Large, large, large + 1));
-        assert_eq!(put.short_class((large, held)), short, "{kind:?}");
+        assert_eq!(put.short_class(records, (large, held)), short, "{kind:?}");
         if small_puts > 0 {
             let short = Some((PutClass::Small, small_puts - 1, small_puts));
             assert_eq!(
-                put.short_class((write, Some(small_puts - 1))),
+                put.short_class(records, (write, Some(small_puts - 1))),
                 short,
                 "{kind:?}"
             );

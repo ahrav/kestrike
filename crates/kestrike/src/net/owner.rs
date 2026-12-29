@@ -287,7 +287,6 @@ pub enum OwnerError {
         puts: u32,
         capacity: usize,
     },
-    /// When `put.puts > 0`, the owner reports the first pool with `buffers < needed`, checking receive-write first. If `fill_buffers()` returns `Some` for the receive-small count, receive-write needs `put.puts - put.small_puts` plus one and receive-small needs `put.small_puts`. For `None`, the owner checks only receive-write, which needs `put.puts` plus one. Both additions saturate.
     PutBuffers {
         class: PutClass,
         buffers: u32,
@@ -1769,7 +1768,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 transport,
             );
         }
-        let short = config.put.short_class(bundle.volume.fill_buffers());
+        let records = bundle.volume.fill_records();
+        let short = config
+            .put
+            .short_class(records, bundle.volume.fill_buffers());
         if let Some((class, buffers, needed)) = short {
             let error = OwnerError::PutBuffers {
                 class,

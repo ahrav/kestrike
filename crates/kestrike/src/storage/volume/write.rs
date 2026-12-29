@@ -610,13 +610,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Acquires a buffer for the first fill segment. `units` counts the entire extent.
     pub(crate) fn acquire_fill_buffer(&self, units: u32) -> Result<Buffer<'a>, PoolExhausted> {
-        let pools = self.table.pools();
-        let small = pools.report(PoolKind::ReceiveSmall).buffer_len >= SMALL_EXTENT;
         let kind = match PutClass::of(u64::from(units) * IO_UNIT as u64) {
-            PutClass::Small if small => PoolKind::ReceiveSmall,
+            PutClass::Small if self.stages_small() => PoolKind::ReceiveSmall,
             PutClass::Small | PutClass::Large => PoolKind::ReceiveWrite,
         };
-        pools.acquire_unclaimed(kind)
+        self.table.pools().acquire_unclaimed(kind)
+    }
+
+    fn stages_small(&self) -> bool {
+        let (_, small) = self.table.pools().pool(PoolKind::ReceiveSmall).span();
+        small.buffer_len >= SMALL_EXTENT
+    }
+
+    pub(crate) fn fill_records(&self) -> usize {
+        self.storage.fill_records
     }
 
     pub(crate) fn fill_buffers(&self) -> (u32, Option<u32>) {
