@@ -794,6 +794,49 @@ impl Registrations {
     fn get(&self) -> u32 {
         *self.table().0
     }
+
+    /// `lcore` registers the calling thread with the environment and returns the guard of the thread's lcore.
+    ///
+    /// # Errors
+    ///
+    /// `lcore` returns `EEXIST` before calling `rte_thread_register` if the calling thread already holds an
+    /// lcore. If `rte_thread_register` fails, `lcore` returns `rte_errno`.
+    pub fn lcore(&self) -> Result<Lcore<'_>, i32> {
+        // SAFETY: reads this thread's lcore identity.
+        if unsafe { sys::spdk_sys_rte_lcore_id() } < sys::RTE_MAX_LCORE {
+            return Err(libc::EEXIST);
+        }
+        // SAFETY: The borrow of `Registrations` keeps the environment alive during `rte_thread_register`.
+        // The calling thread holds `LCORE_ID_ANY`.
+        if unsafe { sys::rte_thread_register() } != 0 {
+            // SAFETY: reads this thread's `rte_errno`.
+            return Err(unsafe { sys::spdk_sys_rte_errno() });
+        }
+        Ok(Lcore(PhantomData, PhantomData))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn locked(&self) -> bool {
+        matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+}
+
+/// The lcore of a thread that [`Registrations::lcore`] registered. The thread keeps the lcore until it calls
+/// [`release`](Self::release).
+#[derive(Debug)]
+pub struct Lcore<'e>(PhantomData<&'e Registrations>, PhantomData<*mut ()>);
+
+impl Lcore<'_> {
+    /// # Safety
+    ///
+    /// The driver's stop of each port this thread started has returned, and the thread polls and services
+    /// each port only ahead of this call.
+    pub unsafe fn release(self) {
+        // SAFETY: The caller has finished polling and servicing the ports, and the driver has finished
+        // stopping each port the thread started. The `!Send` guard keeps unregistration on the registered
+        // thread.
+        unsafe { sys::rte_thread_unregister() }
+    }
 }
 
 pub(crate) struct Table<'r>(MutexGuard<'r, u32>);

@@ -171,7 +171,21 @@ pub(super) struct TableCalls {
     pub(super) overlapped: AtomicBool,
 }
 
-struct Noted(Option<Arc<TableCalls>>);
+pub(super) struct Noted(Option<Arc<TableCalls>>);
+
+impl Noted {
+    /// The one-millisecond sleep widens the window for another thread's table call to overlap.
+    pub(super) fn of(calls: Option<Arc<TableCalls>>) -> Self {
+        if let Some(calls) = &calls {
+            if calls.open.fetch_add(1, Ordering::SeqCst) != 0 {
+                calls.overlapped.store(true, Ordering::SeqCst);
+            }
+            calls.ran.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Self(calls)
+    }
+}
 
 impl Drop for Noted {
     fn drop(&mut self) {
@@ -230,17 +244,8 @@ impl Fake {
         self.0.borrow_mut().table = Some(calls.clone());
     }
 
-    /// The one-millisecond sleep widens the window for another thread's table call to overlap.
     fn table_call(&self) -> Noted {
-        let calls = self.0.borrow().table.clone();
-        if let Some(calls) = &calls {
-            if calls.open.fetch_add(1, Ordering::SeqCst) != 0 {
-                calls.overlapped.store(true, Ordering::SeqCst);
-            }
-            calls.ran.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        Noted(calls)
+        Noted::of(self.0.borrow().table.clone())
     }
 
     pub(super) fn no_iommu() -> Self {
