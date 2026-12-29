@@ -143,7 +143,7 @@ fn a_dropped_lane_panics_where_its_directory_is_gone_unless_its_case_unwinds() {
 }
 
 #[test]
-fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_target_runners() {
+fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_build_settings() {
     for (name, held) in [
         ("STUB_EXIT", true),
         ("STUB_ENV_DUMP", true),
@@ -155,7 +155,9 @@ fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_target_r
         ("GITHUB_STEP_SUMMARY", false),
         ("BASH_FUNC_cargo%%", true),
         ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER", true),
-        ("CARGO_TARGET__RUNNER", false),
+        ("RUSTFLAGS", true),
+        ("CARGO_PROFILE_DEV_DEBUG", true),
+        ("CARGO_BUILD_JOBS", false),
         ("CARGO_TARGET_DIR", false),
         ("XCARGO_TARGET_X_RUNNER", false),
         ("STUB", false),
