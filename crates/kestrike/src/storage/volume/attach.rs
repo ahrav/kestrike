@@ -1729,7 +1729,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn submit_command(
         &mut self,
         slot: u32,
-        buffer: Buffer<'a>,
+        mut buffer: Buffer<'a>,
         ahead: bool,
         first: bool,
     ) -> Result<(), Unsubmitted> {
@@ -1782,18 +1782,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     && command.offset == 0
                     && !command.leaves(record.end) =>
             {
-                let pool = self.storage.live_pool();
-                pool.and_then(|pool| pool.kept().len(id))
-                    .filter(|_| u64::from(units - 1) * UNIT < u64::from(command.len))
+                let kept = self.storage.live_pool().map(|pool| pool.kept());
+                kept.and_then(|kept| {
+                    let units_ahead = u32::try_from(u64::from(units - 1) * UNIT).ok()?;
+                    let len = kept.len(id)?;
+                    let end = units_ahead.checked_add(u32::from(len))?;
+                    let behind = (buffer.bytes_mut())
+                        .get_mut(units_ahead as usize..end as usize)
+                        .filter(|_| end <= command.len)?;
+                    kept.copy(id, len, behind).then_some(units_ahead)
+                })
             }
             _ => None,
         };
-        let device_len = match kept {
-            Some(_) => (u64::from(units - 1) * UNIT) as u32,
-            None => command.len,
-        };
+        let device_len = kept.unwrap_or(command.len);
         command.tail = match kept {
-            Some(len) => Tail::Kept(len),
+            Some(_) => Tail::Kept,
             None => record.command.tail,
         };
         let range = self

@@ -450,6 +450,41 @@ fn the_first_hit_of_an_empty_place_reads_every_unit_and_the_next_reads_the_units
 }
 
 #[test]
+fn a_hit_holds_its_kept_bytes_from_its_submit_and_a_place_turned_in_flight_costs_the_next_hit() {
+    let storage = storage_keeping(8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let payload = bytes(4_096, 8);
+    let lease = published(&storage, &mut dev, &key(1), 0, &payload);
+    let slot = lease.id().slot_index();
+    let kept = storage.live_pool().unwrap().kept();
+    let from = dev.control.events().len();
+    let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let token = last_read(&dev.control);
+    dev.control.hold(token);
+    kept.0[slot * PLACE_WORDS + 3].fetch_xor(1 << 9, Ordering::Relaxed);
+    dev.control.release(token);
+    let delivered = drive(&mut dev.volume, &dev.control, op);
+    assert_eq!(delivered.status, ReadStatus::Complete);
+    assert_eq!(
+        (delivered.bytes == payload, read_lens(&dev.control, from)),
+        (true, vec![UNIT]),
+        "the bytes the read took at its submit pass their check"
+    );
+    let report = dev.volume.report();
+    assert_eq!((report.reads_kept, report.kept_refused), (1, 0));
+    let (next, lens) = hit(&mut dev, &lease);
+    assert_eq!(next.status, ReadStatus::Complete);
+    assert_eq!(
+        (next.bytes == payload, lens),
+        (true, vec![UNIT, UNIT + 512]),
+        "the next hit takes the turned bytes, fails its check over them and reads every unit"
+    );
+    let report = dev.volume.report();
+    assert_eq!((report.kept_refused, report.chunk_mismatch), (1, 0));
+}
+
+#[test]
 fn a_hit_in_flight_copies_its_own_bytes_behind_an_invalidation_and_a_replacement() {
     let storage = storage_keeping(8);
     let buffers = arena();

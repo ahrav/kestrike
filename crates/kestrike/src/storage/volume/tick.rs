@@ -852,20 +852,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 self.ready.set(slot, true);
             }
             (Stage::Reading, Terminal::Read { mut done, .. }) => {
-                if let Tail::Kept(len) = record.command.tail {
-                    let kept = self.storage.live_pool().map(|pool| pool.kept());
-                    let laid = kept.zip(record.right).is_some_and(|(kept, id)| {
-                        done.lay_behind(record.command.len, |behind| {
-                            (behind.get_mut(..usize::from(len)))
-                                .is_some_and(|out| kept.copy(id, len, out))
-                        })
-                    });
-                    if !laid {
-                        record.read_again();
-                        self.report.kept_refused += 1;
-                        self.ready.set(slot, true);
-                        return;
-                    }
+                if record.command.tail == Tail::Kept && !done.present(record.command.len) {
+                    record.read_again();
+                    self.report.kept_refused += 1;
+                    self.ready.set(slot, true);
+                    return;
                 }
                 // Verification of these bytes follows the burst's remaining terminals; the hints request the device-written first lines ahead of it.
                 let start = done.bytes().as_ptr();
@@ -1222,7 +1213,7 @@ fn verify<'a>(
             return false;
         }
         Verdict::Mismatch { index }
-            if matches!(command.tail, Tail::Kept(_))
+            if command.tail == Tail::Kept
                 && layout.is_some_and(|layout| index + 1 == layout.chunk_count()) =>
         {
             return true;

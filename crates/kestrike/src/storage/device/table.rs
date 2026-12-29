@@ -116,18 +116,13 @@ impl<'a> ReadDone<'a> {
         self.len
     }
 
-    /// `lay_behind` returns `false` before calling `lay` if `len` falls outside `self.len..=capacity`. `lay`
-    /// receives buffer bytes `self.len..len`; when it returns `true` the result presents `len` bytes.
-    pub(crate) fn lay_behind(&mut self, len: u32, lay: impl FnOnce(&mut [u8]) -> bool) -> bool {
-        let Some(behind) = (self.buffer.bytes_mut()).get_mut(self.len as usize..len as usize)
-        else {
-            return false;
-        };
-        let laid = lay(behind);
-        if laid {
+    /// For `Tail::Kept` reads, `present` exposes the device-read prefix and the prefilled tail up to `len` for verification.
+    pub(crate) fn present(&mut self, len: u32) -> bool {
+        let fits = self.len <= len && len as usize <= self.buffer.bytes().len();
+        if fits {
             self.len = len;
         }
-        laid
+        fits
     }
 
     /// The buffer, no longer presented as a read result.

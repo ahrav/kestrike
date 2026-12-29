@@ -396,7 +396,7 @@ pub(super) enum Tail {
     #[default]
     Device,
     Open,
-    Kept(u8),
+    Kept,
 }
 
 /// An object of several extents a read moves through in order. The read's right keeps the sequence's block and its extents fixed.
