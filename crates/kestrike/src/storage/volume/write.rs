@@ -878,6 +878,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
         }
         if room == 0 {
+            self.fill_waits = true;
             return Err((
                 buffer,
                 Refusal::TableFull {
@@ -948,6 +949,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.report.writes_submitted += 1;
                 self.report.write_members += 1;
                 self.report.write_lists += u64::from(listed);
+                self.fill_waits = false;
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
@@ -1129,7 +1131,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// `ending_before_submit` gives recorded volume loss precedence over refusal. A poll, an accepted submit, or a quiesce can record the loss.
     /// It returns the ending with the refusal that the ended run saves on its sets and that a segment sent as its own command returns: a loss pairs `Ending::Failed` with `Refusal::DeviceLost`, and every other cause pairs `Ending::Refused` with `Refusal::Closed`.
-    fn ending_before_submit(
+    pub(super) fn ending_before_submit(
         &mut self,
         token: Option<crate::failover::serving::Token>,
     ) -> Option<(Ending, Refusal)> {
@@ -1357,7 +1359,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Counts one submitted payload command against the owner turn's allowance.
     #[inline]
-    fn count_turn_write(&mut self) {
+    pub(super) fn count_turn_write(&mut self) {
         if let Some(left) = &mut self.turn_writes {
             *left = left.saturating_sub(1);
         }
