@@ -1812,6 +1812,7 @@ impl Churn {
             (id.incarnation(), id.incarnation()),
             "the service pass left the slot at another incarnation"
         );
+        super::owner_fixture::attach_again(self.storage);
     }
 
     /// One service call that ran, whose report's exhaustion flag is clear

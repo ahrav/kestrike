@@ -1171,7 +1171,7 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
         ..with(&plan().shape, DEFAULT)
     };
     assert_eq!(vast.guard(), Ok(None));
-    let (values, arena) = (vast.values(), vast.arena(TestPlatform::heap(4096)));
+    let (values, arena) = (vast.values(), vast.cell_arena(TestPlatform::heap(4096)));
     let cold = Volume::attach_charge(
         &vast.storage(false).unwrap(),
         &arena,

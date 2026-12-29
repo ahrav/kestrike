@@ -2,6 +2,7 @@
 //! has `Color(0)` and therefore stays on `OLD` during the `Color(2)` wave.
 
 use super::*;
+use crate::failover::report::{Ended, Metadata};
 use crate::failover::rollout::tests::{Plant, changed, with_plant};
 
 const CANARY: u32 = 1;
@@ -14,6 +15,9 @@ enum Shape {
     Whole,
     PairedOwnerWithdrawn,
     CanaryOwnerWithdrawn,
+    PairedOwnerForeign,
+    PairedOwnerFlips,
+    PairedOwnerStarting,
 }
 
 impl Shape {
@@ -25,6 +29,31 @@ impl Shape {
         if withdrawn {
             owned.withdrawal = Some(Withdrawal::Conflict);
             owned.serving = Some(Serving::Withdrawn);
+        }
+        if owned.shard.get() != PAIRED {
+            return;
+        }
+        match self {
+            Self::PairedOwnerForeign => {
+                owned.metadata = Some(Metadata::ForeignFormat);
+                owned.serving = Some(Serving::Recovering);
+            }
+            Self::PairedOwnerFlips => {
+                owned.withdrawal = Some(Withdrawal::ForceDetach);
+                owned.serving = Some(Serving::Withdrawn);
+                owned.flip = true;
+            }
+            Self::PairedOwnerStarting => {
+                *owned = VolumeEntry {
+                    volume: owned.volume,
+                    shard: owned.shard,
+                    role: None,
+                    phase: Some(Phase::Starting),
+                    ended: Some(Ended::Rerun),
+                    ..bare("vol-0a", RecordedRole::Owner)
+                };
+            }
+            _ => {}
         }
     }
 }
@@ -59,18 +88,37 @@ fn zone() -> Actuated {
 struct Seen {
     admitted: Vec<(u64, u32)>,
     last: Option<(State, Option<Reason>)>,
+    ticks: usize,
+    held: Option<(usize, Reason)>,
+    alarm: Option<usize>,
+    paired: Option<ShardState>,
 }
 
 fn tick(cell: &mut Actuated, shape: Shape, seen: &mut Seen) {
-    turn_as(cell, |owned| shape.edits(owned));
+    let survey = turn_as(cell, |owned| shape.edits(owned));
     let outcome = cell.zone.deployed().unwrap().clone();
     let admitted =
         (outcome.admitted.iter()).map(|action| (action.host.get(), action.shard.0.get()));
     seen.admitted.extend(admitted);
     seen.last = Some((outcome.state, outcome.reason));
+    seen.ticks += 1;
+    if let (State::Held, Some(reason)) = (outcome.state, outcome.reason) {
+        seen.held.get_or_insert((seen.ticks, reason));
+    }
+    if outcome.hold_alarm {
+        seen.alarm.get_or_insert(seen.ticks);
+    }
+    let paired = (survey.plan().shards.iter()).find(|row| row.shard.get() == PAIRED);
+    seen.paired = paired.map(|row| row.state);
 }
 
 fn rolled(shape: Shape) -> Seen {
+    rolled_from(shape, 0)
+}
+
+const LANDING: usize = 3;
+
+fn rolled_from(shape: Shape, behind: usize) -> Seen {
     let mut cell = zone();
     cell.zone.phased(start_of(WAVE)).unwrap();
     let mut seen = Seen::default();
@@ -78,13 +126,17 @@ fn rolled(shape: Shape) -> Seen {
     tick(&mut cell, Shape::Whole, &mut seen);
     assert_eq!(seen.admitted, [(2, CANARY)]);
     restart_in_place(&mut cell, CANARY);
-    for _ in 0..3 {
-        tick(&mut cell, shape, &mut seen);
+    let from = |at: usize| match at >= behind {
+        true => shape,
+        false => Shape::Whole,
+    };
+    for at in 0..3 {
+        tick(&mut cell, from(at), &mut seen);
     }
     name_checkpoint(&mut cell, CANARY);
     let mut next_at = None;
-    for at in 0..30 {
-        tick(&mut cell, shape, &mut seen);
+    for at in 0..40 {
+        tick(&mut cell, from(at + 3), &mut seen);
         if next_at.is_none() && seen.admitted.contains(&(4, NEXT)) {
             next_at = Some(at);
         }
@@ -99,6 +151,43 @@ fn rolled(shape: Shape) -> Seen {
 }
 
 const HALTED: Option<(State, Option<Reason>)> = Some((State::Halted, Some(Reason::Withdrawal)));
+const OWNERLESS: Option<(State, Option<Reason>)> =
+    Some((State::Held, Some(Reason::OwnerNotServing)));
+const ALARM_TICKS: usize = 30;
+
+#[test]
+fn the_loop_s_wave_admits_no_restart_beside_an_owner_whose_volume_another_build_formatted() {
+    for shape in [Shape::PairedOwnerForeign, Shape::PairedOwnerFlips] {
+        for behind in [0, 1] {
+            let read = rolled_from(shape, behind);
+            assert_eq!(
+                read.admitted,
+                [(2, CANARY)],
+                "{shape:?} from {behind} ticks behind the landing: the loop's gate ended {:?} beside shard 2, \
+                 whose row read {:?} and which no host serves",
+                read.last,
+                read.paired
+            );
+            assert_eq!(read.paired, Some(ShardState::RetirementRequested));
+            assert_eq!(read.last, OWNERLESS, "{shape:?} {behind}");
+            let fault = LANDING + behind;
+            let held = Some((fault, Reason::OwnerNotServing));
+            assert_eq!(read.held, held, "{shape:?} {behind}");
+            assert_eq!(read.alarm, Some(fault + ALARM_TICKS), "{shape:?} {behind}");
+        }
+    }
+}
+
+#[test]
+fn the_loop_s_wave_holds_with_the_alarm_beside_an_owner_that_starts_again_one_tick_behind_the_canary_s_landing()
+ {
+    let read = rolled_from(Shape::PairedOwnerStarting, 1);
+    assert_eq!(read.admitted, [(2, CANARY)]);
+    assert_eq!(read.last, OWNERLESS);
+    let fault = LANDING + 1;
+    assert_eq!(read.held, Some((fault, Reason::OwnerNotServing)));
+    assert_eq!(read.alarm, Some(LANDING + ALARM_TICKS));
+}
 
 #[test]
 fn a_wave_of_the_loop_admits_no_restart_beside_an_unplanned_withdrawal_of_the_owner_its_restarted_host_stands_by_for()

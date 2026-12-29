@@ -302,6 +302,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         wake: None,
         spaced: false,
         forward: false,
+        signaled: false,
         last: None,
     };
     shell.run(stop)
@@ -340,6 +341,7 @@ struct Shell<'s> {
     spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
+    signaled: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
 }
@@ -457,7 +459,8 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
+        let shown = ended.or(self.signaled.then_some(Ended::Fault));
+        let words = |status: RawFd| (self.program.words)(incarnation, shown, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();
@@ -679,6 +682,10 @@ impl Shell<'_> {
         let (waited, ended, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
+                let kept = (self.program.exited)(code, Some(Ended::Fault))
+                    .label
+                    .is_some();
+                self.signaled &= kept;
                 if exited.last {
                     self.last = Some(code);
                 }
@@ -688,6 +695,7 @@ impl Shell<'_> {
             }
             None => {
                 let signal = status.signal().unwrap_or_default();
+                self.signaled = true;
                 (Waited::Signal(signal), (None, false), None)
             }
         };

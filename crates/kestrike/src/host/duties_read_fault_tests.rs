@@ -230,6 +230,9 @@ enum One {
 enum Gets {
     Plain,
     Settled,
+    /// `Asked` follows `Settled` scheduling. On even turns during replacement, `Asked` cycles through matching keys
+    /// in `keys` order if any match; otherwise, `Asked` uses `keys[turn / 2]`.
+    Asked(u64),
     Cut(Option<u8>),
     Refill(u8, Option<u8>),
     Owed(u64),
@@ -276,6 +279,7 @@ struct Ran {
     entries: Vec<VolumeEntry>,
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
+    turns: bool,
     last: Option<u8>,
     early: Vec<(u8, Got)>,
     cut: Option<(bool, Option<bool>)>,
@@ -504,13 +508,17 @@ fn live<'w>(
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let mut pending: Asked = None;
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
-    let waits = Cell::new(matches!(plan.gets, Gets::Settled | Gets::Owed(_)));
+    let waits = Cell::new(matches!(
+        plan.gets,
+        Gets::Settled | Gets::Asked(_) | Gets::Owed(_)
+    ));
     let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
     let cut = Cell::new(None);
     let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
     let probing: Cell<bool> = Cell::new(false);
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
+    let mut turns = false;
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
@@ -530,7 +538,14 @@ fn live<'w>(
             } else if waits.get() || asked.is_some() {
                 if waits.get() && active && asked.is_none() {
                     let turn = early.len() % keys.len();
+                    let named: Vec<u8> = match plan.gets {
+                        Gets::Asked(mask) => (keys.iter().copied())
+                            .filter(|n| mask >> n & 1 == 1)
+                            .collect(),
+                        _ => Vec::new(),
+                    };
                     let n = match turn % 2 {
+                        0 if !named.is_empty() => named[turn / 2 % named.len()],
                         0 => keys[turn / 2],
                         _ => keys[keys.len() - 1 - turn / 2],
                     };
@@ -576,7 +591,10 @@ fn live<'w>(
             warm.get_or_insert_with(|| owner.recovery_report());
             let log = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
             log_end = log.as_ref().ok().map(|log| (log.0, log.1));
-            if matches!(plan.gets, Gets::Settled | Gets::Owed(_)) {
+            turns = storage
+                .with_suffix(|log| log.turning().is_some())
+                .unwrap_or(turns);
+            if matches!(plan.gets, Gets::Settled | Gets::Asked(_) | Gets::Owed(_)) {
                 waits.set(owner.replacing());
             }
             if let Gets::Owed(turns) = plan.gets
@@ -670,7 +688,7 @@ fn live<'w>(
             exit
         },
     );
-    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled);
+    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled | Gets::Asked(_));
     assert!(
         checks_done.get() || !sweeps,
         "the tenure ended {:?} ahead of its GET sweep, with {} of {} keys answered",
@@ -690,6 +708,7 @@ fn live<'w>(
         entries,
         warm,
         log: log_end,
+        turns,
         last: mutations.last,
         early,
         cut: cut.get(),
@@ -1228,7 +1247,7 @@ fn refusal_of(inc: &Inc) -> &RecoveryReport {
 const BY_NEED: Plan = Plan {
     periodic: false,
     step: 16,
-    ..BUILD
+    ..Plan::of(3_000, 30)
 };
 
 const NEED_SEEDS: [u64; 3] = [1, 5, 6];

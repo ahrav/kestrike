@@ -62,6 +62,10 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         }
     }
 
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
+    }
+
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,
