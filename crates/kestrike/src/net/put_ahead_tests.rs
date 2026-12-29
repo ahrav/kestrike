@@ -96,6 +96,49 @@ fn the_three_frames_of_one_batch_publish_the_object() {
 }
 
 #[test]
+fn a_prepare_that_comes_again_behind_a_fragment_taken_ahead_draws_ready_and_then_the_ack() {
+    scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
+        let object = payload(1000, 74);
+        let at = request(1, 1);
+        let (begin, lengths, data, body) = set(&mut scene, at, &object);
+        scene.inject(PEER, &begin);
+        scene.inject(PEER, &lengths);
+        scene.inject_edited(PEER, &data, &body, |_| {});
+        let mut first = Vec::new();
+        for _ in 0..4 {
+            scene.polls(1);
+            first.extend(scene.replies(PEER));
+            if kinds(&first).contains(&Kind::PutAck) {
+                break;
+            }
+        }
+        assert_eq!(
+            kinds(&first),
+            [Kind::PutAuthority, Kind::PutReady, Kind::PutAck],
+            "premise: the fragment is taken and acknowledged, and the upload is open: {first:?}"
+        );
+        let (_, again, _, _) = set(&mut scene, at, &object);
+        scene.inject(PEER, &again);
+        scene.polls(1);
+        let replies = scene.replies(PEER);
+        assert_eq!(
+            kinds(&replies),
+            [Kind::PutReady, Kind::PutAck],
+            "a client that lost the READY reads the cut and then the receipt: {replies:?}"
+        );
+        let (ready, ack) = (replies[0], replies[1]);
+        assert_eq!(
+            (ready.flags, ready.allocation, ready.grant),
+            (PUT_AHEAD, first[0].allocation, 1)
+        );
+        assert_eq!((ack.index, ack.allocation), (1, first[0].allocation));
+        scene.turns(12);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+#[test]
 fn a_prepare_ahead_of_its_begin_settles_nothing_and_the_begin_then_begins() {
     scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
         let object = payload(1000, 62);
