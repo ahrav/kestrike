@@ -2548,9 +2548,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ),
         (above, queue, step, ahead)
     );
-    assert_eq!(volume.limits.queue_blocks, queue);
+    let wider = volume.limits.queue_blocks;
+    assert_eq!((wider, queue), (32, 8));
     page.states(&format!(
-        "An EBS volume holds {} and {queue} over such a region, with the step and the margin of an NVMe device, \
+        "An EBS volume holds {} and {wider} over such a region, with the step and the margin of an NVMe device, \
          and {above} and {queue} over a smaller one of {} blocks or more.",
         grouped(volume.limits.uncertified),
         grouped(threshold)
@@ -2565,16 +2566,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     assert_eq!(crate::storage::device::AttachShape::suffix_wait_ns(Nvme), 0);
     page.states(&format!(
-        "On an NVMe device one write command carries up to {} sealed blocks, and a sealed block waits for no \
+        "On an NVMe device and on an EBS volume one write command carries up to {} sealed blocks, and a sealed \
+         block waits for no \
          further block: a command goes when the one before it ends, with the blocks that are sealed then",
         crate::storage::device::AttachShape::suffix_run(Nvme)
     ));
+    assert_eq!(
+        crate::storage::device::AttachShape::suffix_run(Ebs),
+        crate::storage::device::AttachShape::suffix_run(Nvme)
+    );
+    page.states(&format!(
+        "The queue is {wider} blocks on an EBS volume whose delta region holds its row and {queue} over a \
+         smaller one"
+    ));
     page.states(&format!(
         "A plan on a rotating disk whose delta region holds {} blocks or more lets {} sealed blocks await their \
-         write, where a plan on an EBS volume lets {}",
+         write, where a plan on an EBS volume lets {wider} where its region holds its row and {queue} over a \
+         smaller one",
         grouped(threshold),
         hdd.limits.queue_blocks,
-        SUFFIX.limits.queue_blocks
     ));
     page.states(
         "On the plan's simulated disk, which answered each command in 3,356 microseconds, 7,150 fills a second \
@@ -2636,11 +2646,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "at most {} on an NVMe device, {} fills where a block holds 22, {} on a rotating disk, {} fills, and \
-         {queue} blocks on an EBS volume",
+         {wider} blocks on an EBS volume, {} fills.",
         row.limits.queue_blocks,
         grouped(fills),
         grouped(turning.limits.queue_blocks as u64),
-        grouped(gathered)
+        grouped(gathered),
+        grouped(22 * wider as u64)
     ));
     // The figures of the runs behind the row of an NVMe device stand as those runs read them.
     page.states(
