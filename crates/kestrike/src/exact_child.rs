@@ -20,10 +20,12 @@ use kept_threads::child::{Launch, Launched};
 
 use crate::bind::fixture::spawn_quiet;
 
-/// Spawns `launch` while no fixture or test membership lives.
+/// Spawns `launch` while no fixture or test membership lives. The child shares this process's memory
+/// until it executes: a test program holds gigabytes resident under its cases' threads, and a creation
+/// that copied its page tables would hold every case of the process for the length of the copy.
 fn quiet(launch: &mut Launch) -> io::Result<Launched> {
     let quiet = spawn_quiet();
-    let child = launch.spawn();
+    let child = launch.sharing().spawn();
     drop(quiet);
     child
 }

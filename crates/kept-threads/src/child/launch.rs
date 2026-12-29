@@ -167,6 +167,9 @@ struct Stage<'i> {
     output: RawFd,
     error: RawFd,
     reports: RawFd,
+    /// Whether the child shares the caller's memory, as [`Launch::sharing`] asks.
+    #[cfg(target_arch = "aarch64")]
+    shared: bool,
 }
 
 /// The first layout of the kernel's `clone_args`, 64 bytes, whose size
@@ -183,23 +186,19 @@ struct Creation {
     tls: u64,
 }
 
-/// The flags of a creation that copies the caller's memory: the child returns on a copy of the calling
-/// thread's stack.
-#[cfg(not(target_arch = "aarch64"))]
+/// The flags of each creation. With these alone the child returns on a copy of the calling thread's
+/// stack, in a copy of the caller's memory.
 const CREATION: libc::c_int =
     libc::CLONE_PIDFD | libc::CLONE_PARENT_SETTID | libc::CLONE_CHILD_SETTID;
 
-/// The flags of a creation that shares the caller's memory (`CLONE_VM`) and suspends the calling thread
-/// until the child executes its program or exits (`CLONE_VFORK`). The kernel copies no page table of the
-/// parent and write-protects none of its pages, so a creation costs the same in a parent that holds
-/// gigabytes resident under a hundred running threads as in a small one, and the parent's other threads
-/// take no page fault for it. The child keeps a descriptor table and signal actions of its own.
+/// The flags a sharing creation adds: the child runs in the caller's memory (`CLONE_VM`), and the kernel
+/// keeps the calling thread suspended until the child executes its program or exits (`CLONE_VFORK`). The
+/// kernel copies no page table of the parent and write-protects none of its pages, so the creation costs
+/// the same in a parent that holds gigabytes resident under a hundred running threads as in a small one,
+/// and the parent's other threads take no page fault for it. The child keeps a descriptor table and
+/// signal actions of its own.
 #[cfg(target_arch = "aarch64")]
-const CREATION: libc::c_int = libc::CLONE_PIDFD
-    | libc::CLONE_PARENT_SETTID
-    | libc::CLONE_CHILD_SETTID
-    | libc::CLONE_VM
-    | libc::CLONE_VFORK;
+const SHARING: libc::c_int = libc::CLONE_VM | libc::CLONE_VFORK;
 
 /// `create` creates the child with `clone3` and reports the creation
 /// separately from the restore of the caller's signal mask.
@@ -231,8 +230,16 @@ fn create(
 ) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_int>) {
     let mut descriptor: RawFd = UNWRITTEN;
     let (mut in_parent, mut in_child): (libc::pid_t, libc::pid_t) = (0, 0);
+    #[cfg(target_arch = "aarch64")]
+    let flags = if stage.shared {
+        CREATION | SHARING
+    } else {
+        CREATION
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let flags = CREATION;
     let creation = Creation {
-        flags: u64::from(CREATION.cast_unsigned()),
+        flags: u64::from(flags.cast_unsigned()),
         pidfd: (&raw mut descriptor) as usize as u64,
         child_tid: (&raw mut in_child) as usize as u64,
         parent_tid: (&raw mut in_parent) as usize as u64,
@@ -290,26 +297,29 @@ fn create(
     };
     // SAFETY: `clone3` reads `creation`, whose size the second word gives,
     // and writes the three words it names, each storage for one `c_int`.
-    // All four live through the call. `CREATION` holds `CLONE_VM` and
-    // `CLONE_VFORK` and `creation.stack` is 0, so the child runs in the
-    // caller's memory on this stack while the kernel keeps this thread
-    // suspended, until the child's `execve` or `_exit`. The call stands in
-    // this frame with no frame of this crate between it and the C
+    // All four live through the call, and `creation.stack` is 0. The call
+    // stands in this frame with no frame of this crate between it and the C
     // library's `syscall`, which on AArch64 holds no frame of its own and
-    // returns through the link register: the child returns into this
-    // frame, calls `executes` below it and never returns from it, so what
-    // the child writes above its stack pointer is what this thread writes
-    // again at the same instructions once it runs on. `masked` blocked
-    // every blockable signal across the call, and before the child
-    // restores the mask `executes` replaces each handler of the parent in
-    // the child's own signal actions: `defaults` gives each signal in
-    // `RESERVED` the action `SIG_IGN` and each other handled signal its
-    // default action; the child's path through `executes` allocates
-    // nothing, takes no lock, makes async-signal-safe calls alone and ends
-    // in `execve` or `_exit`; the child changes its own descriptor table;
-    // and of what the two share, the child writes the report pipe, the
-    // word `in_child`, the stack below this frame and this thread's
-    // `errno`, which this thread reads for no result at or above 0.
+    // returns through the link register. `masked` blocked every blockable
+    // signal across the call, and before the child restores the mask
+    // `executes` replaces each handler of the parent in the child's own
+    // signal actions: `defaults` gives each signal in `RESERVED` the action
+    // `SIG_IGN` and each other handled signal its default action. The
+    // child's path through `executes` allocates nothing, takes no lock,
+    // makes async-signal-safe calls alone, changes its own descriptor
+    // table and ends in `execve` or `_exit`.
+    // A creation of `CREATION` alone gives the child a copy of this stack
+    // in a copy of the caller's memory, where the child writes of what the
+    // two processes share the report pipe alone. A sharing creation runs
+    // the child in the caller's memory on this stack while the kernel
+    // keeps this thread suspended, until the child's `execve` or `_exit`:
+    // the child returns into this frame, calls `executes` below it and
+    // never returns from it, so what the child writes above its stack
+    // pointer is what this thread writes again at the same instructions
+    // once it runs on; of what the two share, the child writes the report
+    // pipe, the word `in_child`, the stack below this frame and this
+    // thread's `errno`, which this thread reads for no result at or
+    // above 0.
     #[cfg(target_arch = "aarch64")]
     let created = decoded(unsafe {
         libc::syscall(
@@ -586,9 +596,9 @@ unsafe fn defaults() -> libc::c_int {
 ///
 /// The caller is the single thread of a process that `clone3` just
 /// created, with all blockable signals blocked: with a copy of its
-/// parent's memory or, on AArch64, in its parent's memory, on the stack of
-/// the thread that launched it, which stays suspended until this call's
-/// `execve` or `_exit`. `executes` allocates
+/// parent's memory or, for a sharing launch on AArch64, in its parent's
+/// memory, on the stack of the thread that launched it, which stays
+/// suspended until this call's `execve` or `_exit`. `executes` allocates
 /// nothing and takes no lock, since a lock that another thread of the
 /// parent held at the creation stays held in a copy and is that thread's
 /// own in shared memory.
@@ -712,6 +722,9 @@ pub struct Launch {
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     stdin: Option<OwnedFd>,
+    /// Whether [`Self::sharing`] asked for children that share the caller's memory.
+    #[cfg(target_arch = "aarch64")]
+    shared: bool,
 }
 
 impl Launch {
@@ -721,6 +734,8 @@ impl Launch {
             args: Vec::new(),
             env: Vec::new(),
             stdin: None,
+            #[cfg(target_arch = "aarch64")]
+            shared: false,
         }
     }
 
@@ -731,6 +746,22 @@ impl Launch {
     pub fn env(&mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
         let pair = (key.as_ref().to_owned(), value.as_ref().to_owned());
         self.env.push(pair);
+        self
+    }
+
+    /// Makes the child of each later [`Self::spawn`] share the caller's memory until it executes the
+    /// program. On AArch64 the creation then copies no page table of the caller's process, and the kernel
+    /// keeps the calling thread suspended until the child's `execve` or `_exit`: the deadline of
+    /// [`Self::spawn`] bounds nothing ahead of that return, so the launch cannot end a child that stalls
+    /// ahead of its `execve`. A caller asks for it where the program's `execve` returns, as for a test
+    /// executable that starts itself from a local file system. On x86-64 the call changes nothing: the C
+    /// library's `syscall` returns there through a word of the stack that the child's later calls
+    /// overwrite.
+    pub fn sharing(&mut self) -> &mut Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            self.shared = true;
+        }
         self
     }
 
@@ -866,6 +897,8 @@ impl Launch {
             output: output.as_raw_fd(),
             error: error.as_raw_fd(),
             reports: reports.as_raw_fd(),
+            #[cfg(target_arch = "aarch64")]
+            shared: self.shared,
         };
         let (created, restored) = create(&stage, until, bound);
         drop((input, output, error, reports, standard));
@@ -1904,8 +1937,8 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 /// process, to its caller on the calling thread, and in the created
 /// process, on that process's one thread. A caller that reaches `clone3`
 /// through `called` must also meet these rules; `create` on AArch64 calls
-/// the C library's `syscall` itself, for a child that shares its memory,
-/// and states its own rules there:
+/// the C library's `syscall` itself, also for a child that shares its
+/// memory, and states its rules there:
 ///
 /// - The creation keeps the `CLONE_VM` and `CLONE_SETTLS` bits clear and
 ///   the `clone3` stack field null, so the child returns on a copy of the

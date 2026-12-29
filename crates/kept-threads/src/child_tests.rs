@@ -2672,6 +2672,122 @@ fn a_program_that_cannot_execute_fails_its_launch_and_leaves_no_child() {
     });
 }
 
+/// A sharing launch gives its child the arguments, the environment and the pipes that a copying launch
+/// gives it, returns the child's own exit status, and reports a program that cannot execute by the error
+/// number of its `execve`.
+#[test]
+fn a_sharing_launch_runs_its_program_and_reports_one_that_cannot_execute() {
+    let id = "child::tests::a_sharing_launch_runs_its_program_and_reports_one_that_cannot_execute";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let mut launch = Launch::of("sh");
+        launch.args([
+            "-c",
+            "printf '%s|%s\\n' \"$SHARED\" \"$1\"; exit 7",
+            "sh",
+            "second word",
+        ]);
+        launch.env("SHARED", "first word");
+        let mut launched = launch.sharing().spawn().expect("premise: `sh` starts");
+        let (stdout, stderr) = launched.pipes();
+        let mut text = String::new();
+        stdout
+            .expect("a launched child holds its output pipe")
+            .read_to_string(&mut text)
+            .expect("premise: the case reads the child's output");
+        let status = launched.wait().expect("premise: the case waits for `sh`");
+        assert_eq!(
+            (text.as_str(), status.code()),
+            ("first word|second word\n", Some(7))
+        );
+        drop((stderr, launched));
+        let mut absent = Launch::of("/kept-threads/no/such/program");
+        assert_eq!(
+            refusal(absent.sharing()),
+            (io::ErrorKind::NotFound, Some(libc::ENOENT))
+        );
+        assert!(
+            childless(),
+            "a sharing launch left the child whose setup failed"
+        );
+        assert_eq!((open_descriptors(), signals_sent()), before);
+    });
+}
+
+/// The minor page faults the calling thread has taken.
+#[cfg(target_arch = "aarch64")]
+fn page_faults() -> libc::c_long {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `getrusage` writes one `rusage` record into the storage `usage` provides.
+    let read = unsafe { libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr()) };
+    assert_eq!(read, 0, "premise: the case reads its thread's page faults");
+    // SAFETY: the call returned 0, so the kernel wrote the whole record over the zeroed storage.
+    unsafe { usage.assume_init() }.ru_minflt
+}
+
+/// A creation that copies the caller's memory write-protects each of the caller's private pages, so the
+/// caller's next write to a page takes one fault, and a sharing creation leaves the pages as they were. The
+/// case writes 4,096 pages that hold no huge page, starts `true`, waits for it and counts the faults of
+/// writing each page again: behind a copying launch, its control, and behind a sharing one.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn a_sharing_launch_write_protects_no_page_of_its_caller() {
+    const PAGES: usize = 4096;
+    let id = "child::tests::a_sharing_launch_write_protects_no_page_of_its_caller";
+    run(id, DEADLINE, || {
+        // SAFETY: `sysconf` takes its argument by value.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .expect("premise: the host states its page size");
+        let len = PAGES * page;
+        // SAFETY: the call asks for a new private anonymous mapping and names no address or descriptor.
+        let region = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(region, libc::MAP_FAILED, "premise: the case maps its pages");
+        // SAFETY: `region` is the case's own mapping of `len` bytes. A kernel built without huge pages
+        // refuses the advice and maps none.
+        let _ = unsafe { libc::madvise(region, len, libc::MADV_NOHUGEPAGE) };
+        let written = |value: u8| {
+            for index in 0..PAGES {
+                // SAFETY: `index * page` lies inside the case's own writable mapping of `PAGES` pages.
+                unsafe { region.cast::<u8>().add(index * page).write_volatile(value) };
+            }
+        };
+        let faults_behind = |sharing: bool| {
+            written(1);
+            let mut launch = Launch::of("true");
+            if sharing {
+                launch.sharing();
+            }
+            let mut launched = launch.spawn().expect("premise: `true` starts");
+            let status = launched.wait().expect("premise: the case waits for `true`");
+            assert!(status.success(), "{status}");
+            let before = page_faults();
+            written(2);
+            page_faults() - before
+        };
+        let (copied, shared) = (faults_behind(false), faults_behind(true));
+        // SAFETY: `region` is the case's own mapping of `len` bytes, and no value borrows it.
+        let unmapped = unsafe { libc::munmap(region, len) };
+        assert_eq!(unmapped, 0, "premise: the case unmaps its pages");
+        assert!(
+            copied >= PAGES as libc::c_long,
+            "premise: a copying launch leaves each page a fault: {copied} faults over {PAGES} pages"
+        );
+        assert!(
+            shared < (PAGES / 8) as libc::c_long,
+            "a sharing launch left the caller {shared} faults over {PAGES} pages"
+        );
+    });
+}
+
 #[test]
 fn a_launchs_search_passes_a_candidate_on_a_device_error() {
     let id = "child::tests::a_launchs_search_passes_a_candidate_on_a_device_error";
