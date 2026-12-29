@@ -501,6 +501,7 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
         queue_blocks: 4,
         oldest_ns: 1 << 40,
         uncertified: 3,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + REGION,
@@ -586,6 +587,7 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
             queue_blocks,
             oldest_ns,
             uncertified: 3,
+            rest_ns: 50_000_000,
         };
         let own = Suffix {
             session: SESSION,
@@ -641,6 +643,7 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
         queue_blocks: 4,
         oldest_ns: 1 << 50,
         uncertified: 3,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + 6,

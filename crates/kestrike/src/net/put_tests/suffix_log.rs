@@ -60,6 +60,7 @@ const LIMITS: SuffixLimits = SuffixLimits {
     queue_blocks: 64,
     oldest_ns: 1 << 50,
     uncertified: 64,
+    rest_ns: 50_000_000,
 };
 
 /// Microseconds client 0's upload may wait for the owner, far past the turns a case drives.
