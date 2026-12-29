@@ -513,44 +513,43 @@ fn a_fill_behind_a_get_of_its_own_key_waits_for_the_miss() {
     });
 }
 
-/// Two sessions keep 24 laid bodies each, so 64 fills that stay unsent fill both unless their buffers go back.
+/// Two sessions keep 24 laid bodies each, so 64 fills that stay unsent fill both unless their buffers go back. The first
+/// two fills tell each session how the owner cuts such a body.
 #[test]
 fn a_body_laid_for_a_fill_that_stays_unsent_gives_its_buffers_to_the_fills_behind_it() {
     let asked = Asked {
+        rings: (160, 64),
         form: Form::Laid,
-        rings: (64, 256),
         ..PLAIN
     };
     scene(asked, |mut scene| {
         ready(&mut scene);
-        scene.answered(&[send(Op::Fill, 1, 1)]);
-        let pair = |at| {
+        let fill = |key, at| Planned {
+            at,
+            ..send(Op::Fill, key, 1)
+        };
+        scene.answered(&[fill(1, 0), fill(2, 0)]);
+        let mut sends = Vec::new();
+        for at in (50..114).map(|ms| ms * 1_000_000) {
             let get = Planned {
                 at,
                 ..send(Op::Get, 1, 1)
             };
-            let fill = Planned {
-                op: Op::Fill,
+            let behind = Planned {
                 behind: true,
-                ..get
+                ..fill(1, at)
             };
-            [get, fill]
-        };
-        let mut sends: Vec<_> = (0..64)
-            .flat_map(|at| pair(50_000_000 + at * 1_000_000))
-            .collect();
-        sends.push(Planned {
-            at: 200_000_000,
-            ..send(Op::Fill, 2, 1)
-        });
-        let answers = scene.answered(&sends);
-        for pair in answers[..128].chunks(2) {
-            assert_eq!(
-                (pair[0].end_kind, pair[1].end_kind),
-                (End::Hit, End::Unsent)
-            );
+            sends.extend([get, behind]);
         }
-        let last = answers[128];
-        assert_eq!((last.end_kind, last.copied), (End::Stored, false));
+        sends.extend([fill(3, 200_000_000), fill(4, 200_000_000)]);
+        let answers = scene.answered(&sends);
+        let (pairs, last) = answers.split_at(128);
+        for pair in pairs.chunks(2) {
+            let ends = (pair[0].end_kind, pair[1].end_kind);
+            assert_eq!(ends, (End::Hit, End::Unsent));
+        }
+        for fill in last {
+            assert_eq!((fill.end_kind, fill.copied), (End::Stored, false));
+        }
     });
 }
