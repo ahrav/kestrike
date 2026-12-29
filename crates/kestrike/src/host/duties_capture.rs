@@ -155,6 +155,11 @@ pub(super) struct Capture {
     proved: Option<(u64, u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
     measured_units: u64,
+    /// The turn time at which the running pass staged its latest run's write.
+    staged_at: u64,
+    /// `runs_us` accumulates microseconds from write staging to read-back completion for runs whose read-back matches
+    /// during the pass.
+    runs_us: u64,
     /// The storage's eviction total at the running pass's start.
     began_evicted: u64,
     /// `calm` holds the storage's eviction total at the start of the last measured pass if the total stayed constant
@@ -179,6 +184,7 @@ pub(super) struct Capture {
     /// publication due ahead of the log, and `lets` holds the same run's count.
     asked: Option<Asked>,
     due_ahead: bool,
+    slow: bool,
     takes_ns: u64,
     pass_ns: u64,
     turns: u64,
@@ -449,6 +455,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if let Some(cause) = refusal {
             return Err(cause);
         }
+        let slow = policy.paced_unit_ns() > policy.hurried_unit_ns();
         self.capture.get_or_insert(Capture {
             policy,
             budget,
@@ -480,6 +487,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             proved: None,
             measured: None,
             measured_units: 0,
+            staged_at: 0,
+            runs_us: 0,
             began_evicted: 0,
             calm: None,
             share: WalkShare::default(),
@@ -492,6 +501,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             lets: 0,
             asked: None,
             due_ahead: false,
+            slow,
             takes_ns: 0,
             pass_ns: 0,
             turns: 0,
@@ -790,6 +800,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
+                capture.runs_us = 0;
                 #[cfg(any(test, feature = "measure"))]
                 {
                     capture.passes.begun += 1;
@@ -899,7 +910,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             moving: sampled.moving,
             members: storage.members() as u64,
             run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
-            unit_ns: capture.policy.paced_unit_ns(),
+            unit_ns: (
+                capture.policy.hurried_unit_ns(),
+                capture.policy.paced_unit_ns(),
+            ),
             graded: capture.policy.graded(),
             stepped: capture.policy.stepped(),
             timed: capture.timed,
@@ -931,18 +945,34 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         #[cfg(test)]
         let kept = capture.asked.is_some_and(|last| !asked.moved_from(&last));
         if capture.asked.is_none_or(|last| asked.moved_from(&last)) {
-            (capture.lets, capture.due_ahead, capture.takes_ns) = asked.projected(share);
+            (
+                capture.lets,
+                capture.due_ahead,
+                capture.takes_ns,
+                capture.slow,
+            ) = asked.projected(share);
             capture.asked = Some(asked);
         }
         #[cfg(test)]
         {
             let ran = asked.projected(share);
-            let differs = kept && (capture.lets, capture.due_ahead, capture.takes_ns) != ran;
+            let stood = (
+                capture.lets,
+                capture.due_ahead,
+                capture.takes_ns,
+                capture.slow,
+            );
+            let differs = kept && stood != ran;
             assert!(
                 !differs || UNSEEN.with(std::cell::Cell::get).is_some(),
                 "the kept projection differs from a run on the turn's inputs: {asked:?}"
             );
-            (capture.lets, capture.due_ahead, capture.takes_ns) = ran;
+            (
+                capture.lets,
+                capture.due_ahead,
+                capture.takes_ns,
+                capture.slow,
+            ) = ran;
             capture.asked = Some(asked);
             let (kepts, runs, differed) = AHEAD_TURNS.with(std::cell::Cell::get);
             let turns = (
@@ -1340,6 +1370,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     if unequal != Some(at) {
                         retries = 0;
                     }
+                    if unequal.is_none() {
+                        let capture = self.counts();
+                        capture.runs_us += now.saturating_sub(capture.staged_at);
+                    }
                     match unequal {
                         Some(unit) => again(&mut retries, Unit::Rewrite(unit, end)),
                         None if end >= units => {
@@ -1391,7 +1425,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Option<bool> {
         let storage = owner.storage();
-        if self.pass_awaited(owner) {
+        if self.pass_awaited(owner) || !self.counts().slow {
             self.counts().policy.hurry(nanos(now));
         }
         // The walk took the side list, and no removal saves into it after that.
@@ -1414,6 +1448,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let capture = self.counts();
                 capture.spent = true;
                 capture.units_from.get_or_insert(now);
+                capture.staged_at = now;
                 let _ = capture.policy.submitted_run(nanos(now), count);
                 Some(true)
             }
@@ -1667,7 +1702,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             if let Some(last) = capture.measured {
                 capture.earlier = [(last.0, last.1, capture.measured_units), capture.earlier[0]];
             }
-            capture.measured = Some((written.div_ceil(runs.max(1)), beside));
+            let run_us = match capture.policy.stretched() {
+                true => capture.runs_us,
+                false => written,
+            };
+            capture.measured = Some((run_us.div_ceil(runs.max(1)), beside));
             capture.measured_units = units;
             let evicted = owner.storage().maintain_totals().evicted;
             let began_calm = capture.began_evicted == capture.calm.unwrap_or(0);
@@ -2012,7 +2051,7 @@ struct Asked {
     moving: bool,
     members: u64,
     run: u64,
-    unit_ns: u64,
+    unit_ns: (u64, u64),
     graded: bool,
     /// The fast unit interval in nanoseconds and the journal blocks a second that the volume's stated rates carry.
     stepped: Option<(u64, u64)>,
@@ -2103,7 +2142,19 @@ impl Asked {
         last
     }
 
-    fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64) {
+    fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64, bool) {
+        let (hurried_ns, longest_ns) = self.unit_ns;
+        if longest_ns > hurried_ns {
+            let (lets, due, pass_ns) = self.reckoned(longest_ns, &share);
+            if lets.saturating_sub(self.margin) < self.log.reach {
+                return (lets, due, pass_ns, true);
+            }
+        }
+        let (lets, due, pass_ns) = self.reckoned(hurried_ns, &share);
+        (lets, due, pass_ns, false)
+    }
+
+    fn reckoned(&self, unit_ns: u64, share: &impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64) {
         let units = self.members.div_ceil(UNIT_ENTRIES).saturating_add(1);
         let runs = units.div_ceil(self.run);
         let fastest = (self.seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
@@ -2111,7 +2162,7 @@ impl Asked {
                 > u128::from(fastest.0) * u128::from(window.1);
             if faster { *window } else { fastest }
         });
-        let unit_us = self.unit_ns.div_ceil(1_000);
+        let unit_us = unit_ns.div_ceil(1_000);
         let written = (runs - 1).saturating_mul(self.run);
         let paced_us = written.saturating_mul(unit_us);
         let shared_us = share(units.saturating_mul(2), fastest);
