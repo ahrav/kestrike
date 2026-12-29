@@ -26,6 +26,7 @@
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -42,7 +43,7 @@ use super::ways_out::{
     release_state, runnable,
 };
 use super::{integer, member, packages};
-use crate::process_support::Pinned;
+use crate::process_support::{Pinned, marker};
 
 /// `credited` runs the controller-reset role with its observer directory at the sweep's default
 /// place, and returns the state, the case's ID and the receipt's path once the judge has credited
@@ -1007,7 +1008,11 @@ fn open_to_sigterm(pid: libc::pid_t) -> usize {
 /// that a receipt longer than a pipe holds does not stall the lane, until the role has written
 /// its exit code or `returned` has lost its sender, which the caller drops where the lane's
 /// call returns or unwinds. Each wait ends, with a panic, two minutes after the call, and a
-/// panic ahead of the role's exit code kills the pinned process.
+/// panic ahead of the role's exit code kills the pinned process. The log and the stand-in's
+/// file are each read through [`marker`], which opens without waiting for a FIFO's writer,
+/// requires a regular file and bounds its length: a read of the log that fails is a log with
+/// no exit event yet, so the deadline and the lane's return end that wait as well, and a read
+/// of the stand-in's file that fails ends the helper with a panic.
 fn interrupt_behind_the_case(root: &Path, log: &Path, returned: &Receiver<()>) {
     let deadline = Instant::now() + Duration::from_secs(120);
     let over = || matches!(returned.try_recv(), Err(TryRecvError::Disconnected));
@@ -1016,14 +1021,15 @@ fn interrupt_behind_the_case(root: &Path, log: &Path, returned: &Receiver<()>) {
         thread::sleep(Duration::from_millis(2));
     };
     let exited = || {
-        let events = fs::read_to_string(log);
-        events.is_ok_and(|events| events.contains(r#""kind": "exit""#))
+        let events = marker(log);
+        events.is_ok_and(|events| String::from_utf8_lossy(&events).contains(r#""kind": "exit""#))
     };
     while !exited() {
         assert!(!over(), "the lane returned with no exit event in the log");
         pause("the log holds the case's exit event");
     }
-    let lane = fs::read_to_string(root.join("lane")).expect("the stand-in named the lane");
+    let lane = marker(&root.join("lane")).expect("the stand-in named the lane");
+    let lane = String::from_utf8(lane).expect("the stand-in's file is UTF-8");
     let (pid, run) = lane
         .trim_end()
         .split_once('\n')
@@ -1168,6 +1174,66 @@ fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
     let _ = stray.wait();
     assert!(helped.is_err(), "the helper refuses the process");
     assert_eq!(ended, None, "the stray process took no signal");
+}
+
+/// The words of a panic's payload, and none for a payload that is no text.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    let text = payload.downcast_ref::<String>().map(String::as_str);
+    text.or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or_default()
+}
+
+/// The interrupter opens neither of its two files in a way that waits for a FIFO's writer. With
+/// a FIFO that has no writer at the log's path and the lane's call returned, it ends with the
+/// panic of a lane that returned with no exit event; with a log that holds an exit event and
+/// such a FIFO in the place of the stand-in's file, it ends with the panic of that file's read.
+/// Each helper runs in a thread of its own and has ten seconds: behind them this case opens the
+/// FIFO for writing, which lets an open that waits on it go on, and fails. A helper that opens
+/// either file with a blocking open waits there for a writer, past its own deadline and past
+/// the lane's return.
+#[test]
+fn the_interrupter_waits_on_no_fifo_in_the_place_of_the_log_or_of_the_stand_in_s_file() {
+    let state = State::new();
+    let root = &state.path;
+    let exited = root.join("exited.jsonl");
+    fs::write(&exited, "{\"kind\": \"exit\"}\n").expect("the log is written");
+    let rows = [
+        (
+            root.join("log.fifo"),
+            root.join("log.fifo"),
+            "the lane returned with no exit event in the log",
+        ),
+        (root.join("lane"), exited, "the stand-in named the lane"),
+    ];
+    for (fifo, log, refusal) in rows {
+        let made = Command::new("/usr/bin/mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|made| made.success()), "the FIFO is made");
+        let (returns, returned) = mpsc::channel::<()>();
+        drop(returns);
+        let (ends, ended) = mpsc::channel();
+        let helper = {
+            let root = root.clone();
+            thread::spawn(move || {
+                let helped = panic::catch_unwind(AssertUnwindSafe(|| {
+                    interrupt_behind_the_case(&root, &log, &returned);
+                }));
+                let said = helped.err().map(|payload| panic_text(&*payload).to_owned());
+                let _ = ends.send(said);
+            })
+        };
+        let said = ended.recv_timeout(Duration::from_secs(10));
+        if said.is_err() {
+            let mut writer = fs::OpenOptions::new();
+            let _ = writer
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo);
+        }
+        helper.join().expect("the helper's thread ends");
+        let said = said.expect("the helper waits on no FIFO");
+        let said = said.expect("the helper ends with a panic");
+        assert!(said.contains(refusal), "{said}, not {refusal}");
+    }
 }
 
 /// A credited run's log holds the role's one `end` event, with the status 0, as its last line.
