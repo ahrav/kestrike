@@ -6,7 +6,7 @@
 //! once.
 
 use super::super::delta::{Assembler, Cause, Record, UNIT_LEN, decode, identity_of, seal_under};
-use super::super::delta_replay::replay;
+use super::super::delta_replay::{SuffixLoad, replay};
 use super::super::delta_replay_tests::{limits, suffix};
 use super::super::delta_tests::{SESSION, block, fed, packed, remove, shard, wide};
 use super::super::sector::SECTOR;
@@ -16,11 +16,12 @@ use crate::storage::seeded::SplitMix64;
 
 const WRITES: [BlockWrite; 2] = [BlockWrite::Atomic, BlockWrite::Sealed];
 
-/// A PUT of `extents` extents over the resident key of slot `slot`: a REPLACE, which takes 16 bytes of part
-/// header, 57 of its REMOVE half and 72 and 8 an extent of its INSERT half.
+/// A PUT of `extents` extents that installs the entry of slot `slot` and excludes the identity of an entry that
+/// no record of a history installs: a REPLACE, which takes 16 bytes of part header, 57 of its REMOVE half and 72
+/// and 8 an extent of its INSERT half.
 fn put(slot: usize, extents: usize) -> Record {
     Record::Replace {
-        old: identity_of(&wide(slot, 7, 1)),
+        old: identity_of(&wide(1000 + slot, 7, 1)),
         cause: Cause::Evict,
         new: wide(slot, 1000 * slot as u64, extents),
     }
@@ -143,10 +144,59 @@ fn two_landings() -> Vec<[Left; UNIT_LEN / SECTOR]> {
     vec![[Left::Held; 8], [Left::Neither; 8]]
 }
 
+/// The load the tree's replay gives of the blocks below LSN `end` that `read` hands it, over no checkpoint entry.
+fn replayed(end: u64, read: &mut dyn FnMut(u64, &mut [u8; UNIT_LEN]) -> bool) -> SuffixLoad {
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let (reader, ancestry) = ((Crc32c::detect(), shard(), SESSION), [suffix(0, 0, end)]);
+    replay(reader, (&layout, &limits()), Vec::new(), 0, &ancestry, read).unwrap()
+}
+
+/// Holds the tree's replay over `region`, a region of atomic blocks handed to it one block at a time as
+/// [`resolve`] reads each from its pair, to the replay of `records` in blocks sealed once: both loads can be
+/// installed, with the same entries and the same excluded identities. Returns the pairs' load and the LSNs of
+/// the blocks read from their spares.
+fn replays_as(region: &[Box<[u8; UNIT_LEN]>], records: &[Record]) -> (SuffixLoad, Vec<u64>) {
+    let (once, end) = (packed(0, records), region.len() as u64 - 1);
+    let sealed_once = replayed(end, &mut |lsn, unit| {
+        *unit = once.get(lsn as usize).map_or([0; UNIT_LEN], |held| **held);
+        true
+    });
+    let mut spares = Vec::new();
+    let paired = replayed(end, &mut |lsn, unit| {
+        let (crc, at, expected) = (Crc32c::detect(), lsn as usize, block(lsn));
+        let (mut home, mut spare) = (*region[at], *region[at + 1]);
+        let at_home = decode(crc, expected, SESSION, &home, Vec::new()).map(|parts| parts.len());
+        let read = resolve(
+            crc,
+            BlockWrite::Atomic,
+            expected,
+            SESSION,
+            &mut home,
+            &mut spare,
+        );
+        let from_spare = read.is_ok_and(|parts| at_home.ok() != Some(parts.len()));
+        *unit = *region[at + usize::from(from_spare)];
+        spares.extend(from_spare.then_some(lsn));
+        true
+    });
+    assert!(sealed_once.installable() && paired.installable());
+    assert_eq!(paired.entries, sealed_once.entries);
+    assert_eq!(paired.report.excluded, sealed_once.report.excluded);
+    (paired, spares)
+}
+
 /// Holds the copies `queued` of `records`, sent in order under `write` over a region of an earlier tenure's
 /// blocks, to the crash rule. Behind each persisted copy a read gives the first records pushed and no fewer than
 /// before it, and behind a flush's last copy every record pushed ahead of that flush. A write that lands as one
 /// of `landings` reads as its whole landing where it left the write's bytes and as no write at all otherwise.
+/// Under the atomic write the tree's replay reads four landings of each write as well, through the pairs: the
+/// whole one, the one that leaves no sector, the one of the first sector alone and the one of every sector but
+/// the first.
 fn crash_at_each_write(
     write: BlockWrite,
     records: &[Record],
@@ -161,6 +211,14 @@ fn crash_at_each_write(
         .for_each(|byte| *byte = rng.next_u64() as u8);
     let no_copy = read(write, &region).is_empty();
     assert!(no_copy, "an earlier tenure's block is no copy");
+    let first = |at| [Left::Held, Left::Written][usize::from(at == 0)];
+    let rest = |at| [Left::Held, Left::Written][usize::from(at != 0)];
+    let judged: [[Left; UNIT_LEN / SECTOR]; 4] = [
+        [Left::Written; 8],
+        [Left::Neither; 8],
+        std::array::from_fn(first),
+        std::array::from_fn(rest),
+    ];
     for (copy, pushed, ends) in queued {
         let (place, sent) = (copy.place as usize, unit_of(write, copy));
         let before = read(write, &region);
@@ -173,7 +231,7 @@ fn crash_at_each_write(
             whole,
             "a flush's last copy holds each record pushed ahead of it"
         );
-        for sectors in landings() {
+        for (at, sectors) in judged.iter().copied().chain(landings()).enumerate() {
             region[place] = landed((&held, &sent, &noise), sectors);
             let expected = if region[place] == sent {
                 &after
@@ -186,6 +244,9 @@ fn crash_at_each_write(
                 &read, expected,
                 "a copy of block {lsn} landed at unit {unit} as {sectors:?}"
             );
+            if write == BlockWrite::Atomic && at < judged.len() {
+                let _ = replays_as(&region, expected);
+            }
         }
         region[place] = sent;
     }
@@ -379,36 +440,8 @@ fn the_replay_reads_blocks_through_their_pairs_as_it_reads_the_same_records_in_b
     for (copy, ..) in &queued[..=stop] {
         region[copy.place as usize] = unit_of(atomic, copy);
     }
-    let once = packed(0, &records[..49]);
-    let replayed = |read: &mut dyn FnMut(u64, &mut [u8; UNIT_LEN]) -> bool| {
-        let layout = Layout {
-            units: FIRST_SLOT_UNIT + (1 << 20),
-            slots: 0,
-            slot_units: 0,
-            entries: 0,
-        };
-        let (reader, ancestry) = ((Crc32c::detect(), shard(), SESSION), [suffix(0, 0, 7)]);
-        replay(reader, (&layout, &limits()), Vec::new(), 0, &ancestry, read).unwrap()
-    };
-    let sealed_once = replayed(&mut |lsn, unit| {
-        *unit = once.get(lsn as usize).map_or([0; UNIT_LEN], |held| **held);
-        true
-    });
-    let mut spares = Vec::new();
-    let paired = replayed(&mut |lsn, unit| {
-        let (crc, at, expected) = (Crc32c::detect(), lsn as usize, block(lsn));
-        let (mut home, mut spare) = (*region[at], *region[at + 1]);
-        let at_home = decode(crc, expected, SESSION, &home, Vec::new()).map(|parts| parts.len());
-        let read = resolve(crc, atomic, expected, SESSION, &mut home, &mut spare);
-        let from_spare = read.is_ok_and(|parts| at_home.ok() != Some(parts.len()));
-        *unit = *region[at + usize::from(from_spare)];
-        spares.extend(from_spare.then_some(lsn));
-        true
-    });
+    let (paired, spares) = replays_as(&region, &records[..49]);
     assert_eq!(spares, [1]);
-    assert!(sealed_once.installable() && paired.installable());
     assert_eq!(paired.entries, (29..40).map(entry).collect::<Vec<_>>());
     assert_eq!(paired.report.excluded.len(), 29);
-    assert_eq!(paired.entries, sealed_once.entries);
-    assert_eq!(paired.report.excluded, sealed_once.report.excluded);
 }
