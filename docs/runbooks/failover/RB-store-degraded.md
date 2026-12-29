@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 79 |
+| Revision | 80 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -102,7 +102,7 @@
   page has no outcome. A full ring refuses
   the INVALIDATED and counts no drop (`queue_invalidated` in `net/serve.rs`), and the owner keeps the answer of an
   asker whose session is still its peer's active one: it offers the answer again on every turn, until the ring
-  takes it or the asker's session ends (`Owner::cover_end` and `offer_kept` in `net/owner.rs`). The kept answers
+  takes it or the asker's session ends (`Owner::cover_answers` and `offer_kept` in `net/owner.rs`). The kept answers
   take the slots a send frees ahead of the next turn's replies: a ring's room for a client's other replies in a
   turn is its capacity less the answers kept for that client, and where none is left the ring drops and counts
   them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). The INVALIDATED of a
@@ -122,15 +122,15 @@
   untaken acknowledgments (`INVALIDATED_INBOX` in `net/client.rs`) and drops the next. So a wire caller cannot
   tell four cases apart: a hold refused at 4,096 pairs, a held pair waiting for its page write, a committed pair
   whose answer waits for room in the reply ring, and a committed pair whose acknowledgment was dropped.
-- A page write carries at most 64 held entries of its page, the ones held first (`CARRIED` in `net/owner.rs`),
-  and one store call carries the writes of at most 16 pages (`AT_ONCE` in `storage/store/contract.rs`). While
-  the store throttles no page write, a shard of `P` pages therefore takes up to `P / 16` store calls, rounded
+- A page write carries every entry held on its page when it starts, up to the first one behind 64 whose key the
+  write already carries (`REPEATED_KEYS` in `net/held.rs`), and one store call carries the writes of at most 16
+  pages (`AT_ONCE` in `storage/store/contract.rs`). While the store throttles no page write, a shard of `P` pages therefore takes up to `P / 16` store calls, rounded
   up, to write each page that holds an entry once; behind throttled writes a call carries down to one page, and
-  the round takes up to `P` calls and the waits between them. An entry waits for its page's next write, or one
-  such round longer for each 64 entries held ahead of it on its page. A write that commits its page saturated
-  answers every pair held on that page
-  (`Owner::cover_end`). A change costs its page's size in kilobytes, rounded up, in write units, shared among the
-  entries that its write carries: one entry on a page of 100 KB costs 100 units, and each of 64 entries on that
+  the round takes up to `P` calls and the waits between them. An entry waits for its page's next write.
+  Behind the commit the owner answers at most 256 pairs a turn (`ANSWERS_A_TURN` in `net/owner.rs`), and each
+  pair keeps its place in the gauge until its answer. A write that commits its page saturated answers every pair
+  held on that page (`Owner::cover_commit`). A change costs its page's size in kilobytes, rounded up, in write
+  units, shared among the entries that its write carries: one entry on a page of 100 KB costs 100 units, and each of 64 entries on that
   page under 2. The provider's public figures bound those writes at 1,000 write units a second for the
   partition that holds a page and, as the default quota of a table in on-demand mode, at 40,000 a second for
   the table's pages together; a write above either is throttled: the owner writes that page again a

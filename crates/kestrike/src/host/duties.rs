@@ -801,6 +801,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             paged = matches!(done, Done::Page { .. } | Done::PageStep { .. });
             stepped = matches!(done, Done::Step { .. } | Done::PageStep { .. });
             let exit = self.adopt(owner, done, now);
+            owner.cover_answers(&mut self.acknowledged);
             if let Some(monitors) = self.lane.monitors() {
                 owner.note_store_calls(monitors.silent, monitors.calls);
             }
@@ -816,6 +817,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publish(owner, now, true);
                 return Some(exit);
             }
+        } else {
+            owner.cover_answers(&mut self.acknowledged);
         }
         if let Set::Here(set) = &mut self.possible
             && owner.storage().strayed()
@@ -1294,7 +1297,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let page = reply.page();
             let fresh = usize::from(!retried.contains(&page));
             scanned += fresh;
-            match owner.cover_end(reply, &mut self.acknowledged, now) {
+            match owner.cover_commit(reply, now) {
                 Ok(Cover::Next(request)) => {
                     answered += 1;
                     self.page_next.push(request);
@@ -2144,8 +2147,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.unobserved
     }
 
-    /// The entries acknowledged by the page completion this turn adopted, once each; empty after a turn that
-    /// adopted none. The next turn replaces them, so a caller reads them after each turn.
     pub fn acknowledged(&self) -> &[CoverageEntry] {
         &self.acknowledged
     }
