@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::storage::{Classification, CommandToken, Completion, CompletionSink, Disk};
 
-const SECOND_US: u64 = 1_000_000;
+pub(crate) const SECOND_US: u64 = 1_000_000;
 const OCTAVE_STEPS: u32 = 5;
 const TOP_US: u64 = (1 << 37) - 1;
 const STEPS: usize = (37 - OCTAVE_STEPS as usize + 1) << OCTAVE_STEPS;

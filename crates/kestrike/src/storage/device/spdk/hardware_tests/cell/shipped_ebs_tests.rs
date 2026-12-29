@@ -2,11 +2,16 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::super::super::attach_tests::CONFIG;
 use super::super::super::disk::attached;
 use super::super::super::disk_tests::{Call, Scripted, calls};
+use super::super::super::statistics::{
+    StatisticsFailure, StatisticsHandle, StatisticsReceipt, parse,
+};
+use super::super::super::statistics_tests;
 use super::super::super::withheld_tests;
 use super::cap::Capped;
 use super::counted::{ahead, asked, late_ns, logged, played, said, unattended};
@@ -14,7 +19,8 @@ use super::loads::{Ask, Load, Pace, Stated, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::shipped::{
-    Behind, Card, Control, Device, Drive, Marks, Parts, Plan, Report, STORE_MS, Seats, Sizes, life,
+    Behind, Card, Control, Device, Drive, HeldBack, Marks, Parts, Plan, Report, STORE_MS, Seats,
+    Sizes, life,
 };
 use super::shipped_tests::{BOOT, bound, entry, words};
 use super::sim::Sim;
@@ -62,6 +68,8 @@ enum Meets {
     Preempt,
     /// The volume answers no reservation command for this many nanoseconds.
     Silence(u64),
+    /// The volume answers no statistics page.
+    Owed,
 }
 
 /// A volume that ends no more commands and no more bytes a second than its two rates.
@@ -70,6 +78,7 @@ struct Volume {
     free: u64,
     met: Option<(u32, Meets)>,
     silent_until: Option<u64>,
+    owes: bool,
 }
 
 impl Volume {
@@ -93,6 +102,7 @@ impl Volume {
                     registry.budget = Some(0);
                     self.silent_until = Some(now + span);
                 }
+                Meets::Owed => self.owes = true,
             }
         }
         if self.silent_until.take_if(|until| now >= *until).is_some() {
@@ -122,7 +132,38 @@ struct Shared<'x, 'c> {
     volume: Volume,
     control: &'c Control,
     installed: Vec<Option<Role>>,
+    page: StatisticsHandle,
+    /// The phase of the last page asked for, and the pages answered in it ahead of that one.
+    paged: (u32, usize),
 }
+
+/// The counters of the volume's operations and bytes and the instance's, page by page of one phase: they move in
+/// two seconds and stand from then on.
+const PAGES: [[u64; 4]; 3] = [
+    [1_000, 2_000, 3_000, 4_000],
+    [401_000, 2_010, 3_300, 4_005],
+    [901_000, 2_030, 3_700, 4_011],
+];
+
+/// Answers the request `asked` with `counters`, or with a failed command.
+fn answer(page: &StatisticsHandle, asked: StatisticsReceipt, counters: Option<[u64; 4]>) {
+    let outcome = counters.ok_or(StatisticsFailure::Status(1)).map(|held| {
+        let mut read = parse(&statistics_tests::page(1, &[])).expect("a page");
+        read.volume_exceeded_iops_us = held[0];
+        read.volume_exceeded_throughput_us = held[1];
+        read.instance_exceeded_iops_us = held[2];
+        read.instance_exceeded_throughput_us = held[3];
+        read
+    });
+    page.0.publish(asked, outcome);
+}
+
+const HELD: [&str; 4] = [
+    "volume_iops_us",
+    "volume_bytes_us",
+    "instance_iops_us",
+    "instance_bytes_us",
+];
 
 fn unauthorized<D>(refused: AdmissionError) -> ConnectError<D> {
     ConnectError::Attach(SpdkAttachError::Authority(refused))
@@ -162,7 +203,19 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Shared<'x, 'c> {
             let at = (phase, ticks_ns);
             self.volume.turn(control, &self.registry, at);
         }
+        let asked = self.page.0.take_request();
+        if let Some(asked) = asked.filter(|_| !self.volume.owes) {
+            self.paged = match self.paged {
+                (of, ahead) if of == phase => (of, ahead + 1),
+                _ => (phase, 0),
+            };
+            answer(&self.page, asked, Some(PAGES[self.paged.1.min(2)]));
+        }
         self.platform.ticks(&[Some(ticks_ns)]);
+    }
+
+    fn statistics(&self, _: &Capped<Reserving>) -> Option<StatisticsHandle> {
+        Some(self.page.clone())
     }
 
     fn stop(&mut self, disk: Capped<Reserving>) -> Result<(), Cut> {
@@ -277,6 +330,8 @@ fn lived(
         },
         control: &control,
         installed: Vec::new(),
+        page: StatisticsHandle(Arc::default()),
+        paged: (0, 0),
     });
     let fencing = Stepping {
         device: &device,
@@ -447,6 +502,117 @@ fn the_record_counts_the_reports_that_ran_beside_the_load_and_names_the_late_one
     }
 }
 
+/// The hits run for three and a half seconds, so four pages bound three seconds.
+#[test]
+fn the_record_states_for_each_second_how_long_the_limits_held_commands_back() {
+    let (mut ground, mut load) = (ground(), load());
+    let hits = Ask::Hits {
+        pace: Pace::Half(200),
+        sends: 350,
+    };
+    let lived = lived(&mut ground, &mut load, &[Ask::Standing, hits], None);
+    let pairs = called(&[]);
+    let turned = asked(&words(&pairs)).expect("the words read");
+    let turned = turned.expect("the product's owner is named");
+    let name = lived.phases[1].name;
+    let idle = &lived.report.phase_work[1]["left_out"]["turns"];
+    assert!(idle.as_u64() > Some(0), "a turn between two pages is idle");
+    let tenure = Tenure {
+        report: Ok(lived.report),
+        phases: lived.phases,
+        cut: lived.cut,
+    };
+    let (_, record) = said(&turned, (1, None, BOOT), tenure);
+    let held_back = &record["held_back"];
+    assert_eq!(
+        (&held_back["every_ms"], &held_back["failed"]),
+        (&1_000.into(), &0.into()),
+        "{held_back}"
+    );
+    let seconds = held_back["seconds"].as_array().expect("a list");
+    let seconds: Vec<_> = seconds.iter().filter(|held| held["index"] == 2).collect();
+    let read = |second: &&serde_json::Value| HELD.map(|name| second[name].as_u64());
+    let held: Vec<_> = seconds.iter().map(read).collect();
+    let moved = [[400_000, 10, 300, 5], [500_000, 20, 400, 6], [0; 4]];
+    assert_eq!(held, moved.map(|second| second.map(Some)), "{held_back}");
+    let asked = held_back["asked"].as_u64().expect("a count");
+    assert!(asked >= 5 && held_back["turns"].as_u64() > Some(asked));
+    for (at, second) in seconds.iter().enumerate() {
+        assert_eq!(second["phase"], name, "{second}");
+        let span = second["span_us"].as_u64().expect("a count");
+        assert!((900_000..1_500_000).contains(&span), "{second}");
+        let instant = |at: usize| seconds[at]["at_us"].as_u64().expect("an instant");
+        assert!(at == 0 || instant(at) == instant(at - 1) + span, "{second}");
+    }
+}
+
+#[test]
+fn each_turn_under_which_a_page_is_owed_counts_as_work() {
+    let (mut ground, mut load) = (ground(), load());
+    let met = Some((2, Meets::Owed));
+    let lived = lived(&mut ground, &mut load, &[Ask::Standing, LONG], met);
+    assert!(lived.report.closed_cleanly, "{:?}", lived.report);
+    let work = &lived.report.phase_work[1];
+    assert!(work["turns"].as_u64() > Some(300), "{work}");
+    assert_eq!(work["left_out"]["turns"], 0, "{work}");
+    let held_back = &lived.report.held_back;
+    let failed = held_back["failed"].as_u64().expect("a count");
+    assert!(failed >= 2, "{held_back}");
+    let seconds = held_back["seconds"].as_array().expect("a list");
+    assert!(seconds.iter().all(|second| second["index"] == 1));
+}
+
+/// Each step is one turn at a second of the phase: the page that the driver answers ahead of it, if any, and the
+/// seconds stated behind it.
+#[test]
+fn a_second_whose_page_failed_or_came_late_gives_no_number() {
+    let page = StatisticsHandle(Arc::default());
+    let mut held_back = HeldBack::over(page.clone());
+    assert!(!held_back.look(5_000_000), "no phase runs");
+    held_back.begins(1, 5_000_000);
+    let mut second = 5;
+    let mut answered = |held_back: &mut HeldBack, counters: Option<Option<[u64; 4]>>| {
+        let now = second * 1_000_000;
+        second += 1;
+        assert!(held_back.look(now), "the turn asks");
+        if let Some(counters) = counters {
+            let asked = page.0.take_request().expect("a page is asked for");
+            answer(&page, asked, counters);
+            assert!(held_back.look(now + 10), "the turn reads");
+            assert!(!held_back.look(now + 20), "nothing is owed");
+        }
+    };
+    let whole = |volume: u64| Some(Some([volume, 0, 0, 0]));
+    answered(&mut held_back, whole(100));
+    answered(&mut held_back, whole(107));
+    answered(&mut held_back, Some(None));
+    answered(&mut held_back, whole(200));
+    answered(&mut held_back, whole(211));
+    answered(&mut held_back, None);
+    answered(&mut held_back, whole(300));
+    answered(&mut held_back, whole(313));
+    held_back.begins(2, 13_000_000);
+    answered(&mut held_back, whole(400));
+    answered(&mut held_back, whole(417));
+    held_back.begins(0, 15_000_000);
+    assert!(!held_back.look(16_000_000), "no phase runs");
+    let stated = held_back.stated();
+    let counts = ["asked", "failed", "turns"].map(|name| stated[name].as_u64());
+    assert_eq!(counts, [Some(10), Some(2), Some(19)], "{stated}");
+    let seconds = stated["seconds"].as_array().expect("a list").iter();
+    let read = |second: &serde_json::Value| {
+        ["index", "at_us", "span_us", "volume_iops_us"].map(|name| second[name].as_u64())
+    };
+    let seconds: Vec<_> = seconds.map(read).collect();
+    let expected = [
+        [1, 6_000_010, 1_000_000, 7],
+        [1, 9_000_010, 1_000_000, 11],
+        [1, 12_000_010, 1_000_000, 13],
+        [2, 14_000_010, 1_000_000, 17],
+    ];
+    assert_eq!(seconds, expected.map(|second| second.map(Some)));
+}
+
 #[test]
 fn a_second_registrant_s_preempt_ends_the_run_by_name() {
     let (mut ground, mut load) = (ground(), load());
@@ -565,9 +731,15 @@ fn driven(bdf: &str, connected: bool) {
     assert!(!calls().contains(&Call::SetFeature), "no authority yet");
     if connected {
         let installed = Device::<LinuxPlatform>::install(&mut drive, Some(Role::Fresh));
-        let (disk, pair) = installed.unwrap_or_else(|error| panic!("the install: {error:?}"));
+        let (mut disk, pair) = installed.unwrap_or_else(|error| panic!("the install: {error:?}"));
         assert_eq!(pair, owner_records_pair(&rig.setup));
         assert_eq!(disk.geometry().capacity, 1 << 29);
+        let page = Device::<LinuxPlatform>::statistics(&drive, &disk).expect("a handle");
+        let asked = page.request();
+        for _ in 0..4 {
+            disk.service();
+        }
+        assert!(page.ended(asked) && calls().contains(&Call::LogPage));
         let stopped = Device::<LinuxPlatform>::stop(&mut drive, disk);
         assert!(stopped.is_ok(), "{:?}", stopped.err().map(|cut| cut.what));
     }

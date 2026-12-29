@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use super::super::super::disk::SpdkDisk;
 use super::super::super::native::{Native, Spdk};
+use super::super::super::statistics::{EbsStatistics, StatisticsHandle, StatisticsReceipt};
 #[cfg(any(test, kestrike_lab))]
 use super::super::super::{BoundClaim, withheld};
 use super::super::{PATIENCE, Unreachable};
@@ -25,6 +26,7 @@ use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
 use super::peer::{Form, Watch, Wire};
+use super::seconds::SECOND_US;
 use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -77,7 +79,7 @@ pub(super) use super::record::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 const START_ORDER: &str = "the cell's, not the owner program's";
 pub(super) const STORE_MS: u64 = 20;
-const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, a verdict of a check was taken, an upkeep call ran, a Report was given or ended, or the journal's pass or its store step moved on";
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, a verdict of a check was taken, an upkeep call ran, a Report was given or ended, a statistics page was asked for or owed, or the journal's pass or its store step moved on";
 /// The `retry_max` and the `report_period_us` that `docs/sizing.md` states for an owner of a shared volume.
 const REPORTED: (u32, u64) = (2, 1_000_000);
 const SHARD: u32 = 1;
@@ -439,6 +441,11 @@ pub(super) trait Device<'a, P: Platform> {
         Ok(())
     }
 
+    /// The handle that asks `disk` for its volume's statistics page.
+    fn statistics(&self, _disk: &Self::Disk) -> Option<StatisticsHandle> {
+        None
+    }
+
     fn turn(&mut self, _ticks_ns: u64) {}
 
     fn stop(&mut self, disk: Self::Disk) -> Result<(), Cut>;
@@ -502,6 +509,7 @@ pub(super) struct Report {
     pub depth: u16,
     pub volume_rates: serde_json::Value,
     pub reservation_reports: serde_json::Value,
+    pub held_back: serde_json::Value,
     pub drive_seconds: Vec<serde_json::Value>,
     pub journal_from: &'static str,
     pub journal: Vec<serde_json::Value>,
@@ -807,11 +815,114 @@ impl Reports {
     }
 }
 
-/// What the vetting step leaves for the connect, and the connect for the report.
+/// The four counters of a statistics page that say for how many microseconds a limit held commands back: the volume's
+/// operations and bytes, then the instance's.
+type Limited = [u64; 4];
+
+fn limited(page: &EbsStatistics) -> Limited {
+    [
+        page.volume_exceeded_iops_us,
+        page.volume_exceeded_throughput_us,
+        page.instance_exceeded_iops_us,
+        page.instance_exceeded_throughput_us,
+    ]
+}
+
+/// The time for which its limits held a volume's commands back, second by second of each phase.
+///
+/// Two readings of one phase that stand next to each other bound a second. A reading that failed, or that the
+/// driver still owed at the next ask, bounds none. The rest of a phase behind its last reading is not stated.
+pub(super) struct HeldBack {
+    page: StatisticsHandle,
+    phase: u32,
+    due_us: u64,
+    open: Option<StatisticsReceipt>,
+    last: Option<(u64, Limited)>,
+    asked: u64,
+    failed: u64,
+    turns: u64,
+    seconds: Vec<(u32, u64, u64, Limited)>,
+}
+
+impl HeldBack {
+    pub(super) fn over(page: StatisticsHandle) -> Self {
+        Self {
+            page,
+            phase: 0,
+            due_us: 0,
+            open: None,
+            last: None,
+            asked: 0,
+            failed: 0,
+            turns: 0,
+            seconds: Vec::new(),
+        }
+    }
+
+    /// Begins `phase`, whose first reading falls due at once. Phase 0 asks for none.
+    pub(super) fn begins(&mut self, phase: u32, now: u64) {
+        (self.phase, self.due_us) = (phase, now);
+        (self.open, self.last) = (None, None);
+    }
+
+    /// Takes a reading that has ended, and asks for the next one when it is due. True for a turn that asked and for
+    /// each turn under which the driver owed a reading.
+    pub(super) fn look(&mut self, now: u64) -> bool {
+        let mut works = self.open.is_some();
+        let page = &self.page;
+        if self.open.take_if(|asked| page.ended(*asked)).is_some() {
+            let read = page.latest().and_then(|read| read.outcome.ok());
+            let read = read.map(|page| (now, limited(&page)));
+            self.failed += u64::from(read.is_none());
+            if let Some(((from, before), (at, counts))) = self.last.zip(read) {
+                let held = std::array::from_fn(|of| counts[of].saturating_sub(before[of]));
+                self.seconds.push((self.phase, at, at - from, held));
+            }
+            self.last = read;
+        }
+        if self.phase != 0 && now >= self.due_us {
+            if self.open.take().is_some() {
+                self.failed += 1;
+                self.last = None;
+            }
+            self.open = Some(self.page.request());
+            self.asked += 1;
+            self.due_us = now + SECOND_US;
+            works = true;
+        }
+        self.turns += u64::from(works);
+        works
+    }
+
+    /// Each second names its phase by the index alone.
+    pub(super) fn stated(self) -> serde_json::Value {
+        let second = |(phase, at_us, span_us, held): (u32, u64, u64, Limited)| {
+            serde_json::json!({
+                "index": phase,
+                "at_us": at_us,
+                "span_us": span_us,
+                "volume_iops_us": held[0],
+                "volume_bytes_us": held[1],
+                "instance_iops_us": held[2],
+                "instance_bytes_us": held[3],
+            })
+        };
+        serde_json::json!({
+            "every_ms": SECOND_US / 1_000,
+            "asked": self.asked,
+            "failed": self.failed,
+            "turns": self.turns,
+            "seconds": self.seconds.into_iter().map(second).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// What the vetting step leaves for the connect, and the connect for the turns and the report.
 #[derive(Default)]
 struct Joined {
     role: Cell<Option<Role>>,
     ran: Cell<Option<(Shaped, u32)>>,
+    page: Cell<Option<StatisticsHandle>>,
 }
 
 pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
@@ -1030,6 +1141,9 @@ where
         let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
         let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
         joined.ran.set(ran.zip(pairs));
+        let limited = plan.mapped().kind == DeviceKind::Ebs;
+        let page = limited.then(|| device.borrow().statistics(disk));
+        joined.page.set(page.flatten());
     };
     if plan.reach() == Reach::Shared {
         let connect = || {
@@ -1247,6 +1361,7 @@ where
     let lefts = RefCell::new(Vec::new());
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
     let reports = RefCell::new(Reports::default());
+    let held_back = RefCell::new(None::<HeldBack>);
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
     let ending = std::thread::scope(|threads| {
@@ -1274,6 +1389,7 @@ where
                 if counted.turns == 0 {
                     live_us.set(Some(done.saturating_sub(began) / 1_000));
                     checkers.set(owner.body_check_threads());
+                    held_back.replace(joined.page.take().map(HeldBack::over));
                     control.live.store(true, Ordering::Release);
                 }
                 let mut works = sign.works(duties, counts(owner, moved()));
@@ -1283,6 +1399,9 @@ where
                     let read = (owner.authority_report_counts(), owner.serving_window().0);
                     reports.seen(read, now, || owner.authority_refusal());
                     works |= before != (reports.counts.submitted, reports.ended());
+                }
+                if let Some(held_back) = held_back.borrow_mut().as_mut() {
+                    works |= held_back.look(now);
                 }
                 let turn_ns = done.saturating_sub(mark).saturating_sub(made);
                 counted.turns += 1;
@@ -1347,6 +1466,9 @@ where
                     }
                     if asked != 0 {
                         super::seconds::begin();
+                    }
+                    if let Some(held_back) = held_back.borrow_mut().as_mut() {
+                        held_back.begins(asked, now);
                     }
                     (phase, before, journal_began) = (asked, after, logged);
                     control.taken.store(asked, Ordering::Release);
@@ -1547,6 +1669,7 @@ where
             Reach::Shared => reports.take().stated(&plan.config.bounds),
             Reach::Instance | Reach::Attached => serde_json::Value::Null,
         },
+        held_back: serde_json::json!(held_back.take().map(HeldBack::stated)),
         drive_seconds: seconds.take(),
         journal_from: "the owner",
         journal: journals.take(),
@@ -1719,6 +1842,10 @@ impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
 
 impl<'a, 'l, N: Native> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l, N> {
     type Disk = Capped<SpdkDisk<'l, N>>;
+
+    fn statistics(&self, disk: &Self::Disk) -> Option<StatisticsHandle> {
+        Some(disk.inner().statistics())
+    }
 
     fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError> {
         admit_fresh(self.host, self.lock, self.metadata, self.config, reach)

@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::super::super::statistics::StatisticsHandle;
 use super::cap::Capped;
 use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
 use super::loads::{Ask, Load, Pace, Tenure};
@@ -135,6 +137,10 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
         control.state_single_reach(pair, reach);
         self.connects += 1;
         Ok((capped, pair, Compared::assumed()))
+    }
+
+    fn statistics(&self, _: &Capped<SimDisk>) -> Option<StatisticsHandle> {
+        Some(StatisticsHandle(Arc::default()))
     }
 
     fn turn(&mut self, ticks_ns: u64) {
@@ -375,6 +381,8 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         let (passed, record) = said(&turned, (incarnation as usize, Some(7), BOOT), tenure);
         assert!(passed, "{record}");
         assert_eq!(record["compare"], "edges", "{start}");
+        let held_back = record.get("held_back");
+        assert_eq!(held_back, Some(&serde_json::Value::Null), "an nvme device");
         records.push(record);
     }
 
