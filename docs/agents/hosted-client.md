@@ -827,7 +827,7 @@ Two recipes for a value that changes:
 
 A process that saves with no cache at hand, since its start was refused or the cache was switched off in it alone, sends no purge. Every other process of the service then goes on reading the old value, as where a saving process ends between the steps of the first order. So the switch that takes the cache away belongs to the whole service, and a process with no cache refuses the save or hands its purge to one that has it.
 
-Under either order the save that makes a key's first version submits no invalidate ([Versions](#versions)).
+Under either order the save that makes a key's first version submits no invalidate, unless an object can stand under the key at version 0 ([Versions](#versions)).
 
 ### Versions
 
@@ -839,7 +839,8 @@ Writers and invalidators of a key share its versions, counted from 1. Version 0 
 - Status 3 alone is no instruction to retry. Status 30 says that an interval of the key holds the put's version: the same version is refused again, and the service reads its source again.
 - The owner holds a put's version against the key's intervals and compares it with no stored object. A put the owner publishes replaces the key's object whatever version that object carries: a late put at a lower version replaces a higher one and ends `Published`, unless an interval holds the lower version.
 - A key's versions never start again, since coverage gives back no interval, and since the cache cannot tell two values of one version apart: it answers the one that was put last ([A store that goes back](#a-store-that-goes-back)). A source object that is deleted and made again under its key takes its next version above the highest one the key ever had. The service keeps that number beyond the object's life, or gives the new object a key of its own.
-- A key's first version has nothing to purge ahead of it. An interval of 1 through 0 is refused `Invalid`, so the save that makes version 1 submits no invalidate.
+- A key's first version has nothing to purge ahead of it where no put under the key names version 0. An interval of 1 through 0 is refused `Invalid`, so the save that makes version 1 then submits no invalidate.
+- An object can stand under a key at version 0: the bytes of a row that the service counts from 0, those of a row that was put before the table had a version, or an answer that the store holds no such row. Behind the save that makes version 1 every get goes on answering that object, so no reader misses and puts the new bytes, until its life ends, the owner evicts it or a later save's purge is acknowledged. In such a service the save that makes version 1 invalidates 0 through 0, in the place that its order of a save gives the purge. That removes the object, refuses a late put at version 0 and admits a put at version 1. It takes the key's entry in the shard's coverage at the first save ([What a shard's coverage holds](#what-a-shards-coverage-holds)). Every later purge of that service starts at 0 as well.
 - An interval whose `high` is `u64::MAX` fences every version from its `low` up. With a `low` of 0 or 1 it ends the caching of the key for good, so the delete of a source object purges through that object's last version and no further.
 
 One example, in order, on one key:
