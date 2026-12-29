@@ -1962,6 +1962,95 @@ fn replaced(store: &Shared, local: &Records, card: &mut Card) -> Result<(), Stri
     Ok(())
 }
 
+struct Answering(AdmissionError);
+
+impl LocalRecords for Answering {
+    fn persist(
+        &mut self,
+        _: &Holder,
+        _: u32,
+        _: ReservationKey,
+    ) -> Result<LocalRecord, AdmissionError> {
+        Err(self.0)
+    }
+
+    fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        panic!("a refusal at the local-record step retains no marker")
+    }
+}
+
+#[test]
+fn a_failed_local_write_and_no_metadata_answer_alone_of_the_persist_errors_ask_for_no_flip() {
+    use crate::failover::admission::{IoCause, LocalEntry, LocalStep, MetadataFault, Unwritten};
+    use crate::failover::assignment::AssignmentError;
+    use crate::failover::record::RecordError;
+    use std::io::ErrorKind;
+    let full = |entry, step| {
+        AdmissionError::DurableWrite(Unwritten {
+            entry,
+            step,
+            cause: IoCause::Os(28),
+        })
+    };
+    let metadata = AdmissionError::Metadata;
+    let read = Some(Target::of(&shard_record(0)));
+    let timed_out = IoCause::Kind(ErrorKind::TimedOut);
+    let malformed = IoCause::Kind(ErrorKind::InvalidData);
+    for (error, flip) in [
+        (full(LocalEntry::Authority, LocalStep::Write), None),
+        (metadata(MetadataFault::NoAnswer(timed_out)), None),
+        (metadata(MetadataFault::NoAnswer(IoCause::Os(111))), None),
+        (metadata(MetadataFault::Status(401)), read),
+        (metadata(MetadataFault::Status(404)), read),
+        (metadata(MetadataFault::Status(503)), read),
+        (metadata(MetadataFault::NotUnderstood(malformed)), read),
+        (AdmissionError::Instance, read),
+        (AdmissionError::Record, read),
+        (AdmissionError::Volume, read),
+        (AdmissionError::DeleteOnTermination, read),
+        (AdmissionError::Az, read),
+        (AdmissionError::Binding, read),
+        (AdmissionError::Key, read),
+        (AdmissionError::Retained, read),
+        (AdmissionError::AttemptConsumed, read),
+        (AdmissionError::Entropy, read),
+        (AdmissionError::StateDirectory, read),
+        (AdmissionError::OverflowUser, read),
+        (AdmissionError::HostKey, read),
+        (AdmissionError::Assignment(AssignmentError::Tag), read),
+        (AdmissionError::RecordCodec(RecordError::Length), read),
+        (AdmissionError::Unattached, read),
+    ] {
+        let store = store(shard_record(0), volume_record());
+        let received = store.0.borrow().received();
+        let log = Log::default();
+        let mut monitor = Refusals::default();
+        let refused = fresh()
+            .run(
+                &mut client(&store),
+                &mut plane(),
+                &mut Answering(error),
+                &mut Card::new(&log),
+                &mut monitor,
+            )
+            .unwrap_err();
+        let check = Check::Persist(error);
+        assert_eq!(refused, Refused { check, flip });
+        assert_eq!(
+            (monitor.before_commands, monitor.flip_requests),
+            (1, u64::from(flip.is_some())),
+            "{error:?}"
+        );
+        assert!(!refused.check.restarts(), "{error:?}");
+        assert_eq!(
+            (log.borrow().len(), store.0.borrow().received()),
+            (0, received),
+            "{error:?}: (device commands, store writes)"
+        );
+        assert_eq!(shard_now(&store), shard_record(0), "{error:?}");
+    }
+}
+
 #[test]
 fn fresh_crash_after_the_local_record_reruns_fresh() {
     let store = store(shard_record(0), volume_record());

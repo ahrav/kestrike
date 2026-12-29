@@ -126,6 +126,33 @@ pub enum AdmissionError {
     Unattached,
 }
 
+impl AdmissionError {
+    /// A `true` result identifies a host fault during the local-record step; the volume's condition remains
+    /// undetermined.
+    pub(super) const fn reruns(&self) -> bool {
+        match self {
+            Self::DurableWrite(_) | Self::Metadata(MetadataFault::NoAnswer(_)) => true,
+            Self::Metadata(MetadataFault::Status(_) | MetadataFault::NotUnderstood(_))
+            | Self::Instance
+            | Self::Record
+            | Self::Volume
+            | Self::DeleteOnTermination
+            | Self::Az
+            | Self::Binding
+            | Self::Key
+            | Self::Retained
+            | Self::AttemptConsumed
+            | Self::Entropy
+            | Self::StateDirectory
+            | Self::OverflowUser
+            | Self::HostKey
+            | Self::Assignment(_)
+            | Self::RecordCodec(_)
+            | Self::Unattached => false,
+        }
+    }
+}
+
 #[cfg(test)]
 impl AdmissionError {
     pub(crate) const UNWRITTEN: Self = Self::DurableWrite(Unwritten {

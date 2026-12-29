@@ -41,6 +41,7 @@
 //!   enrollment write ([`Check::EnrollWrite`]); a listing whose sole discrepancy is the omission of this host's
 //!   attachment ([`Check::Unobserved`]), which keeps the volume; and an
 //!   activation read-back that decodes another volume's or tenure's record or damage ([`Check::Activation`]).
+//!   When `AdmissionError::reruns` holds for a [`Check::Persist`], [`Refused::flip`] is `None`.
 //!   When a bump returns [`Refusal::Unsent`], [`Refused::flip`] is `None`.
 //!   Once the bump committed, this sequence leaves `E = 1` on every refusal, so the next start takes the restart
 //!   sequence while the record stays as the bump wrote it. Two refusals show another writer moved the record, and
@@ -483,8 +484,8 @@ impl Fresh {
         let record = local
             .persist(&self.holder, read.attempts, key)
             .map_err(|error| Refused {
+                flip: (!error.reruns()).then_some(read),
                 check: Check::Persist(error),
-                flip: Some(read),
             })?;
         if !self.holder.binds(record.binding()) {
             return Err(Refused {
