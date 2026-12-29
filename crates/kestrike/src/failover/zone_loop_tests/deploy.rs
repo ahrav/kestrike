@@ -5274,9 +5274,12 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         .map(|(to, _)| *to)
         .collect();
     assert_eq!(to, [outgoing]);
-    // The released transfer stands verified in the gate: it hands on no abandoned row, and it answers a copy of
-    // the handoff from the row it holds under the operation.
-    assert_eq!(cell.zone.handover().unwrap().abandoned(), []);
+    // A transfer's row reads unverified, verified, abandoned or replaced. The released one stands verified: none
+    // stands unreleased, and the gate hands on no abandoned and no replaced row. The gate still holds that row,
+    // since it answers a copy of the handoff from the row under the operation.
+    let handed = cell.zone.handover().unwrap();
+    assert_eq!(handed.abandoned(), []);
+    assert_eq!(handed.replaced(), []);
     assert_eq!(
         answered_from_receipt(&mut cell, handoff, lineage),
         operation
@@ -5414,8 +5417,8 @@ fn seated(record: &ShardRecord) -> Actuated {
 /// those ticks the shard moves to its standby, the target reports its own restart, the host fixture enrolls another
 /// host's pair, and the loop names that host standby. Returns the first round that reads the new standby, with the
 /// ids of the unreleased actions behind it. No halt stands behind that round, and the rows the gate then hands on
-/// hold no abandoned action, spent or not. On the tick behind that round the gate answers a copy of the transfer's
-/// handoff from the row it holds under `id`.
+/// hold no abandoned action, spent or not, and no replaced one. On the tick behind that round the gate answers a
+/// copy of the transfer's handoff from the row it holds under `id`.
 fn unreleased_behind(
     record: &ShardRecord,
     id: ExitOperation,
@@ -5466,6 +5469,7 @@ fn unreleased_behind(
             // `Gate::abandoned` skips a spent row, and a transfer abandoned behind its record's move reads spent.
             let handed = cell.zone.handover().unwrap();
             assert_eq!(handed.abandoned(), [], "the gate abandoned the transfer");
+            assert_eq!(handed.replaced(), [], "a retry replaced the transfer");
             let gate = cell.zone.gate().unwrap();
             let unreleased: Vec<_> = gate.unreleased().map(|action| action.id).collect();
             let copy = Command::Handoff {
@@ -5487,10 +5491,11 @@ fn unreleased_behind(
 /// withdraw a tenure for the plan and publish its exit, the agent seals that status and the production reader
 /// decodes it, so the case sets neither the entry's cause nor its exit. The gate reads the report in the owner's
 /// place, over the record the request was sealed for. The slot ends on the first round that reads a standby named
-/// behind the target's restart, and the released transfer stays the gate's verified receipt: at that round no
-/// action stands unreleased and no row reads abandoned, and on the next tick the gate answers a copy of the handoff
-/// from the row it holds under the operation. A gate that grades the transfer abandoned and spent there sheds its
-/// row on the same tick, and refuses the copy for a tenure the record has left.
+/// behind the target's restart, and the released transfer stays the gate's verified receipt. A transfer's row
+/// reads unverified, verified, abandoned or replaced: at that round no action stands unreleased and no row reads
+/// abandoned or replaced, and on the next tick the gate answers a copy of the handoff from the row it holds under
+/// the operation. A gate that grades the transfer abandoned and spent there sheds its row on the same tick, and
+/// refuses the copy for a tenure the record has left.
 ///
 /// The control is the report of a tenure that took the same request and withdrew for a hold with no holder. Its
 /// entry reads the same operation `waiting` beside the cause `unheld`, and behind the same steps the transfer of
