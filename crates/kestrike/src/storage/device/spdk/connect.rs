@@ -69,7 +69,7 @@ pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
 pub struct Compared(());
 
 impl Compared {
-    #[cfg(any(test, kestrike_lab))]
+    #[cfg(test)]
     pub(crate) fn assumed() -> Self {
         Self(())
     }
@@ -174,7 +174,7 @@ impl FreshAdmission {
         self.authority.pair()
     }
 
-    #[cfg(any(test, kestrike_lab))]
+    #[cfg(test)]
     pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
         Self { authority, config }
     }
@@ -246,6 +246,71 @@ pub fn connect_single_fresh<'l, N: Native>(
     })
     .map_err(ConnectError::Attach)?;
     readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+}
+
+/// [`admit_fresh`] for a range that this process's holder lends as `entry`. The holder's attach checked the device's
+/// identity, geometry and kernel driver, so the admission holds the owner's record to that entry in every field.
+///
+/// # Errors
+///
+/// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::Authority` with the admission's refusal, and
+/// with `AdmissionError::Binding` for a record of another entry than `entry`.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) fn admit_lent(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    config: SpdkConfig,
+    entry: &crate::bind::NvmeBinding,
+) -> Result<FreshAdmission, SpdkAttachError> {
+    use crate::failover::admission::AdmissionError;
+    if !config.is_valid() {
+        return Err(SpdkAttachError::Config);
+    }
+    let authority = lock.prepare_authority(host, metadata);
+    let authority = authority.map_err(SpdkAttachError::Authority)?;
+    match authority.mapped() == entry {
+        true => Ok(FreshAdmission { authority, config }),
+        false => Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+    }
+}
+
+/// The driver of a lent range as `lock`'s stored record names it, over a `registration` whose every page is verified.
+/// `admitted` is the entry that the fencer admitted, and `seat` has to lend that entry.
+///
+/// # Errors
+///
+/// As [`connect_single_fresh`]. On [`ConnectError::Attach`] the seat is dropped, and its holder frees the range.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) fn connect_lent<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+    admitted: &crate::bind::NvmeBinding,
+    seat: super::Seat<N>,
+) -> SingleConnected<SpdkDisk<'l, N, super::Lent>> {
+    use crate::failover::admission::AdmissionError;
+    let refused = |why| ConnectError::Attach(SpdkAttachError::Authority(why));
+    if seat.entry() != admitted {
+        return Err(refused(AdmissionError::Binding));
+    }
+    let record = crate::failover::restart::LocalSource::local(lock);
+    let record = record.map_err(|_| refused(AdmissionError::Record))?;
+    let disk = SpdkDisk::lent(seat, (host, lock), registration, record);
+    let mut disk = disk.map_err(ConnectError::Attach)?;
+    if !disk.reach_ready() {
+        return Err(ConnectError::Controller(Box::new(disk)));
+    }
+    match disk.enable_reservations(registration) {
+        Ok(()) => {
+            let pair = disk.own();
+            Ok((disk, pair, Compared(())))
+        }
+        Err(refused) => {
+            let unready = Unready::Reservations(refused);
+            Err(ConnectError::Unready(Box::new(disk), unready))
+        }
+    }
 }
 
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local

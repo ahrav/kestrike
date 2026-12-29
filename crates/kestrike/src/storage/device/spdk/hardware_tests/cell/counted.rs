@@ -855,7 +855,7 @@ fn owned(
         records.push(stated.clone());
         (whole && passed, stated)
     };
-    let made: (_, &mut dyn FnMut(usize, Tenure<Report>) -> _) = (&seats, &mut made);
+    let made: (_, owners::Made<'_>) = (&seats, &mut made);
     let (stands, record) = owners::record(served, &run, made, ("one drive", &closed));
     let line = record.to_string();
     let _ = super::measure::tagged(&mut super::tools::Printed, "cell-owners", &line);

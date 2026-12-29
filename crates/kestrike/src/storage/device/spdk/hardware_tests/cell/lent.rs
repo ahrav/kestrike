@@ -21,7 +21,9 @@ use crate::host::several::{self, Closed, Frames, Linux};
 use crate::native::{
     ArenaRegistration, DeviceStopped, DmaPolicy, DriveStage, Environment, Registrations, Watchdog,
 };
-use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
+use crate::storage::device::connect::{
+    ConnectError, FreshAdmission, SingleConnected, admit_lent, connect_lent,
+};
 use crate::storage::device::held::HeldDrive;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -61,40 +63,16 @@ impl<'l> Range<'_, '_, 'l> {
             None => Err(Cut::unproven("the range's driver")),
         }
     }
-
-    fn driver(&mut self) -> Result<Disk<'l>, String> {
-        let seat = self.seat.take().ok_or("the life took its range twice")?;
-        let record = LocalSource::local(self.lock);
-        let record = record.map_err(|error| format!("the host-local record: {error:?}"))?;
-        let places = (self.host, self.lock);
-        let disk = Disk::lent(seat, places, self.registration, record);
-        let mut disk = disk.map_err(|error| format!("the range: {error:?}"))?;
-        if let Err(refused) = disk.enable_reservations(self.registration) {
-            let stopped = self.halt(disk);
-            return Err(format!(
-                "the driver's arena: {refused:?}; its stop: {:?}",
-                stopped.err()
-            ));
-        }
-        Ok(disk)
-    }
 }
 
 impl<'x, 'l> Device<'x, LinuxPlatform> for Range<'_, '_, 'l> {
     type Disk = Capped<Disk<'l>>;
 
     fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError> {
-        let refused = SpdkAttachError::Authority;
-        if reach != Reach::Instance {
-            return Err(refused(AdmissionError::Binding));
-        }
-        let authority = self.lock.prepare_authority(self.host, self.metadata);
-        let authority = authority.map_err(refused)?;
-        let lent = self.seat.as_ref().map(Seat::entry);
-        if lent != Some(authority.mapped()) {
-            return Err(refused(AdmissionError::Binding));
-        }
-        Ok(FreshAdmission::of(authority, self.config))
+        let lent = self.seat.as_ref().filter(|_| reach == Reach::Instance);
+        let lent = lent.ok_or(SpdkAttachError::Authority(AdmissionError::Binding))?;
+        let entry = lent.entry();
+        admit_lent(self.host, self.lock, self.metadata, self.config, entry)
     }
 
     fn connect(
@@ -102,28 +80,34 @@ impl<'x, 'l> Device<'x, LinuxPlatform> for Range<'_, '_, 'l> {
         kept: Kept,
         _: &'x BufferArena<LinuxPlatform>,
     ) -> SingleConnected<Capped<Disk<'l>>> {
-        let refused = |why| Err(ConnectError::Attach(SpdkAttachError::Authority(why)));
         let entry = match &kept {
             Kept::Admission(admitted) => admitted.entry(),
             Kept::Built(entry) => entry,
         };
-        if self.seat.as_ref().map(Seat::entry) != Some(entry) {
-            self.refused = Some("the lent range is another device than the admitted one".into());
-            return refused(AdmissionError::Binding);
-        }
-        let disk = match self.driver() {
-            Ok(disk) => disk,
-            Err(why) => {
-                noted("lent-range", &why);
-                self.refused = Some(why);
-                return refused(AdmissionError::Record);
+        let Some(seat) = self.seat.take() else {
+            let twice = SpdkAttachError::Authority(AdmissionError::Binding);
+            return Err(ConnectError::Attach(twice));
+        };
+        let connected = connect_lent(self.host, self.lock, self.registration, entry, seat);
+        let (disk, pair, compared) = match connected {
+            Ok(connected) => connected,
+            Err(ConnectError::Attach(error)) => {
+                self.refused = Some(format!("the range: {error:?}"));
+                return Err(ConnectError::Attach(error));
+            }
+            Err(ConnectError::Controller(disk)) => {
+                self.refused = Some("the controller's readiness sample failed".to_owned());
+                let _ = self.halt(*disk);
+                return Err(ConnectError::Attach(SpdkAttachError::Connect));
+            }
+            Err(ConnectError::Unready(disk, unready)) => {
+                self.refused = Some(format!("the driver's arena: {unready:?}"));
+                let _ = self.halt(*disk);
+                return Err(ConnectError::Attach(SpdkAttachError::Connect));
             }
         };
-        let pair = disk.own();
         match Capped::new(disk, self.bytes) {
-            // The holder's attach compared the drive with its record, and `admit` and the look above compared this
-            // range's entry with the holder's.
-            Ok(capped) => Ok((capped, pair, Compared::assumed())),
+            Ok(capped) => Ok((capped, pair, compared)),
             Err((error, disk)) => {
                 self.refused = Some(format!("cap: {error:?}"));
                 let _ = self.halt(disk);
