@@ -23,7 +23,7 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
-use super::cell_form::held_in_flight;
+use super::cell_form::planned_in_flight;
 use super::measure::{
     Admission, AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN,
     IDENTITY_ELSEWHERE, Judging, Metered, TARGETS_BYTES, Unsynced, admitted_held, class_admitted,
@@ -963,7 +963,7 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
     assert_eq!(arms.last_session(), None);
 }
 
-/// The record states the count of gets that the five phases held in flight, the plan's own, and null where no five phases ran. The start commit's cell states the count in neither the run nor the record, so over that cell the form answers none for each run and the record holds null.
+/// The record states the plan's count of gets in flight, which the run of the five phases carries, and a null member where no five phases ran. The start commit's cell states the count in neither the run nor the record: over it the form answers none, and no record has the member.
 #[test]
 fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
     let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
@@ -971,7 +971,7 @@ fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
     let run = Run::new(None);
     let mut wide = plan();
     assert_eq!(wide.shape.concurrency, 2);
-    assert_eq!(held_in_flight(&run.none), held(2));
+    assert_eq!(planned_in_flight(&run.none), held(2));
     wide.shape.concurrency = 3;
     let arena = wide.shape.arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &wide.shape);
@@ -981,14 +981,17 @@ fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
         Some(now.get())
     });
     assert!(ran.cut.is_none() && ran.samples.whole(), "{:?}", ran.cut);
-    assert_eq!(held_in_flight(&ran), held(3));
+    assert_eq!(planned_in_flight(&ran), held(3));
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
-    let stated =
-        |ran: Result<&Ran, String>| run.ended(&inputs, ran, false).record["concurrency"].clone();
-    assert_eq!(stated(Ok(&ran)), json!(held(3)));
-    assert_eq!(stated(Ok(&run.none)), json!(held(2)));
-    assert_eq!(stated(Err("no tenure".to_owned())), Value::Null);
+    let stated = |ran: Result<&Ran, String>| {
+        let record = run.ended(&inputs, ran, false).record;
+        record.get("concurrency").cloned()
+    };
+    assert_eq!(stated(Ok(&ran)), held(3).map(Value::from));
+    assert_eq!(stated(Ok(&run.none)), held(2).map(Value::from));
+    let unrun = stated(Err("no tenure".to_owned()));
+    assert_eq!(unrun, (!start_form).then_some(Value::Null));
 }
 
 /// A whole capture samples file is published and its text freed ahead of the capture samples' judge run, which a run reaches behind the arm "none"'s verdict, and the tenure stands behind that as it stood; a samples file with a phase open is not published and keeps its text.

@@ -1,20 +1,21 @@
-//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`), and for the answer of a rig's `device_dir`, which is a type (`AdmittedDevice`). It holds these functions: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, `rig`, `bench`, `plan` and `refused_open`, which build the cell's rig and its bench over the stand's volume, a plan of the cell's five phases and the open record of a refused open, each with members in this tree's cell that the start commit's cell lacks, `held_in_flight`, the count of gets that a run of the five phases states, which the start commit's cell states nowhere, and `refused`, `unresolved`, `path_of` and `fitted`, the refusals of an input by its variable, whose words this tree's cell holds and the start form states itself, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, and the macro, for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
+//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`), and for the answer of a rig's `device_dir`, which is a type (`AdmittedDevice`). It holds these functions: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, `rig`, `bench`, `plan` and `refused_open`, which build the cell's rig and its bench of what the stand hands them, a plan of the cell's five phases and the open record of a refused open, each with members in this tree's cell that the start commit's cell lacks, `planned_in_flight`, the count of gets in flight that a run of the five phases took from its plan and states, which the start commit's cell states nowhere, and `refused`, `unresolved`, `path_of` and `fitted`, the refusals of an input by its variable, whose words this tree's cell holds and the start form states itself, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, the macro and a type of the name `AdmittedDevice` for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module makes these calls through this one, but for two calls that both trees take in one text: `judged.rs` asks the cell's `Reader` for its path of the state directory itself and prints the variable's name where that is refused, and a rig of the module's cases hands on the cell's `device_dir`. The rig and the bench built here are the measured run's, so a member that both cells hold is set alike in both forms.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
-use super::super::cell::binding::{Host, Recorded};
-use super::super::cell::device::{Bound, Sessions, Spdk};
+use super::super::cell::binding::{Host, OwnerLock, Recorded};
+use super::super::cell::device::{Bound, Queued, Sessions, Spdk};
 use super::super::cell::inputs::Reader;
 use super::super::cell::measure::{self, Steps, Tenures};
 use super::super::cell::ops::Outcome;
-use super::super::cell::owner::{ENGINE_BUDGET, Opened, Shape};
+use super::super::cell::owner::{ENGINE_BUDGET, Opened, Refused, Shape};
 use super::super::cell::phases::{Plan, Ran};
 use super::super::cell::record::Unjudged;
 use super::super::cell::rules::{Clock, Composition, Opening};
 use super::super::cell::state;
-use super::stand::Volume;
+use super::stand::Taken;
 use crate::storage::Storage;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -70,12 +71,12 @@ pub(super) fn removed_as_read(
 }
 
 /// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the crate's selection for the scratch trees of its tests, which is the temporary directory in its canonical form where [`scratch_checked`] takes it and a checked directory under the home directory where not. The start commit's tree holds no such selection, and its form takes the temporary directory where that form's own `scratch_checked` takes it and ends the case where not.
-pub(super) fn scratch_base() -> std::path::PathBuf {
+pub(super) fn scratch_base() -> PathBuf {
     crate::bind::fixture::temp_base()
 }
 
 /// The canonical form of `base` as the crate's `scratch::checked` returns it for the calling thread's effective user, which this form hands that rule. The rule's clauses are the crate's, and its doc states them. Where the rule refuses, the error is the path `checked` returns: the file of the kernel's overflow user, `/proc/sys/kernel/overflowuid`, where the rule refuses that user by its read of that file; `base` as it was handed, where it has no canonical form; and otherwise the first level, from the root of the file system down to the canonical form, that the rule does not admit. The start commit's crate holds no such rule, and its form makes its reads itself: the overflow user's file, and the owner and the mode of each level. That form reads no file system type.
-pub(super) fn scratch_checked(base: &Path) -> Result<std::path::PathBuf, std::path::PathBuf> {
+pub(super) fn scratch_checked(base: &Path) -> Result<PathBuf, PathBuf> {
     crate::scratch::checked(base, crate::bind::fixture::euid())
 }
 
@@ -91,51 +92,59 @@ pub(super) fn failed_gets() -> &'static [Outcome] {
     &[Outcome::Error, Outcome::Mismatched]
 }
 
-/// A fresh rig of the cell over the stand's `volume`, whose drivers borrow the stand's owner lock shared. It does not read the volume's stop state: `Volume::rigged` alone calls it, behind that call's refusal of a stand that an unproven stop left. It takes the volume's sessions drawn and not taken and the reports of the drivers it started, and holds no registration, record, figure or stop state of an earlier rig. The tick and the engine budget are the ones that the start commit's cell attaches every volume with, and the tenancy is the fixture's: this tree's cell states the three in members of its rig, and the start commit's cell holds the first two as constants and knows no other tenancy, so a rig attaches a volume alike over both.
-pub(super) fn rig<'a, 'l>(volume: &'l mut Volume<'a, '_>) -> Spdk<'a, 'l> {
+/// A fresh rig of the cell over what the stand hands it: `lock`, which the rig's drivers borrow shared, the values `taken` and `authorities`, the sessions drawn and not taken. It holds no registration, record, figure or stop state of an earlier rig, and it reads no stop state: `Volume::rigged` refuses a stand that an unproven stop left ahead of it. The tick and the engine budget are the constants that the start commit's `Spdk` attaches with, and the rig holds its volume to no bound on open writes, which that `Spdk` has no word for: this tree's `Spdk` takes the three in members.
+pub(super) fn rig<'a, 'l>(
+    lock: &'l OwnerLock,
+    taken: Taken<'a>,
+    authorities: VecDeque<Result<Queued, Refused>>,
+) -> Spdk<'a, 'l> {
     Spdk {
-        lock: &*volume.lock,
+        lock,
         host: Host::system(),
-        env: volume.env,
-        arena: volume.arena,
+        env: taken.env,
+        arena: taken.arena,
         registration: None,
-        authorities: std::mem::take(&mut volume.drawn),
+        authorities,
         pair: crate::storage::gate_fixture::own(),
         records: None,
         failed: None,
         closed: 0,
-        serial: volume.serial.clone(),
-        run: volume.run.clone(),
-        cycle: volume.cycle,
-        bytes: volume.bytes,
-        depth: volume.depth,
+        serial: taken.serial,
+        run: taken.run,
+        cycle: taken.cycle,
+        bytes: taken.bytes,
+        depth: taken.depth,
         tick: super::super::TICK,
         bounded: false,
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
-        started: std::mem::take(&mut volume.started),
+        started: taken.started,
         limits: None,
     }
 }
 
-/// The cell's bench of the five phases over the stand's `volume`, which borrows the stand's owner lock exclusively and draws its own sessions. It starts from the volume's stop state and takes its figures and the reports of the drivers it started. The tick, the engine budget and the tenancy are the ones [`rig`] states.
-pub(super) fn bench<'a, 'b>(volume: &'b mut Volume<'a, '_>) -> Bound<'a, 'b> {
+/// The cell's bench of the five phases over what the stand hands it: `sessions`, which borrow the stand's owner lock exclusively and draw for the bench, the values `taken`, and the stand's stop state and I/O figures, which the bench starts from. The tick, the engine budget and the bound on open writes are the ones [`rig`] states.
+pub(super) fn bench<'a, 'b>(
+    sessions: Sessions<'b>,
+    taken: Taken<'a>,
+    (unstopped, io): (bool, Option<serde_json::Value>),
+) -> Bound<'a, 'b> {
     Bound {
-        sessions: Sessions::new(volume.lock),
-        env: volume.env,
-        arena: volume.arena,
-        serial: volume.serial.clone(),
-        run: volume.run.clone(),
-        cycle: volume.cycle,
-        bytes: volume.bytes,
-        depth: volume.depth,
+        sessions,
+        env: taken.env,
+        arena: taken.arena,
+        serial: taken.serial,
+        run: taken.run,
+        cycle: taken.cycle,
+        bytes: taken.bytes,
+        depth: taken.depth,
         tick: super::super::TICK,
         bounded: false,
         budget: ENGINE_BUDGET,
-        unstopped: volume.unstopped,
-        io: volume.io.take(),
-        started: std::mem::take(&mut volume.started),
+        unstopped,
+        io,
+        started: taken.started,
     }
 }
 
@@ -178,8 +187,8 @@ pub(super) fn refused_open((run, cycle): (&str, u64), code: &str) -> Opening {
     }
 }
 
-/// The count of gets that `ran`, a run of the five phases, held in flight, which its record then states. The start commit's cell states the count in neither, and its form answers `None`.
-pub(super) fn held_in_flight(ran: &Ran) -> Option<u32> {
+/// The count of gets in flight that `ran`, a run of the five phases, took from its plan, which its record then states. It is the plan's setting and no reading: a run that was cut ahead of its first get states it as well. The start commit's cell states the count in neither the run nor the record, and its form answers `None`.
+pub(super) fn planned_in_flight(ran: &Ran) -> Option<u32> {
     Some(ran.concurrency)
 }
 
@@ -206,7 +215,7 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
     measure::fitted(bytes, size)
 }
 
-/// What a rig of the cell answers for its device directory: its path beside the directory held there. The start commit's rig answers the path alone. A rig of the module's cases names this type in the signature of its `device_dir` and hands on the answer of the cell's rig under it.
+/// What a rig of the cell answers for its device directory: its path beside the directory held there, which is `None` while nothing stands at the path. The start commit's rig answers the path alone. A rig of the module's cases names this type in the signature of its `device_dir` and hands on the answer of the cell's rig under it.
 pub(super) type AdmittedDevice<'d> = super::super::cell::owner::AdmittedDevice<'d>;
 
 /// The forward of `Reads::located`, which the kind's `Reads` impl in `admission.rs` expands as its last item; it is a macro since a method joins an impl only as an item of that impl. This tree's `Reads` holds `located`, which the read behind a release asks for the serial's controller. The binder answers it from its host's typed failure, which states a model or a PCI pair that could not be read as unread, and the read then checks the listing and asks again. The trait's default takes the failure from `resolved`'s text, which states neither as unread, and the read would end at that answer. The start commit's `Reads` ends at `resolved`, and its form of this macro expands to no item.

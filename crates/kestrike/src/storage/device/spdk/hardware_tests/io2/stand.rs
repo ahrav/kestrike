@@ -40,11 +40,39 @@ pub(crate) struct Volume<'a, 'l> {
     pub(super) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
+/// What the forms `cell_form::rig` and `cell_form::bench` both take of the stand: values of its members, and the reports of the drivers it started, which the stand takes back from the rig or the bench. [`Volume::taken`] alone makes one, since `_made` is this file's own member: no other file builds a rig or a bench by the form, past the stop state that [`Volume::rigged`] reads or without the hand-back of [`Volume::rigged`] and [`Volume::benched`].
+pub(super) struct Taken<'a> {
+    pub(super) env: &'a Environment,
+    pub(super) arena: &'a BufferArena<TestPlatform>,
+    pub(super) serial: String,
+    pub(super) run: String,
+    pub(super) cycle: u64,
+    pub(super) bytes: u64,
+    pub(super) depth: u16,
+    pub(super) started: Vec<DmaReport>,
+    _made: (),
+}
+
 impl<'a> Volume<'a, '_> {
     fn stopped(&self) -> Result<(), Cut> {
         match self.unstopped {
             true => Err(Cut::unproven("a driver's stop is unproven")),
             false => Ok(()),
+        }
+    }
+
+    /// Moves the driver reports out of the stand and copies the rest: the caller puts back the reports that the rig or the bench leaves.
+    fn taken(&mut self) -> Taken<'a> {
+        Taken {
+            env: self.env,
+            arena: self.arena,
+            serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
+            bytes: self.bytes,
+            depth: self.depth,
+            started: std::mem::take(&mut self.started),
+            _made: (),
         }
     }
 
@@ -56,7 +84,8 @@ impl<'a> Volume<'a, '_> {
     /// Runs `run` over a fresh rig of this volume, whose drivers borrow the stand's owner lock shared, and keeps what the rig left: the sessions drawn and not taken, the reports of the drivers it started, its io figures and its stop state. A stand that an unproven stop left builds no rig and does not call `run`: it refuses with that cut, so no driver starts and no device is handed back over this volume again. The stop state is set where the rig ends with a registration or an unproven stop, and no rig clears it, whatever `run` wrote into the rig it was handed.
     pub(crate) fn rigged<T>(&mut self, run: impl FnOnce(&mut Spdk<'a, '_>) -> T) -> Result<T, Cut> {
         self.stopped()?;
-        let mut rig = cell_form::rig(self);
+        let taken = self.taken();
+        let mut rig = cell_form::rig(&*self.lock, taken, std::mem::take(&mut self.drawn));
         let ran = run(&mut rig);
         let Spdk {
             registration,
@@ -76,7 +105,9 @@ impl<'a> Volume<'a, '_> {
     pub(super) fn benched<T>(&mut self, run: impl FnOnce(&mut Held<Bound<'a, '_>>) -> T) -> T {
         let dir = held_path(self.lock);
         let held = identity(self.lock);
-        let bench = cell_form::bench(self);
+        let taken = self.taken();
+        let sessions = Sessions::new(self.lock);
+        let bench = cell_form::bench(sessions, taken, (self.unstopped, self.io.take()));
         let mut bench = Held { bench, dir, held };
         let ran = run(&mut bench);
         let Bound {
