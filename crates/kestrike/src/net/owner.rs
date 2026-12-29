@@ -805,6 +805,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     receive: &'m PacketPool<'a>,
     scratch: Box<[Option<PacketLease<'m>>]>,
     meta: Box<[Received]>,
+    /// `deferred` counts the datagrams [`look`](Self::look) leaves for the receive step. Between receives, they occupy the first `deferred` slots in arrival order; the remaining slots are empty.
     deferred: usize,
     offered: [Option<RequestId>; DATA_GROUP],
     unoffered: [Option<RequestId>; HAND_OVER],
@@ -4001,14 +4002,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn receive_behind_deferred(&mut self) -> usize {
-        let mut kept = 0;
-        for at in 0..self.deferred {
-            if let Some(lease) = self.scratch[at].take() {
-                self.scratch[kept] = Some(lease);
-                self.meta[kept] = self.meta[at];
-                kept += 1;
-            }
-        }
+        let kept = self.deferred;
         let received = self.transport.receive(
             self.receive,
             &mut self.scratch[kept..],
@@ -4030,23 +4024,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn look(&mut self, now_us: u64) {
-        let kept = self.deferred.min(self.scratch.len());
         let end = self.receive_behind_deferred();
-        let kept = (0..kept).filter(|at| self.scratch[*at].is_some()).count();
-        self.deferred = end;
         let mut group: [Option<(PacketLease<'m>, Received)>; DATA_GROUP] = [None, None, None, None];
         let mut count = 0;
-        for at in kept..end {
+        for at in self.deferred..end {
             let meta = self.meta[at];
-            let offer = self.scratch[at].as_ref().is_some_and(|lease| {
-                is_offered_data(lease.bytes()) && !self.ages_deferred(at, lease.bytes(), meta)
-            });
-            if !offer {
-                continue;
-            }
             let Some(lease) = self.scratch[at].take() else {
                 continue;
             };
+            if !is_offered_data(lease.bytes()) || self.ages_deferred(lease.bytes(), meta) {
+                self.scratch[self.deferred] = Some(lease);
+                self.meta[self.deferred] = meta;
+                self.deferred += 1;
+                continue;
+            }
             group[count] = Some((lease, meta));
             count += 1;
             if count == DATA_GROUP {
@@ -4060,11 +4051,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.hand_over(now_us);
     }
 
-    fn ages_deferred(&self, at: usize, bytes: &[u8], meta: Received) -> bool {
+    fn ages_deferred(&self, bytes: &[u8], meta: Received) -> bool {
         let Some(later) = meta.peer.and(raw_sequence(bytes)) else {
             return false;
         };
-        (0..at).any(|before| {
+        (0..self.deferred).any(|before| {
             self.meta[before].peer == meta.peer
                 && self.scratch[before]
                     .as_ref()
