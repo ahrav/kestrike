@@ -655,7 +655,7 @@ fn arrivals(seed: u64) {
             5 => control.tick(1),
             _ => {
                 let allowance = mixed(&mut state) % 9;
-                volume.begin_write_turn(allowance as u32);
+                volume.begin_write_turn(allowance as u32, 0);
                 let before = states(&volume);
                 poll(&mut volume, &mut out);
                 volume.flush_writes();
@@ -696,13 +696,13 @@ fn arrivals(seed: u64) {
             if volume.write_at(sets[index].1, buffer, offset).is_ok() {
                 offset += len / UNIT;
             }
-            volume.begin_write_turn(8);
+            volume.begin_write_turn(8, 0);
             control.tick(1);
             poll(&mut volume, &mut out);
         }
     }
     for _ in 0..256 {
-        volume.begin_write_turn(8);
+        volume.begin_write_turn(8, 0);
         control.tick(1);
         poll(&mut volume, &mut out);
         volume.flush_writes();

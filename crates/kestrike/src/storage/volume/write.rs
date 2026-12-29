@@ -40,6 +40,9 @@ use crate::failover::planned::Writes;
 
 pub(super) const HOLD_WRITES: u32 = 2;
 
+/// JOIN-WAIT: With `hold_full` enabled and write room available, a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
+pub(super) const HOLD_WAIT_US: u64 = 25;
+
 pub(crate) const ENDED_SETS: usize = 256;
 
 const UNTAGGED: u16 = u16::MAX;
@@ -548,6 +551,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Whether the volume joins payload segments into runs: `write_join` is nonzero.
     pub(crate) fn joins_writes(&self) -> bool {
         self.write_join > 0
+    }
+
+    /// `joins` counts joined segments since attach.
+    pub(crate) fn joined_segments(&self) -> u64 {
+        self.joins
     }
 
     fn class_join(&self, small: bool) -> u32 {
@@ -1099,6 +1107,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units,
             start: range.start(),
         };
+        self.joins += u64::from(joined.is_some());
         self.adjoining = joined.is_some() || self.segment_end == range.start();
         self.segment_end = range.end();
         if let Some(index) = joined {
@@ -1153,6 +1162,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             held.bytes_mut()[..len].copy_from_slice(&buffer.bytes()[..len]);
             buffer = held;
         }
+        self.run_opened_us = self.turn_us;
         let run = &mut self.runs[index as usize];
         debug_assert_eq!(run.state, RunState::Idle);
         *run = Run {
@@ -1230,10 +1240,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .min(waiting)
     }
 
+    /// With `hold_full`, a flush keeps the newest run open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, the device has at least one outstanding write, `adjoining` is true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT).
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
-        let stands = self.adjoining && self.at_device() >= 1 && self.write_room() == 0;
+        let waits = matches!(
+            (self.turn_us, self.run_opened_us),
+            (Some(now), Some(opened)) if now.saturating_sub(opened) < HOLD_WAIT_US
+        );
+        let stands = self.adjoining && self.at_device() >= 1 && (waits || self.write_room() == 0);
         let join = self.class_join(run.small);
         (run.state == RunState::Open && run.len < join && stands).then_some(index)
     }
@@ -1511,8 +1526,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; a run that the flush tries behind the last command stays sealed, first in line for the next turn's flush.
-    pub(crate) fn begin_write_turn(&mut self, commands: u32) {
+    pub(crate) fn begin_write_turn(&mut self, commands: u32, now_us: u64) {
         self.turn_writes = Some(commands);
+        self.turn_us = Some(now_us);
     }
 
     /// On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.

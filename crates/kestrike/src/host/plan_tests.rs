@@ -6185,6 +6185,53 @@ fn classed_serving(
 }
 
 #[test]
+fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_join_past_its_eight_commands()
+ {
+    let classed = classed(Classed::EbsRated, CLASSED_KEYS);
+    let planned = classed.2.owner.put;
+    assert_eq!(
+        (planned.commands, classed.2.owner.batch),
+        (8, 16),
+        "premise: a turn's eight commands and its receive batch of sixteen datagrams"
+    );
+    let each = planned.peer_small_puts as usize;
+    let object = vec![0x5A_u8; 1_000];
+    let mut uploads = vec![vec![None; each]; 2];
+    let mut ended = vec![vec![false; each]; 2];
+    let (mut published, mut failed) = (0_usize, Vec::new());
+    let (mut written, mut most) = (0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = PUTS.get().map_or(0, |puts| puts.write_commands);
+        most = most.max(now - written);
+        written = now;
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                if ended[peer][place] {
+                    continue;
+                }
+                let named = (turning_key((peer as u32) << 20 | place as u32), 0);
+                match put(client, upload, named, &object, round.now).0 {
+                    None => continue,
+                    Some(UploadOutcome::Published) => published += 1,
+                    Some(other) => failed.push((peer, place, other)),
+                }
+                ended[peer][place] = true;
+            }
+        }
+        if published + failed.len() == 2 * each {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let report = classed_tenure(&classed, script);
+    assert_eq!(failed, [], "{report:?}");
+    assert_eq!(published, 2 * each, "{report:?}");
+    assert_eq!(
+        most, 16,
+        "the bodies one turn wrote at the most: a body of 1,000 bytes is one datagram, so a batch holds sixteen"
+    );
+}
+
+#[test]
 fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1_024_keys_no_small_one()
  {
     let (_, _, plan, _) = classed_hdd();
