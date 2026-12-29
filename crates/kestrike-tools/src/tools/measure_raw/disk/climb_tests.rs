@@ -172,6 +172,46 @@ fn a_doubling_that_rises_over_the_one_ahead_of_it_ends_no_climb_on_both_halves()
     assert_eq!(rungs, [(1, 1), (2, 1), (1, 2), (1, 4)]);
 }
 
+const DIPS: [u64; 5] = [1_000, 800, 1_000, 1_000, 1_000];
+
+/// `map[i]` is the device queue of processor `i`, and `DIPS[n]` the rate at `2^n` queues.
+fn dipped(map: &[u64], listed: u64) -> (Result<Bound, ()>, Vec<(u64, u64)>) {
+    let used = |count: u64| {
+        let used = map[..count as usize].iter().copied();
+        used.collect::<std::collections::BTreeSet<u64>>()
+    };
+    let adds = |from: u64, to: u64| used(to).len() > used(from).len();
+    let whole = |from: u64, to: u64| used(to).contains(&1) && adds(from, to);
+    let mut rungs = Vec::new();
+    let bound = climbed(listed, whole, adds, |depth, queues| {
+        rungs.push((depth, queues));
+        Ok(DIPS[u64::ilog2(queues) as usize])
+    });
+    (bound, rungs)
+}
+
+#[test]
+fn a_doubling_that_adds_no_queue_over_the_one_ahead_of_it_ends_no_climb_on_both_halves() {
+    let map = [[0, 0, 1, 1, 1, 1, 1, 1], [2; 8]].concat();
+    let tried = [(1, 1), (2, 1), (1, 2), (1, 4), (1, 8)];
+    let short = (Ok(Bound::Unsettled("processors")), tried.to_vec());
+    let behind = "queue 2 stands behind the last doubling";
+    assert_eq!(dipped(&map, 9), short, "{behind}");
+    let whole_list = [&tried[..], &[(1, 16), (1, 1)]].concat();
+    assert_eq!(dipped(&map, 16), (Ok(Bound::Drive), whole_list));
+}
+
+#[test]
+fn two_flat_doublings_behind_a_dip_end_a_climb_that_tried_every_queue_of_its_list() {
+    let map = [[0; 2].as_slice(), &[1; 14]].concat();
+    let tried = [(1, 1), (2, 1), (1, 2), (1, 4), (1, 8)];
+    let short = (Ok(Bound::Unsettled("processors")), tried.to_vec());
+    let one = "one flat doubling behind the dip";
+    assert_eq!(dipped(&map, 8), short, "{one}");
+    let both = [&tried[..], &[(1, 16), (1, 1)]].concat();
+    assert_eq!(dipped(&map, 16), (Ok(Bound::Drive), both));
+}
+
 #[test]
 fn a_list_of_one_half_tries_its_further_queue_ahead_of_its_end() {
     let mut rungs = Vec::new();

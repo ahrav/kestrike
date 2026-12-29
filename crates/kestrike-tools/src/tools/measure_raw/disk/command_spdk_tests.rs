@@ -352,8 +352,10 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         cell.write("binder-behavior", &behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
         let mut asked = asked(&cell, Word::Point, "spdk", &line);
-        asked.spdk.as_mut().expect("the road through SPDK").settle = Duration::from_secs(10);
-        let refusal = done(&cell.host, Word::Point, &asked, Instant::now()).expect_err(said);
+        asked.spdk.as_mut().expect("the road through SPDK").settle = Duration::from_secs(11);
+        let begun = Instant::now();
+        let refusal = done(&cell.host, Word::Point, &asked, begun).expect_err(said);
+        let took = begun.elapsed();
         let told = said.replace('\n', "; ");
         let reason = format!("exit status: {status}: kestrike-bind: {told}");
         let (told, refused) = match refuses {
@@ -367,7 +369,8 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         let asks = lines(&cell, "binds").len();
         let in_use = said.ends_with("identity: in-use device=drive0");
         assert_eq!(asks > 1, in_use, "{said}: {asks} asks");
-        assert!(asks <= 51, "{asks} asks in ten seconds");
+        assert!(asks <= 56, "{asks} asks in 11 s");
+        assert!(!in_use || took >= Duration::from_secs(11), "{took:?}");
         assert_eq!(state_dirs(&cell), 0);
     }
 }
@@ -448,20 +451,19 @@ fn a_drive_that_stays_in_use_is_asked_for_no_longer_than_the_command_s_limit() {
     let cell = seated("measure-raw-asks");
     let busy = "echo 'kestrike-bind: identity: in-use device=drive0' >&2; exit 1\n";
     cell.write("binder-behavior", busy);
-    let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 11 {POINT}", cell.drive(0));
     let mut asked = asked(&cell, Word::Point, "spdk", &line);
     let spdk = asked.spdk.as_mut().expect("the road through SPDK");
     spdk.settle = Duration::from_secs(60);
     let begun = Instant::now();
     let refusal = done(&cell.host, Word::Point, &asked, begun).expect_err("a drive in use");
-    let expected = "kestrike-bind gives no answer on the drive: the command reached its 10 s behind \
+    let expected = "kestrike-bind gives no answer on the drive: the command reached its 11 s behind \
                     exit status: 1: kestrike-bind: identity: in-use device=drive0";
     assert_eq!(refusal, expected);
-    assert!(
-        begun.elapsed() < Duration::from_secs(30),
-        "{:?}",
-        begun.elapsed()
-    );
+    let (took, asks) = (begun.elapsed(), lines(&cell, "binds").len());
+    let limit = Duration::from_secs(11);
+    assert!((limit..Duration::from_secs(30)).contains(&took), "{took:?}");
+    assert!(asks <= 56, "{asks} asks in 11 s");
 }
 
 #[test]
@@ -519,7 +521,7 @@ fn the_queue_map_of_the_record_is_the_one_that_the_returned_drive_has() {
 #[test]
 fn a_returned_drive_that_does_not_read_or_stays_locked_is_refused_by_that_cause() {
     let silent = "returning='echo > \"$dir/bound$minor/device/serial\"'\n";
-    let locked = "returning='flock -x \"$dir/drive$minor\" sleep 20 > /dev/null 2>&1 &\n\
+    let locked = "returning='flock -x \"$dir/drive$minor\" sleep 30 > /dev/null 2>&1 &\n\
                   while flock -xn \"$dir/drive$minor\" true; do sleep 0.01; done'\n";
     for (behavior, cause) in [
         (silent, "device/serial\" states nothing"),
@@ -531,7 +533,12 @@ fn a_returned_drive_that_does_not_read_or_stays_locked_is_refused_by_that_cause(
         let cell = seated("measure-raw-unread");
         cell.write("binder-behavior", behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(cause);
+        let mut asked = asked(&cell, Word::Point, "spdk", &line);
+        asked.spdk.as_mut().expect("the road through SPDK").grace = Duration::from_secs(11);
+        let begun = Instant::now();
+        let refusal = done(&cell.host, Word::Point, &asked, begun).expect_err(cause);
+        let took = begun.elapsed();
+        assert!(took >= Duration::from_secs(11), "{took:?}");
         assert!(refusal.contains(cause), "{refusal}");
         assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("unheld"));
     }
@@ -1000,15 +1007,18 @@ fn a_bind_of_another_drive_than_the_marked_one_starts_no_fio() {
 fn a_bind_or_a_release_whose_end_is_not_seen_is_followed_by_no_other() {
     let point = ["bind wc-manifest", "fio spdk", "bind release"];
     for (behavior, order) in [
-        ("[ \"$1\" = --release ] || exec sleep 20\n", &point[..1]),
-        ("[ \"$1\" = --release ] && exec sleep 20\n", &point[..]),
+        ("[ \"$1\" = --release ] || exec sleep 14\n", &point[..1]),
+        ("[ \"$1\" = --release ] && exec sleep 14\n", &point[..]),
     ] {
         let cell = seated("measure-raw-unseen");
         cell.write("binder-behavior", behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
         let mut asked = asked(&cell, Word::Point, "spdk", &line);
-        asked.spdk.as_mut().expect("the road through SPDK").answer = Duration::from_secs(10);
-        let refusal = done(&cell.host, Word::Point, &asked, Instant::now()).expect_err("no end");
+        asked.spdk.as_mut().expect("the road through SPDK").answer = Duration::from_secs(11);
+        let begun = Instant::now();
+        let refusal = done(&cell.host, Word::Point, &asked, begun).expect_err("no end");
+        let took = begun.elapsed();
+        assert!(took >= Duration::from_secs(11), "{took:?}");
         assert_eq!(lines(&cell, "order"), order);
         let record = cell.record();
         assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unknown"));
@@ -1906,6 +1916,51 @@ fn queues_that_spdk_names_of_one_parity_send_the_climb_to_twice_as_many() {
             _ => of(climb, "ceiling.requests_per_s"),
         };
         assert_eq!(*read, ceiling, "{ids}");
+    }
+}
+
+#[test]
+fn a_dip_that_comes_back_at_the_list_s_last_queue_reads_unsettled_on_both_roads() {
+    let dip = |cap: u64| {
+        format!(
+            "[[ \"$*\" == *--numjobs=2\\ * ]] && cap={cap}\n\
+             [[ \"$*\" == *--name=drive-0-8192\\ * ]] && error=5\n"
+        )
+    };
+    let line = |cell: &Cell, cpus: &str| {
+        let drive = cell.drive(0);
+        format!("{drive} --condition fresh --cpus {cpus} --limit-s 600")
+    };
+    let kernel = Cell::new("measure-raw-dip-kernel");
+    kernel.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
+    kernel.mapped([0, 0, 1, 1, 1, 1, 1, 1]);
+    kernel.write("behavior", &dip(3));
+    let ended = kernel.run(Word::Sweep, &line(&kernel, "0-7"));
+    let ended = ended.expect_err("the second climb's end");
+    assert!(ended.contains("error 5"), "{ended}");
+    let spdk = seated("measure-raw-dip-spdk");
+    spdk.write("queue-ids", "1 3 2 4\n");
+    spdk.write("spdk-behavior", &dip(6));
+    let ended = ran(&spdk, Word::Sweep, "spdk", &line(&spdk, "0-3"));
+    let ended = ended.expect_err("the second climb's end");
+    assert!(ended.contains("error 5"), "{ended}");
+    let rates = |climb: &Value| -> Vec<Value> {
+        let rungs = items(of(climb, "rungs")).iter();
+        let wide = rungs.filter(|rung| *of(rung, "queues") != Value::Integer(1));
+        let read = wide.flat_map(|rung| [of(rung, "queues"), of(rung, "requests_per_s")]);
+        read.cloned().collect()
+    };
+    for (cell, expected) in [
+        (kernel, &[2, 3_000, 4, 4_000, 8, 4_000][..]),
+        (spdk, &[2, 6_000, 4, 8_000]),
+    ] {
+        let record = cell.record();
+        let climb = of(&record, "climbs.0");
+        let expected: Vec<Value> = expected.iter().copied().map(Value::Integer).collect();
+        assert_eq!(rates(climb), expected);
+        assert_eq!(*of(climb, "bound"), text("unsettled"), "{expected:?}");
+        assert_eq!(*of(climb, "ran_out"), text("processors"));
+        assert_eq!(*of(climb, "ceiling"), Value::Null);
     }
 }
 
