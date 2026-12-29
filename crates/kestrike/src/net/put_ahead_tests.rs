@@ -14,8 +14,8 @@ use super::owner::{DropReason, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
-    Scene, error, fragmentable_storage, pin_holes, prepare, request, scene_over, scene_with,
-    three_extents,
+    Scene, error, fenced_coverage, fragmentable_storage, pin_holes, prepare, request, scene_over,
+    scene_with, three_extents, versions,
 };
 use super::upload::UploadOutcome;
 
@@ -574,6 +574,7 @@ enum Way {
     Refused,
     Cancelled,
     Expired,
+    FalseTag,
     Published,
 }
 
@@ -601,11 +602,22 @@ fn recorded(scene: &mut Scene<'_, '_>, way: Way) -> [(Header, Vec<u8>); 3] {
     });
     let (_, lengths, data, body) = set(scene, at, &object);
     scene.inject(PEER, &begin);
-    if matches!(way, Way::Cancelled | Way::Expired | Way::Published) {
+    if matches!(
+        way,
+        Way::Cancelled | Way::Expired | Way::FalseTag | Way::Published
+    ) {
         scene.inject(PEER, &lengths);
     }
     if way == Way::Published {
         scene.inject_edited(PEER, &data, &body, |_| {});
+    }
+    let unauthenticated = DropReason::Unauthenticated as usize;
+    let refused = scene.owner.report().dropped_by[unauthenticated];
+    if way == Way::FalseTag {
+        let mut datagram = scene.sealed(PEER, &data, &body, |_| {});
+        let last = datagram.len() - 1;
+        datagram[last] ^= 1;
+        scene.nets[PEER].borrow_mut().inject(1, &datagram);
     }
     scene.turns(8);
     let replies = scene.replies(PEER);
@@ -627,8 +639,13 @@ fn recorded(scene: &mut Scene<'_, '_>, way: Way) -> [(Header, Vec<u8>); 3] {
             });
             assert_eq!(error(&scene.one(PEER, &ended)), Some(Status::Cancelled));
         }
-        Way::Expired => {
+        Way::Expired | Way::FalseTag => {
             assert_eq!((last.kind, last.flags), (Kind::PutReady, PUT_AHEAD));
+            assert_eq!(
+                scene.owner.report().dropped_by[unauthenticated] - refused,
+                u64::from(way == Way::FalseTag),
+                "{way:?}: the fragment whose body changed is refused under its tag"
+            );
             scene.turns(120);
             let replies = scene.replies(PEER);
             assert_eq!(replies.last().and_then(error), Some(Status::TimedOut));
@@ -682,6 +699,93 @@ fn a_flagged_set_replayed_in_every_order_behind_each_end_begins_nothing_and_list
                     }
                     scene.turns(40);
                     let told = (way, &order, resealed, forgotten);
+                    assert_eq!(
+                        (scene.owner.put_report().begun, scene.live()),
+                        (begun, 0),
+                        "{told:?}: the replay begins no upload"
+                    );
+                    assert_eq!(scene.owner.receive_pool().report().data, 0, "{told:?}");
+                    assert!(!scene.visible(NAME), "{told:?}: nothing is listed");
+                    assert_eq!(
+                        scene.read(0, NAME, 0).0,
+                        Some(super::fetch::Outcome::Missing),
+                        "{told:?}: a GET misses"
+                    );
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flagged_set_replayed_in_every_order_behind_each_end_and_an_acknowledged_invalidate_begins_nothing()
+ {
+    let ways = [
+        Way::Refused,
+        Way::Cancelled,
+        Way::Expired,
+        Way::FalseTag,
+        Way::Published,
+    ];
+    let forgotten_after = (OWNER.serve.linger_us + 10_000) / 100 + 1;
+    for way in ways {
+        for order in orders(3) {
+            for (resealed, forgotten) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
+                    let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+                    let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+                    scene.owner.install_coverage(fencing).unwrap();
+                    let recorded = recorded(&mut scene, way);
+                    let mut datagrams = recorded
+                        .each_ref()
+                        .map(|(header, body)| scene.sealed(PEER, header, body, |_| {}));
+                    if way == Way::FalseTag {
+                        let last = datagrams[2].len() - 1;
+                        datagrams[2][last] ^= 1;
+                    }
+                    if forgotten {
+                        scene.turns(forgotten_after);
+                    }
+                    let told = (way, &order, resealed, forgotten);
+                    let wire = scene.frame(PEER, Kind::Invalidate, request(1, 2), NAME, |header| {
+                        header.allocation = 0;
+                        header.offset = 0;
+                    });
+                    scene.inject(PEER, &wire);
+                    scene.turns(4);
+                    let mut acknowledged = Vec::new();
+                    scene
+                        .owner
+                        .cover_pending(&mut client, &mut acknowledged, 0)
+                        .unwrap();
+                    assert_eq!(acknowledged, [(key(NAME), versions(0, 0))], "{told:?}");
+                    scene.turns(4);
+                    assert_eq!(
+                        scene.sent_of(PEER, Kind::Invalidated).len(),
+                        1,
+                        "{told:?}: the INVALIDATE is acknowledged"
+                    );
+                    assert!(!scene.visible(NAME), "{told:?}: the key is invalidated");
+                    let begun = scene.owner.put_report().begun;
+                    for &at in &order {
+                        let (header, body) = &recorded[at];
+                        if resealed {
+                            let fresh =
+                                scene.frame(PEER, header.kind, header.request, NAME, |fresh| {
+                                    *fresh = Header {
+                                        sequence: fresh.sequence,
+                                        ..*header
+                                    };
+                                });
+                            scene.inject_edited(PEER, &fresh, body, |_| {});
+                        } else {
+                            scene.nets[PEER].borrow_mut().inject(1, &datagrams[at]);
+                        }
+                        scene.polls(1);
+                    }
+                    scene.turns(40);
                     assert_eq!(
                         (scene.owner.put_report().begun, scene.live()),
                         (begun, 0),
