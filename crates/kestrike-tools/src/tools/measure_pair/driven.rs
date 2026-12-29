@@ -128,11 +128,14 @@
 //! number, and the `failed` line to those words of `P` and `W` with a whole number or `null` as
 //! `N`; it holds no `N` to its cause.
 
-use super::run::{Form, MARKS, NO_INSTALL, OWNER_UNSTATED, Phase, Request, Run, Snapshot, Stage};
+use super::run::{
+    Form, Group, MARKS, NO_INSTALL, OWNER_UNSTATED, Phase, Request, Run, Snapshot, Stage,
+};
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::sha256;
 use crate::tools::measure_drive::NAMED_LINE_MAX_BYTES;
+use crate::tools::measure_raw_pair::raw::{self, Counters, Reading};
 
 pub(super) const FORM: u64 = 2;
 
@@ -227,6 +230,9 @@ pub(super) struct Driven {
     /// `null`, [`OWNER_UNSTATED`] where its owner's pair is, and none where it states both pairs.
     pub(super) mark: Option<&'static str>,
     pub(super) spans: Vec<Span>,
+    /// The group of page lines directly ahead of the saturation's opening line and the one
+    /// directly behind its closing line, each `None` where the file holds none there.
+    pub(super) pages: [Option<Group>; 2],
     pub(super) closing: Closing,
 }
 
@@ -265,6 +271,7 @@ impl Driven {
                 name: self.name,
                 debug_assertions: self.debug_assertions,
                 caller: self.caller,
+                pages: self.pages,
             },
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
@@ -297,7 +304,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     // the file then does; whether the read-back's pair has closed; and the end of the last
     // section that closed.
     let (mut counted, mut read_back, mut closed_us) = (None::<bool>, false, 0);
-    for (at, line) in lines {
+    while let Some((at, line)) = lines.next() {
         let number = at + 1;
         let refuse = |what: &str| format!("line {number}: {what}");
         if closing.is_some() {
@@ -312,7 +319,22 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                 .get(phases)
                 .map(|stage| (stage.word(), Some(*stage))),
         };
-        match value(line, number)? {
+        let value = value(line, number)?;
+        // Where a group of page lines may stand at this line, in a file that states counters:
+        // behind the read-back's pair, ahead of the saturation's opening line, and behind the
+        // saturation's closing line, once at each.
+        let place = match (counted, &open, phases) {
+            (Some(true), None, 2) if read_back => Some(0),
+            (Some(true), None, 3) => Some(1),
+            _ => None,
+        };
+        if let Some(place) = place.filter(|place| driven.pages[*place].is_none())
+            && let Some(group) = grouped(&value, &mut lines)?
+        {
+            driven.pages[place] = Some(group);
+            continue;
+        }
+        match value {
             Value::Array(items) => {
                 let (Some(span), Some((word, stage))) = (open.as_mut(), section) else {
                     return Err(refuse("holds a row outside a phase"));
@@ -391,6 +413,52 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     }
     driven.closing = closing.ok_or("the file holds no closing line")?;
     Ok(driven)
+}
+
+/// The group of page lines that `first` opens, with its two lines of bins taken from `lines`
+/// where it states a page, or `None` where `first` is no first line of a group: a line of
+/// another form than a reading's first line, as [`raw::reading`] takes one, a word of `page`
+/// other than `open` and `close`, and a reading that gave no page with no `state` or with one
+/// outside [`raw::STATES`].
+///
+/// # Errors
+///
+/// `line N:` with the words of [`raw::bins`] for a page's first line with another line than
+/// its line of bins behind it, a fault of that line's own form, and a file that ends there.
+fn grouped<'b>(
+    first: &Value,
+    lines: &mut impl Iterator<Item = (usize, &'b [u8])>,
+) -> Result<Option<Group>, String> {
+    let Some((word, reading)) = raw::reading(first) else {
+        return Ok(None);
+    };
+    let close = match word {
+        "open" => false,
+        "close" => true,
+        _ => return Ok(None),
+    };
+    let page = match reading {
+        Reading::Failed {
+            state: Some(state),
+            reason,
+        } if raw::STATES.contains(&state.as_str()) => Err((state, reason)),
+        Reading::Failed { .. } => return Ok(None),
+        Reading::Returned(page) => {
+            let mut bins = |name: &str| {
+                let (at, line) = lines.next().ok_or("the file holds no closing line")?;
+                let value = value(line, at + 1)?;
+                raw::bins(Some(&value), name).map_err(|what| format!("line {}: {what}", at + 1))
+            };
+            let read_latency = bins("page_read_latency")?;
+            let write_latency = bins("page_write_latency")?;
+            Ok(Counters {
+                read_latency,
+                write_latency,
+                ..page
+            })
+        }
+    };
+    Ok(Some(Group { close, page }))
 }
 
 fn value(line: &[u8], number: usize) -> Result<Value, String> {
@@ -598,6 +666,7 @@ fn formed(members: &[(String, Value)]) -> Option<Driven> {
         debug_assertions: *debug_assertions,
         mark: None,
         spans: Vec::new(),
+        pages: [None, None],
         closing: Closing::default(),
     })
 }

@@ -108,7 +108,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::cap::Caps;
 use super::rows::{ROWS, held_share, rate, tallies};
 use super::run::{
-    Form, Run, Stage, in_flight, in_flight_most, numbered, object, risen, thousandths,
+    Form, Group, Run, Stage, in_flight, in_flight_most, numbered, object, risen, thousandths,
 };
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
@@ -156,6 +156,93 @@ fn counters(run: &Run) -> String {
     });
     let phases: Option<Vec<(String, String)>> = phases.collect();
     phases.map_or("null".to_owned(), object)
+}
+
+/// The words that open the note of a saturation span whose two groups give no pair of pages.
+const NO_ATTRIBUTION: &str = "the saturation span has no attribution: ";
+
+/// The record's `volume_page` of a driver's run: under `open` and `close` the group of page
+/// lines at that place of the file, and under `note` the first cause for which the two give
+/// the saturation span no attribution, or `null` for a pair. A side is the members of a page's
+/// three lines in the lines' order, or the `state` and the reason, `failed`, of a reading that
+/// gave no page, and the state `missing` with no reason where the file holds no group there.
+fn volume_page(pages: &[Option<Group>; 2]) -> String {
+    let named = |members: &[(&str, String)]| {
+        let members = members.iter();
+        object(members.map(|(name, value)| ((*name).to_owned(), value.clone())))
+    };
+    let three = |[ops, bytes, time]: [u64; 3]| {
+        let counts = [("ops", ops), ("bytes", bytes), ("time_us", time)];
+        named(&counts.map(|(name, count)| (name, count.to_string())))
+    };
+    let bins = |bins: &[[u64; 3]]| {
+        let bins = bins.iter().map(|bin| format!("{bin:?}"));
+        format!("[{}]", bins.collect::<Vec<String>>().join(", "))
+    };
+    let side = |group: &Option<Group>| match group.as_ref().map(|group| (group.close, &group.page))
+    {
+        None => named(&[("state", quoted("missing")), ("failed", "null".to_owned())]),
+        Some((_, Err((state, reason)))) => {
+            named(&[("state", quoted(state)), ("failed", quoted(reason))])
+        }
+        Some((close, Ok(page))) => {
+            let exceeded = [
+                "volume_iops_us",
+                "volume_throughput_us",
+                "instance_iops_us",
+                "instance_throughput_us",
+            ];
+            let exceeded: Vec<(&str, String)> = exceeded
+                .into_iter()
+                .zip(page.exceeded.map(|time| time.to_string()))
+                .collect();
+            named(&[
+                ("page", quoted(if close { "close" } else { "open" })),
+                ("asked_us", page.asked_us.to_string()),
+                ("returned_us", page.returned_us.to_string()),
+                ("sequence", page.sequence.to_string()),
+                ("read", three(page.read)),
+                ("write", three(page.write)),
+                ("exceeded", named(&exceeded)),
+                ("page_read_latency", bins(&page.read_latency)),
+                ("page_write_latency", bins(&page.write_latency)),
+            ])
+        }
+    };
+    let placed = pages.each_ref().map(|group| group.as_ref());
+    let cause = match placed.map(|group| group.map(|group| (group.close, group.page.as_ref()))) {
+        [None, _] | [_, None] => Some("a side is missing"),
+        [Some((_, Err(_))), _] | [_, Some((_, Err(_)))] => Some("a side holds no page"),
+        [Some((true, _)), _] | [_, Some((false, _))] => {
+            Some("a group stands in the other's place, which is out of order")
+        }
+        [Some((_, Ok(open))), Some((_, Ok(close)))] => {
+            let stamps = [
+                open.asked_us,
+                open.returned_us,
+                close.asked_us,
+                close.returned_us,
+            ];
+            if close.sequence <= open.sequence {
+                Some("the close's sequence is not above the open's, which is stale")
+            } else if !stamps.is_sorted() {
+                Some(
+                    "on the owner's clock the stamps do not run open asked, open returned, \
+                     close asked, close returned, which is out of order",
+                )
+            } else {
+                None
+            }
+        }
+    };
+    let note = cause.map_or("null".to_owned(), |cause| {
+        quoted(&format!("{NO_ATTRIBUTION}{cause}"))
+    });
+    named(&[
+        ("open", side(&pages[0])),
+        ("close", side(&pages[1])),
+        ("note", note),
+    ])
 }
 
 /// The count and the quantiles of `latencies`, in microseconds.
@@ -312,6 +399,7 @@ pub(super) fn text(
         Form::Driven {
             debug_assertions,
             caller,
+            pages,
             ..
         } => {
             members.push(("in_flight_most".to_owned(), by_stage(&most)));
@@ -320,6 +408,7 @@ pub(super) fn text(
             let built = debug_assertions.to_string();
             members.push(("debug_assertions".to_owned(), built));
             members.push(("counters".to_owned(), counters(run)));
+            members.push(("volume_page".to_owned(), volume_page(pages)));
             if let Some((bits, caps)) = wire {
                 members.push(("sustained_bits_per_second".to_owned(), bits.to_string()));
                 let rows = [

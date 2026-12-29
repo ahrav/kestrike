@@ -97,80 +97,39 @@ const STATES: [&str; 5] = ["unanswered", "out-of-sequence", "unasked", "lost", "
 fn table() -> Vec<(&'static str, Vec<String>, Vec<String>, String)> {
     let (open, close) = (page("open", OPEN), page("close", CLOSE));
     let (opened, closed) = (paged("open", OPEN), paged("close", CLOSE));
-    let noted = |open: &str, close: &str, cause| member(open, close, Some(cause));
-    let mut table = vec![
-        (
-            "pair",
-            open.clone(),
-            close.clone(),
-            member(&opened, &closed, None),
-        ),
-        (
-            MISSING_SIDE,
-            vec![],
-            close.clone(),
-            noted(MISSING, &closed, MISSING_SIDE),
-        ),
-        (
-            MISSING_SIDE,
-            open.clone(),
-            vec![],
-            noted(&opened, MISSING, MISSING_SIDE),
-        ),
-        (
-            MISSING_SIDE,
-            vec![],
-            vec![],
-            noted(MISSING, MISSING, MISSING_SIDE),
-        ),
-        // A missing side is the cause ahead of a side that holds no page.
-        (
-            MISSING_SIDE,
-            vec![],
-            pageless("close", "failed"),
-            noted(MISSING, &stated("failed"), MISSING_SIDE),
-        ),
-        // A side that holds no page is the cause ahead of a group in the other's place.
-        (
-            NO_PAGE,
-            pageless("close", "failed"),
-            close.clone(),
-            noted(&stated("failed"), &closed, NO_PAGE),
-        ),
-    ];
+    let mut table = Vec::new();
+    let mut row = |cause: &'static str, groups: [&[String]; 2], sides: [&str; 2]| {
+        let member = member(sides[0], sides[1], (cause != "pair").then_some(cause));
+        table.push((cause, groups[0].to_vec(), groups[1].to_vec(), member));
+    };
+    row("pair", [&open, &close], [&opened, &closed]);
+    row(MISSING_SIDE, [&[], &close], [MISSING, &closed]);
+    row(MISSING_SIDE, [&open, &[]], [&opened, MISSING]);
+    row(MISSING_SIDE, [&[], &[]], [MISSING, MISSING]);
+    // A missing side is the cause ahead of a side that holds no page, and a side that holds
+    // no page ahead of a group in the other's place.
+    let (misplaced, failed) = (pageless("close", "failed"), stated("failed"));
+    row(MISSING_SIDE, [&[], &misplaced], [MISSING, &failed]);
+    row(NO_PAGE, [&misplaced, &close], [&failed, &closed]);
     // Each state at the close place and, in turn, at the open place.
     for (at, state) in STATES.into_iter().enumerate() {
-        let side = stated(state);
-        table.push(match at % 2 {
-            0 => (
-                NO_PAGE,
-                open.clone(),
-                pageless("close", state),
-                noted(&opened, &side, NO_PAGE),
-            ),
-            _ => (
-                NO_PAGE,
-                pageless("open", state),
-                close.clone(),
-                noted(&side, &closed, NO_PAGE),
-            ),
-        });
+        let (group, side) = (pageless(["close", "open"][at % 2], state), stated(state));
+        match at % 2 {
+            0 => row(NO_PAGE, [&open, &group], [&opened, &side]),
+            _ => row(NO_PAGE, [&group, &close], [&side, &closed]),
+        }
     }
-    // The two groups in each other's place: the close's lower sequence and its earlier stamps
-    // stand behind the open's there as well, and the place is the cause.
-    let swapped = noted(&paged("close", CLOSE), &paged("open", OPEN), SWAPPED);
-    table.push((SWAPPED, close.clone(), open.clone(), swapped));
-    let both_open = noted(&opened, &paged("open", CLOSE), SWAPPED);
-    table.push((SWAPPED, open.clone(), page("open", CLOSE), both_open));
+    // The two groups in each other's place, where the close's lower sequence and its earlier
+    // stamps stand behind the open's as well, and two groups of the word `open`.
+    row(SWAPPED, [&close, &open], [&closed, &opened]);
+    let (group, side) = (page("open", CLOSE), paged("open", CLOSE));
+    row(SWAPPED, [&open, &group], [&opened, &side]);
     // A close of the open's sequence, one of a lower one, and one whose stamps are out of
     // order as well: the sequence is the cause ahead of the stamps.
-    for close in [
-        [8_100_000, 8_100_090, 3],
-        [8_100_000, 8_100_090, 2],
-        [7_000_150, 7_000_160, 3],
-    ] {
-        let stale = noted(&opened, &paged("close", close), STALE);
-        table.push((STALE, open.clone(), page("close", close), stale));
+    let stale = [[8_100_000, 8_100_090, 3], [8_100_000, 8_100_090, 2]];
+    for close in stale.into_iter().chain([[7_000_150, 7_000_160, 3]]) {
+        let (group, side) = (page("close", close), paged("close", close));
+        row(STALE, [&open, &group], [&opened, &side]);
     }
     // The close asked ahead of the open's return, the open returned ahead of its request, and
     // the close returned ahead of its request.
@@ -180,8 +139,9 @@ fn table() -> Vec<(&'static str, Vec<String>, Vec<String>, String)> {
         (OPEN, [8_100_090, 8_100_000, 4]),
     ];
     for (open, close) in unordered {
-        let member = noted(&paged("open", open), &paged("close", close), UNORDERED);
-        table.push((UNORDERED, page("open", open), page("close", close), member));
+        let (groups, sides) = ([page("open", open), page("close", close)], [open, close]);
+        let sides = [paged("open", sides[0]), paged("close", sides[1])];
+        row(UNORDERED, [&groups[0], &groups[1]], [&sides[0], &sides[1]]);
     }
     table
 }
@@ -257,69 +217,53 @@ fn a_group_stands_at_its_two_places_of_a_file_that_states_counters_alone() {
     let early = earlier(&driver);
     let early_opening = rows(&early, "saturation").start - 1;
     let twice = |group: &[String]| [group, group].concat();
-    let reordered = open[0].replacen(
-        r#""page":"open","asked_us":7000100,"#,
-        r#""asked_us":7000100,"page":"open","#,
-        1,
-    );
+    let (asked, word) = (r#""asked_us":7000100,"#, r#""page":"open","#);
+    let reordered = open[0].replacen(&format!("{word}{asked}"), &format!("{asked}{word}"), 1);
     assert_ne!(reordered, open[0]);
-    let unadmitted = "is no phase line the file's order admits";
-    let bins =
-        |name: &str| format!("is no line {name} of at most 64 bins behind a reading's counters");
-    for (lines, line, refusal) in [
-        (
-            around(&early, &open, &[]),
-            early_opening + 1,
-            unadmitted.to_owned(),
-        ),
-        (
-            around(&driver, &twice(&open), &close),
-            opening + 4,
-            unadmitted.to_owned(),
-        ),
-        (
-            around(&driver, &open, &twice(&close)),
-            closing + 8,
-            unadmitted.to_owned(),
-        ),
-        // Ahead of the read-back's opening line, and behind the saturation's.
-        (
-            inserted(&driver, opening - 2, &open),
-            opening - 1,
-            unadmitted.to_owned(),
-        ),
-        (
-            inserted(&driver, opening + 1, &open),
-            opening + 2,
-            unadmitted.to_owned(),
-        ),
-        (
-            around(&driver, &[], &pageless("close", "stalled")),
-            closing + 2,
-            unadmitted.to_owned(),
-        ),
-        (
-            around(&driver, &pageless("middle", "failed"), &[]),
-            opening + 1,
-            unadmitted.to_owned(),
-        ),
-        (
-            around(&driver, &[reordered], &[]),
-            opening + 1,
-            unadmitted.to_owned(),
-        ),
-        (
-            around(&driver, &open[..1], &[]),
-            opening + 2,
-            bins("page_read_latency"),
-        ),
-        (
-            around(&driver, &open[..2], &[]),
-            opening + 3,
-            bins("page_write_latency"),
-        ),
-    ] {
+    let refused = |lines: Vec<String>, line: usize, refusal: &str| {
         let refused = read(text(&lines).as_bytes()).expect_err("the file is refused");
         assert_eq!(refused, format!("line {line}: {refusal}"));
-    }
+    };
+    let unadmitted = "is no phase line the file's order admits";
+    refused(around(&early, &open, &[]), early_opening + 1, unadmitted);
+    refused(
+        around(&driver, &twice(&open), &close),
+        opening + 4,
+        unadmitted,
+    );
+    refused(
+        around(&driver, &open, &twice(&close)),
+        closing + 8,
+        unadmitted,
+    );
+    // Ahead of the read-back's opening line, and behind the saturation's.
+    refused(
+        inserted(&driver, opening - 2, &open),
+        opening - 1,
+        unadmitted,
+    );
+    refused(
+        inserted(&driver, opening + 1, &open),
+        opening + 2,
+        unadmitted,
+    );
+    let stalled = pageless("close", "stalled");
+    refused(around(&driver, &[], &stalled), closing + 2, unadmitted);
+    let middle = pageless("middle", "failed");
+    refused(around(&driver, &middle, &[]), opening + 1, unadmitted);
+    refused(around(&driver, &[reordered], &[]), opening + 1, unadmitted);
+    let bins = "of at most 64 bins behind a reading's counters";
+    let (read_bins, write_bins) = ("page_read_latency", "page_write_latency");
+    let first = around(&driver, &open[..1], &[]);
+    refused(
+        first,
+        opening + 2,
+        &format!("is no line {read_bins} {bins}"),
+    );
+    let second = around(&driver, &open[..2], &[]);
+    refused(
+        second,
+        opening + 3,
+        &format!("is no line {write_bins} {bins}"),
+    );
 }
