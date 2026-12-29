@@ -36,12 +36,6 @@
 //!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one`).
 //!   At `E = 1` the next restart refuses the named checkpoint as `SingleReachCheck::Unconfirmed` while the hold
 //!   stands (HoldUntilConfirmed).
-//! - RereadJudges: the fresh sequence rereads the shard record.
-//!   A later tenure yields `Superseded`, a named checkpoint yields
-//!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
-//!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`
-//!   (`tests::a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check`,
-//!   `tests::single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails`).
 //! - HoldUntilConfirmed: the fresh sequence writes the hold of its attachment after its host-local record write and
 //!   before its enrollment and bump, and returns `SingleReachCheck::Hold` if the hold write fails. Each sequence
 //!   releases the hold after the store acknowledges the sequence's exact-version write of a record that names no
