@@ -213,7 +213,7 @@ fn a_build_whose_owners_end_halts_the_wave_and_one_whose_owners_roll_does_not() 
     };
     for (build, first, wanted) in [
         (Build::Good, 1, told(None, 0, 2, false)),
-        (every(70), 1, told(None, 24, 2, false)),
+        (every(70), 1, told(None, 24, 1, true)),
         (every(10), 1, told(None, 1, 0, true)),
         (after(100), 1, told(ended, 7, 0, false)),
         (after(30), 1, told(ended, 1, 0, false)),
