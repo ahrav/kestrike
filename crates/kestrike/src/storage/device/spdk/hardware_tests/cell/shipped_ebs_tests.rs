@@ -133,6 +133,9 @@ struct Shared<'x, 'c> {
     control: &'c Control,
     installed: Vec<Option<Role>>,
     page: StatisticsHandle,
+    /// The housekeeping calls that the driver had taken a turn ago. As the real driver does, this one takes a request
+    /// for a page inside such a call alone.
+    services: usize,
     /// The phase of the last page asked for, and the pages answered in it ahead of that one.
     paged: (u32, usize),
 }
@@ -203,7 +206,9 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Shared<'x, 'c> {
             let at = (phase, ticks_ns);
             self.volume.turn(control, &self.registry, at);
         }
-        let asked = self.page.0.take_request();
+        let services = self.registry.borrow().services;
+        let served = std::mem::replace(&mut self.services, services) != services;
+        let asked = served.then(|| self.page.0.take_request()).flatten();
         if let Some(asked) = asked.filter(|_| !self.volume.owes) {
             self.paged = match self.paged {
                 (of, ahead) if of == phase => (of, ahead + 1),
@@ -331,6 +336,7 @@ fn lived(
         control: &control,
         installed: Vec::new(),
         page: StatisticsHandle(Arc::default()),
+        services: 0,
         paged: (0, 0),
     });
     let fencing = Stepping {
@@ -579,7 +585,8 @@ fn a_second_whose_page_failed_or_came_late_gives_no_number() {
             let asked = page.0.take_request().expect("a page is asked for");
             answer(&page, asked, counters);
             assert!(held_back.look(now + 10), "the turn reads");
-            assert!(!held_back.look(now + 20), "nothing is owed");
+            assert!(held_back.owed(now + 20), "the list behind the page is");
+            assert!(!held_back.look(now + 2_010), "nothing is owed");
         }
     };
     let whole = |volume: u64| Some(Some([volume, 0, 0, 0]));

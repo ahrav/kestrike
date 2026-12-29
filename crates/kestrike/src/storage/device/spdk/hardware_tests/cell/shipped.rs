@@ -828,6 +828,9 @@ fn limited(page: &EbsStatistics) -> Limited {
     ]
 }
 
+/// The time that a turn gives the driver behind a page for its own read of the changed namespaces.
+const LIST_US: u64 = 2_000;
+
 /// The time for which its limits held a volume's commands back, second by second of each phase.
 ///
 /// Two readings of one phase that stand next to each other bound a second. A reading that failed, or that the
@@ -837,6 +840,8 @@ pub(super) struct HeldBack {
     phase: u32,
     due_us: u64,
     open: Option<StatisticsReceipt>,
+    /// Until this instant the driver may still wait for the list that it reads behind a page.
+    lists_us: u64,
     last: Option<(u64, Limited)>,
     asked: u64,
     failed: u64,
@@ -851,6 +856,7 @@ impl HeldBack {
             phase: 0,
             due_us: 0,
             open: None,
+            lists_us: 0,
             last: None,
             asked: 0,
             failed: 0,
@@ -865,10 +871,16 @@ impl HeldBack {
         (self.open, self.last) = (None, None);
     }
 
+    /// Whether the driver owes a page, or the list behind one. The driver sends both commands and takes their ends
+    /// inside its housekeeping alone, which the product's turn does not run, so the turn that asks runs it.
+    pub(super) fn owed(&self, now: u64) -> bool {
+        self.open.is_some() || now < self.lists_us
+    }
+
     /// Takes a reading that has ended, and asks for the next one when it is due. True for a turn that asked and for
     /// each turn under which the driver owed a reading.
     pub(super) fn look(&mut self, now: u64) -> bool {
-        let mut works = self.open.is_some();
+        let mut works = self.owed(now);
         let page = &self.page;
         if self.open.take_if(|asked| page.ended(*asked)).is_some() {
             let read = page.latest().and_then(|read| read.outcome.ok());
@@ -879,6 +891,7 @@ impl HeldBack {
                 self.seconds.push((self.phase, at, at - from, held));
             }
             self.last = read;
+            self.lists_us = now + LIST_US;
         }
         if self.phase != 0 && now >= self.due_us {
             if self.open.take().is_some() {
@@ -1401,6 +1414,9 @@ where
                     works |= before != (reports.counts.submitted, reports.ended());
                 }
                 if let Some(held_back) = held_back.borrow_mut().as_mut() {
+                    if held_back.owed(now) {
+                        owner.service_disk();
+                    }
                     works |= held_back.look(now);
                 }
                 let turn_ns = done.saturating_sub(mark).saturating_sub(made);

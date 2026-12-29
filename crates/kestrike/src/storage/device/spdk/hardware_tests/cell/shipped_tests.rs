@@ -752,7 +752,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 40] = [
+const REACHES: [(&str, &str, &str); 41] = [
     (
         "shipped.rs",
         "counts(owner",
@@ -868,6 +868,11 @@ const REACHES: [(&str, &str, &str); 40] = [
         "shipped.rs",
         "owner.serving_window",
         "reads the window's start",
+    ),
+    (
+        "shipped.rs",
+        "owner.service_disk",
+        "runs the driver's housekeeping while it owes a statistics page: the product's turn has no such call, so this is work of the reading alone, and each such turn counts as work",
     ),
     ("shipped.rs", "owner.storage", "reads the journal's log"),
     ("shipped.rs", "owner.volume_report", "reads counters"),
