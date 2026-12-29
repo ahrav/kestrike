@@ -692,6 +692,21 @@ fn drawn<const N: usize>(rules: Rules, steps: usize, draws: &mut SplitMix64) -> 
     walk
 }
 
+/// A walk of sixty events in which every process goes away and comes back, with two saves or more: [`drawn`] walks
+/// until one is.
+fn whole<const N: usize>(rules: Rules, draws: &mut SplitMix64) -> Vec<Event> {
+    for _ in 0..1_000_000 {
+        let walk = drawn::<N>(rules, 60, draws);
+        let end = (walk.iter()).fold(State::<N>::start(), |state, &event| {
+            state.next(rules, event).expect("a drawn walk").0
+        });
+        if end.version > 2 && end.processes.iter().all(|process| process.at >= 6) {
+            return walk;
+        }
+    }
+    panic!("no walk of {rules:?} goes away and comes back")
+}
+
 /// Every walk of exactly `steps` events, each a chain of events that can happen.
 fn every<const N: usize>(rules: Rules, steps: usize) -> Vec<Vec<Event>> {
     let mut walks = vec![(State::<N>::start(), Vec::new())];
@@ -763,12 +778,14 @@ fn outside_rows_of_the_rules_on_the_owners() {
             .map(|_| drawn::<2>(rules, steps, &mut draws))
             .collect();
         let stale = replayed::<2>(rules, &walks, 0);
+        let wholes: Vec<_> = (0..count).map(|_| whole::<2>(rules, &mut draws)).collect();
+        let whole_stale = replayed::<2>(rules, &wholes, 1 << 41);
         assert!(
-            stale == 0 || found.stale > 0,
+            stale + whole_stale == 0 || found.stale > 0,
             "a stale read that the model misses"
         );
         println!(
-            "{} walks={count} of={steps} seed={at} stale_walks={stale}",
+            "{} walks={count} of={steps} seed={at} stale_walks={stale} whole_stale={whole_stale}",
             row(rules, &found, 2)
         );
     }
