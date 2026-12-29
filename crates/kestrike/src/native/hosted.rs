@@ -457,7 +457,7 @@ use crate::host::config::FileError;
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, KeyError, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -874,7 +874,7 @@ pub(crate) struct Credential {
 ///
 /// Why the words give no credential, as a line for the error stream. The
 /// loader's refusal names a principal, a line or the rule of the file
-/// that refused it, and holds no key text.
+/// that refused it, and holds no key text; [`key_file_words`] follow it.
 pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
@@ -886,7 +886,8 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
         (Err(_), _) => Err(KeysError::File(FileError::Open)),
         (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
-    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys =
+        keys.map_err(|error| refused(&format_args!("{error:?}{}", key_file_words(&error))))?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -896,6 +897,50 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
             epoch: view.epoch,
         })
     })
+}
+
+/// The words a start's line holds behind the name of the loader's refusal of a client's key file, with `: `
+/// ahead of them. The loader read the file with the words' principal as its one peer and with no PUT grant, so
+/// a refusal that needs a second peer or a grant has no words here, and neither has a refusal of the path that
+/// [`credential`] words itself.
+fn key_file_words(refusal: &KeysError) -> &'static str {
+    match refusal {
+        KeysError::File(FileError::Link) => {
+            ": the path's last component is a symbolic link, which the loader does not follow"
+        }
+        KeysError::File(FileError::Open) => {
+            ": the file cannot be opened, as where the path names no entry"
+        }
+        KeysError::File(FileError::Kind) => ": the path names no regular file",
+        KeysError::File(FileError::Owner) => {
+            ": the file belongs to neither root nor this user, or the loader could not tell this user from one its namespace leaves unmapped"
+        }
+        KeysError::File(FileError::Mode) => {
+            ": the file's mode grants access to its group or to others, which mode 0600 does not"
+        }
+        KeysError::File(FileError::Size) => ": the file holds more bytes than the loader reads",
+        KeysError::File(FileError::Read) => {
+            ": the read of the file failed or gave another count of bytes than the file held"
+        }
+        KeysError::Line(_) => {
+            ": the line of that number, counted from 1, opens with no principal's number and `=`, or holds for another principal than --principal a key that is not 64 hexadecimal digits"
+        }
+        KeysError::Malformed { .. } => {
+            ": the key on that principal's line is not 64 hexadecimal digits"
+        }
+        KeysError::Ring(KeyError::Missing { .. }) => {
+            ": the file holds no line of that principal, which --principal names"
+        }
+        KeysError::Ring(KeyError::Unknown { .. }) => {
+            ": the file holds a line of that principal, which --principal does not name, and a client's key file holds the line of --principal alone"
+        }
+        KeysError::Ring(KeyError::Duplicate { .. }) => {
+            ": the file holds two lines of that principal"
+        }
+        KeysError::File(FileError::Relative | FileError::Above(_))
+        | KeysError::Ring(_)
+        | KeysError::Put(_) => "",
+    }
 }
 
 /// The words behind a step's name: each option with its value, in order,

@@ -4168,6 +4168,55 @@ fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is
     assert!(credential_of(&relative).is_err());
 }
 
+/// Each refusal of the key file holds, behind the loader's name for it, what that name says of the one line a
+/// client's file holds. A line of the name alone, as `File(Open)` or `Line(1)`, passes a search for the refusal
+/// and tells neither the fault nor the form the file takes: each row holds the whole line.
+#[test]
+fn a_refused_key_file_s_line_holds_the_loader_s_name_for_the_refusal_and_its_words() {
+    let client = Client::new("serve", true);
+    let whole = "6b".repeat(32);
+    let rows = [
+        (
+            String::new(),
+            "Ring(Missing { principal: 3089 }): the file holds no line of that principal, which --principal names",
+        ),
+        (
+            format!("3090={whole}\n"),
+            "Ring(Unknown { principal: 3090 }): the file holds a line of that principal, which --principal does \
+             not name, and a client's key file holds the line of --principal alone",
+        ),
+        (
+            format!("3089={whole}\n3089={}\n", "6c".repeat(32)),
+            "Ring(Duplicate { principal: 3089 }): the file holds two lines of that principal",
+        ),
+        (
+            format!("3089={}\n", &whole[..63]),
+            "Malformed { principal: 3089 }: the key on that principal's line is not 64 hexadecimal digits",
+        ),
+        (
+            format!("3089 = {whole}\n"),
+            "Line(1): the line of that number, counted from 1, opens with no principal's number and `=`, or \
+             holds for another principal than --principal a key that is not 64 hexadecimal digits",
+        ),
+    ];
+    let refusal = || credential_of(&client.start).map(drop).unwrap_err();
+    for (text, words) in rows {
+        key_file(&client.root, &text);
+        assert_eq!(refusal(), format!("--key-file: {words}"), "{text:?}");
+    }
+    let open = key_file(&client.root, &format!("3089={whole}\n"));
+    std::fs::set_permissions(&open, Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(
+        refusal(),
+        "--key-file: File(Mode): the file's mode grants access to its group or to others, which mode 0600 does not"
+    );
+    std::fs::remove_file(&open).unwrap();
+    assert_eq!(
+        refusal(),
+        "--key-file: File(Open): the file cannot be opened, as where the path names no entry"
+    );
+}
+
 /// A start whose key file holds another principal's line is refused ahead of its locks: it ends at 1 with the loader's refusal as its one line, reads no count, and leaves the records of an earlier start as they stood.
 #[test]
 fn a_start_whose_key_file_lacks_its_principal_is_refused_ahead_of_its_locks_and_its_first_count() {

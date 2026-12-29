@@ -170,9 +170,10 @@
 //! The key file is read by the owner's own loader of principal keys, with
 //! the principal as its one peer: a file that holds a second line, another
 //! principal's line or a malformed key, and one its group or others can
-//! read, is refused ahead of both locks, with exit 1, a reason that names a
-//! principal, a line or the rule of the file that refused it, and never a
-//! digit of a key, and no record changed. The loader takes a file closed to
+//! read, is refused ahead of both locks, with exit 1, a reason that holds the
+//! loader's name for the refusal, which names a principal, a line or the rule
+//! of the file that refused it, and behind that name what it says of the
+//! file, and never a digit of a key, and no record changed. The loader takes a file closed to
 //! its group and to others, as one of mode 0600 is.
 //! The key's epoch is no word: it is the loader's, `kestrike::host::keys::EPOCH`.
 //!
