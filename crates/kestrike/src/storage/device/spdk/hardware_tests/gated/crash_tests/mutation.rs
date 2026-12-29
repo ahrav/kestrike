@@ -234,16 +234,22 @@ fn mutate(exercise: &Exercise) -> (i32, String, Asked) {
     )
 }
 
-/// The text of the claim of a mutation that connected to the owner of start 1 under `session`, in the cycle
-/// numbered `cycle` of the fixture's run.
-fn claim_of(cycle: u64, session: u64) -> String {
+/// The text of the claim of a mutation of `run` and its cycle numbered `cycle` that connected to the owner of
+/// start `ordinal` under `session`.
+fn claim_text(run: &str, cycle: u64, (ordinal, session): (u64, u64)) -> String {
     format!(
-        "{{\"form\":1,\"run\":\"{RUN}\",\"cycle\":{cycle},\"ordinal\":1,\"session\":{session}}}\n"
+        "{{\"form\":1,\"run\":\"{run}\",\"cycle\":{cycle},\"ordinal\":{ordinal},\"session\":{session}}}\n"
     )
 }
 
-/// The name of the claim of a mutation at start 1.
-const CLAIM: &str = "cell-mutate.1";
+/// The text of the claim of a mutation that connected to the owner of start 1 under `session`, in the cycle
+/// numbered `cycle` of the fixture's run.
+fn claim_of(cycle: u64, session: u64) -> String {
+    claim_text(RUN, cycle, (1, session))
+}
+
+/// The name of the claim of a cycle's mutation, at whatever start it connected.
+const CLAIM: &str = "cell-mutate";
 
 /// An output that refuses each write and keeps the bytes it was offered.
 #[derive(Default)]
@@ -486,7 +492,10 @@ fn a_mutation_exits_1_at_its_limit_behind_a_timely_answer_that_counts_one_act_to
     let (exercise, acts) = (&cycle.exercise, &cycle.acts);
     let landed =
         landed(acts, KEYS).expect("the pattern fills a key twice and ends one invalidated");
-    let (filled, exit, out) = served(&cycle, || {
+    // The reads that wait for an answer are bounded: behind this many pauses between two of them the clock
+    // reads past the limit as well, and the case fails by the count.
+    const POLLS: u32 = 2_000;
+    let (filled, exit, out, polls) = served(&cycle, || {
         // The row of key 0 stands with no request, so the owner counts one acknowledged act fewer than the
         // ledger holds rows, and no answer of its record counts every row as owed.
         let filled = left(exercise, 1);
@@ -494,7 +503,7 @@ fn a_mutation_exits_1_at_its_limit_behind_a_timely_answer_that_counts_one_act_to
         // The clock reads inside the limit until the wait has taken an answer and pauses ahead of its next ask,
         // which is its one pause of another length than the 10 ms between two reads; from there it reads past
         // the limit.
-        let (expired, mut begun) = (Cell::new(false), false);
+        let (expired, mut begun, polls) = (Cell::new(false), false, Cell::new(0));
         let mut clock = || {
             let reading = match (begun, expired.get()) {
                 (false, _) => 0,
@@ -505,13 +514,23 @@ fn a_mutation_exits_1_at_its_limit_behind_a_timely_answer_that_counts_one_act_to
             Some(reading)
         };
         let mut pause = |wait: Duration| match wait == Duration::from_millis(10) {
-            true => std::thread::sleep(wait),
+            true => {
+                polls.set(polls.get() + 1);
+                if polls.get() == POLLS {
+                    expired.set(true);
+                }
+                std::thread::sleep(wait);
+            }
             false => expired.set(true),
         };
         let timing: Timing<'_> = (&mut clock, &mut pause);
         let exit = mutating(exercise, own_euid(), commands::remote, timing, &mut out);
-        (filled, exit, out)
+        (filled, exit, out, polls.get())
     });
+    assert!(
+        polls < POLLS,
+        "the owner stated no record for the ask of the wait within {POLLS} reads 10 ms apart"
+    );
     assert_eq!((filled, exit, out.as_slice()), (0, 1, &b""[..]));
     let expected = rows_behind(KEYS, &landed, connected(exercise));
     assert_eq!(
@@ -557,14 +576,19 @@ fn a_mutation_whose_line_cannot_be_written_exits_1_with_its_rows_standing() {
 fn a_mutation_behind_one_that_connected_is_refused_by_its_claim_and_sends_nothing() {
     let cycle = Cycle::new();
     let exercise = &cycle.exercise;
-    let (filled, first, second) = served(&cycle, || {
+    let (filled, first, second, later, third) = served(&cycle, || {
         let filled = left(exercise, 0);
-        // The sync of the first row fails behind the owner's acknowledgment, and the row is cut back. Neither
-        // invocation reads a clock: the first ends at its row, and the second ahead of its dial.
+        // The sync of the first row fails behind the owner's acknowledgment, and the row is cut back. No
+        // invocation reads a clock: the first ends at its row, and the others ahead of their dial.
         FAILED_SYNCS.set(1);
         let first = mutate_on(exercise, (&mut || None, &mut |_| {}));
         let second = mutate_on(exercise, (&mut || None, &mut |_| {}));
-        (filled, first, second)
+        // A second accepted start of the run and cycle stands under the session of the first, whose owner still
+        // answers at the socket: the fill's rows read in order under the session of the last start's open.
+        opening_from(exercise, 1, (2, connected(exercise)), false);
+        let (last, opening) = last_open(exercise, WORKLOAD).unwrap();
+        let third = mutate_on(exercise, (&mut || None, &mut |_| {}));
+        (filled, first, second, (last, opening.session), third)
     });
     assert_eq!(filled, 0);
     let fill = ((Op::Fill, KEYS - 1, 1), true);
@@ -580,6 +604,16 @@ fn a_mutation_behind_one_that_connected_is_refused_by_its_claim_and_sends_nothin
     );
     let session = connected(exercise);
     assert_eq!(
+        later,
+        (2, Some(session)),
+        "the last start is the second, accepted under the session of the first"
+    );
+    assert_eq!(
+        third,
+        (2, String::new(), None),
+        "at the second start under that session: no dial, no request and no line"
+    );
+    assert_eq!(
         rows(&cycle),
         rows_behind(KEYS, &[], session),
         "the rows are the fill's alone"
@@ -587,12 +621,80 @@ fn a_mutation_behind_one_that_connected_is_refused_by_its_claim_and_sends_nothin
     assert_eq!(
         state::read(cycle.dir(), CLAIM).unwrap(),
         Some(claim_of(CYCLE, session)),
-        "the claim of the first invocation stands behind its failure"
+        "the claim of the first invocation stands behind its failure, and names the start it connected at"
     );
 }
 
+/// `Withheld` hands each request to the owner's connection and keeps the reply back: its caller reads the
+/// channel's end in the reply's place. `stood` lists, for each request, the text at the claim's name ahead of
+/// the request's send.
+struct Withheld<'a, C> {
+    call: C,
+    dir: &'a Path,
+    stood: &'a RefCell<Vec<Option<String>>>,
+}
+
+impl<C: Call> Call for Withheld<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let stood = state::read(self.dir, CLAIM).unwrap();
+        self.stood.borrow_mut().push(stood);
+        self.call.call(request)?;
+        Err("the reply was kept back".to_owned())
+    }
+}
+
 #[test]
-fn a_claim_of_an_earlier_cycle_refuses_no_mutation_and_an_entry_that_is_no_claim_refuses_it() {
+fn a_mutation_whose_first_reply_is_lost_sent_that_act_behind_its_claim_and_the_retry_dials_no_owner()
+ {
+    let cycle = Cycle::new();
+    let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
+    let (filled, exit, out, stood, retry, answers) = served(&cycle, || {
+        let filled = left(exercise, 0);
+        let (stood, mut out) = (RefCell::new(Vec::new()), Vec::new());
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            let stood = &stood;
+            Ok(Withheld { call, dir, stood })
+        };
+        // Neither invocation reads a clock: the first ends at the reply it never read, and the retry ahead of
+        // its dial.
+        let timing: Timing<'_> = (&mut || None, &mut |_| {});
+        let exit = mutating(exercise, own_euid(), connect, timing, &mut out);
+        let retry = mutate_on(exercise, (&mut || None, &mut |_| {}));
+        let answers = answers(exercise, acts);
+        (filled, exit, out, stood.into_inner(), retry, answers)
+    });
+    assert_eq!((filled, exit, out.as_slice()), (0, 1, &b""[..]));
+    let session = connected(exercise);
+    assert_eq!(
+        stood,
+        [Some(claim_of(CYCLE, session))],
+        "one request, and the claim of this mutation stood ahead of its send"
+    );
+    assert_eq!(
+        retry,
+        (2, String::new(), None),
+        "the retry: no dial, no request and no line"
+    );
+    assert_eq!(
+        rows(&cycle),
+        rows_behind(KEYS, &[], session),
+        "the fill whose reply was kept back takes no row"
+    );
+    // The owner holds the act that the ledger lacks: the last key hits with the pattern's bytes of its first
+    // fill, which the retry would have sent again.
+    match &answers[KEYS as usize - 1] {
+        Replied::Hit { bytes, .. } => assert!(
+            acts.intact(KEYS - 1, 1, bytes),
+            "the bytes of the last key's first fill"
+        ),
+        other => panic!("the last key answers {other:?} behind the fill that the owner took"),
+    }
+}
+
+#[test]
+fn a_claim_of_an_earlier_cycle_refuses_no_mutation_and_an_entry_that_no_mutation_lodged_refuses_it()
+{
     let cycle = Cycle::new();
     let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
     let landed =
@@ -600,21 +702,34 @@ fn a_claim_of_an_earlier_cycle_refuses_no_mutation_and_an_entry_that_is_no_claim
     let (filled, session, unread, mutated) = served(&cycle, || {
         let filled = left(exercise, 0);
         let session = connected(exercise);
-        // A claim's text with a member that no claim holds is no claim of any cycle.
-        let other = claim_of(CYCLE, session).replace('}', ",\"more\":0}");
-        state::publish(dir, CLAIM, other.as_bytes()).unwrap();
-        let unread = (mutate(exercise), state::read(dir, CLAIM).unwrap(), other);
-        let earlier = claim_of(CYCLE - 1, session);
-        state::publish(dir, CLAIM, earlier.as_bytes()).unwrap();
+        let earlier = |run: &str, at: (u64, u64)| claim_text(run, CYCLE - 1, at);
+        // No mutation lodged these: a claim's text with a member that no claim holds, and the claim of the cycle
+        // before with a run that the rule of a run's name refuses, with the ordinal of no start, with a session
+        // of generation 0 and with one of an odd epoch, neither of which a tenure activates.
+        let unlodged = [
+            claim_of(CYCLE, session).replace('}', ",\"more\":0}"),
+            earlier("a run", (1, session)),
+            earlier(RUN, (0, session)),
+            earlier(RUN, (1, session & u64::from(u32::MAX))),
+            earlier(RUN, (1, session | 1)),
+        ];
+        let unread = unlodged.map(|other| {
+            state::publish(dir, CLAIM, other.as_bytes()).unwrap();
+            (mutate(exercise), state::read(dir, CLAIM).unwrap(), other)
+        });
+        // The claim of the cycle before names a start of its own.
+        let stale = earlier(RUN, (3, session));
+        state::publish(dir, CLAIM, stale.as_bytes()).unwrap();
         (filled, session, unread, mutate(exercise))
     });
     assert_eq!(filled, 0);
-    let (refused, kept, other) = unread;
-    assert_eq!(
-        (refused, kept),
-        ((2, String::new(), None), Some(other)),
-        "an entry that is no claim: no dial, and the entry stays as it stood"
-    );
+    for (refused, kept, other) in unread {
+        assert_eq!(
+            (refused, kept.as_deref()),
+            ((2, String::new(), None), Some(other.as_str())),
+            "{other}: no dial, and the entry stays as it stood"
+        );
+    }
     let acked: Vec<_> = landed.iter().map(|act| (*act, true)).collect();
     assert_eq!(
         (mutated.0, mutated.2),
@@ -764,7 +879,8 @@ fn set(name: &'static str, value: &'static [u8]) -> impl Fn(&str) -> Option<OsSt
 }
 
 #[test]
-fn the_form_s_word_is_read_from_its_variable_alone_and_every_other_value_is_refused_by_one_line() {
+fn the_form_s_word_is_read_from_its_variable_alone_and_every_other_value_is_refused_by_one_reason()
+{
     let form = "KESTRIKE_CELL_FORM";
     assert_eq!(Form::read(&set(form, b"held")), Ok(Form::Held));
     assert_eq!(Form::read(&set(form, b"published")), Ok(Form::Published));

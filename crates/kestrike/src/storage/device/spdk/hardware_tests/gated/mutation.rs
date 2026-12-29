@@ -12,13 +12,15 @@
 //! - ROW-BEHIND-ACK: each act takes its ledger row behind the owner's acknowledgment under that session, through
 //!   the cell's [`acted`], and `mutate` exits 0 only once the owner's record counts as many acknowledged acts as
 //!   the ledger holds rows and each of them as owed.
-//! - ONE-ATTEMPT: a cycle takes one `mutate` that connected. `mutate` lodges the claim `cell-mutate.<ordinal>`
-//!   of its run, cycle, start and session behind its connection and ahead of its first act, by a first write
-//!   that leaves a standing entry as it is, sends no act where the claim is not lodged, and removes the claim on
-//!   no way out. A `mutate` that finds the claim of its cycle exits 2 ahead of its connection: the owner may hold
-//!   an act of the earlier one that the ledger lacks, an acknowledged act whose reply or row was lost among
-//!   them, and the rows alone do not show it. A claim of another run or cycle is removed at the lodging, where
-//!   its text reads as such a claim, and refuses nothing.
+//! - ONE-ATTEMPT: a cycle takes one `mutate` that connected. `mutate` lodges the claim `cell-mutate`, one slot
+//!   for the whole cycle that holds its run, its cycle, the last start's ordinal and the session, behind its
+//!   connection and ahead of its first act, by a first write that leaves a standing entry as it is, sends no act
+//!   where the claim is not lodged, and removes the claim on no way out. A `mutate` that finds a claim of its
+//!   run and cycle exits 2 ahead of its connection, whatever start lodged it: the owner may hold an act of the
+//!   earlier one that the ledger lacks, an acknowledged act whose reply or row was lost among them, and the
+//!   rows alone do not show it, also where a later start of the cycle opened under the earlier one's session.
+//!   A claim of another run or cycle is removed at the lodging, where its text reads as one that a `mutate`
+//!   lodged, and refuses nothing. Every other entry at the claim's name refuses the `mutate` and stays.
 //! - FORM-WORDED: `settle` takes one of the two words of [`Form`] from `KESTRIKE_CELL_FORM` and refuses an unset
 //!   variable and every other value ahead of any read of the cycle.
 
@@ -30,11 +32,9 @@ use serde_json::json;
 
 use super::super::cell::channel::Call;
 use super::super::cell::commands::{self, Var, last_open, outside_state};
-use super::super::cell::exercise::{
-    Exercise, acted, clean, end_status, last_start, record_name, reserved,
-};
+use super::super::cell::exercise::{Exercise, acted, clean, end_status, last_start, reserved};
 use super::super::cell::inputs::{Base, Reader};
-use super::super::cell::ledger::{Book, Ledger};
+use super::super::cell::ledger::{Book, Ledger, named};
 use super::super::cell::measure::tagged;
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{FORM, Opened};
@@ -45,17 +45,18 @@ use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::commands::usage;
 use super::crash::{Timing, failed, settled};
-use super::instants::{line, recorded};
+use super::instants::line;
+use crate::storage::recovery::Session;
 
 /// The short name of the variable that hands `settle` the word of the exercise's form.
 pub(crate) const FORM_VARIABLE: &str = "FORM";
-/// The kind of the claim's record, `cell-mutate.<ordinal>`.
-const CLAIM: &str = "mutate";
+/// The name of the claim's record: one slot for the whole cycle, whatever start its `mutate` connected at.
+const CLAIM: &str = "cell-mutate";
 /// `mutate` reserves 4 state-directory entries: its claim, its ask and a staging name for each.
 const MUTATE_RESERVE: usize = 4;
 
-/// The claim `cell-mutate.<ordinal>` of the `mutate` that connected to the owner of start `ordinal` under
-/// `session`.
+/// The claim `cell-mutate` of the `mutate` of its run and cycle that connected: `ordinal` is the start whose
+/// owner it connected to, and `session` the session it connected under.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Claim {
@@ -67,39 +68,52 @@ struct Claim {
 }
 
 impl Claim {
-    /// Whether `held` is the whole text of a claim of another run or cycle than `base`'s, as [`line`] renders
-    /// one.
-    fn earlier(held: &[u8], base: &Base) -> bool {
-        let claim = std::str::from_utf8(held).ok().and_then(|text| {
-            let claim: Self = serde_json::from_str(text).ok()?;
-            (line(&claim) == text).then_some(claim)
-        });
-        claim.is_some_and(|claim| {
-            claim.form == FORM
-                && (claim.run.as_str(), claim.cycle) != (base.run.as_str(), base.cycle)
-        })
+    /// `read` returns the claim whose rendering by [`line`] is the whole of `held`, where a `mutate` could have
+    /// lodged it: it states the cell's form, a run's name, a start's ordinal, which is above 0, and a session
+    /// that a tenure activated. Every other text is no claim.
+    fn read(held: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(held).ok()?;
+        let claim: Self = serde_json::from_str(text).ok()?;
+        let formed = claim.form == FORM
+            && named(&claim.run)
+            && claim.ordinal > 0
+            && Session::is_activated(claim.session);
+        (formed && line(&claim) == text).then_some(claim)
     }
 
-    /// `unclaimed` is `Ok` where no `mutate` of the cycle of `base` connected to the owner of start `ordinal`:
-    /// no entry stands at the claim's name, or the entry is a claim of another run or cycle, as
-    /// [`Claim::earlier`] reads it.
+    /// Whether the claim is of the run and cycle of `base`.
+    fn of(&self, base: &Base) -> bool {
+        (self.run.as_str(), self.cycle) == (base.run.as_str(), base.cycle)
+    }
+
+    /// Whether `held` is a claim of another run or cycle than `base`'s, as [`Claim::read`] reads one.
+    fn earlier(held: &[u8], base: &Base) -> bool {
+        Self::read(held).is_some_and(|claim| !claim.of(base))
+    }
+
+    /// `unclaimed` is `Ok` where no `mutate` of the cycle of `base` connected, at any of its starts: no entry
+    /// stands at the claim's name, or the entry is a claim of another run or cycle, as [`Claim::earlier`] reads
+    /// it.
     ///
     /// # Errors
     ///
-    /// `unclaimed` returns one line that names the claim where the claim of this run, cycle and start stands,
-    /// the failure of the read, and [`recorded`]'s refusal of every other entry at the claim's name.
-    fn unclaimed(dir: &Path, base: &Base, ordinal: u64) -> Result<(), String> {
-        let name = record_name(CLAIM, ordinal);
+    /// `unclaimed` returns one reason that names the claim: where a claim of this run and cycle stands,
+    /// whatever start and session it names; for the failure of the read; and for every other entry at the
+    /// claim's name, which [`Claim::read`] takes for no claim.
+    fn unclaimed(dir: &Path, base: &Base) -> Result<(), String> {
         let held =
-            state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
-        if held.is_some_and(|text| Self::earlier(text.as_bytes(), base)) {
+            state::read(dir, CLAIM).map_err(|error| format!("{CLAIM}: {:?}", error.kind()))?;
+        let Some(text) = held else {
             return Ok(());
-        }
-        match recorded::<Self>(dir, CLAIM, ordinal, base)? {
-            None => Ok(()),
-            Some(_) => Err(format!(
-                "{name} stands: an earlier mutate connected, and its owner may hold an act that the ledger lacks"
+        };
+        match Self::read(text.as_bytes()) {
+            None => Err(format!("{CLAIM} is no claim of a mutate")),
+            Some(claim) if claim.of(base) => Err(format!(
+                "{CLAIM} stands: a mutate of this cycle connected at start {}, and its owner may hold an act \
+                 that the ledger lacks",
+                claim.ordinal
             )),
+            Some(_) => Ok(()),
         }
     }
 
@@ -114,13 +128,14 @@ impl Claim {
     /// for an entry that stands at the claim's name or at its staging name, and for a write or a sync that
     /// fails.
     fn lodged(dir: &Path, base: &Base, (ordinal, session): (u64, u64)) -> Result<(), String> {
-        let name = record_name(CLAIM, ordinal);
         let unlodged = |error: std::io::Error| {
             let kind = error.kind();
-            format!("{name}: {kind:?}: the claim of this mutate is not lodged, and it sends no act")
+            format!(
+                "{CLAIM}: {kind:?}: the claim of this mutate is not lodged, and it sends no act"
+            )
         };
         let earlier = |held: &[u8]| Self::earlier(held, base);
-        state::remove_read(dir, &name, state::TEXT_LIMIT, earlier).map_err(unlodged)?;
+        state::remove_read(dir, CLAIM, state::TEXT_LIMIT, earlier).map_err(unlodged)?;
         let claim = Self {
             form: FORM,
             run: base.run.clone(),
@@ -128,7 +143,7 @@ impl Claim {
             ordinal,
             session,
         };
-        state::lodged_first(dir, &name, line(&claim).as_bytes()).map_err(unlodged)
+        state::lodged_first(dir, CLAIM, line(&claim).as_bytes()).map_err(unlodged)
     }
 }
 
@@ -202,9 +217,9 @@ impl Stood {
     /// cycle: a state directory with no room for the reserve of `mutate`, a replacement of the volume that is
     /// not finished, a workload or a start history that does not read, a pattern record that is refused or
     /// absent, a ledger that cannot be opened or is absent, and what [`Claim::unclaimed`] refuses, the claim of
-    /// an earlier `mutate` of the cycle among it. It is 1 for a last start whose open was refused, whose owner
-    /// has ended or whose end record is refused, each decided ahead of an absent pattern record, of the ledger
-    /// and of the claim.
+    /// an earlier `mutate` of the cycle at any of its starts among it. It is 1 for a last start whose open was
+    /// refused, whose owner has ended or whose end record is refused, each decided ahead of an absent pattern
+    /// record, of the ledger and of the claim.
     fn read(exercise: &Exercise) -> Result<Self, (i32, String)> {
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
         let refused = |why: String| (2, why);
@@ -237,7 +252,7 @@ impl Stood {
             let unfilled = "the cycle holds no ledger: mutate sends what a fill left unsent";
             (2, unfilled.to_owned())
         })?;
-        Claim::unclaimed(dir, base, last).map_err(refused)?;
+        Claim::unclaimed(dir, base).map_err(refused)?;
         Ok(Self {
             pattern,
             last,
@@ -368,7 +383,7 @@ impl Form {
     ///
     /// # Errors
     ///
-    /// `read` returns one line that names the variable and the two words: for an unset variable and for every
+    /// `read` returns one reason that names the variable and the two words: for an unset variable and for every
     /// value but the two words, an empty one and one that is no UTF-8 among them. It reads no other variable,
     /// so a variable whose name begins with the same letters sets no form.
     pub(super) fn read(var: Var<'_>) -> Result<Self, String> {
@@ -384,7 +399,7 @@ impl Form {
 /// `settling` ends a cycle as the form's word of `var` says. Under `held` it reads no record of the cycle, sends
 /// nothing, prints `SETTLED` with the word and returns 0, or 1 where that line cannot be written. Under
 /// `published` it returns what `published` returns. Where [`Form::read`] refuses the variable it returns 2 with
-/// that reader's line and calls `published` not at all.
+/// that reader's reason and calls `published` not at all.
 pub(super) fn settling(var: Var<'_>, out: &mut impl Write, published: impl FnOnce() -> i32) -> i32 {
     match Form::read(var) {
         Err(why) => usage(&why),
