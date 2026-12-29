@@ -51,8 +51,8 @@ use crate::storage::{
 };
 use crate::storage::{
     Advance, CoverageError, ExtentLease, FillFailure, FillPublishError, HeaderMismatch,
-    InvalidateError, Invalidation, Maintained, Quiesced, ReadShape, ReceiveError, WritableFill,
-    WriteProgress,
+    InvalidateError, Invalidation, MaintainDue, Maintained, Quiesced, ReadShape, ReceiveError,
+    WritableFill, WriteProgress,
 };
 use crate::storage::{
     Encode, Encoded, Leftovers, NicHold, Panicked, UnitDone, UnitRefused, contain,
@@ -3151,6 +3151,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Each turn permits at most one storage maintenance call with a budget of `maintain_work` steps. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
+    ///
+    /// During a rest with deadline `u64::MAX`, the owner checks [`Storage::maintain_due`](crate::storage::Storage::maintain_due) each maintenance turn. On `Settled { more_work: true }` the owner checks again next turn; on `Settled { more_work: false }` it starts a rest of [`MAINTAIN_REST_US`] microseconds.
     fn maintain(&mut self, now_us: u64) {
         #[cfg(test)]
         {
@@ -3161,7 +3163,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if let Some(until) = self.maintain_rest_until_us {
             if now_us < until {
-                return;
+                if until != u64::MAX {
+                    return;
+                }
+                match self.volume.storage().maintain_due() {
+                    MaintainDue::Settled { more_work: true } => return,
+                    MaintainDue::Settled { more_work: false } => {
+                        self.maintain_rest_until_us = Some(now_us.saturating_add(MAINTAIN_REST_US));
+                        return;
+                    }
+                    MaintainDue::Now => {}
+                }
             }
             self.maintain_rest_until_us = None;
         }
@@ -3193,6 +3205,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     }
                     if !report.more_work {
                         self.maintain_rest_until_us = Some(now_us.saturating_add(MAINTAIN_REST_US));
+                    } else if self.volume.storage().maintain_due() != MaintainDue::Now {
+                        self.maintain_rest_until_us = Some(u64::MAX);
                     }
                 }
             }
@@ -6191,6 +6205,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn maintain_rest_until_us(&self) -> Option<u64> {
         self.maintain_rest_until_us
+            .filter(|until| *until != u64::MAX)
     }
 
     /// The key epoch of this owner's ring, which every frame it seals names.

@@ -1241,8 +1241,8 @@ pub use lookup::LookupError;
 pub(crate) use lookup::{INTERPOSE, Pause};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use maintain::{
-    CertifyStall, DomainReport, MaintainError, MaintainReport, MaintainStage, MaintainTotals,
-    Maintained, RemovedMember, StageReport,
+    CertifyStall, DomainReport, MaintainDue, MaintainError, MaintainReport, MaintainStage,
+    MaintainTotals, Maintained, RemovedMember, StageReport,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use mapping::{Region, RetainedMapping};

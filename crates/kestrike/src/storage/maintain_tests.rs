@@ -22,7 +22,7 @@ use super::publish_tests::{PAGE, RETRIES, index_config, storage_config};
 use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
-use super::{ConfigError, Finalization, Maintained};
+use super::{ConfigError, Finalization, MaintainDue, Maintained};
 use crate::index::{IndexConfig, ShardIndex};
 
 const SLOTS: usize = 40;
@@ -4507,5 +4507,259 @@ fn a_call_takes_two_victims_from_a_volume_under_its_mark_unless_a_fill_waits_or_
         maintain(&storage).evicted,
         12,
         "four free units are under half of the mark, so the first call takes the twelve units the volume lacks"
+    );
+}
+
+/// One caller of the maintenance stage over its own storage. The caller `by_word` leaves a call out while the
+/// call before it was settled and [`Storage::maintain_due`] reads `false`; the other caller calls in every turn.
+struct Caller<'s> {
+    storage: &'s Storage<TestPlatform>,
+    by_word: bool,
+    calls: u64,
+    reader: super::Registration<'s, TestPlatform>,
+    lease: Option<(u64, super::ExtentLease<'s, TestPlatform>)>,
+    claims: Vec<(u64, bool, u8, super::ExtentReservation<'s, TestPlatform>)>,
+    attempts: Vec<(u64, super::FillAttempt<'s, TestPlatform>)>,
+}
+
+/// What one turn's call did in each stage: fill service returned a record, certification moved the certificate,
+/// slot service returned an extent, expiry removed a resident, eviction took a victim.
+type Acts = [bool; 5];
+
+impl<'s> Caller<'s> {
+    fn over(storage: &'s Storage<TestPlatform>, by_word: bool) -> Self {
+        Self {
+            storage,
+            by_word,
+            calls: 0,
+            reader: storage.register().unwrap(),
+            lease: None,
+            claims: Vec::new(),
+            attempts: Vec::new(),
+        }
+    }
+
+    fn free_fill_records(&self) -> usize {
+        let free = |record: &super::fill::Record| *record == super::fill::Record::Free;
+        super::attempt_tests::records(self.storage)
+            .iter()
+            .filter(|record| free(record))
+            .count()
+    }
+
+    /// The turn's maintenance stage. `ended` holds when a fill attempt ended in the turn, which its owner reports
+    /// to the stage.
+    fn maintain(&mut self, ended: bool) -> Acts {
+        let settled = matches!(self.storage.maintain_due(), MaintainDue::Settled { .. });
+        if self.by_word && settled && !ended {
+            return [false; 5];
+        }
+        let free = self.free_fill_records();
+        let report = maintain(self.storage);
+        self.calls += 1;
+        [
+            self.free_fill_records() > free,
+            report.certify.ran && report.certify_stall.is_none(),
+            report.reclaimed_bytes > 0,
+            report.expired > 0,
+            report.evicted > 0,
+        ]
+    }
+
+    /// One turn of the drawn history: the acts that fall due, the drawn act, then the maintenance stage.
+    fn turn(&mut self, turn: u64, act: Drawn) -> Acts {
+        let storage = self.storage;
+        if self.lease.as_ref().is_some_and(|(due, _)| *due <= turn) {
+            self.lease = None;
+        }
+        let (due, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.claims)
+            .into_iter()
+            .partition(|(due, ..)| *due <= turn);
+        self.claims = held;
+        for (_, publishes, n, mut claim) in due {
+            if !publishes {
+                continue;
+            }
+            claim.mark_written();
+            if let Ok(completed) = claim.complete(key(n), u64::MAX, &mut generous()) {
+                let _ = completed.publish(RETRIES, &mut generous());
+            }
+        }
+        let attempts = self.attempts.len();
+        self.attempts.retain(|(due, _)| *due > turn);
+        let ended = self.attempts.len() != attempts;
+        match act {
+            Drawn::Idle => {}
+            Drawn::Publish { n, units, deadline } => {
+                if let Ok(mut claim) = reserve_units(storage, units) {
+                    claim.mark_written();
+                    if let Ok(completed) = claim.complete(key(n), deadline, &mut generous()) {
+                        let _ = completed.publish(RETRIES, &mut generous());
+                    }
+                }
+            }
+            Drawn::Claim {
+                n,
+                units,
+                turns,
+                publishes,
+            } => {
+                if let Ok(claim) = reserve_units(storage, units) {
+                    self.claims.push((turn + turns, publishes, n, claim));
+                }
+            }
+            Drawn::Invalidate { n } => {
+                let _ = super::attempt_tests::invalidate(storage, &key(n));
+            }
+            Drawn::Attempt { n, turns } => {
+                if let Ok(attempt) = super::attempt_tests::begin(storage, &key(n)) {
+                    self.attempts.push((turn + turns, attempt));
+                }
+            }
+            Drawn::Lease { n, turns } => {
+                if let Ok(lease) = lookup(&mut self.reader, &key(n), RETRIES) {
+                    self.lease = Some((turn + turns, lease));
+                }
+            }
+            Drawn::Clock { ticks } => storage.platform.ticks(&[Some(ticks)]),
+        }
+        self.maintain(ended)
+    }
+}
+
+fn reserve_units(
+    storage: &Storage<TestPlatform>,
+    units: usize,
+) -> Result<super::ExtentReservation<'_, TestPlatform>, ReserveError> {
+    let body = units * crate::storage::IO_UNIT - 300;
+    storage.reserve(Some(4), Some(body), &mut generous())
+}
+
+/// One act of a drawn history. `n` names the key, `turns` the turns an act holds what it took.
+#[derive(Debug, Clone, Copy)]
+enum Drawn {
+    Idle,
+    Publish {
+        n: u8,
+        units: usize,
+        deadline: u64,
+    },
+    Claim {
+        n: u8,
+        units: usize,
+        turns: u64,
+        publishes: bool,
+    },
+    Invalidate {
+        n: u8,
+    },
+    Attempt {
+        n: u8,
+        turns: u64,
+    },
+    Lease {
+        n: u8,
+        turns: u64,
+    },
+    Clock {
+        ticks: u64,
+    },
+}
+
+/// A history of `turns` acts drawn from `seed`: half of the turns idle, and each key published or claimed once.
+fn drawn_history(seed: u64, turns: u64) -> Vec<Drawn> {
+    const SECOND: u64 = 1_000_000_000;
+    let mut stream = super::seeded::SplitMix64::new(seed);
+    let mut next = 0u8;
+    let mut clock = 1;
+    (0..turns)
+        .map(|_| {
+            let units = 1 + stream.below(3) as usize;
+            let turns = 1 + stream.below(24);
+            let earlier = 1 + stream.below(u64::from(next.max(1))) as u8;
+            match stream.below(20) {
+                0..=3 if next < 250 => {
+                    next += 1;
+                    // One publication in three carries a deadline inside the history's clock.
+                    let deadline = match stream.below(3) {
+                        0 => (2 + stream.below(4)) * SECOND,
+                        _ => u64::MAX,
+                    };
+                    Drawn::Publish {
+                        n: next,
+                        units,
+                        deadline,
+                    }
+                }
+                4..=5 if next < 250 => {
+                    next += 1;
+                    Drawn::Claim {
+                        n: next,
+                        units,
+                        turns,
+                        publishes: stream.below(2) == 0,
+                    }
+                }
+                6 => Drawn::Invalidate { n: earlier },
+                7 if next < 250 => {
+                    next += 1;
+                    Drawn::Attempt { n: next, turns }
+                }
+                8 => Drawn::Lease { n: earlier, turns },
+                9 => {
+                    clock += stream.below(2) * SECOND;
+                    Drawn::Clock { ticks: clock }
+                }
+                _ => Drawn::Idle,
+            }
+        })
+        .collect()
+}
+
+/// The storage of the both-arms case: 24 units and 40 slots under marks of six units and four slots, admitting
+/// objects of three units.
+fn drawn_storage() -> Storage<TestPlatform> {
+    let body_cap = 3 * crate::storage::IO_UNIT - 300;
+    storage_arena(24, Some(watermarks(6, 4)), body_cap, 1, 0, SLOTS)
+}
+
+#[test]
+fn a_caller_that_asks_the_word_acts_in_each_stage_in_the_turns_of_a_caller_that_calls_in_every_turn()
+ {
+    const SEEDS: u64 = 400;
+    const TURNS: u64 = 160;
+    let (mut reached, mut calls) = ([0u32; 5], [0u64; 2]);
+    for seed in 0..SEEDS {
+        let history = drawn_history(seed, TURNS);
+        let storages = [drawn_storage(), drawn_storage()];
+        let mut every = Caller::over(&storages[0], false);
+        let mut word = Caller::over(&storages[1], true);
+        let mut acted = [false; 5];
+        for (turn, act) in history.iter().enumerate() {
+            let in_every = every.turn(turn as u64, *act);
+            let by_word = word.turn(turn as u64, *act);
+            assert_eq!(
+                by_word, in_every,
+                "seed {seed}, turn {turn}, behind {act:?}: the stages that acted, of fill service, \
+                 certification, slot service, expiry and eviction. A word that misses an input leaves out the \
+                 call that acts in this turn"
+            );
+            for (acted, now) in acted.iter_mut().zip(in_every) {
+                *acted |= now;
+            }
+        }
+        for (reached, acted) in reached.iter_mut().zip(acted) {
+            *reached += u32::from(acted);
+        }
+        calls[0] += every.calls;
+        calls[1] += word.calls;
+    }
+    assert!(
+        reached.iter().all(|histories| *histories >= 40),
+        "premise: each stage acts in forty histories or more: {reached:?}"
+    );
+    assert!(
+        2 * calls[1] < calls[0],
+        "premise: the word leaves out more than half of the calls: {calls:?}"
     );
 }
