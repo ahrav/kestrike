@@ -5985,6 +5985,7 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
 #[test]
 fn a_volume_full_of_one_unit_objects_takes_a_thousand_large_puts_a_second_while_a_store_call_takes_four_milliseconds()
  {
+    let _alone = alone_at_a_gigabyte();
     const SECOND: u64 = 1_000_000 / ROUND_US;
     const FILL: u64 = 140_000;
     const EACH: usize = 16;
@@ -7901,6 +7902,7 @@ fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_starts_budget() {
+    let _alone = alone_at_a_gigabyte();
     let ceiling: u64 = 7 * (1 << 19) - 1;
     let products = (5 * 734_003, 2_048 * 1_792);
     assert_eq!(
@@ -8097,6 +8099,7 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
 
 #[test]
 fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget() {
+    let _alone = alone_at_a_gigabyte();
     let sized = |keys_max| Config {
         keys_max,
         ..configured()
@@ -10776,6 +10779,13 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
     );
 }
 
+/// One case that holds 850 MiB or more runs at a time: the workspace lane bounds the peak of this test process.
+fn alone_at_a_gigabyte() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[path = "outside_used_media_tests.rs"]
 mod outside_used_media;
 
@@ -10892,6 +10902,7 @@ fn four_suffixes(blocks: u64) -> [Suffix; 4] {
 #[test]
 fn a_pass_over_the_plan_s_largest_slot_ends_inside_the_capture_ceiling_at_one_millisecond_a_command()
  {
+    let _alone = alone_at_a_gigabyte();
     const PACE: u64 = 10;
     const UNITS: u32 = 44_758;
     const COMMAND: u32 = 262_144;
@@ -11904,6 +11915,7 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
 
 #[test]
 fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_sets_of_keys() {
+    let _alone = alone_at_a_gigabyte();
     let mut bodies = vec![LARGEST; 17];
     bodies.extend([16_384; 100]);
     let bodies = bodies.as_slice();
