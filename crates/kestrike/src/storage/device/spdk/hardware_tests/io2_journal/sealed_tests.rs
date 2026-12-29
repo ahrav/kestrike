@@ -23,7 +23,7 @@ const SEALED_LIST: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f50
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
-const LATER: [(&str, &str); 16] = [
+const LATER: [(&str, &str); 17] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
         "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
@@ -42,11 +42,11 @@ const LATER: [(&str, &str); 16] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/compiled.rs",
-        "8106431686ebeb2393bcddeff7b8c3eca22655063397152b00a02c6803f3df38",
+        "1d8df1e43c5eb8532c76ed049c0c284f29c6062efe74d30061883548d5b412ce",
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/environment.rs",
-        "23b409cc9c9baa078e02fa4d0e02028e93571780ea7ba8443b6c336628f4c967",
+        "c075b2b93003bc44d1174049f674bd008ca32eb0904870c6fb603c2f9ee8c135",
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/executor.rs",
@@ -54,7 +54,11 @@ const LATER: [(&str, &str); 16] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/mod.rs",
-        "f43fea246ba7a0145d5ae5d12c8084007b78c6efe7f350d4581dbd9e0b89d26f",
+        "3a7ae86622b18bd90cac72c8c98d4015b9457ff09f5b9bb48dc26d2fe94e5f7b",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/overlay.rs",
+        "24937b9d20f09ae6c0ec23d8dfd661606959108edff3e1cd9f22b5c7d445613a",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",

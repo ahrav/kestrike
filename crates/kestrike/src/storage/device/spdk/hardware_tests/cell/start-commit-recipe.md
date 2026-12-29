@@ -24,6 +24,11 @@ of the kind is held to the first build's listing of the executable's packages. T
 both files beside the kind's directory, and every later run holds the two files to it, as the section "The
 kind's receipt" states.
 
+The check `bash scripts/tool.sh start-form-overlays` lays the harness of `HEAD` over the start commit as this
+file states it, with the head's lock adapted once, and compiles the library's test target there. A file of this
+directory that names, outside the binding file and the macro `head_form!`, an item the start commit lacks fails
+it with that file and line. It publishes nothing and runs no case.
+
 Three files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
 binding file's head form, `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
 `cell/binding.rs` declares and the line `pub(crate) use kinds::kinds_subcommand;` beside it re-exports from, and
