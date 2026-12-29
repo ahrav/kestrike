@@ -244,7 +244,7 @@ const _: () = assert!(EXTENTS == 1);
 const JOURNAL_MIN: u64 =
     2 * (SUFFIX_SMALL.step + SUFFIX_SMALL.margin) + SUFFIX_SMALL.limits.uncertified;
 /// The minimum delta region size in blocks for [`SUFFIX`].
-const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
+pub(super) const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. Under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
@@ -1666,14 +1666,6 @@ impl Plan {
         carried(middle)?.checked_add(carried(fast)?)
     }
 
-    /// The most journal blocks a second that the rates stated of the volume carry, each block one command of
-    /// [`IO_UNIT`] bytes: 0 where neither rate is stated.
-    fn stated_blocks_a_second(&self) -> u64 {
-        let bytes = self.grant.bytes.map(|bytes| bytes / IO_UNIT as u64);
-        let carried = self.grant.operations.into_iter().chain(bytes);
-        carried.min().unwrap_or(0)
-    }
-
     pub fn body_check_cpus(&self) -> &[usize] {
         &self.checks.cpus
     }
@@ -1761,7 +1753,6 @@ impl Plan {
             run_units: self.shaped.shape.buffer_bytes / IO_UNIT as u32,
             walk_slots: self.walk_slots,
             defer_blocks: delta_blocks(&self.layout) / SLOTS,
-            stated_blocks: self.stated_blocks_a_second(),
         };
         Serving {
             plane: Some(plane),

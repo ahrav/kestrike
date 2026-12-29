@@ -3,7 +3,9 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 use std::path::Path;
 
-use super::super::{BUDGET, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
+use super::super::{
+    BUDGET, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, SUFFIX_REGION, coverage_ceiling,
+};
 use super::{Sizing, configured, rest};
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
@@ -2802,14 +2804,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(left)
     ));
     assert_eq!((left * 10 + rate / 2) / rate, 19);
-    page.states(&format!(
-        "at the most blocks a second that those rates carry, each block one command of {} bytes, and at that same \
-         half at the earliest: a load that steps up beside the pass then finds its room. On a volume of 256,000 \
-         operations a second an owner of {} objects at 900 blocks a second so starts six passes a minute in place \
-         of five.",
-        grouped(IO_UNIT as u64),
-        grouped(1_532_000)
-    ));
     let tenths = |share: u64| units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share);
     assert_eq!(
         tenths(crate::storage::AttachShape::SHARED_PASS.0),
@@ -2884,11 +2878,24 @@ fn the_sizing_page_states_the_plan_s_figures() {
         79,
         "tenths of a second"
     );
-    page.states("7.9 s at 4,150 blocks a second, and no start carries a longer one.");
     page.states(
-        "a simulated owner of 1.78 million objects at 47,000 fills a second began 4.6 passes a minute where it began \
-         2.8.",
+        "7.9 s at 4,150 blocks a second on an NVMe device, and no start carries a longer one.",
     );
+    page.states(
+        "a simulated owner of 1.78 million objects on an NVMe device at 47,000 fills a second began 4.6 passes a \
+         minute where it began 2.8, and one of 1,532,000 on an EBS volume at 900 blocks a second six where it began \
+         five.",
+    );
+    assert_eq!(
+        [255, 256].map(|keys| sized(GIB, keys, 4096).delta_blocks >= SUFFIX_REGION),
+        [false, true]
+    );
+    page.states(&format!(
+        "In a region of fewer than {} blocks, which a table of up to 255 objects has, a pass behind the first one that \
+         the tenure timed is due by the blocks it lets in and the margin: a simulated owner of 64 objects began 242 \
+         passes in two minutes there where that half would have begun 369.",
+        grouped(SUFFIX_REGION)
+    ));
     page.states(
         "8,000 large PUTs a second over a full table asked for 3,500 blocks a second on a device",
     );

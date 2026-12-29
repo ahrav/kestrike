@@ -1180,16 +1180,12 @@ pub struct PassShape {
     pub walk_slots: u32,
     /// [`CapturePolicy::deferring`].
     pub defer_blocks: u64,
-    /// The most journal blocks a second that the volume's stated rates carry, 0 for a volume that states none
-    /// ([`CapturePolicy::carrying`]).
-    pub stated_blocks: u64,
 }
 
 impl PassShape {
     pub(super) fn shapes(self, policy: CapturePolicy) -> Result<CapturePolicy, CaptureError> {
         let policy = policy.in_runs(self.run_units)?.walking(self.walk_slots)?;
-        let policy = policy.deferring(self.defer_blocks);
-        Ok(policy.carrying(self.stated_blocks))
+        Ok(policy.deferring(self.defer_blocks))
     }
 }
 
