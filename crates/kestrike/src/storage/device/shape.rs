@@ -105,8 +105,8 @@ pub enum ShapeRefusal {
     HeaderFit { granted: u32, chunk: u32 },
     /// [`CommandTable::check_driver`] refused a table of the attach's depth over the device.
     Table(TableError),
-    /// The rate stated of the volume holds the table to `bound` commands inside half the Report deadline, under
-    /// the `today` commands of the kind's shape of [`AttachShape::granted`].
+    /// The rate stated of the volume holds the table to `bound` commands inside half the Report deadline less
+    /// [`REPORT_SERVICE_US`], under the `today` commands of the kind's shape of [`AttachShape::granted`].
     ReportBound { bound: u32, today: u32 },
     /// The grants give `member` the value `derived`, under the `today` of the kind's shape of
     /// [`AttachShape::granted`] and the counts beside it.
@@ -445,17 +445,43 @@ fn lent_to(shape: &AttachShape, write_commands: u32, read_share: ReadShare) -> u
         .saturating_add(lent)
 }
 
+/// The microseconds of half a Report's deadline that [`report_bound`] leaves for the Report's own service.
+/// The figure follows a reading on a volume of 1,000 operations a second: a Report on the idle volume took
+/// 3.8 ms, and each command ahead of it about 1.0 ms more. It stands over the greatest of 1,711 readings of a
+/// Report on an idle `io2` volume in one night, 4.8 ms. Both are measurements, and the provider guarantees no
+/// such time.
+pub const REPORT_SERVICE_US: u64 = 5_000;
+
 /// The most commands a table holds on a device whose Report returns inside `deadline_us` microseconds, where the
-/// volume completes `rate` commands a second: the commands of half the deadline.
+/// volume completes `rate` commands a second: the commands of half the deadline less [`REPORT_SERVICE_US`].
 ///
 /// The argument is about availability. A Report takes a slot of its own, and the device ends it behind the
 /// commands it accepted earlier, at most the table's other slots. A volume that completes `rate` commands a
-/// second ends that many in half the deadline, so the Report returns with the other half left for its own
-/// service. A Report past its deadline makes the owner withdraw, which ends its serving and writes nothing: the
-/// bound keeps a full table from causing that, and no safety property rests on it. The stated rate is taken as
-/// a lower bound on what the volume completes, which holds where the provider provisions it.
+/// second ends the table's commands in half the deadline less the Report's own service, so the Report returns
+/// inside that half. A Report past its deadline renews no serving window, so an owner whose Reports stay late
+/// serves to its window's end and nothing behind it, and writes nothing: the bound sizes the table so that a
+/// full table is no cause of that, and no safety property rests on it. Half the deadline is the rule's target
+/// and no promise of a Report's time. The bound assumes the volume sustains `rate` commands a second. Where the
+/// volume sustains less than `rate`, a Report behind a full table can wait longer than half the deadline, so
+/// [`rate_need`] holds the table to the commands the volume needs to reach its rate.
 fn report_bound(deadline_us: u64, rate: u64) -> u32 {
-    let commands = u128::from(deadline_us) * u128::from(rate) / 2_000_000;
+    // A deadline of twice the service or less leaves the table no time, and the bound is 0.
+    let table_us = deadline_us.saturating_sub(2 * REPORT_SERVICE_US);
+    let commands = u128::from(table_us) * u128::from(rate) / 2_000_000;
+    u32::try_from(commands).unwrap_or(u32::MAX)
+}
+
+/// [`rate_need`] sizes the table for 6 ms of commands at the stated operation rate.
+/// Two `io2` volumes of 16,000 operations a second reached that rate with some 47 commands of 241,664 bytes
+/// open, and with 16 to 32 where writes alone stood open, in the runs of one night. 6 ms of 16,000 operations
+/// a second are 96 commands. The observed depths apply to one volume kind at one rate and one command size,
+/// and the provider guarantees no such depth.
+pub const RATE_NEED_US: u64 = 6_000;
+
+/// `operations` is the stated operation rate, since a volume ends small commands at that rate, and the rate
+/// [`report_bound`] takes where a grant states bytes alone.
+fn rate_need(operations: u64) -> u32 {
+    let commands = u128::from(operations) * u128::from(RATE_NEED_US) / 1_000_000;
     u32::try_from(commands).unwrap_or(u32::MAX)
 }
 
@@ -629,6 +655,12 @@ impl AttachShape {
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn named(kind: &str) -> Option<KindFacts> {
         DeviceKind::parse(kind).map(Self::facts)
+    }
+
+    /// Whether an owner's start takes a rate stated of a volume of `kind`: the kind whose row a stated rate
+    /// selects ([`Follows::Stated`]).
+    pub(crate) const fn takes_rate(kind: DeviceKind) -> bool {
+        matches!(Self::facts(kind).follows, Follows::Stated)
     }
 
     pub(crate) const fn facts(kind: DeviceKind) -> KindFacts {
@@ -975,6 +1007,8 @@ impl AttachShape {
     ///
     /// - The table holds at most the driver's queue and, on a device with Reports, [`report_bound`] of the
     ///   stated rate.
+    /// - On that device the table also holds at most [`rate_need`] of `host.operations`, and of the stated rate
+    ///   where `host.operations` is `None`. A need under `today`'s table depth gives that depth.
     /// - A read holds ahead as many commands as the largest object the host admits has beyond its first, those of
     ///   one extent for each of its extents, at most [`MAX_READ_AHEAD`]. The read buffers back a GET for each
     ///   [`BUFFERS_PER_READ`] of them and one for each command ahead.
@@ -1009,8 +1043,8 @@ impl AttachShape {
         if !follows || shape.write_join != facts.write_join {
             return Ok(today);
         }
-        let bound =
-            (driver.report.zip(rate)).map(|(report, rate)| report_bound(report.deadline_us, rate));
+        let rated = driver.report.zip(rate);
+        let bound = rated.map(|(report, rate)| report_bound(report.deadline_us, rate));
         let floor = u32::from(shape.table_depth);
         if let Some(bound) = bound.filter(|bound| *bound < floor) {
             return Err(ShapeRefusal::ReportBound {
@@ -1036,7 +1070,10 @@ impl AttachShape {
             ),
             None => (driver.queue, 0),
         };
-        let bounded = bound.unwrap_or(u32::MAX).min(u32::from(u16::MAX));
+        let need = rated.map(|(_, rate)| rate_need(host.operations.unwrap_or(rate)).max(floor));
+        let bounded = (bound.unwrap_or(u32::MAX))
+            .min(need.unwrap_or(u32::MAX))
+            .min(u32::from(u16::MAX));
         let table = queue.min(bounded);
         let buffer = u64::from(shape.buffer_bytes.max(1));
         let buffers = |bytes: u64| u32::try_from(bytes / buffer).unwrap_or(u32::MAX);
