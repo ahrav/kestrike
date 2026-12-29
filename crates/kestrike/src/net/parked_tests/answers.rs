@@ -22,7 +22,7 @@ use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
 use crate::net::owner::{DrainStage, OwnerConfig, OwnerReport};
 use crate::net::owner_tenure_tests::token;
-use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key};
+use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{ActivatedEpoch, Tenure};
 use crate::net::parked::{PLANT, Plant};
@@ -1142,7 +1142,11 @@ fn a_paced_wake() {
             "a round's duplicates of a parked GET take one pacing token, and the START of the peer's other GET the next: {sent:?}"
         );
         assert!(
-            sent.len() == 4 && sent[2..].iter().all(|sent| sent.request == hit),
+            sent.len() == 4,
+            "premise: the window spends four pacing tokens, two of them behind the START: {sent:?}"
+        );
+        assert!(
+            (sent[2..].iter()).all(|sent| sent.request == hit && sent.kind != Kind::Parked),
             "the two tokens behind the START carry the other GET's frames and no further answer: {sent:?}"
         );
         assert_eq!(
@@ -1256,49 +1260,88 @@ fn turn_unwinding_at_a_retain(scene: &mut Scene<'_, '_>) -> (bool, bool) {
 /// which no deadline gives, and the end empties the queued answer: a
 /// frame of the request that arrives in that turn draws no answer, and the
 /// one frame the owner sends for the request is that ERROR. The wake
-/// counts the request once among those it ended.
+/// counts the request once among those it ended, in the first turn behind
+/// the unwind and in no later one. Three rows give that turn its input: a
+/// frame of the request; nothing of the request, so that the wake alone
+/// can have ended it; and the request's CANCEL, which ends it with no
+/// frame, where the wake still counts it once and sends nothing for it.
 #[test]
 fn an_acquisition_that_unwinds_leaves_no_answer_of_its_request_queued() {
-    scene_with(PACED, &PRINCIPALS, |mut scene| {
-        let at = published_behind_a_parked_request(&mut scene, true);
-        let before = scene.owner.report();
-        let duplicate = scene.get(1, at, NAME);
-        scene.inject(1, &duplicate);
-        let (unwound, fired) = turn_unwinding_at_a_retain(&mut scene);
-        let (queued, shared, ..) = counts(&scene, &before);
-        let table = scene.owner.parked_view();
-        assert!(
-            unwound
-                && fired
-                && scene.owner.poisoned()
-                && (table.count, scene.owner.report().parked.woke) == (0, 0)
-                && queued + shared == 1,
-            "premise: the turn unwound inside the wake's acquisition, behind the take of the request's follower and ahead of its read, with the request's answer queued: unwound {unwound}, hook fired {fired}, {} parked, {queued} queued and {shared} shared in the turn",
-            table.count
-        );
-        let before = scene.owner.report();
-        let duplicate = scene.get(1, at, NAME);
-        scene.inject(1, &duplicate);
-        let behind = sent_in(&mut scene, 60);
-        assert_eq!(
-            counts(&scene, &before),
-            (0, 0, 0, 1),
-            "a frame of the request behind the unwind draws no answer"
-        );
-        assert_eq!(
-            scene.owner.report().parked.ended - before.parked.ended,
-            1,
-            "the wakes behind the unwind count the request once among those a wake ended"
-        );
-        let named: Vec<_> = (behind.iter())
-            .map(|sent| (sent.kind, sent.request, sent.status))
-            .collect();
-        assert_eq!(
-            named,
-            [(Kind::Error, at, Status::OwnerUnavailable as u16)],
-            "behind the unwind the owner sends the request's ERROR and no PARKED frame"
-        );
-    });
+    for row in [Behind::Duplicate, Behind::Nothing, Behind::Cancel] {
+        scene_with(PACED, &PRINCIPALS, |mut scene| {
+            let at = published_behind_a_parked_request(&mut scene, true);
+            let before = scene.owner.report();
+            let duplicate = scene.get(1, at, NAME);
+            scene.inject(1, &duplicate);
+            let (unwound, fired) = turn_unwinding_at_a_retain(&mut scene);
+            let (queued, shared, ..) = counts(&scene, &before);
+            let table = scene.owner.parked_view();
+            assert!(
+                unwound
+                    && fired
+                    && scene.owner.poisoned()
+                    && (table.count, scene.owner.report().parked.woke) == (0, 0)
+                    && queued + shared == 1,
+                "premise: the turn unwound inside the wake's acquisition, behind the take of the request's follower and ahead of its read, with the request's answer queued: unwound {unwound}, hook fired {fired}, {} parked, {queued} queued and {shared} shared in the turn",
+                table.count
+            );
+            let before = scene.owner.report();
+            let frame = scene.get(1, at, NAME);
+            match row {
+                Behind::Duplicate => scene.inject(1, &frame),
+                Behind::Nothing => {}
+                Behind::Cancel => {
+                    let cancel = Header {
+                        kind: Kind::Cancel,
+                        status: Status::Cancelled as u16,
+                        metadata_len: 0,
+                        body_len: 0,
+                        grant: 0,
+                        remaining_ms: 0,
+                        ..frame
+                    };
+                    scene.inject(1, &cancel);
+                }
+            }
+            let mut behind = sent_in(&mut scene, 1);
+            let first = scene.owner.report().parked.ended - before.parked.ended;
+            behind.extend(sent_in(&mut scene, 59));
+            let ended = scene.owner.report().parked.ended - before.parked.ended;
+            assert_eq!(
+                (first, ended),
+                (1, 1),
+                "the owner's first wake behind the unwind counts the request once among those a wake ended, and no later wake counts it again: {row:?}"
+            );
+            assert_eq!(
+                counts(&scene, &before),
+                (0, 0, 0, u64::from(row == Behind::Duplicate)),
+                "a frame of the request behind the unwind draws no answer: {row:?}"
+            );
+            let named: Vec<_> = (behind.iter())
+                .map(|sent| (sent.kind, sent.request, sent.status))
+                .collect();
+            let expected = match row {
+                Behind::Cancel => vec![],
+                _ => vec![(Kind::Error, at, Status::OwnerUnavailable as u16)],
+            };
+            assert_eq!(
+                named, expected,
+                "behind the unwind the owner sends the request's ERROR and no PARKED frame, and behind the request's CANCEL no frame of it: {row:?}"
+            );
+        });
+    }
+}
+
+/// What reaches the owner of the request in the turn behind the unwind of
+/// its acquisition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Behind {
+    /// A GET frame of the request.
+    Duplicate,
+    /// No frame of the request.
+    Nothing,
+    /// The request's CANCEL.
+    Cancel,
 }
 
 /// An unwind outside an acquisition leaves a woken request reading. The
@@ -1440,11 +1483,11 @@ fn a_share_at_the_limit() {
             let asked = scene.turn * TURN_US;
             let miss = super::get_of(&mut scene, 1, 9, WAIT_US);
             let hit = super::get_of(&mut scene, 1, 1, WAIT_US);
-            let mut bytes = 0;
+            let mut bytes = Vec::new();
             for _ in 0..(ladder + ladder / 10) / TURN_US {
                 turn_watched(&mut scene, &mut wire, |_| false);
                 while let Some(fragment) = scene.clients[1].take(hit) {
-                    bytes += fragment.bytes().len();
+                    bytes.extend_from_slice(fragment.bytes());
                 }
             }
             let ended = |id| {
@@ -1454,13 +1497,17 @@ fn a_share_at_the_limit() {
                 })
             };
             assert_eq!(
-                (ended(miss), ended(hit), bytes),
+                (ended(miss), ended(hit), bytes.len()),
                 (
                     Some((Outcome::Missing, Decider::Owner, true)),
                     Some((Outcome::Complete, Decider::Owner, true)),
                     1000
                 ),
                 "a peer's miss and its hit are answered inside their ladders beside its parked GETs' answers, and the hit hands out its object"
+            );
+            assert!(
+                bytes == payload(1000, 1),
+                "the hit hands out the bytes of the object published under its key, in order"
             );
             let waiting = parked_gets.map(|id| scene.clients[1].outcome(id));
             let (_, _, dropped, _) = counts(&scene, &before);
