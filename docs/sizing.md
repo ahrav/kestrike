@@ -613,6 +613,24 @@ earlier build refuses a configuration that holds either key, so take both
 out before one starts
 ([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
 
+A local drive can read a volume more slowly once the entire volume has been
+read many times since its bytes were written. On a 5.6 TB drive of an
+i9g.48xlarge that began after 50 to 60 reads of the entire volume, and the
+volume then read at 0.6 to 0.8 of its earlier rate. On one of an
+i9ge.48xlarge it began after about 60 reads, at 0.9, and on one of an
+i9g.24xlarge after some two hundred, at 0.9. Writing the volume anew brought
+the full rate back, and a volume that lay idle kept it. These are four
+fillings on three drives. What the drive does inside is not known, nor why
+two drives of one type differ in the count.
+
+The owner leaves an object at its place however often it is read. So where a
+volume is read more than some 50 times for each time its bytes are written,
+plan its reads at 0.6 of the drive's rate. At the drive's full rate a volume
+of 97.5 GB comes there in about seven minutes, and one over the whole drive
+in about seven hours. A load of 95 gets for each 5 puts of the same sizes
+writes its volume anew each 19 times that it reads it, and stays below the
+count.
+
 ## On a device of the kind hdd
 
 On a device of the kind `hdd` that sends no reservation Report the plan
