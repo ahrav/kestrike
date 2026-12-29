@@ -1,4 +1,4 @@
-//! Loom explores schedules as one owner submits hit chunks and collects sums from one taker: with up to two preemptions where the job carries a note, and with up to four in every other kernel.
+//! Loom explores schedules as one owner submits hit chunks and collects sums from one taker: with up to two preemptions in the control of an early result, and with up to four in every other kernel.
 //!
 //! Run with
 //! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hit_checks_model`.
@@ -192,8 +192,8 @@ fn two_jobs_through_one_place<R: Rules>() {
     });
 }
 
-fn one_noted_job<R: Rules>() {
-    bounded(2, || {
+fn one_noted_job<R: Rules>(preemptions: usize) {
+    bounded(preemptions, || {
         let (mut hits, taker) = HitChecks::start(1, 1, 1, Crc32c::detect()).expect("a ring");
         let buffer = Buffer::new([5, 0]);
         let places = vec![Arc::clone(&buffer.0)];
@@ -296,13 +296,13 @@ fn negative_control_a_count_stored_ahead_of_its_sum_lets_the_owner_read_the_sum_
 
 #[test]
 fn a_job_s_result_comes_back_behind_its_last_count() {
-    one_noted_job::<Kept>();
+    one_noted_job::<Kept>(PREEMPTION_BOUND);
 }
 
 #[test]
 #[should_panic(expected = "a result was read ahead of its write")]
 fn negative_control_a_count_stored_ahead_of_its_result_lets_the_owner_read_the_result_early() {
-    one_noted_job::<ResultBehindCount>();
+    one_noted_job::<ResultBehindCount>(2);
 }
 
 #[test]
