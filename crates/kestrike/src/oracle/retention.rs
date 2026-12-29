@@ -124,7 +124,9 @@
 //! takes hold above the activated tenure explains no use of that tenure. An
 //! eviction invoked ahead of that first restore's response, or in a tenure
 //! that restores nothing from the cut, is a refusal at recovery, and records
-//! the omission the class asks for. So is a visibility end by eviction
+//! the omission the class asks for, unless a fill that stays current past the
+//! restore holds the eviction behind it ([`refuses_at_recovery`]). So is a
+//! visibility end by eviction
 //! there. A recovery refuses no entry by an expiry, by collision collateral
 //! or by the end of a grace: a visibility end by one of the three shows the
 //! member ahead of the first restore and in a tenure that restores nothing
@@ -2914,14 +2916,30 @@ fn judge_cold_start(
     ))
 }
 
-/// Whether `row`, a row of the activated tenure, may be the recovery's
-/// refusal of the entry it names: a logical eviction invoked ahead of the
-/// response at `first_restore` of the tenure's first restore from the cut,
-/// or in a tenure that restored nothing from it. One that overlaps the
-/// restore may have taken effect ahead of it. One invoked behind it is late
-/// in every order.
-fn refuses_at_recovery(row: &Row, first_restore: Option<Ordinal>) -> bool {
-    row.is_logical_eviction() && first_restore.is_none_or(|first| row.interval().0 <= first.0)
+/// Whether `row`, a row of the activated tenure among `live`, may be the
+/// recovery's refusal of the entry it names: a logical eviction in a tenure
+/// that restored nothing from the cut, or one that some legal order places
+/// ahead of the response at `first_restore` of the tenure's first restore
+/// from it. An eviction that overlaps the restore has such an order unless
+/// other rows of its key hold it behind, as a fill does that stays current
+/// past the restore: the key model evicts no label while a fill is current.
+fn refuses_at_recovery(
+    live: &[&Row],
+    log: &ActivationLog,
+    row: &Row,
+    first_restore: Option<Ordinal>,
+    search: KeySearch<'_>,
+) -> Result<bool, Inconclusive> {
+    let Some(first) = first_restore.filter(|_| row.is_logical_eviction()) else {
+        return Ok(row.is_logical_eviction());
+    };
+    let (invoked, ended) = row.interval();
+    if invoked > first.0 || ended <= first.0 {
+        return Ok(invoked <= first.0);
+    }
+    let mut ahead = row.clone();
+    ahead.responded = Some(first);
+    lands_together(live, log, &[(row, ahead)], search)
 }
 
 /// Judges `owed`, what `activation`'s tenure owes each entry its cut
@@ -2955,15 +2973,26 @@ fn judge_cut(
         .collect();
     let first_restore = first_restore(rows, log, activation);
     let refused = refusals(rows, log, activation);
+    let live: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
     for entry in of_class(Owed::Restore) {
         let named = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
         let damaged = damaged_before_serving(rows, log, activation, entry.responded, |row| {
             row.damaged_unit.is_none() || damages(rows, log, activation, &refused, row, entry)
         });
         if !restores.iter().any(named) && !damaged {
+            // The entry is lost either way, so a search that stops leaves
+            // the eviction as one that may stand ahead of the restore.
             let stale = in_tenure(ActionKind::Evict)
                 .chain(in_tenure(ActionKind::VisibilityEnded))
-                .any(|row| named(&row) && refuses_at_recovery(row, first_restore));
+                .filter(named)
+                .any(|row| {
+                    refuses_at_recovery(&live, log, row, first_restore, &mut *search)
+                        .unwrap_or(true)
+                });
             return Err(fail(
                 entry.op,
                 if stale {
@@ -2986,11 +3015,6 @@ fn judge_cut(
         ));
     }
     // Every restore left names an entry the cut captured.
-    let live: Vec<&Row> = rows
-        .iter()
-        .copied()
-        .filter(|row| !row.evidence.is_recovery())
-        .collect();
     let restores = (&restores[..], first_restore);
     judge_live_only(&live, log, activation, owed, restores, search, bound)
 }
@@ -3002,12 +3026,10 @@ fn judge_cut(
 /// ([`first_restore`]).
 ///
 /// A use of an entry's key and label shows that the tenure held the entry: a
-/// hit, an expired lookup, a recorded expiry, a visibility end, or a logical
-/// eviction invoked
-/// behind the tenure's first restore from the cut. An eviction invoked ahead
-/// of that restore's response stands for the recovery's refusal of the
-/// entry. A visibility end of any cause is a use, unless it may report what
-/// took the label out before it: a refusal that it
+/// hit, an expired lookup, a recorded expiry, or a visibility end or a
+/// logical eviction that is no refusal of the entry at recovery
+/// ([`refuses_at_recovery`]). A visibility end of any cause is no use where
+/// it may report what took the label out before it: a refusal that it
 /// does not precede, or an invalidation that may cover the witnessed
 /// publication of the cut ([`held`]) and lands below the tenure or was
 /// invoked ahead of the end's response.
@@ -3053,7 +3075,19 @@ fn judge_live_only(
     if let Some(restore) = restores.iter().find(restored) {
         return Err(shown(restore));
     }
-    let refusal = |row: &Row| refuses_at_recovery(row, first_restore);
+    let mut refusals: Vec<&Row> = Vec::new();
+    for &row in live {
+        let named = live_only.iter().any(|entry| names(row, entry));
+        let refuses = named
+            && refuses_at_recovery(live, log, row, first_restore, &mut *search).unwrap_or_else(
+                |reason| {
+                    bound.set(Some(reason));
+                    true
+                },
+            );
+        refusals.extend(refuses.then_some(row));
+    }
+    let refusal = |row: &Row| refusals.iter().any(|&known| std::ptr::eq(known, row));
     let covers = |invalidation: &Row, end: &Row, entry: &Row| {
         (publications(live, log, entry).into_iter())
             .filter(|&(published, segment)| {

@@ -10,7 +10,7 @@ use super::history::History;
 use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{Failure, NoInformation, Outcome};
-use super::script::Script;
+use super::script::{Open, Script};
 use super::tenure::Place;
 use super::verdict::{Inconclusive, Verdict};
 
@@ -1609,6 +1609,18 @@ fn restore_c(s: &mut Script) {
     s.restore(J, C, super::tenure_golden::CUT);
 }
 
+/// A removal of A that `begin` opens under a fill of B, across the restore
+/// of C. The fill stays current until its publication is refused behind the
+/// restore, and the removal closes behind that.
+fn under_a_fill(s: &mut Script, begin: impl Fn(&mut Script) -> Open) {
+    let filled = s.fill(K, B, BODY);
+    let removal = begin(s);
+    restore_c(s);
+    let publication = s.open(filled, ActionKind::Publish, K, Some(B));
+    s.close(publication, Some(REFUSED));
+    s.close(removal, None);
+}
+
 /// A hit of a live-only entry in T1, which restores nothing of its key,
 /// behind the invocation of a publication of A that timed out in T1.
 ///
@@ -1847,7 +1859,10 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
 /// behind an eviction that was a refusal, or behind a cover of the witnessed
 /// publication. An eviction invoked ahead of the first restore may have
 /// taken effect ahead of it, as it must where it waits for B's fill, which
-/// stays current behind it.
+/// stays current behind it. Where B's fill was current ahead of it and ended
+/// behind the restore, the eviction waited for it and shows the member. A
+/// visibility end held behind the restore in the same way does so too,
+/// unless it may report an eviction that was a refusal.
 #[test]
 fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     use super::outcome::VisibilityCause::{Eviction, Expiry};
@@ -1855,7 +1870,25 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
         restore_c(s);
         attempt(s, 3, deadline);
     }
-    let removals: [(&str, Rows, Due); 21] = [
+    let removals: [(&str, Rows, Due); 24] = [
+        (
+            "evicted across the restore under a fill",
+            |s| under_a_fill(s, |s| s.begin_evict(K, A)),
+            Due::LiveOnly(ActionKind::Evict),
+        ),
+        (
+            "ended by eviction across the restore under a fill",
+            |s| under_a_fill(s, |s| s.begin_ended(K, A, Eviction)),
+            Due::LiveOnly(ActionKind::VisibilityEnded),
+        ),
+        (
+            "the same end behind an early eviction",
+            |s| {
+                s.evict(K, A);
+                under_a_fill(s, |s| s.begin_ended(K, A, Eviction));
+            },
+            Due::Passes,
+        ),
         (
             "ended by expiry behind a timed-out cover",
             |s| {
@@ -2116,8 +2149,9 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
 ///
 /// The first eviction waits for no fill, so it took effect ahead of B's
 /// fill, which stays current behind it and ended ahead of the restore of C.
-/// The second overlaps the restore with nothing to place it. Both close
-/// behind the restore.
+/// The second overlaps the restore with nothing to place it. The third waits
+/// for a fill of B that ends behind the restore, so it is late like one that
+/// was invoked there. All of them close behind the restore.
 #[test]
 fn an_eviction_across_the_first_restore_is_the_recoverys_refusal() {
     use super::outcome::VisibilityCause;
@@ -2147,9 +2181,10 @@ fn an_eviction_across_the_first_restore_is_the_recoverys_refusal() {
             let eviction = begin(s);
             s.close(eviction, None);
         };
-        let cases: [(&str, Step<'_>, &str); 3] = [
+        let cases: [(&str, Step<'_>, &str); 4] = [
             ("forced ahead of the restore", &across(true), stale),
             ("across the restore", &across(false), stale),
+            ("held behind the restore", &|s| under_a_fill(s, begin), lost),
             ("behind the restore", &behind, lost),
         ];
         for (case, successor, text) in cases {
@@ -2665,7 +2700,9 @@ fn a_publication_invoked_behind_the_capture_is_not_the_cuts_member() {
 /// witness is a loss whatever the search would have answered. Beside a
 /// timed-out cover that a hit overlaps, the search says whether the cover
 /// removed the entry, and a stop leaves that open. So does one that asks
-/// whether an effect on an entry of no publication lands.
+/// whether an effect on an entry of no publication lands, and one that asks
+/// whether an eviction of a live-only entry may stand ahead of the restore
+/// that it overlaps.
 ///
 /// A search that answers settles what a stopped one leaves open: a
 /// publication that lands and keeps the entry makes its omission a loss. One
@@ -2730,6 +2767,8 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     assert_eq!(judged(&may_remove, &[1]), Ok(None));
     let superseded = around_the_capture(OMITS, |s| attempt_of_b(s, 8, None), OMITS);
     assert_eq!(judged(&superseded, &[]), Ok(Some(reason)));
+    let overlapped = live_only_beside_c(OMITS, |s| under_a_fill(s, |s| s.begin_evict(K, A)));
+    assert_eq!(judged(&overlapped, &[1]), Ok(Some(reason)));
 
     let kept = witnessed_beside(&[2, 3], OMITS, OMITS);
     assert_eq!(judged(&kept, &[2]), Err(lost));
