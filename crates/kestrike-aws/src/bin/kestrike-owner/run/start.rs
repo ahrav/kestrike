@@ -649,7 +649,7 @@ impl Start<'_> {
             Err(refused) => return self.ended(End::Failed, refused),
         };
         let apart = plan.body_checks_apart(seated.node, |cpu| node_of(self.host, cpu));
-        for line in [plan.body_check_shortfall(), apart].into_iter().flatten() {
+        if let Some(line) = apart {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
         let ahead = {
