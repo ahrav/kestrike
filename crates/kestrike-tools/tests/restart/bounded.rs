@@ -212,9 +212,10 @@ fn a_killed_child_that_ends_inside_the_reading_past_the_limit_is_reaped() {
 }
 
 /// A child that still runs at the reading at the limit is given up: the wait answers `Ok(None)`
-/// behind the poll that follows that reading. A reading one nanosecond short of the limit keeps
-/// the wait going, and the clock panics at a fourth reading. The case rejects a wait that never
-/// gives up and one that gives up short of the limit.
+/// behind the poll that follows that reading and leaves `done` set. A reading one nanosecond
+/// short of the limit keeps the wait going, and the clock panics at a fourth reading. The case
+/// rejects a wait that never gives up, one that gives up short of the limit and one that gives
+/// up with `done` unset.
 #[test]
 fn a_child_that_runs_at_the_reading_at_the_limit_is_given_up() {
     waitable().unwrap();
@@ -230,11 +231,17 @@ fn a_child_that_runs_at_the_reading_at_the_limit_is_given_up() {
         _ => panic!("the wait read its clock behind the reading at the limit"),
     };
     let given_up = held.reaped_within(limit, &now);
+    let done = held.done;
     // A wait that gave up leaves `done` set, and the drop of such a `Held` sends no signal.
-    // Clearing it hands the child back to the drop, which kills and reaps it.
-    held.done = false;
+    // Behind that answer alone, clearing the flag hands the child back to the drop, which kills
+    // and reaps it. A child that the wait reaped, or one whose wait failed, stays as the wait
+    // left it.
+    if matches!(given_up, Ok(None)) {
+        held.done = false;
+    }
     drop(held);
     assert!(matches!(given_up, Ok(None)), "{given_up:?}");
+    assert!(done, "a wait that gives up leaves `done` set");
     assert_eq!(readings.get(), 3);
 }
 
