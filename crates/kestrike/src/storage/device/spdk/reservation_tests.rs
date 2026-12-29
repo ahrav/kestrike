@@ -2180,7 +2180,10 @@ fn medium_commands_ahead_of_the_gate(address: &str, disks: &[(bool, bool)]) {
                 Err(super::disk::CanaryError::Refused(refusal)) => {
                     assert_eq!(refusal.reason, RefusalReason::NotVerified)
                 }
-                other => panic!("the canary under an authority refuses, got {other:?}"),
+                other => {
+                    assert!(super::disk_tests::calls().contains(&Call::Submit));
+                    panic!("the canary under an authority refuses, got {other:?}");
+                }
             }
             assert!(
                 super::disk_tests::calls().is_empty(),
@@ -3193,6 +3196,7 @@ fn only_the_persisted_pair_is_admitted(
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(8), &mut registration);
+    let bound = authority.is_some();
     if let Some(authority) = authority {
         disk.set_authority(authority);
     }
@@ -3227,6 +3231,7 @@ fn only_the_persisted_pair_is_admitted(
                 assert_eq!(out.len(), 1);
                 assert_eq!(sent, 1);
             } else {
+                assert!(bound || (result.is_ok() && sent == 1));
                 assert_eq!(
                     (result.map_err(|refusal| refusal.reason), sent),
                     (Err(RefusalReason::NotVerified), 0),

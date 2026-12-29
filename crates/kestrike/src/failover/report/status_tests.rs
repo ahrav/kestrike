@@ -880,11 +880,10 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
 /// Asserts that a reader whose key is the host report key of the reconciler's secret refuses `status` at its tag.
 fn refuses_under_the_host_report_key(status: &[u8]) {
     let host_key = |_: Host| Some(StatusKey(ReportKey::derive(&KEY).0));
-    assert_eq!(
-        StatusReader::default().accept(status, host_key),
-        Err(ReportError::Tag),
-        "a host report key verifies no status"
-    );
+    match StatusReader::default().accept(status, host_key) {
+        Ok(_) => panic!("a host report key verifies no status"),
+        Err(error) => assert_eq!(error, ReportError::Tag),
+    }
 }
 
 /// The planted writer seals under the host report key, as one whose key derivation had no domain of its own would.
