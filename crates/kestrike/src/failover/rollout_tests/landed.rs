@@ -33,7 +33,7 @@ const LANDED: &[Row] = &[
     ("CheckpointUnit", (0, 3), (3, 3)),
     ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
-    ("Frame", (4, 4), (4, 4)),
+    ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
     ("Link", (10, 14), (13, 13)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 2), (2, 2)),
+    ("SuffixRun", (0, 3), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -78,7 +78,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 3), (2, 2)),
+    ("SuffixRun", (0, 4), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -1085,11 +1085,11 @@ fn this_build_writes_named_runs_so_it_stands_beside_a_reader_of_them_and_is_refu
     };
     let earlier = with((0, 1), 0);
     let reader = with((0, 2), 0);
-    let writer = with((0, 3), 2);
+    let writer = with((0, 4), 2);
     let single = with((0, 0), 0);
     assert_eq!(
         current, writer,
-        "this build reads run forms 0 to 3 and writes form 2"
+        "this build reads run forms 0 to 4 and writes form 2"
     );
     for rollback in [false, true] {
         for (one, other, named) in [
