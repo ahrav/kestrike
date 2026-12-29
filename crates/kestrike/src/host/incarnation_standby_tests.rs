@@ -1614,20 +1614,40 @@ fn a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop() {
 
 /// A takeover that ends behind its acknowledged write with no tenure leaves what its fencer released, and the
 /// driver hands the caller's stop exactly that. A connect that returns an attach error handed back no driver
-/// and may have kept a controller: the end is a refused open whose cause is that error, and the caller's stop
-/// runs once with the custody that says the connect ran and refused. A first
+/// and may have kept a controller: the caller's stop runs once with the custody that says the connect ran and
+/// refused, whatever the error. The refused open's cause is the error itself where it names no driver
+/// condition, as the error of a failed connect is, and the takeover's check of the driver where it names one,
+/// as a function bound to another driver does. A first
 /// Report that is accepted and never completes stays the fencer's: its table goes to the caller's stop once,
 /// with the transport. Each ends `Rerun(Takeover)` with no park and no status to hand over, and the record
-/// names C owner under both.
+/// names C owner under each.
 #[test]
 fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released() {
-    for kept in [false, true] {
+    use crate::failover::takeover::Check;
+    let rows = [
+        (
+            "a first Report that never completes",
+            None,
+            Cause::Takeover(Check::FirstReport(restart::Failed(None))),
+        ),
+        (
+            "a failed connect",
+            Some(SpdkAttachError::Connect),
+            Cause::Open(OpenReason::Driver(SpdkAttachError::Connect)),
+        ),
+        (
+            "a function bound to another driver",
+            Some(SpdkAttachError::KernelBinding),
+            Cause::Takeover(Check::Driver(restart::Driver::KernelBinding)),
+        ),
+    ];
+    for (row, refused, cause) in rows {
+        let kept = refused.is_none();
         let (world, link) = (World::fenced(), Link::default());
         let witness = witness_of(&world.store);
         let mut deliver = || {
             let _ = link.inbox.deliver(Inbound::Nominate(witness));
         };
-        let refused = (!kept).then_some(SpdkAttachError::Connect);
         if kept {
             world.registry.borrow_mut().budget = Some(0);
         }
@@ -1640,21 +1660,20 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
         assert_eq!(
             (ending.exit.clone(), ending.left),
             (Exit::Rerun(Rerun::Takeover), None),
-            "{kept}"
+            "{row}"
         );
         assert_eq!(
             shard_now(&world.store).owner,
             c_host(),
-            "{kept}: the write stands"
+            "{row}: the write stands"
         );
         assert!(
             ending.client.is_some() && ending.unpublished.is_none(),
-            "{kept}"
+            "{row}"
         );
-        assert_eq!(ran.opened, Some(ending.open.clone()), "{kept}");
+        assert_eq!(ran.opened, Some(ending.open.clone()), "{row}");
+        assert_eq!(ending.open, Opening::Refused(cause), "{row}");
         if kept {
-            let withheld = crate::failover::takeover::Check::FirstReport(restart::Failed(None));
-            assert_eq!(ending.open, Opening::Refused(Cause::Takeover(withheld)));
             assert_eq!(ran.events, ["park", "told", "stop"]);
             assert_eq!(
                 (ending.stopped, ran.custody),
@@ -1664,14 +1683,17 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
             assert_eq!(commands(&world.registry), ["report"]);
             continue;
         }
-        let attach = Cause::Open(OpenReason::Driver(SpdkAttachError::Connect));
-        assert_eq!(ending.open, Opening::Refused(attach));
-        assert_eq!(ran.events, ["park", "told", "stop"], "one stop, no park");
+        assert_eq!(
+            ran.events,
+            ["park", "told", "stop"],
+            "{row}: one stop, no park"
+        );
         assert_eq!(
             (ending.stopped, ran.custody),
-            (Stopped::Custody(Ok(())), Some(Handed::Refused))
+            (Stopped::Custody(Ok(())), Some(Handed::Refused)),
+            "{row}"
         );
-        assert!(commands(&world.registry).is_empty());
+        assert!(commands(&world.registry).is_empty(), "{row}");
     }
 }
 
