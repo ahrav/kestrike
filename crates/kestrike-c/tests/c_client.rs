@@ -1060,8 +1060,8 @@ mod program {
     /// from the words and from the numbers the header and `c_words.h` state:
     /// a client's members in the header's order are the fetch, upload and
     /// bootstrap retry times, 3000, 3000 and 5000 microseconds, the words'
-    /// endpoint 1, principal 7 and 64 slots, the window of 16, 30 fetch
-    /// resends, the fetch window of 16, 1024 fetch boxes for 64 slots, 20
+    /// endpoint 1, principal 7 and 64 slots, the window of 32, 30 fetch
+    /// resends, the fetch window of 32, 2048 fetch boxes for 64 slots, 20
     /// upload and 4 bootstrap resends, and the words' batch of 8. The line
     /// of one peer is the control: its start is given the one peer, one
     /// client and the endpoint 0 alone.
@@ -1081,7 +1081,7 @@ mod program {
             let script = [("KESTRIKE_SCRIPT_START", "told")];
             asked(&scene, words, &service, &script, &[]).1
         };
-        let client = "3000:3000:5000:1:7:64:16:30:16:1024:20:4:8";
+        let client = "3000:3000:5000:1:7:64:32:30:32:2048:20:4:8";
         let peers = "peers=10.0.2.7:9000,10.0.2.8:9000";
         let both = format!("scripted: start {peers} clients={client},{client} slots=1:0:1\n");
         assert_eq!(given(&two), both);
