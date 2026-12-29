@@ -1685,7 +1685,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Verdict::Continue => {}
             Verdict::Unobserved => self.unobserved += 1,
             Verdict::Deposed => {
-                // The poll can report `Deposed` when `volume.shard` is `None`.
                 if !matches!(owner.authority_state(), State::Withdrawn | State::Closed) {
                     owner.authority_event(Event::Withdraw(Cause::Flipped), now);
                 }

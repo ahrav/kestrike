@@ -437,8 +437,6 @@ struct Watched {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
-    /// `watch` writes `injection/watch.json` and returns 0 when `read_at >= ripe` and the time of a read that shows
-    /// the instance stopped reaches or exceeds `until` (the run window's end plus the clock error).
     pub fn watch(&mut self, evidence: &OsStr) -> Result<u8, Halt> {
         if evidence.is_empty() {
             return Err(refused("no evidence directory is named"));

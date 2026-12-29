@@ -174,8 +174,6 @@ impl<P: Platform> Storage<P> {
                 return None;
             }
             let visits = funded_visits(budget, reserve).min(most);
-            // Expired residents of one lifetime leave the queue in bind order, so a joined write command can cover
-            // their adjacent units.
             let ordered = self.write_join > 0;
             let by_place = match ordered {
                 false => None,

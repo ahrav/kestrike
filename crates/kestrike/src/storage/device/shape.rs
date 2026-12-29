@@ -1288,8 +1288,6 @@ impl AttachShape {
 
     /// The rule's body over one kind's row and that kind's `today`.
     ///
-    /// When the host states no command rate and grants zero read and write bytes, the row returns `today`.
-    ///
     /// A row returns `today` where it does not follow its grants ([`Follows`]): at every grant, where no rate is
     /// stated of the volume, or on a device with Reports whose volume states none, since the bound on that
     /// device's table is computed from the rate. Otherwise:

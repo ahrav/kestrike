@@ -167,7 +167,6 @@
 //!   (NAME-UNDER-NAMED-SHARD), so the spare they activate names that shard before the flip, and their write of its
 //!   record stores it as they read it (ACTIVATION-FENCE).
 //!   Every step judges its volume against the record of the shard its caller names.
-//!   [`Reconciler::provision_first`] records the caller-supplied `shard` in the first version of the volume record.
 //! - RETIRE-UNDER-NAMED-SHARD: a retirement step writes for a volume that its shard read names in no role only
 //!   where the volume record names the shard the step was given. [`Reconciler::retire`] holds every write it makes
 //!   to that, the settling write for a volume already retired included; [`Reconciler::retire_spare`] holds its
@@ -352,9 +351,6 @@ pub struct AttachRecorded {
     host: Host,
 }
 
-/// A `FirstProvisioned` witnesses that [`Reconciler::provision_first`] created the record of `volume` naming `shard`.
-/// [`Reconciler::create_shard`] requires a `FirstProvisioned` matching the proposed shard record's `shard`, `active`,
-/// and `reach`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FirstProvisioned {
     shard: Shard,
@@ -1454,9 +1450,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// active volume, owner, `B`, `C_page`, namespace or reach, or a coverage page that is not empty at its first
     /// version while the shard record is absent.
     /// Spare bookkeeping and the owner's `E`, `ck`, cut and ancestry may differ.
-    ///
-    /// If `clean(&record)` succeeds and `first` differs from `record` in shard, active volume or reach,
-    /// `create_shard` returns [`ReconcileError::Conflict`] before any request.
     pub fn create_shard(
         &mut self,
         first: &FirstProvisioned,
@@ -1525,15 +1518,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.create_shard(&first, record)
     }
 
-    /// Conditionally creates `shard`'s first volume record with `host`'s attach event, and returns the witness that
-    /// [`Reconciler::create_shard`] requires.
-    ///
-    /// # Errors
-    ///
-    /// Before sending a store request, `provision_first` returns [`ReconcileError::Layout`] if `layout` fails its
-    /// floor check or propagates the `first_instance` error if `instance` is invalid for `reach`. It returns
-    /// [`ReconcileError::Conflict`] when a record of `volume` exists, whatever shard it names, and propagates other
-    /// store errors.
     pub fn provision_first(
         &mut self,
         shard: Shard,
@@ -1599,15 +1583,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
-    /// `name_active` assigns `shard` to an unassigned active `volume`. If the volume record already names `shard`,
-    /// `name_active` returns the existing read. It first verifies that the record for `shard` names `volume` as
-    /// active.
-    ///
-    /// # Errors
-    ///
-    /// [`ReconcileError::Conflict`] when the shard record names another active volume;
-    /// [`ReconcileError::ForeignVolume`] when the volume record names another shard. `name_active` also propagates
-    /// store client errors.
     pub fn name_active(
         &mut self,
         _release: &OperatorRelease,
