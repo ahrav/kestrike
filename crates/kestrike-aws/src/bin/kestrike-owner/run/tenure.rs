@@ -449,6 +449,15 @@ where
                 ),
             );
         }
+        if let Some((part, commands)) = pending.part_grant() {
+            said(
+                err,
+                format_args!(
+                    "part_bytes={part}: a read or a write above {part} bytes leaves as parts of {part} bytes, and \
+                     one queue pair holds {commands} commands"
+                ),
+            );
+        }
         let connected = match record {
             None => pending.install_fresh(metadata, registration),
             Some(record) => pending.install_restart(registration, record),
@@ -515,6 +524,7 @@ where
         execution: Execution::new([0; EXECUTION]),
         client,
         local: &mut local,
+        state: &config.state,
         plane: &mut listing,
         refusals: &mut refusals,
         device: Device {

@@ -42,12 +42,12 @@ fn tenure_under(
 ) -> Tenure {
     let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
-        let asking = Asking::over(&stage.store);
+        let asking = Asking::over(&stage.store).clocked();
         let mut duties = step_duties_on(&stage, asking.clone(), policy, STEP_US);
         let (storage, shared) = (stage.storage, stage.store.clone());
         let mut churn = Churn::new();
         let mut jobs = Vec::<Job>::new();
-        let mut asked = 0;
+        let mut asked = 0..0;
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
@@ -61,7 +61,11 @@ fn tenure_under(
                     true => shared.release(),
                     false => Vec::new(),
                 };
+                let sent = asking.asks.borrow().len();
                 let exit = duties.turn(owner, now);
+                if !stepping && duties.stepping {
+                    asked = sent..asking.asks.borrow().len();
+                }
                 if duties.open != Open::Opened {
                     return exit;
                 }
@@ -70,14 +74,13 @@ fn tenure_under(
                     let record = shard_record(&shared);
                     jobs.push(Job {
                         refusal: duties.step_refusal,
-                        asks: (asks[asked..].iter())
+                        asks: (asks[asked.clone()].iter())
                             .map(|&(_, ask, pace)| (ask, pace))
                             .collect(),
                         log: storage.with_suffix(|log| log.recorded()).unwrap(),
                         stored: (shard_version(&shared), own(&record, session)),
                         landed: Vec::new(),
                     });
-                    asked = asks.len();
                 }
                 if let Some(job) = jobs.last_mut() {
                     job.landed.extend(landed);
@@ -351,4 +354,80 @@ fn a_store_that_turns_slow_costs_one_step_and_every_later_step_certifies_with_on
         );
         assert_eq!(tenure.silent, 1, "{us} us");
     }
+}
+
+fn throttled(tenure: &Tenure) -> usize {
+    (tenure.jobs.iter())
+        .position(|job| job.asks.first() == Some(&(Ask::Short, Pace::Slow)))
+        .expect("a job whose short ask the store answered throttled")
+}
+
+#[test]
+fn a_step_whose_write_is_answered_throttled_once_commits_in_its_own_job() {
+    let tenure = tenure(12, armed_once(&[Arm::Throttled { commit: false }], 1));
+    assert_eq!(tenure.exit, Exit::Stopped, "{tenure:?}");
+    let at = throttled(&tenure);
+    let (before, job) = (&tenure.jobs[at - 1], &tenure.jobs[at]);
+    assert_eq!(
+        (job.refusal, &job.asks[..]),
+        (
+            None,
+            &[(Ask::Short, Pace::Slow), (Ask::Rest, Pace::Brisk)][..]
+        ),
+        "{tenure:?}"
+    );
+    assert_eq!(job.stored.0, before.stored.0.next().unwrap(), "{tenure:?}");
+    assert!(
+        job.log.certified > before.log.certified && job.log == job.stored.1,
+        "the log's ends are the ends the second ask committed: {tenure:?}"
+    );
+    assert_eq!(tenure.silent, 0, "{tenure:?}");
+    for pair in tenure.jobs.windows(2) {
+        let wrote = usize::from(wrote(&pair[1]) && pair[1].refusal.is_none());
+        assert_eq!(
+            pair[1].stored.0.get(),
+            pair[0].stored.0.get() + wrote as u64,
+            "a version rose that no acknowledged step wrote: {tenure:?}"
+        );
+    }
+}
+
+#[test]
+fn a_silent_ask_that_landed_and_a_throttled_second_ask_end_the_step_unknown_with_no_third_ask() {
+    let arms = &[Arm::Takes { us: 300_000 }, Arm::Throttled { commit: false }];
+    let tenure = tenure(12, armed_once(arms, 2));
+    assert_eq!(tenure.exit, Exit::Stopped, "{tenure:?}");
+    let at = silent(&tenure);
+    let (before, job) = (&tenure.jobs[at - 1], &tenure.jobs[at]);
+    assert_eq!(
+        (job.refusal, &job.asks[..]),
+        (
+            Some(UNKNOWN),
+            &[(Ask::Short, Pace::Silent), (Ask::Rest, Pace::Slow)][..]
+        ),
+        "the wrong form asks a third time and meets its own commit as a failed condition: {tenure:?}"
+    );
+    assert_eq!(
+        job.stored.0,
+        before.stored.0.next().unwrap(),
+        "the silent ask landed: {tenure:?}"
+    );
+    assert_eq!(
+        job.log, before.log,
+        "a step with no acknowledged commit moved an end of the log: {tenure:?}"
+    );
+    let later: Vec<_> = tenure.jobs[at + 1..]
+        .iter()
+        .filter(|job| wrote(job))
+        .collect();
+    assert_eq!(later[0].refusal, None, "{tenure:?}");
+    assert_eq!(
+        later[0].stored.0.get(),
+        before.stored.0.get() + 2,
+        "the next step writes over the record its view found, the owner's own: {tenure:?}"
+    );
+    assert!(
+        later[0].log.certified >= job.stored.1.certified && later[0].log == later[0].stored.1,
+        "{tenure:?}"
+    );
 }

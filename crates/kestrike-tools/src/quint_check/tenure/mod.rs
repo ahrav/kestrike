@@ -1,5 +1,6 @@
 //! The tenure family's case inputs.
 
+mod again;
 mod cases;
 mod family;
 mod handoff;
@@ -14,6 +15,8 @@ mod resume;
 mod runs;
 mod settle;
 
+#[cfg(test)]
+mod again_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
@@ -35,6 +38,7 @@ mod settle_tests;
 #[cfg(test)]
 mod tenure_tests;
 
+pub use again::*;
 use handoff::*;
 pub use head::*;
 pub use marks::*;
