@@ -9,8 +9,9 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError, NOT_THE_WRITER,
-    NvmeBinding, OwnerLock, Trusted, held_authority_directory, shell_word,
+    CROSSING, ESCALATE, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError, NOT_THE_WRITER,
+    NvmeBinding, OwnerLock, Trusted, VfioPosture, escaped_path, held_authority_directory,
+    mappings_path, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -19,7 +20,7 @@ use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::hosted::trust::{ruled_mappings, trust};
 use crate::native::{
     ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, EnvError, Environment, NativeDma,
-    Watchdog, pci_address,
+    RegistrationError, RegistrationStep, Watchdog, pci_address,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
@@ -467,8 +468,7 @@ pub(crate) fn core_below(limit: u32) -> Result<u32, String> {
         return Ok(running);
     }
     let allowed = CpuSet::current().map_err(|error| format!("environment core: {error}"))?;
-    let mut cpus = allowed.cpus().filter_map(|cpu| u32::try_from(cpu).ok());
-    cpus.find(|&cpu| cpu < limit).ok_or_else(|| {
+    cpu_below(&allowed, limit).ok_or_else(|| {
         format!(
             "environment core: this thread runs on CPU {running} and may use no CPU below {limit}, the native \
              environment's limit on a core's number; allow the run a CPU below {limit} and one CPU more, and run \
@@ -482,6 +482,14 @@ pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
     let close = bytes.iter().rposition(|&byte| byte == b')')?;
     let after_name = std::str::from_utf8(&bytes[close + 1..]).ok()?;
     after_name.split_whitespace().nth(36)?.parse().ok()
+}
+
+/// `cpu_below` prefers the calling thread's CPU when `allowed` contains it and it is below `limit`; otherwise it
+/// returns the first CPU below `limit` in `allowed.cpus()` order, or `None`.
+pub(crate) fn cpu_below(allowed: &CpuSet, limit: u32) -> Option<u32> {
+    let below = |&cpu: &u32| cpu < limit && allowed.contains(cpu as usize);
+    let mut named = allowed.cpus().filter_map(|cpu| u32::try_from(cpu).ok());
+    current_cpu().filter(below).or_else(|| named.find(below))
 }
 
 pub(super) fn inspection_arena<P: Platform>(
@@ -975,7 +983,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         arena: &'a BufferArena<LinuxPlatform>,
     ) -> Result<ArenaRegistration<'a>, String> {
         ArenaRegistration::register(env, arena, self.policy)
-            .map_err(|error| format!("registration: {}", error.refusal()))
+            .map_err(|error| registration_refusal(&error, self.policy.allow_no_iommu))
     }
 
     fn attach(
@@ -1610,6 +1618,14 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
                      state directory on this host is added as --other-state-dir: {release}"
                 )
             }
+            MappingsError::Instance => {
+                let record = escaped_path(&mappings_path(state_dir)).to_string();
+                let give = "give KESTRIKE_MAPPINGS the mappings path of that one";
+                let (cause, remedy) = MappingsError::other_instance(&record, give);
+                format!(
+                    "mappings: Instance\nkestrike-soak: cause: {cause}\nkestrike-soak: remedy: {remedy}"
+                )
+            }
             error => format!("mappings: {error:?}"),
         })?;
     let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
@@ -1619,6 +1635,19 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
         nvme,
         mark: recorded.marks.nvme,
     })
+}
+
+pub(super) fn registration_refusal(error: &RegistrationError, allow_no_iommu: bool) -> String {
+    if error.step != RegistrationStep::Mode {
+        return format!("registration: {}", error.refusal());
+    }
+    let posture = VfioPosture { allow_no_iommu };
+    let (cause, remedy) = posture.refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
+    format!(
+        "registration: Mode\nkestrike-soak: cause: {cause}\nkestrike-soak: remedy: {remedy}; where \
+         none of those causes holds, DPDK chose an address mode that the host's posture does not \
+         take: {ESCALATE}"
+    )
 }
 
 /// Cleans up a startup that failed with `error` after the storage

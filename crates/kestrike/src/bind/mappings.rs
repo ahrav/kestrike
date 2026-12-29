@@ -45,6 +45,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use super::aside::ESCALATE;
 use super::behind_open::Opened;
 use super::canonical_number;
 use super::eni::{
@@ -682,6 +683,23 @@ impl MappingsError {
              and writes format {build}"
         )
     }
+
+    /// The pair contains the cause and remedy for [`MappingsError::Instance`], in that order.
+    pub fn other_instance(record: &str, give: &str) -> (String, String) {
+        let cause = format!(
+            "the record {record} holds another instance ID than \
+             /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+             written on another instance does"
+        );
+        (cause, left_in_place(record, give))
+    }
+}
+
+pub fn left_in_place(record: &str, give: &str) -> String {
+    format!(
+        "where the binding meant belongs to another directory, {give}; otherwise {ESCALATE}, and \
+         leave the record {record} in place"
+    )
 }
 
 pub const CROSSING: &str = "step 9 of RB-wave";

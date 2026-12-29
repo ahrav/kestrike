@@ -1393,6 +1393,7 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                 );
                 let line = match line {
                     "mappings: Boot" => super::bound_tests::another_boot(&setup.state),
+                    "mappings: Instance" => super::bound_tests::another_instance(&setup.state),
                     line => line.to_owned(),
                 };
                 assert_eq!(
@@ -1820,7 +1821,7 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
             };
             assert_eq!(
                 other(|mappings| mappings.instance.push('1')),
-                Err("mappings: Instance".to_owned())
+                Err(super::bound_tests::another_instance(&setup.state))
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
