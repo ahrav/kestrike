@@ -6,9 +6,10 @@ use crate::storage::device::sim::{Mode, QuiesceMode, SCRIPT, SimConfig, StatusFo
 use crate::storage::volume_fixture::{arena_sized, attached};
 use crate::storage::{Quiesced, ServingAuthority};
 
-/// One round over a simulated device of 8 MiB whose queue holds the round's table: `ends` is whether the device
-/// ends the round's writes behind the stop's first close, and the clock advances 1,000 microseconds a step.
-fn round(depth: u32, ends: bool) -> Stopped {
+/// One round over a simulated device of 8 MiB whose queue holds the round's table. `ends` is the count of the
+/// stop's steps the device holds the round's writes ahead of ending them, `None` for a device that never ends
+/// them, and the clock advances 1,000 microseconds a step.
+fn round(depth: u32, ends: Option<u32>) -> Stopped {
     let storage = storage_for(depth);
     let arena = arena_sized(16, 16_384, depth + 8);
     let config = SimConfig {
@@ -24,10 +25,13 @@ fn round(depth: u32, ends: bool) -> Stopped {
     control.set_quiesce(QuiesceMode::Reset);
     let now = std::cell::Cell::new(0_u64);
     // The device moves while it holds fewer commands than the round's writes, which is while the volume opens.
-    // Once the round's writes stand at it, it moves only where they are to end.
+    // Once the round's writes stand at it, it moves only behind the steps it holds them.
+    let stood = std::cell::Cell::new(0_u32);
     let step = || {
         now.set(now.get() + 1_000);
-        if ends || control.outstanding() < depth as usize {
+        let stands = control.outstanding() >= depth as usize;
+        stood.set(stood.get() + u32::from(stands));
+        if !stands || ends.is_some_and(|held| stood.get() > held) {
             control.tick(64);
         }
     };
@@ -52,17 +56,19 @@ fn round(depth: u32, ends: bool) -> Stopped {
 /// left open in the first round too.
 #[test]
 fn a_round_s_stop_takes_its_writes_terminals_or_waits_its_bound_and_stops_the_device() {
-    let ended = round(32, true);
+    let ended = round(32, Some(0));
     assert_eq!(
         (ended.open, ended.taken, ended.left, ended.proof),
         (32, 32, 0, Quiesced::AllReturned)
     );
     assert!(ended.waited_us < STOP_WAIT_US, "{ended:?}");
-    let held = round(32, false);
+    assert_eq!(ended.last_us, Some(ended.waited_us), "{ended:?}");
+    let held = round(32, None);
     assert_eq!(
         (held.open, held.taken, held.left, held.proof),
         (32, 0, 32, Quiesced::DeviceStopped)
     );
+    assert_eq!(held.last_us, None, "{held:?}");
     // The close at the bound asks the stop, and the stopped table hands its 32 terminals out 8 a close.
     assert_eq!(held.waited_us, STOP_WAIT_US + 3_000, "{held:?}");
 }
@@ -73,7 +79,7 @@ fn a_round_s_stop_takes_its_writes_terminals_or_waits_its_bound_and_stops_the_de
 #[test]
 fn a_round_holds_8_46_and_172_writes_open_and_its_stop_takes_each_terminal() {
     for depth in [8, 46, 172] {
-        let ended = round(depth, true);
+        let ended = round(depth, Some(0));
         assert_eq!(
             (ended.open, ended.taken, ended.left, ended.proof),
             (depth, depth, 0, Quiesced::AllReturned),
@@ -81,6 +87,31 @@ fn a_round_holds_8_46_and_172_writes_open_and_its_stop_takes_each_terminal() {
         );
         assert!(ended.waited_us < STOP_WAIT_US, "{depth}: {ended:?}");
     }
+}
+
+/// A device that ends its 8 writes in the step ahead of the bound's reading: the stop clock reads 500,000
+/// microseconds at the close whose own pick takes the 8 terminals. The table then holds no command and that
+/// close asks no stop of the driver, and the round counts none of the 8 as taken inside the bound and states
+/// the bound's reading as the last terminal's time (INSIDE-BY-READING). A round that counted every terminal of
+/// a stop that all commands returned to would read 8 taken inside the bound.
+#[test]
+fn a_terminal_that_the_close_at_the_bound_takes_is_counted_outside_the_bound_with_its_time() {
+    let late = round(8, Some(499));
+    assert_eq!(
+        (late.open, late.taken, late.left, late.proof),
+        (8, 0, 0, Quiesced::AllReturned)
+    );
+    assert_eq!(
+        (late.last_us, late.waited_us),
+        (Some(STOP_WAIT_US), STOP_WAIT_US)
+    );
+    // One step earlier a reading under the bound shows the 8 taken.
+    let inside = round(8, Some(498));
+    assert_eq!(
+        (inside.taken, inside.left, inside.proof),
+        (8, 0, Quiesced::AllReturned)
+    );
+    assert_eq!(inside.last_us, Some(STOP_WAIT_US - 1_000), "{inside:?}");
 }
 
 /// The rounds' variable gives its count, 12 where it is unset, and refuses a value that is no count by name.
