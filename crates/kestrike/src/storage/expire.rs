@@ -37,9 +37,9 @@
 //! incumbent can never be served, so a current replacement attempt stays
 //! intact and its later publication is a vacant insert. The removal records
 //! the retirement, and its pending mark counts the extent in flight as
-//! eviction's does. The cursor rests past the candidate, wraps at the end of
-//! the table, and persists across calls, so a stopped sweep resumes where it
-//! stopped and a funded loop revisits every slot.
+//! eviction's does. The cursor wraps at the end of the table and persists
+//! across calls, so a stopped sweep resumes where it stopped and a funded
+//! loop revisits every slot.
 //!
 //! Bound. The volume keeps the least deadline, in whole seconds, among its
 //! residents as a lower
