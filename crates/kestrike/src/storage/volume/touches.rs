@@ -16,6 +16,11 @@ pub(super) const PAGE_TOUCHES: u32 = 14;
 
 pub(super) const MOST: u16 = (1 << 15) - 1;
 
+/// Rewrite eligibility requires a volume's reads to average at least `HIT_BYTES` per block touch. Each read counts every block it crosses, including blocks touched by earlier reads.
+pub(super) const HIT_BYTES: u64 = 7_500;
+
+const UNIT: u32 = 4_096;
+
 const FIRST: u16 = 1 << 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +31,11 @@ pub struct ReadCount {
     pub stretch: u64,
     /// `past_bar` counts a read command if its slot's count is at or above the bar when the command ends.
     pub past_bar: u64,
+    /// Bytes the tenure's read commands moved.
+    pub bytes: u64,
+    /// Whether `bytes` is at least `HIT_BYTES` times `blocks`.
+    pub eligible: bool,
+    pub due: u64,
     /// Blocks touched before this tenure: `Some(0)` if the tenure started with an empty index; `None` if a warm load left the count unknown.
     pub earlier: Option<u64>,
 }
@@ -34,7 +44,9 @@ pub(super) struct Touches {
     slots: Box<[u16]>,
     stretches: Box<[u64]>,
     blocks: u64,
+    bytes: u64,
     past_bar: u64,
+    due: u64,
     warm: bool,
 }
 
@@ -50,7 +62,9 @@ impl Touches {
             slots: vec![FIRST; slots].into_boxed_slice(),
             stretches: vec![0; stretches(volume_bytes)].into_boxed_slice(),
             blocks: 0,
+            bytes: 0,
             past_bar: 0,
+            due: 0,
             warm: false,
         }
     }
@@ -64,6 +78,7 @@ impl Touches {
     ) -> bool {
         let crossed = crossed(start, len);
         self.blocks = self.blocks.saturating_add(crossed);
+        self.bytes = self.bytes.saturating_add(u64::from(len));
         if let Some(stretch) = self.stretches.get_mut((start / STRETCH) as usize) {
             *stretch = stretch.saturating_add(crossed);
         }
@@ -93,6 +108,16 @@ impl Touches {
         }
     }
 
+    pub(super) fn eligible(&self) -> bool {
+        self.bytes >= self.blocks.saturating_mul(HIT_BYTES)
+    }
+
+    pub(super) fn source(&mut self, at_bar: bool, whole: bool, len: u32) -> bool {
+        let due = at_bar && whole && len > UNIT && self.eligible();
+        self.due += u64::from(due);
+        due
+    }
+
     pub(super) fn loaded(&mut self) {
         self.warm = true;
     }
@@ -107,6 +132,9 @@ impl Touches {
             blocks: self.blocks,
             stretch: self.stretches.iter().copied().max().unwrap_or(0),
             past_bar: self.past_bar,
+            bytes: self.bytes,
+            eligible: self.eligible(),
+            due: self.due,
             earlier: (!self.warm).then_some(0),
         }
     }
