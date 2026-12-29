@@ -76,8 +76,9 @@
 //! - A store request that ends unknown or fails as unavailable ends the cycle: the tenure ends on the turn
 //!   that reads it, the run ends with the cycle's status, and the next start follows a reset. So ends a run
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
-//!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
-//!   lane's thread among them. A panic that stood in no store call ends its run the same way.
+//!   whose incarnation or park ended on an unwind or whose bring-up unwound, and one whose process kept a
+//!   panic, a store job's on the lane's thread among them. A panic that stood in no store call ends its run
+//!   the same way.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
 //! What this build leaves out: the status link, the standby's wait, and the retirement intake. No peer of a

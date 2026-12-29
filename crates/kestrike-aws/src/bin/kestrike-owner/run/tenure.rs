@@ -33,9 +33,10 @@
 //!   park behind an exit holds the client inside the incarnation function, so an end a parked
 //!   incarnation's requests name is read only when that park ends. What the library's reading of a tally
 //!   leaves to the tenure's caller is decided here ([`Cycle::read`]): an incarnation that returns no store
-//!   client, an exit of the incarnation or of its park that unwound, and a process that kept a panic, a
-//!   store job's on the lane's thread among them, behind each of which a store call may stand that no
-//!   tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
+//!   client, an exit of the incarnation or of its park that unwound, an open refused for a bring-up that
+//!   unwound, whose exit the bound of held warm ends can replace with its park, and a process that kept a
+//!   panic, a store job's on the lane's thread among them, behind each of which a store call may stand that
+//!   no tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
 //!   cycle. The client's alarm behind a failed watermark write follows a request whose own outcome the
 //!   client knows, and its run ends by its exit.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
@@ -71,6 +72,7 @@ use kestrike::failover::record::LocalRecord;
 use kestrike::failover::records::{EXECUTION, Execution, Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
+use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
 use kestrike::host::incarnation::{Announce, Composition, Device, Ending, Held, Opening, Stopped};
@@ -150,36 +152,40 @@ pub(crate) enum Outcome {
 /// What a run holds of its store cycle at its incarnation's end (CYCLE-ENDS-THE-RUN).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cycle {
-    /// The returned client's whole tally names no end, no exit unwound and the process kept no panic: the
-    /// cycle goes on.
+    /// The returned client's whole tally names no end, no exit and no bring-up unwound and the process kept no
+    /// panic: the cycle goes on.
     Whole,
     /// A request of the incarnation ended unknown or failed as unavailable.
     Ended(CycleEnd),
-    /// No proof stands that the cycle named no end: no client came back, an exit unwound, or the process
-    /// kept a panic. A panic that stood in no store call ends the cycle the same way, on the safe side: the
-    /// kept text does not say where a panic stood.
+    /// No proof stands that the cycle named no end: no client came back, an exit or a bring-up unwound, or
+    /// the process kept a panic. A panic that stood in no store call ends the cycle the same way, on the safe
+    /// side: the kept text does not say where a panic stood.
     Unproven,
 }
 
 impl Cycle {
     /// The reading at an incarnation's end. `seen` is the end the lane's start or a serving turn read;
     /// `tallied` is the reading of the returned client's whole tally, `None` where the incarnation returned
-    /// no client; `exit` and `left` are its exit and its park's end. The whole tally is read first: it
-    /// holds every request the client returned, a turn's reading among them. Where neither names an end,
-    /// the cycle is whole only behind a client that came back, exits that did not unwind and a process
-    /// that kept no panic (`panicked`). A fallback that unwound ends its incarnation unwound as well. A
+    /// no client; `exit` and `left` are its exit and its park's end, and `open` is how its open ended. The
+    /// whole tally is read first: it holds every request the client returned, a turn's reading among them.
+    /// Where neither names an end, the cycle is whole only behind a client that came back, exits and an open
+    /// that did not unwind and a process that kept no panic (`panicked`). At the bound of held warm ends the
+    /// exit of a bring-up that unwound is its park, and the refused open's cause alone names the unwinding. A
+    /// fallback that unwound ends its incarnation unwound as well. A
     /// store job that panicked on the lane's thread is contained there and counts nothing in the tally,
     /// and its incarnation can end by a stop request or by an exit the owner's state names first, so the
     /// exit alone does not show it: the process's kept panic does.
     pub(crate) fn read(
         seen: Option<CycleEnd>,
         tallied: Option<Option<CycleEnd>>,
-        exit: &Exit,
+        (exit, open): (&Exit, &Opening),
         left: Option<&Exit>,
         panicked: bool,
     ) -> Self {
         let unwound = |ended: &Exit| matches!(ended, Exit::Rerun(Rerun::Unwound));
-        let unproven = tallied.is_none() || unwound(exit) || left.is_some_and(unwound) || panicked;
+        let bring_up = matches!(open, Opening::Refused(Cause::Exit(ended)) if unwound(ended));
+        let ended = unwound(exit) || left.is_some_and(unwound) || bring_up;
+        let unproven = tallied.is_none() || ended || panicked;
         match tallied.flatten().or(seen) {
             Some(end) => Self::Ended(end),
             None if unproven => Self::Unproven,
@@ -510,6 +516,7 @@ where
         exit,
         role,
         left,
+        open,
         stopped,
         client,
         ..
@@ -530,7 +537,7 @@ where
             cycle: Cycle::read(
                 cycle.get(),
                 tallied,
-                &exit,
+                (&exit, &open),
                 left.as_ref(),
                 kept_panic().is_some(),
             ),

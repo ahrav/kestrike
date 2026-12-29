@@ -38,8 +38,10 @@
 //!   also end there: the caller that ends the tenure holds the client's alarm for that.
 //! - The reading names an end for counted requests alone. A commit that fails its watermark check, a batch
 //!   that unwinds and a single write that unwinds inside the store call count nothing, so this reading does
-//!   not see them. A caller reads them from the client's alarm and from an exit of `Rerun::Unwound`, and
-//!   what they mean for the cycle is the tenure's caller's to decide.
+//!   not see them. A caller reads them from the client's alarm, from an exit of `Rerun::Unwound` and, for a
+//!   bring-up whose exit the bound of held warm ends replaced with its park, from the cause of the refused
+//!   open (`Opening::Refused` with `Cause::Exit(Exit::Rerun(Rerun::Unwound))`), and what they mean for the
+//!   cycle is the tenure's caller's to decide.
 
 use std::fmt;
 

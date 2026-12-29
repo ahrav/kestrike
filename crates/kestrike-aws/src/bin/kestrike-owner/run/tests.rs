@@ -34,8 +34,10 @@ use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
+use kestrike::host::cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
+use kestrike::host::incarnation::Opening;
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
@@ -49,7 +51,7 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
     Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
-use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
+use kestrike::storage::{BufferConfigError, CpuSet, MetadataOutcome, OpenReason, ServingClock};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
@@ -1284,18 +1286,24 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
 /// back with a tally that names no end and exits that did not unwind, a park's end by a changed role among
 /// them. It is ended where the tally or a turn names an end, and the whole tally is read first: a turn that
 /// read an unavailable read does not hide the unknown write the tally holds. It is not proven where the
-/// incarnation returned no client, where its exit unwound, where its park ended on an unwind, and where
-/// the process kept a panic: a store job that panicked on the lane's thread counts nothing in the tally,
-/// and a stop request or a later tenure can end its incarnation with a clean client and an exit that did
-/// not unwind. A reading that takes a lost client for a tally that names no end, one that reads an unwound
-/// exit as every rerun, and one that reads a stopped or deposed end behind a kept panic as whole each fail
-/// it.
+/// incarnation returned no client, where its exit unwound, where its park ended on an unwind, where its open
+/// was refused for a bring-up that unwound, and where the process kept a panic: a store job that panicked on
+/// the lane's thread counts nothing in the tally, and a stop request or a later tenure can end its
+/// incarnation with a clean client and an exit that did
+/// not unwind. The bound of held warm ends parks a bring-up that unwound as it parks one that held, with the
+/// same exit and a stopped park, and the refused open alone tells the two apart: the first is not proven,
+/// with no panic kept, and the second is whole. A reading that takes a lost client for a tally that names no
+/// end, one that reads an unwound exit as every rerun, one that reads a stopped or deposed end behind a kept
+/// panic as whole, and one that reads the exits and no open each fail it.
 #[test]
 fn a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_did_not_unwind() {
     let clean = Some(None);
     let changed = Exit::Rerun(Rerun::RoleChanged);
     let unwound = Exit::Rerun(Rerun::Unwound);
-    let read = |seen, tallied, exit: &Exit, left| Cycle::read(seen, tallied, exit, left, false);
+    let failed = OpenReason::Metadata(MetadataOutcome::MetadataFailed);
+    let held = Opening::Refused(cause::Cause::Open(failed));
+    let read =
+        |seen, tallied, exit: &Exit, left| Cycle::read(seen, tallied, (exit, &held), left, false);
     assert_eq!(read(None, clean, &Exit::Stopped, None), Cycle::Whole);
     assert_eq!(read(None, clean, &changed, None), Cycle::Whole);
     assert_eq!(
@@ -1304,15 +1312,16 @@ fn a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_d
     );
     // The process kept a panic: a store call may stand behind it that no tally counted.
     for exit in [Exit::Stopped, Exit::Deposed, changed.clone()] {
-        let kept = Cycle::read(None, clean, &exit, None, true);
+        let kept = Cycle::read(None, clean, (&exit, &held), None, true);
         assert_eq!(kept, Cycle::Unproven, "{exit:?}");
     }
-    let parked = Cycle::read(None, clean, &Exit::Retired, Some(&Exit::Stopped), true);
+    let retired = (&Exit::Retired, &held);
+    let parked = Cycle::read(None, clean, retired, Some(&Exit::Stopped), true);
     assert_eq!(parked, Cycle::Unproven);
     let named = Cycle::read(
         None,
         Some(Some(CycleEnd::Unknown)),
-        &Exit::Stopped,
+        (&Exit::Stopped, &held),
         None,
         true,
     );
@@ -1339,6 +1348,17 @@ fn a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_d
         read(None, clean, &Exit::Retired, Some(&unwound)),
         Cycle::Unproven
     );
+
+    // The park of a warm bring-up at the bound of held warm ends, ended by a stop request, with no panic kept.
+    let warm = Exit::Refused(Refusal::WarmLoad(target()));
+    let rise = Opening::Refused(cause::Cause::Exit(unwound.clone()));
+    let stopped = Some(&Exit::Stopped);
+    assert_eq!(read(None, clean, &warm, stopped), Cycle::Whole);
+    let behind = |seen, tallied| Cycle::read(seen, tallied, (&warm, &rise), stopped, false);
+    assert_eq!(behind(None, clean), Cycle::Unproven);
+    // An end that the tally or a turn names stands ahead of the unwinding.
+    assert_eq!(behind(None, Some(Some(unknown))), Cycle::Ended(unknown));
+    assert_eq!(behind(Some(unavailable), clean), Cycle::Ended(unavailable));
 }
 
 /// STANDBY-ENDS, the two callers of the composition's park. Ahead of every stop a call is a standby's wait:

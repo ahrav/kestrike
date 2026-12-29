@@ -112,7 +112,9 @@ pub enum Rerun {
     /// the tenure's duties submitted to the store lane completed as `host::lane::Done::Panicked`: the job unwound
     /// on the lane thread or that thread ended with the job outstanding, and the possibly-named set the job carried
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends
-    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`. So does a role read that
+    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`, an exit that the cold
+    /// fallback replaces with [`Refusal::WarmLoad`] at the bound of held warm ends, where the refused open's
+    /// cause keeps the unwinding. So does a role read that
     /// unwinds, ahead of a sequence in `incarnation::begin` and in a park's or a standby's wait (`serve::wait_with`),
     /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin` ahead of a sequence,
     /// and a standby's takeover that unwinds inside its run, the caller's connect among it (`recover::stand_by`).
