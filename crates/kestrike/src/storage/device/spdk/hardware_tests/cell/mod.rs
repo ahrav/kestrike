@@ -77,6 +77,8 @@ pub(super) mod measure_tests;
     )
 )]
 pub(super) mod memory;
+#[cfg(test)]
+mod memory_tests;
 pub(super) mod merge;
 #[cfg(test)]
 mod merge_tests;

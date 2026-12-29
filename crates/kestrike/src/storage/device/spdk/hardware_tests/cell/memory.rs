@@ -124,6 +124,10 @@ impl Rings {
         })
     }
 
+    pub(crate) fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+
     /// After each nonzero `receive` or `send`, the owner's end publishes the cumulative count of datagrams drawn and datagrams sent.
     pub(crate) fn moved(&self) -> u64 {
         self.moved.0.load(Ordering::Relaxed)
@@ -241,7 +245,7 @@ impl<'a> Datagrams<'a> for Memory<'a> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
-        if self.rings.closed.load(Ordering::Relaxed) {
+        if self.rings.closed() {
             return Err(DatagramError::Closed);
         }
         let want = into.len().min(meta.len());
@@ -311,7 +315,7 @@ impl<'a> Datagrams<'a> for Memory<'a> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        if self.rings.closed.load(Ordering::Relaxed) {
+        if self.rings.closed() {
             return Err(DatagramError::Closed);
         }
         let mut count = 0;
@@ -456,7 +460,7 @@ impl Port {
     }
 
     pub(crate) fn closed(&self) -> bool {
-        self.rings.closed.load(Ordering::Relaxed)
+        self.rings.closed()
     }
 
     pub(crate) fn carried(&self) -> (u64, u64) {
