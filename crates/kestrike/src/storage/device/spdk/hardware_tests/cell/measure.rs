@@ -3011,6 +3011,12 @@ pub(crate) fn patched(
     ))
 }
 
+/// The attach budget of `kind`, or the engine bytes that the record of `shape` states where those are more.
+fn budget_of(shape: &Shape, kind: &str) -> usize {
+    let stated = shape.record.as_ref().and_then(Record::budget);
+    binding::attach_budget(kind).max(stated.unwrap_or(0))
+}
+
 pub(crate) fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
@@ -3167,8 +3173,7 @@ pub(crate) fn checked_over(
         plan.shape.record = Some(Record::lending(record, plan.shape.concurrency, packets));
     }
     let sized = plan.storing();
-    let attach = binding::attach_budget(&workload.kind);
-    super::shape::dry_checked(&sized, attach.max(budget.unwrap_or(0)), arena)?;
+    super::shape::dry_checked(&sized, budget_of(&sized, &workload.kind), arena)?;
     let arrival = match arena {
         Arena::Cell => {
             let turn = binding::arrival_turn(&workload.kind);
@@ -3913,7 +3918,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
-                let budget = binding::attach_budget(&workload.kind);
+                let budget = budget_of(&plan.shape, &workload.kind);
                 super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)
                     .map_err(Untenured::refused)?;
                 fills_held(&plan).map_err(Untenured::refused)?;

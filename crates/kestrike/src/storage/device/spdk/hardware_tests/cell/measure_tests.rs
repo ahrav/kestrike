@@ -5067,9 +5067,9 @@ fn a_run_of_the_product_s_owner_reads_its_workload_under_the_engine_bytes_it_sta
         r#""durations":{"steady_s":48,"saturation_s":60,"restart_span_s":48,"refill_cap_s":3600},"#,
         r#""seeds":[1]}"#
     );
-    std::fs::write(&workload, text).unwrap();
     let bytes = (120_u64 << 30).to_string();
-    let read = |owner: &[(&str, &str)]| {
+    let read = |kind: &str, owner: &[(&str, &str)]| {
+        std::fs::write(&workload, text.replace("nvme", kind)).unwrap();
         let row = [
             ("WORKLOAD", workload.to_str().unwrap()),
             ("SEED", "1"),
@@ -5083,16 +5083,21 @@ fn a_run_of_the_product_s_owner_reads_its_workload_under_the_engine_bytes_it_sta
     let limit = |bytes: u64| format!("EngineBudgetExceeded {{ limit: {bytes},");
     let product = [("OWNER", "product"), ("SINCE_TRIM_BYTES", "0")];
     let stated = |bytes| [product[0], product[1], ("ENGINE_BYTES", bytes)];
-    for (owner, bytes) in [
-        (&[][..], 268_435_456),
-        (&[("ENGINE_BYTES", "536870912")], 268_435_456),
-        (&product, 268_435_456),
-        (&stated("268439552"), 268_439_552),
-    ] {
-        let refused = read(owner).unwrap_err();
-        assert!(refused.contains(&limit(bytes)), "{owner:?}: {refused}");
+    for kind in ["nvme", "hdd"] {
+        for (owner, bytes) in [
+            (&[][..], 268_435_456),
+            (&[("ENGINE_BYTES", "536870912")], 268_435_456),
+            (&product, 268_435_456),
+            (&stated("268439552"), 268_439_552),
+        ] {
+            let refused = read(kind, owner).unwrap_err();
+            assert!(
+                refused.contains(&limit(bytes)),
+                "{kind} {owner:?}: {refused}"
+            );
+        }
+        assert_eq!(read(kind, &stated("536870912")), Ok(()), "{kind}");
     }
-    assert_eq!(read(&stated("536870912")), Ok(()));
 }
 
 #[test]
