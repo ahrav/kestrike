@@ -62,6 +62,7 @@ pub(super) fn under_mark<T, E: From<String>>(
         Err(Unguarded::Marked(refused)) => Err(told(&refused).into()),
         Err(unlaid) => Err(unlaid.to_string().into()),
         Ok((Custody::Kept(why), _)) => Err(why.into()),
+        Ok((Custody::Left((ended, _)), _)) => ended,
         Ok((Custody::Released((ended, cleared)), unlifted)) => {
             if let (Err(error), Some(stay)) = (cleared, files.made().map(HeldMemory::path)) {
                 complain(format_args!(

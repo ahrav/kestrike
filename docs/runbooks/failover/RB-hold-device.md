@@ -1095,6 +1095,19 @@ Three things follow for a person.
   `no file of an earlier start stood under <its pool>`. What a soak that a signal ended leaves is stated in
   [its section](RB-bind-volume.md#the-soaks-inputs-refusals-and-verdict).
 
+### An owner that prints `no stop is shown of`
+
+An owner's network function writes on until it is reset, so an owner that ends, and a start that is refused
+behind its environment, resets the function through its own registers and then by the kernel's reset. Where
+neither is shown, one line on standard error opens `no stop is shown of the function at <address>:` and names
+what the reads gave. Take it by its end:
+
+| The line ends | What it means | What it asks |
+| --- | --- | --- |
+| `this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset` | The process is parked for good. Its unit reads active, and it serves nothing. The function may still write the memory it was given. A mark of the boot can be lifted by a next start whose proof passes; this process can not, and no stop request ends it. | The reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with this line. Until then leave the process, its files and the mark. |
+| `this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process` | The process is parked for good and serves nothing. The host's IOMMU lets the function write this process's own memory alone, and takes that away with the process. | The end of the process by the unit's stop, and its next start. No reboot. |
+| `this start ends with its files left in the hugepage pool and the mark of this boot in place: the mark refuses this owner's next start until a reboot of the host, unless that start proves the function quiet` | The driver's probe of the function failed and left no port that could reset it. The words behind `the probe:` are the driver's own lines. The run ended with status 1, its last line gives the free pages of the pool, and each further start is refused by the mark. | Where those lines name a want of memory, or the count is near zero, give the pool more pages ahead of the next start. Then the reboot, by step M1's request. |
+
 ### Step M1: Read the refused start and ask for the reboot
 
 - **Effect:** READ-ONLY
