@@ -16,7 +16,8 @@ use super::delta::{
     BlockHole, COMMAND_BLOCKS, Cause, Identity, Record, UNIT_LEN, command, decode, identity_of,
     room, verifies,
 };
-use super::delta_replay::{PLANT, Plant, SuffixLoad, replay};
+use super::delta_replay::{PLANT, Plant};
+use super::delta_replay_oracle::{SuffixLoad, replay};
 use super::delta_tests::{SESSION, block, earlier_parts, remove, shard, wide};
 use super::durable::{
     LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, UNSTAGED, position, reusable,

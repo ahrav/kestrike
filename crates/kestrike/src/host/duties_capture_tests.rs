@@ -945,7 +945,7 @@ fn live_only_over_the_cut() -> (Shared, Media) {
 
 /// A live-only later version of a key supersedes the checkpoint's version of it. The checkpoint holds object 2 with a
 /// present pair and the certified suffix an INSERT of object 2 whose pair is `PortableExpiry::ABSENT`. The replay
-/// supersedes the checkpoint's entry by its key (`delta_replay::keys`, `Patch::fate`), the conversion omits the
+/// supersedes the checkpoint's entry by its key (`held::fates`, `Patch::fate`), the conversion omits the
 /// INSERT's entry as live-only, and the restart serves a miss for object 2, where serving the checkpoint's version
 /// would restore an older binding the INSERT replaced, and its hits for objects 1, 3 and 4.
 ///

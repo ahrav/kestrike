@@ -5,7 +5,8 @@ use std::sync::atomic::Ordering;
 
 use super::{
     AskedTwice, CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, Round, SLOTS, Upload,
-    Volume, configured, get, lab, object_key, planned, planned_on, put, tenure, turning_key,
+    Volume, configured, get, lab, object_key, planned, planned_on, put, standing, tenure,
+    turning_key,
 };
 use crate::bind::DeviceKind;
 use crate::host::Exit;
@@ -277,7 +278,7 @@ fn a_plan_holds_no_small_put_where_the_class_has_fewer_places_than_the_clients()
         volume_iops: Some(16_000),
         ..configured()
     };
-    let plan = planned(&crowded(full, 32)).expect("32 clients plan at the stated rate");
+    let plan = standing(&crowded(full, 32)).expect("32 clients plan at the stated rate");
     let put = plan.owner.put;
     assert_eq!(
         (put.small_puts, put.peer_small_puts),
