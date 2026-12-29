@@ -46,6 +46,7 @@ fn dropping() -> Account {
         outcome: UNLOADABLE,
         cause: Some(LoadCause::Saved),
         unread_units: 0,
+        failed_read: false,
         unread_blocks: 0,
         authority: State::Recovering,
         identity: true,
@@ -89,13 +90,20 @@ fn table() -> Result<usize, String> {
     let mut drops = 0;
     for outcome in outcomes {
         for cause in causes {
-            for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            for (unread_units, failed_read, unread_blocks) in [
+                (0, false, 0),
+                (1, false, 0),
+                (0, true, 0),
+                (0, false, 1),
+                (1, true, 1),
+            ] {
                 for authority in states {
                     for bits in 0..16_u8 {
                         let account = Account {
                             outcome,
                             cause,
                             unread_units,
+                            failed_read,
                             unread_blocks,
                             authority,
                             identity: bits & 1 != 0,
@@ -107,7 +115,7 @@ fn table() -> Result<usize, String> {
                             Verdict::Hold(Held::Outcome)
                         } else if !matches!(cause, Some(LoadCause::Saved | LoadCause::Limit)) {
                             Verdict::Hold(Held::Cause)
-                        } else if (unread_units, unread_blocks) != (0, 0) {
+                        } else if (unread_units, failed_read, unread_blocks) != (0, false, 0) {
                             Verdict::Hold(Held::Unread)
                         } else if matches!(authority, State::Withdrawn | State::Closed) {
                             Verdict::Hold(Held::Authority)
@@ -474,7 +482,7 @@ fn incarnation_through<S: Store, R>(
     let wire = Wire::new();
     let receive = wire.pool();
     let faults_of_link = [crate::net::link::Faults::default(); 2];
-    let (_far, owner_end, net) = crate::net::link::network(64, 8384, 21, faults_of_link);
+    let (_far, owner_end, net) = crate::net::link::network(64, 8400, 21, faults_of_link);
     let mut budget = EngineBudget::new(BUDGET.get());
     let mut ticks = turns(&control);
     let applied = RefCell::new(vec![0_u32; faults.len()]);
@@ -1396,13 +1404,12 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
         ("unanswered, committed", Some(Arm::Timeout { commit: true })),
         ("stop after the acknowledged write", Some(Arm::Pass)),
     ];
-    let volumes: [(&str, Volume); 3] = [
+    let volumes: [(&str, Volume); 2] = [
         ("a damaged suffix block", || {
             let (store, media, _) = warm_volume_with(true);
             (store, media)
         }),
-        ("an insert past the limits", || limit_volume(false)),
-        ("an entry of several extents", || limit_volume(true)),
+        ("an insert past the limits", limit_volume),
     ];
     let rows = volumes
         .iter()
@@ -1902,12 +1909,7 @@ fn a_prior_invalidation_blocks_a_later_fill(
 fn an_invalidation_acknowledged_before_the_fallback_blocks_a_later_fill_and_the_drop_writes_no_page()
  {
     let (store, media, _) = warm_volume_with(true);
-    let volumes = [
-        (store, media),
-        limit_volume(false),
-        limit_volume(true),
-        other_encoding_volume(),
-    ];
+    let volumes = [(store, media), limit_volume(), other_encoding_volume()];
     for (at, volume) in volumes.into_iter().enumerate() {
         assert_eq!(
             a_prior_invalidation_blocks_a_later_fill(volume, ColdCoverage::Fenced),
@@ -1938,10 +1940,10 @@ fn negative_control_a_cold_incarnation_that_reads_its_pages_as_fenced_fails_the_
     );
 }
 
-pub(crate) fn limit_volume(several_extents: bool) -> (Shared, Media) {
+pub(crate) fn limit_volume() -> (Shared, Media) {
     use crate::storage::warm_sim::past_limits;
     let (store, media, _) = warm_volume_holding((1, 1), false, |replace, captured| {
-        vec![past_limits(replace, captured, several_extents)]
+        vec![past_limits(replace, captured, false)]
     });
     (store, media)
 }
@@ -1969,17 +1971,34 @@ pub(crate) fn capped_volume() -> (Shared, Media) {
     (shard_store(a.named, false), a.media)
 }
 
-pub(crate) const LIMIT_ROWS: [(Volume, &str); 3] = [
-    (
-        || limit_volume(false),
-        "LoadRefusal::StaleWrite cause=Limit",
-    ),
-    (
-        || limit_volume(true),
-        "LoadRefusal::Unrestorable cause=Limit",
-    ),
+pub(crate) const LIMIT_ROWS: [(Volume, &str); 2] = [
+    (limit_volume, "LoadRefusal::StaleWrite cause=Limit"),
     (capped_volume, "LoadRefusal::Unrestorable cause=Limit"),
 ];
+
+/// The suffix's REPLACE carries a new entry of two extents, and this storage's largest record takes one. The load
+/// reaches `Live` with the checkpoint's other three objects and classifies the oversized INSERT as `suffix_wide`.
+#[test]
+fn a_suffix_insert_of_two_extents_stays_out_of_an_installed_load_and_the_recovery_report_counts_it()
+{
+    use crate::storage::warm_sim::past_limits;
+    let (store, media, _) = warm_volume_holding((1, 1), false, |replace, captured| {
+        vec![past_limits(replace, captured, true)]
+    });
+    let registry = own_holds();
+    let warm = incarnation((&store, &registry, &media), |brought, _, _, _| {
+        let Ok(owner) = brought else {
+            panic!("the load ended short of Live");
+        };
+        owner.recovery_report().warm
+    });
+    assert_eq!(
+        (warm.suffix_wide, warm.installed, warm.cause),
+        (1, 3, None),
+        "four objects in the checkpoint, one replaced, and the replacement left out: {warm:?}"
+    );
+    assert_eq!((warm.suffix_dropped, warm.suffix_damage), (0, 0));
+}
 
 #[test]
 fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_cold() {
@@ -2210,15 +2229,10 @@ fn a_takeover_and_the_drop_on_one_read_version_commit_one(
 #[test]
 fn of_a_takeover_and_the_drop_of_each_limit_class_one_commits_and_a_takeover_behind_the_drop_opens_cold()
  {
-    let rows: [(&str, Volume, &[bool]); 3] = [
+    let rows: [(&str, Volume, &[bool]); 2] = [
         (
             "LoadRefusal::StaleWrite cause=Limit",
-            || limit_volume(false),
-            &[false, true],
-        ),
-        (
-            "LoadRefusal::Unrestorable cause=Limit",
-            || limit_volume(true),
+            limit_volume,
             &[false, true],
         ),
         (

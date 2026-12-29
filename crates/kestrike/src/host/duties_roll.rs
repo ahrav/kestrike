@@ -61,7 +61,7 @@
 //!   the same view's volume record of the active volume enrolls for its live attach. If the shard record fails the
 //!   check, the request resumes before any drain stage and consumes no `E`; a request on duties whose capture cannot
 //!   publish, with no capture policy, with every later capture start refused or with the open stopped, resumes
-//!   `cut` the same way. A transfer starts its machine on that first view. A restart that passes the check starts
+//!   `cut` the same way. A restart that passes the check starts
 //!   its machine only with the open at `Opened`, over an idle capture pass and a duties' read that names the view's
 //!   checkpoint and cut with no Confirm owed ([`Duties::reconciled`]), the pair the restart's certify names after a
 //!   planned start that finds no free slot; until then the request stays accepted, fills stay open, no attempt is
@@ -69,7 +69,7 @@
 //!   own Confirm or Open over the duties' read, and neither the planned capture start nor the certify runs before
 //!   `Opened`. From its acceptance until its machine starts or it resumes, a restart holds the capture's elective
 //!   starts, so it waits for no pass that started after its acceptance: a pass under way at the acceptance ends, a
-//!   view names its checkpoint, and the restart starts. A transfer whose later view shows its target unenrolled
+//!   view names the tenure's checkpoint, and the restart starts. A transfer whose later view shows its target unenrolled
 //!   resumes `standby` before its acknowledged certify can withdraw the tenure. The cap in force at acceptance
 //!   bounds the deadline measured from receipt. If the deadline passes while the request waits for its first view
 //!   after acceptance or, for a restart, for the open at `Opened`, an idle pass and a reconciled read, the request
@@ -93,10 +93,10 @@ use super::super::serve;
 use super::capture::{CaptureRefusal, Pass};
 use super::{Duties, Open};
 use crate::failover::planned::{
-    AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
-    Published, RequestKey, State as PlannedState, Step, Then, Transferred,
+    AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Limits, Planned,
+    Position, Published, RequestKey, State as PlannedState, Step, Then, Transferred, Writes,
 };
-use crate::failover::records::{ATTEMPTS_MAX, Reach, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Host, Reach, ShardRecord, StatedLimits};
 use crate::failover::report::Resume;
 use crate::failover::restart;
 use crate::failover::serving::{Cause, Event, State};
@@ -111,12 +111,16 @@ use crate::storage::{CaptureError, Counted, Disk, MemberCount, NextStart, Platfo
 /// `filed` returns the judgment of the configuration file that the host's next start loads. The duties call it
 /// when `record.standby` is `None`. With `again` set, the composition starts a fresh read at or after the call
 /// and returns [`Filed::Awaited`] while the judgment is pending. With `again` clear, it returns its last judgment.
+///
+/// `unasked` tells the composition that the duties dropped the read they asked for: the judgment of that read,
+/// pending or returned, answers no later call of `filed`, and the next call with `again` set starts a fresh read.
 pub trait Composes {
     fn next_start(&mut self) -> NextStart<'_>;
     fn owner_charged(&mut self, _bytes: Option<usize>) {}
     fn filed(&mut self, _again: bool) -> Filed {
         Filed::Admitted
     }
+    fn unasked(&mut self) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +128,39 @@ pub enum Filed {
     Admitted,
     Awaited,
     Refused(String),
+}
+
+/// [`StrayedRoll`] describes how tenure age affects a due bound roll when storage reports a write failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrayedRoll {
+    AtOnce,
+    /// The roll starts once the tenure is `least_us` old.
+    Aged {
+        least_us: u64,
+    },
+}
+
+impl StrayedRoll {
+    pub const CAUSE: &'static str = "journal-write-failed";
+}
+
+impl std::fmt::Display for StrayedRoll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let cause = Self::CAUSE;
+        write!(
+            f,
+            "a roll is due behind a failed write of the metadata area ({cause}): "
+        )?;
+        match *self {
+            Self::AtOnce => write!(f, "it starts with no wait for the tenure's age"),
+            Self::Aged { least_us } => write!(
+                f,
+                "it starts once the tenure is {} s old, since its starter read no such time between this \
+                 start and the start before it",
+                least_us / 1_000_000
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +191,7 @@ pub(super) struct Roll {
     /// bound roll.
     roll_deadline: Option<Deadline>,
     pub(super) least_us: u64,
+    spaced: bool,
     planned: Option<Planned>,
     pub(super) start_at: u64,
     ask_at: u64,
@@ -175,6 +213,9 @@ pub(super) struct Roll {
     /// The latest view's volume record, of its shard record's active volume, enrolls a pair for the live attach of
     /// the standby that shard record names.
     pub(super) standby_enrolled: bool,
+    /// `None` until a complete view reads limits in the pair of its shard record's standby; an incomplete view keeps
+    /// the earlier value.
+    pub(super) stated: Option<(Host, StatedLimits)>,
     /// The shard record the latest view read, whatever tenure it names, and that view's number in submission order
     /// ([`Duties::views`]).
     pub(super) seen: Option<(ShardRecord, u64)>,
@@ -193,6 +234,9 @@ pub(super) struct Roll {
     /// feeds the machine a record.
     reread_after: Option<u64>,
     count: Option<MemberCount>,
+    /// `dropping` records the counter of the pass the bound roll asked to drop. While set, it limits further drop
+    /// requests to that pass.
+    dropping: Option<u32>,
     /// The turns the planted emitting owner kept serving after its transfer's outcome.
     #[cfg(test)]
     emitting: u32,
@@ -208,6 +252,7 @@ impl Roll {
         Self {
             roll_deadline: None,
             least_us: 0,
+            spaced: false,
             planned: None,
             start_at: 0,
             ask_at: 0,
@@ -222,6 +267,7 @@ impl Roll {
             viewed: None,
             volume_read: false,
             standby_enrolled: false,
+            stated: None,
             seen: None,
             requests: None,
             ledger: None,
@@ -229,6 +275,7 @@ impl Roll {
             transferred: None,
             reread_after: None,
             count: None,
+            dropping: None,
             #[cfg(test)]
             emitting: 0,
         }
@@ -265,6 +312,30 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         super::tests::building(super::tests::Builder::Rolling);
         let roll = self.rolling.get_or_insert_with(|| Box::new(Roll::new()));
         (roll.roll_deadline, roll.least_us) = (Some(deadline), least_us);
+    }
+
+    /// The starter attests that this is the first start or that it follows the previous start by at least
+    /// `least_us`.
+    pub(in crate::host) fn set_spaced(&mut self) {
+        let roll = self.rolling.get_or_insert_with(|| Box::new(Roll::new()));
+        roll.spaced = true;
+    }
+
+    pub fn strayed_roll<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<StrayedRoll> {
+        let roll = self.rolling.as_deref()?;
+        if !self.rolls_at_the_bound() || !owner.storage().write_failed() {
+            return None;
+        }
+        let standby = (roll.seen.as_ref()).is_some_and(|(record, _)| record.standby.is_some());
+        Some(match standby || roll.spaced {
+            true => StrayedRoll::AtOnce,
+            false => StrayedRoll::Aged {
+                least_us: roll.least_us,
+            },
+        })
     }
 
     /// Takes planned requests sealed for this host under `key` as the owner's one request intake, each requested exit
@@ -340,6 +411,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         roll.roll_deadline.map(|_| roll.least_us)
     }
 
+    #[cfg(test)]
+    pub(crate) fn roll_spaced(&self) -> bool {
+        (self.rolling.as_deref()).is_some_and(|roll| roll.spaced)
+    }
+
     /// When `self.composing` is `None`, `admits` admits a planned same-host restart exactly when `record` names a
     /// standby.
     fn admits<'a, D: Disk, T: Datagrams<'a>>(
@@ -357,9 +433,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             };
         };
         let mut begun = false;
+        self.polled = true;
         if record.is_some_and(|record| record.standby.is_none()) {
             let again = !withdrawing && !self.filed;
-            let refused = match crate::storage::contain(|| next.filed(again)) {
+            let judged = crate::storage::contain(|| next.filed(again));
+            self.asked = matches!(judged, Ok(Filed::Awaited));
+            let refused = match judged {
                 Ok(Filed::Admitted) => None,
                 Ok(Filed::Awaited) => return Admission::Awaited,
                 Ok(Filed::Refused(words)) => Some((StartRefusal::File, Some(words))),
@@ -710,23 +789,67 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         // Most turns end here: with no machine and no accepted request, the turn reads the roll in place and moves it
         // only to start a bound roll.
         if starting && roll.accepted.is_none() && !self.roll_starts(roll, owner, now) {
+            // The judgment asked for stands while its roll waits for its retry time alone.
+            let waits = (self.asked || self.filed)
+                && now < roll.start_at
+                && self.roll_starts(roll, owner, roll.start_at);
+            let publishes = !(self.roll_unpublished || self.open_again);
+            let running = self.running_pass();
+            let drops = publishes
+                && roll.dropping.is_none_or(|counter| Some(counter) == running)
+                && self.rolls_at_the_bound()
+                && self.unpublished_pass()
+                && (roll.viewed.as_ref()).is_some_and(|record| {
+                    self.roll_ready(roll, record, owner, now)
+                        && self.stands_apart(owner, record) == Ok(true)
+                });
+            if !waits {
+                self.unfile();
+            }
+            if drops {
+                self.capture
+                    .as_mut()
+                    .expect("a pass runs under a capture policy")
+                    .dropped = true;
+                if let Some(roll) = self.rolling.as_mut() {
+                    roll.dropping = running;
+                }
+            }
             return None;
         }
         let mut roll = self.rolling.take()?;
+        self.polled = false;
         let exit = match starting {
             true => self.roll_start(&mut roll, owner, now),
             false => self.roll_turn(&mut roll, owner, now),
         };
         self.rolling = Some(roll);
+        if !self.polled {
+            self.unfile();
+        }
         exit
+    }
+
+    /// Drops the judgment of the next start's configuration file that an admission awaits or holds, on a turn
+    /// of the roll that neither asked for an admission nor waited for its retry time alone. The roll's next
+    /// admission then asks for a fresh read, so a judgment from before a gap in the asking admits no start.
+    fn unfile(&mut self) {
+        if !(self.asked || self.filed) {
+            return;
+        }
+        (self.asked, self.filed) = (false, false);
+        if let Some(next) = self.composing.as_deref_mut() {
+            // `unasked` is the composition's code: an unwind inside it leaves the duties' own state dropped.
+            let _ = crate::storage::contain(|| next.unasked());
+        }
     }
 
     /// Whether a roll starts this turn (ROLL-START). The tests run in this order and the first that fails ends the
     /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a viewed shard record that names the tenure, the
     /// open's age (`aged`), the composition of the next start (`composed`), the volume record read,
     /// the duties' read reconciled with the view ([`Duties::reconciled`]), the retry time `now >= roll.start_at`,
-    /// the room in `E` and `g`, the attempt left behind the roll (`spared`), the open at `Opened`, the idle pass,
-    /// the authority's serving state, and the record's suffixes. A record that names a standby passes `aged` and
+    /// the room in `E` and `g`, the attempt left behind the roll (`spared`), the open at `Opened`,
+    /// the authority's serving state, the record's suffixes, and the idle pass. A record that names a standby passes `aged` and
     /// `composed`.
     pub(super) fn roll_starts<'a, D: Disk, T: Datagrams<'a>>(
         &self,
@@ -738,9 +861,21 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {
             return false;
         };
+        self.roll_ready(roll, record, owner, now)
+            && (self.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
+    }
+
+    fn roll_ready<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        roll: &Roll,
+        record: &ShardRecord,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) -> bool {
         let standby = record.standby.is_some();
         let aged = standby
-            || (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us));
+            || (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us))
+            || (roll.spaced && owner.storage().write_failed());
         let composed = standby || self.composing.is_some();
         let spared = record.attempts.saturating_add(2) <= ATTEMPTS_MAX;
         let suffixes = || {
@@ -754,7 +889,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             && restart::exhausted(record).is_ok()
             && spared
             && self.open == Open::Opened
-            && (self.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
             && owner.authority_state() == State::Serving
             && suffixes()
     }
@@ -815,14 +949,59 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             && (self.read.as_ref()).is_some_and(|read| !holds(read.value(), session))
     }
 
-    fn publication_stands<'a, D: Disk, T: Datagrams<'a>>(
+    /// Whether a pass runs whose Publish is unsubmitted.
+    fn unpublished_pass(&self) -> bool {
+        (self.capture.as_ref()).is_some_and(|capture| {
+            matches!(
+                capture.pass,
+                Pass::Walking { .. }
+                    | Pass::Walked { .. }
+                    | Pass::Encoding { .. }
+                    | Pass::Writing { .. }
+                    | Pass::Proving { .. }
+            )
+        })
+    }
+
+    /// When `self.open` is `Open::Opened` and `unpublished_pass()` holds, `drop_for_exit` requests a drop if
+    /// [`stands_apart`](Self::stands_apart) accepts `record`. It returns `Ok(true)` exactly when it requests the
+    /// drop.
+    ///
+    /// # Errors
+    ///
+    /// As [`stands_apart`](Self::stands_apart).
+    fn drop_for_exit<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
+    ) -> Result<bool, CaptureError> {
+        if self.open != Open::Opened || !self.unpublished_pass() {
+            return Ok(false);
+        }
+        let stands = self.stands_apart(owner, record)?;
+        if stands {
+            self.capture
+                .as_mut()
+                .expect("a pass runs under a capture policy")
+                .dropped = true;
+        }
+        Ok(stands)
+    }
+
+    /// Whether `record` names a checkpoint of this tenure, the duties' read is reconciled with `record`, and the
+    /// log's head stands within the exit's reach of the record's cut.
+    ///
+    /// # Errors
+    ///
+    /// `stands_apart` propagates errors from `with_suffix_counted`.
+    fn stands_apart<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
     ) -> Result<bool, CaptureError> {
         let session = owner.tenure().get();
         let own = (record.checkpoint).is_some_and(|named| named.session == session);
-        if !own || !self.reconciled(record) || self.running_pass().is_some() {
+        if !own || !self.reconciled(record) {
             return Ok(false);
         }
         let cut = record.cut;
@@ -830,8 +1009,19 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             .with_suffix_counted(|log| log.head().saturating_sub(cut) <= log.exit_reach())
     }
 
-    /// Starts the machine of an accepted request from a view submitted after its acceptance: a transfer's on the
-    /// first such view, a restart's on the first turn that also finds the open at `Opened`, the capture pass idle and
+    fn publication_stands<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
+    ) -> Result<bool, CaptureError> {
+        if self.running_pass().is_some() {
+            return Ok(false);
+        }
+        self.stands_apart(owner, record)
+    }
+
+    /// Starts the machine of an accepted request from a view submitted after its acceptance: a restart's on the
+    /// first turn that also finds the open at `Opened`, the capture pass idle and
     /// the duties' read reconciled with the latest view. With no accepted request, starts the roll over the record
     /// of the latest view; [`Duties::roll_starts`] held this turn.
     #[inline(never)]
@@ -866,7 +1056,18 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 started(roll);
                 return self.perform(roll, Step::Resume(Resume::Store), owner, now);
             };
-            let step = match planned.step(Input::Record(record)) {
+            let step = match planned.step(Input::Limits(limits_read(roll, owner))) {
+                Step::Wait => planned.step(Input::Record(record)),
+                step => step,
+            };
+            // For an unenrolled transfer target, `Resume::Target` uses the `StopFills` checks:
+            let step = match step {
+                Step::Resume(Resume::Target) if transfers(&planned) && !roll.standby_enrolled => {
+                    Step::StopFills
+                }
+                step => step,
+            };
+            let step = match step {
                 // A request drains only under a capture that can still publish: with no policy, a capture that
                 // refuses every later start, or an open that stopped, its Publish or its certify never runs.
                 Step::StopFills if !self.capture_runs() => Step::Resume(Resume::Cut),
@@ -874,16 +1075,26 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 Step::StopFills if transfers(&planned) && !roll.standby_enrolled => {
                     Step::Resume(Resume::Standby)
                 }
+                Step::StopFills => {
+                    let writes = owner.tenure_writes();
+                    self.roll_due |= writes == Writes::Strayed && transfers(&planned);
+                    match planned.step(Input::Writes(writes)) {
+                        Step::Wait => Step::StopFills,
+                        strayed => strayed,
+                    }
+                }
                 step => step,
             };
             // A restart can stop fills when the open stands at `Opened`, the capture pass is idle and the duties'
             // read reconciles with `record`; until then the request stays accepted with its attempt count unchanged.
             if step == Step::StopFills && !transfers(&planned) && !self.drains_from(&record) {
+                let _ = self.drop_for_exit(owner, &record);
                 return None;
             }
             let step = match step {
                 Step::StopFills if !transfers(&planned) => {
                     if now < roll.ask_at {
+                        self.polled = true;
                         return None;
                     }
                     match self.admits(owner, Some(&record), &mut roll.count, false) {
@@ -904,6 +1115,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 roll.count = None;
             }
             if step == Step::StopFills {
+                if transfers(&planned) {
+                    match self.drop_for_exit(owner, &record) {
+                        Ok(true) | Err(CaptureError::Unavailable) => return None,
+                        Ok(false) | Err(_) => {}
+                    }
+                }
                 match self.publication_stands(owner, &record) {
                     Ok(true) => planned = planned.standing(),
                     Ok(false) => {}
@@ -946,6 +1163,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         #[cfg(test)]
         super::roll_tests::started(crate::failover::planned::ExitKind::Roll { publish });
         roll.attempt += 1;
+        roll.dropping = None;
         let mut planned = Planned::roll(publish, owner.tenure(), now, deadline);
         let step = planned.step(Input::Record(record));
         roll.planned = Some(planned);
@@ -965,6 +1183,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         // Each input is read after the steps the earlier inputs returned took effect, so the coverage and the suffix
         // position follow a stop of mutations or a seal of this turn.
         let mut observed = false;
+        let mut writes = Writes::Open;
         let counted = match roll.count.as_mut().map(|count| owner.count_members(count)) {
             None | Some(Counted::Whole { current: true }) => true,
             Some(Counted::Whole { current: false }) => {
@@ -977,7 +1196,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 true
             }
         };
-        for at in 0..7 {
+        for at in 0..9 {
             let sealed = (roll.planned.as_ref())
                 .is_some_and(|planned| planned.state() == PlannedState::Sealed);
             let input = match at {
@@ -993,8 +1212,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     acknowledgeable: owner.held_invalidations() > 0
                         && owner.draining() != Some(DrainStage::Mutations),
                 }),
-                2 => roll.viewed.take().map(Input::Record),
-                3 if sealed => {
+                2 if roll.planned.as_ref().is_some_and(transfers) => {
+                    Some(Input::Limits(limits_read(roll, owner)))
+                }
+                2 => None,
+                3 => roll.viewed.take().map(Input::Record),
+                4 if sealed => {
                     let seal = roll.seal;
                     let position = owner.storage().with_suffix_counted(|log| {
                         if seal {
@@ -1014,14 +1237,20 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     }
                     position.ok().map(Input::Suffix)
                 }
-                3 => None,
-                4 if sealed && self.unopened(owner) => {
+                4 => None,
+                5 if sealed && self.unopened(owner) => {
                     observed = true;
                     Some(Input::Unopened)
                 }
-                4 => None,
-                5 if publish_waits(roll) && results_owed(owner) => None,
-                5 => roll.published.take().map(Input::Published),
+                5 => None,
+                6 if publish_waits(roll) && results_owed(owner) => None,
+                6 => roll.published.take().map(Input::Published),
+                7 => {
+                    writes = owner.tenure_writes();
+                    self.roll_due |=
+                        writes == Writes::Strayed && roll.planned.as_ref().is_some_and(transfers);
+                    Some(Input::Writes(writes))
+                }
                 // A transfer whose latest view shows its target unenrolled resumes before the acknowledged certify can
                 // withdraw the tenure; the lane's enrollment read stays the guard for an end no view showed.
                 _ if matches!(roll.certified, Some(Certified::Acknowledged { .. }))
@@ -1037,7 +1266,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     None
                 }
                 _ => {
-                    let ready = roll.volume_read && observed && counted;
+                    let waits =
+                        writes == Writes::Open && roll.planned.as_ref().is_some_and(transfers);
+                    let ready = roll.volume_read && observed && counted && !waits;
                     #[cfg(test)]
                     let ready = ready
                         && !(super::roll_tests::planted(super::roll_tests::Plant::SealedGate)
@@ -1052,7 +1283,14 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let (Some(input), Some(planned)) = (input, roll.planned.as_mut()) else {
                 continue;
             };
-            let step = planned.step(input);
+            let step = match planned.step(input) {
+                // When the latest view lacks an enrolled pair for the standby's live attach, the roll redirects
+                // `Resume::Target` to `Resume::Standby`.
+                Step::Resume(Resume::Target) if !roll.standby_enrolled => {
+                    Step::Resume(Resume::Standby)
+                }
+                step => step,
+            };
             if let Some(exit) = self.perform(roll, step, owner, now) {
                 return Some(exit);
             }
@@ -1182,11 +1420,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 *roll = Roll {
                     roll_deadline: roll.roll_deadline,
                     least_us: roll.least_us,
+                    spaced: roll.spaced,
                     start_at: now.saturating_add(self.periods.view_us),
                     attempt: roll.attempt,
                     certifying: roll.certifying,
                     volume_read: roll.volume_read,
                     standby_enrolled: roll.standby_enrolled,
+                    stated: roll.stated,
                     seen: roll.seen,
                     requests: roll.requests,
                     ledger,
@@ -1208,6 +1448,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         target: crate::failover::records::Host,
         now: u64,
     ) -> Option<Exit> {
+        let own = own_limits(owner);
         #[cfg(test)]
         super::transfer_tests::boundary();
         #[cfg(test)]
@@ -1238,6 +1479,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 read,
                 outgoing: Outgoing::of(owner.tenure()),
                 target,
+                own,
             },
             (_, gate) => {
                 self.standby = gate;
@@ -1362,6 +1604,24 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
 /// Whether `planned` transfers the shard to another host.
 fn transfers(planned: &Planned) -> bool {
     matches!(planned.kind(), ExitKind::Transfer { .. })
+}
+
+/// `None` where the latest complete view read no stated pair of the standby, or the owner's storage is not live or
+/// holds no block-write encoding.
+fn limits_read<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    roll: &Roll,
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Option<Limits> {
+    let (host, stated) = roll.stated?;
+    let own = own_limits(owner)?;
+    Some(Limits { own, host, stated })
+}
+
+fn own_limits<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Option<crate::failover::records::StatedLimits> {
+    let storage = owner.storage();
+    storage.stated_limits(storage.block_write()?)
 }
 
 /// Withdraws the authority for `Cause::Planned`. `Err` carries the exit [`serve::ended`] names when an earlier cause

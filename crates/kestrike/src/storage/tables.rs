@@ -29,6 +29,9 @@
 //! unmarked word per summary bit. The waiting bitmap holds one bit per
 //! slot beside the retired bitmap, set and cleared under the gate by
 //! service for the retired slots its retired pass leaves unvisited. The
+//! order links the retired slots whose position names a suffix block
+//! through their records' `prev` words, from the pool state's `order`
+//! pair, in the order of their retirements. The
 //! parked-slot bitmap holds one atomic
 //! bit per slot, set by a park after its exchange sets the slot's
 //! abandonment flag and cleared by the gate holder that absorbs or returns
@@ -60,10 +63,11 @@ use super::extent::{
 use super::free::{self, FreeSlots};
 use super::gate::{Gate, GateError, GateGuard};
 use super::held::Held;
+use super::kept::{Kept, PLACE_WORDS};
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
-use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, Queue};
+use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
 use super::recovery::{JournalHold, JournalWords, NO_RECORD};
@@ -169,8 +173,8 @@ pub(crate) struct PoolState {
     pub pass_earliest: u32,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
-    /// The durable prefix the waiting set's marks were made under.
-    pub waiting_under: u64,
+    /// The first and the last slot of the order, or [`POLICY_NONE`] for an empty order.
+    pub order: (u32, u32),
 }
 
 impl PoolState {
@@ -338,10 +342,9 @@ pub(crate) struct TableImage {
     retired_summary: Field<u64>,
     /// The waiting set: one bit per slot, set under the gate by service's
     /// retired pass, while admission is open, for a retired slot that no
-    /// right or anchor holds and whose position lies outside the durable
-    /// prefix the pass loaded. The pass leaves a marked slot
-    /// unvisited, and a service call that loads another prefix or finds
-    /// admission closed clears every mark before its pass.
+    /// right or anchor holds and whose position lies at or above
+    /// `Walk::under`. The retired pass skips a marked slot, and the call that
+    /// takes the slot from the order's head clears its mark.
     waiting: Field<u64>,
     /// One bit per slot, set by a park once its exchange flagged the slot
     /// and cleared by the gate holder that absorbs or returns the park, or
@@ -440,6 +443,8 @@ pub struct TableInventory {
     pub versions: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
+    /// Offset and word count of the kept-bytes table, with [`PLACE_WORDS`] words per place.
+    pub kept: (usize, usize),
     /// Offset and count of the headroom watermark record.
     pub watermarks: (usize, usize),
     /// Offset and count of the sequence arena's list record.
@@ -607,17 +612,18 @@ impl Tables<'_> {
         restored
     }
 
-    /// Stores the longest free run as the run bound. A hold that returns
-    /// units to the allocator must call this after the return, so the run
-    /// bound covers the runs the return lengthened. Any other gate holder may
-    /// call it to lower a bound that claims left above the longest run.
+    /// Stores the allocator's [`run_bound`](super::extent::ExtentAllocator::run_bound),
+    /// the longest free run on a volume of one part, as the run bound. A hold
+    /// that returns units to the allocator must call this after the return,
+    /// so the run bound covers the runs the return lengthened. Any other gate
+    /// holder may call it to lower a bound that claims left above it.
     #[inline(always)]
     pub(crate) fn bound_runs(&mut self) {
-        let longest = self.extents().longest_free_run();
+        let longest = self.extents().run_bound();
         self.store_run_bound(longest);
     }
 
-    /// `longest` must equal the longest free run this hold observed.
+    /// `longest` must be the allocator's run bound as this hold read it.
     #[inline(always)]
     pub(crate) fn store_run_bound(&mut self, longest: u64) {
         // SAFETY: as for `PoolAccess::tables`; the record holds only atomics.
@@ -635,6 +641,18 @@ impl Tables<'_> {
     pub(crate) fn publish_payload(&mut self, payload: usize) {
         if self.extents().publish(payload).is_err() {
             panic!("the raw-byte ledger holds fewer reserved bytes than a filling slot names");
+        }
+    }
+
+    /// Counts the record of `slot` in, at the slot's completion or at the
+    /// retirement of a filling slot, whose write can still stand at the
+    /// device: a slot of one extent was counted out in the part of that
+    /// extent's first unit when it was installed, and a slot of several
+    /// extents was not counted.
+    #[inline(always)]
+    pub(crate) fn record_in(&mut self, slot: usize) {
+        if let Held::Direct(locator) = self.held(slot) {
+            self.extents().record_in(locator.start_unit());
         }
     }
 
@@ -740,15 +758,30 @@ impl Tables<'_> {
         (self.extents().ledger().free / IO_UNIT) as u64
     }
 
-    #[inline(always)]
+    #[cfg(test)]
     pub(crate) fn longest_free_run(&mut self) -> u64 {
         self.extents().longest_free_run()
+    }
+
+    #[inline(always)]
+    pub(crate) fn longest_part_run(&mut self) -> u64 {
+        self.extents().longest_part_run()
     }
 
     /// Free units in whole charges of the largest admitted object's first extent, as [`ExtentAllocator::placeable`] counts them; at most [`free_units`](Self::free_units).
     #[inline(always)]
     pub(crate) fn placeable_units(&mut self) -> u64 {
         self.extents().placeable()
+    }
+
+    #[inline(always)]
+    pub(crate) fn short_units(&mut self, below: u64) -> u64 {
+        self.extents().short_units(below)
+    }
+
+    #[inline(always)]
+    pub(crate) fn late_units(&mut self) -> u64 {
+        self.extents().late_units()
     }
 
     #[inline(always)]
@@ -767,8 +800,8 @@ impl Tables<'_> {
 
     /// Unmarks `slot`, whose state the caller just moved out of `Retired`.
     /// The slot carries no waiting mark: a marked slot leaves the retired
-    /// set only through a visit, and the retired pass visits it after
-    /// [`clear_waiting`](Self::clear_waiting).
+    /// set only through a visit, and service visits it after
+    /// [`unorder`](Self::unorder) cleared its mark.
     #[inline(always)]
     pub(crate) fn unmark_retired(&mut self, slot: usize) {
         let word = slot / 64;
@@ -825,33 +858,66 @@ impl Tables<'_> {
     }
 
     /// Marks retired `slot` in the waiting set: admission is open, no right
-    /// or anchor holds the slot and its position lies
-    /// outside the durable prefix the marks are made under, so service's
-    /// retired pass leaves it unvisited until
-    /// [`clear_waiting`](Self::clear_waiting).
+    /// or anchor holds the slot and its position lies at or above
+    /// `Walk::under`, so service's retired pass skips it until
+    /// [`unorder`](Self::unorder) takes it from the order's head. The slot
+    /// stands in the order: its position names a block.
     #[inline(always)]
     pub(crate) fn mark_waiting(&mut self, slot: usize) {
         self.waiting[slot / 64] |= 1 << (slot % 64);
         self.state.waiting += 1;
     }
 
-    /// Clears every mark of the waiting set and records `prefix` as the
-    /// durable prefix later marks are made under. A marked slot has no
-    /// owner, right or anchor, so only a visit of the retired pass returns
-    /// it and it stays retired until then; the bitmap words the retired
-    /// summary marks therefore hold every mark.
-    pub(crate) fn clear_waiting(&mut self, prefix: u64) {
-        if self.state.waiting != 0 {
-            for (group, &summary) in self.retired_summary.iter().enumerate() {
-                let mut words = summary;
-                while words != 0 {
-                    self.waiting[64 * group + words.trailing_zeros() as usize] = 0;
-                    words &= words - 1;
-                }
+    /// Whether the waiting set marks `slot`.
+    #[inline(always)]
+    pub(crate) fn waits(&self, slot: usize) -> bool {
+        self.waiting[slot / 64] >> (slot % 64) & 1 == 1
+    }
+
+    /// Appends `slot`, retired in the caller's hold with a position that names a suffix block, to the order. A
+    /// retirement reads its position from a word that only grows, under the pool gate, so the order's positions
+    /// never fall from its head to its tail. The slot left its policy list in the same hold, so its `prev` link
+    /// is free and holds the next slot of the order.
+    #[inline(always)]
+    pub(crate) fn order(&mut self, slot: usize) {
+        let (head, tail) = self.state.order;
+        debug_assert_eq!(self.records[slot].prev(), POLICY_NONE);
+        match tail {
+            POLICY_NONE => self.state.order = (slot as u32, slot as u32),
+            tail => {
+                self.records[tail as usize].set_prev(slot as u32);
+                self.state.order = (head, slot as u32);
             }
-            self.state.waiting = 0;
         }
-        self.state.waiting_under = prefix;
+    }
+
+    /// The order's first slot: the retired slot whose position is the lowest of those that name a block and that
+    /// no call took out.
+    #[inline(always)]
+    pub(crate) fn ordered(&self) -> Option<usize> {
+        let (head, _) = self.state.order;
+        (head != POLICY_NONE).then_some(head as usize)
+    }
+
+    /// Takes `slot`, the order's first, out of the order, clears its link and its waiting mark, and returns whether
+    /// the waiting set marked it.
+    #[inline(always)]
+    pub(crate) fn unorder(&mut self, slot: usize) -> bool {
+        let (head, tail) = self.state.order;
+        debug_assert_eq!(head as usize, slot, "a slot taken from inside the order");
+        let next = self.records[slot].prev();
+        self.records[slot].set_prev(POLICY_NONE);
+        self.state.order = match next {
+            POLICY_NONE => (POLICY_NONE, POLICY_NONE),
+            next => (next, tail),
+        };
+        let (word, bit) = (slot / 64, 1u64 << (slot % 64));
+        let marked = self.waiting[word] & bit != 0;
+        if marked {
+            self.waiting[word] &= !bit;
+            self.state.waiting -= 1;
+        }
+        marked
     }
 
     /// The allocator root preserves the initializing configuration's [`TableImage::places`] value across restores.
@@ -961,7 +1027,15 @@ impl TableImage {
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
+        let kept = layout.field::<AtomicU64>(
+            (volume.kept_tails.checked_mul(PLACE_WORDS)).ok_or(ControlLayoutOverflow)?,
+        )?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
+        debug_assert_eq!(
+            steps.gap::<AtomicU64>(watermarks.offset()).len(),
+            kept.len(),
+            "the kept-bytes table fills the bytes between the steps and the watermarks"
+        );
         let block_lists = layout.field::<ArenaLists>(1)?;
         layout.align_to(LINE)?;
         let roots = volume.block_roots;
@@ -1038,6 +1112,7 @@ impl TableImage {
             generations: entry(self.generations),
             versions: entry(self.versions),
             steps: entry(self.steps),
+            kept: entry(self.kept_field()),
             watermarks: entry(self.watermarks),
             block_lists: entry(self.block_lists),
             block_words: entry(self.block_words),
@@ -1045,18 +1120,18 @@ impl TableImage {
         }
     }
 
-    /// `places` selects the allocation policy: 1 enables address-ordered placement, for a volume whose
-    /// `write_join` is nonzero. Such a volume joins adjacent payload writes into one
-    /// device command, so the allocator places extents in address order. Plain eviction selects members in queue order,
-    /// and a warm load links the members by extent start.
+    /// Address-ordered placement lets the volume combine adjacent payload writes into device commands of at most
+    /// `write_join` bytes each.
     pub(crate) fn places(config: &ValidatedConfig) -> u64 {
-        u64::from(config.volume().write_join > 0)
+        let volume = config.volume();
+        u64::from(volume.write_join > 0 && !volume.best_fit)
     }
 
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
     /// with one free run covering the volume, address-ordered when
-    /// [`places`](Self::places) is nonzero.
+    /// [`places`](Self::places) is nonzero, and with one free run a part
+    /// when [`ValidatedConfig::payload_parts`] gives several parts.
     ///
     /// # Safety
     ///
@@ -1084,7 +1159,7 @@ impl TableImage {
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
                 waiting: 0,
-                waiting_under: 0,
+                order: (POLICY_NONE, POLICY_NONE),
             });
             self.extent_root.init(control, |_| ExtentRoot::default());
             self.extent_space.init(control, |_| 0);
@@ -1111,6 +1186,10 @@ impl TableImage {
             let places = Self::places(config);
             if places != 0 {
                 extents.place_in_order(places);
+            }
+            let parts = config.payload_parts();
+            if parts > 1 {
+                extents.place_in_parts(parts);
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);
@@ -1149,6 +1228,7 @@ impl TableImage {
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
+            self.kept_field().init(control, |_| AtomicU64::new(0));
             self.watermarks.init(control, |_| volume.maintenance);
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
@@ -1271,6 +1351,20 @@ impl TableImage {
     pub(crate) unsafe fn steps<'a>(&self, control: &'a Mapping) -> &'a [AtomicU64] {
         // SAFETY: initialization constructs atomics, and every borrow of the steps table is shared.
         unsafe { self.steps.as_slice(control) }
+    }
+
+    #[inline(always)]
+    fn kept_field(&self) -> Field<AtomicU64> {
+        self.steps.gap(self.watermarks.offset())
+    }
+
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn kept<'a>(&self, control: &'a Mapping) -> Kept<'a> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        Kept(unsafe { self.kept_field().as_slice(control) })
     }
 
     /// The parked-slot bitmap, readable and writable without the gate.

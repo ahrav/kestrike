@@ -22,6 +22,9 @@ use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, run};
 use super::cell_form;
+pub(in crate::storage::device::spdk::hardware_tests) use super::measure_tests::{
+    acquired_once_free, lifecycle_once_free,
+};
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, CutSpan, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH,
@@ -297,7 +300,7 @@ impl<'a> CellRig<'a> for Hooked<'a, '_> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 

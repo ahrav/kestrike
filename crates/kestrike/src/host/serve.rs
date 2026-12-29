@@ -96,14 +96,15 @@ use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
 use crate::net::{
-    Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
+    Blockers, Bundle, Datagrams, DrainStage, Handoff, Keys, Owner, OwnerConfig, PacketPool,
+    Shutdown,
 };
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Counts, Disk, EngineBudget, FormatId, HostGrant, Labeled, LoadCause,
-    LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
-    RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, CaptureError, Counts, Disk, EngineBudget, FormatId, HostGrant, Labeled,
+    LoadCause, LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES,
+    Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -123,6 +124,7 @@ pub struct Endpoint<'k, 'm, 'a, T> {
     pub keys: Keys<'k>,
     pub transport: T,
     pub receive: &'m PacketPool<'a>,
+    pub body_check_cpus: Vec<usize>,
 }
 
 /// The custody a failed [`bring_up`] returns. The caller stops a `Driver` directly, a `Volume` after its quiesced
@@ -550,12 +552,16 @@ struct Progress {
     until_us: Option<u64>,
 }
 
+pub(super) fn progress_until(started_us: Option<u64>) -> Option<u64> {
+    started_us.map(|started| started.saturating_add(PROGRESS_US))
+}
+
 impl Progress {
     fn behind(started_us: Option<u64>) -> Self {
         Self {
             done: 0,
             due_us: started_us.map_or(0, |started| started.saturating_add(STATUS_US)),
-            until_us: started_us.map(|started| started.saturating_add(PROGRESS_US)),
+            until_us: progress_until(started_us),
         }
     }
 
@@ -673,7 +679,12 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             }
         }
         // A load that restored no binding reaches `Live` here; one that restored bindings reaches `Replaying`.
-        let replay = owner.begin_replay(owner.storage().feed_contract(), 0);
+        let feed = owner.storage().feed_contract();
+        let read = (records.as_deref()).and_then(|records| enrollment(records, owner.tenure()));
+        let replay = match read {
+            Some(read) => owner.begin_replay_under(read, feed, 0),
+            None => owner.begin_replay(feed, 0),
+        };
         if replay == Ok(Readiness::Replaying) {
             if closed(owner) {
                 return Rising::Initializing;
@@ -733,12 +744,12 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     else {
         return held;
     };
-    let id = match nonce_from(os_entropy) {
-        Ok(id) => FormatId(id),
-        Err(error) => return formatted(owner.format_from(|_| Err(error))),
+    let Ok(id) = nonce_from(os_entropy) else {
+        owner.format_undrawn();
+        return Formatted::Refused;
     };
     if records
-        .write_label(owner.tenure(), id, LabelState::Pending)
+        .write_label(owner.tenure(), FormatId(id), LabelState::Pending)
         .is_err()
     {
         return held;
@@ -747,10 +758,10 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     if planted(Plant::FormatDrawsItsOwnId) {
         return formatted(owner.format_from(os_entropy));
     }
-    formatted(owner.format_from(|bytes| {
-        *bytes = id.0;
-        Ok(())
-    }))
+    match records.enrolled() {
+        Some(read) => formatted(owner.format_under(read)),
+        None => held,
+    }
 }
 
 /// `commit_label` commits a pending label before `Live` when `owner.volume_format_id()` matches the label's ID.
@@ -927,6 +938,7 @@ where
         keys,
         transport,
         receive,
+        body_check_cpus,
     } = endpoint;
     let fault = |text: String, custody| {
         Box::new(Unbrought {
@@ -1014,7 +1026,9 @@ where
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
+        let get_bytes = shaped.and_then(|shaped| shaped.get_bytes);
         let later = Volume::shape_ahead(storage, arena, &disk, counts.depth())
+            .map(|shape| crate::storage::ReadShape { get_bytes, ..shape })
             .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
             .and_then(|charges| charges.total());
         let later = later.unwrap_or(0).saturating_add(budget.later());
@@ -1042,6 +1056,7 @@ where
     // the owner's start below.
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
+        volume.bound_gets(shaped.get_bytes);
     }
     let issued = storage
         .issue_cache()
@@ -1081,6 +1096,14 @@ where
             ));
         }
     };
+    if !body_check_cpus.is_empty()
+        && let Err(error) = owner.check_bodies_on(&body_check_cpus, budget)
+    {
+        return Err(fault(
+            format!("body checks: {error}"),
+            Custody::Owner(Box::new(owner)),
+        ));
+    }
     if owner.install_coverage(fencing).is_err() {
         return Err(fault(
             "coverage: the owner refused the tenure's fencing".to_owned(),
@@ -1412,16 +1435,18 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut closed_at = 0;
+    let (mut closed_at, mut left_us) = (0, patience_us);
     let mut drains = contain(|| {
-        closed_at = now();
+        let from = now();
+        closed_at = seal(&mut owner, from, &mut now, patience_us / 2);
+        left_us = patience_us.saturating_sub(closed_at.saturating_sub(from));
         owner.close(closed_at);
     })
     .is_ok();
     while drains && owner.blockers().is_some() {
         drains = contain(|| {
             let at = now();
-            let waits = at.saturating_sub(closed_at) <= patience_us;
+            let waits = at.saturating_sub(closed_at) <= left_us;
             if waits {
                 owner.poll(at);
             }
@@ -1430,6 +1455,47 @@ where
         .unwrap_or(false);
     }
     owner.shutdown()
+}
+
+fn seal<'s, 'a, 'm, P, D, T>(
+    owner: &mut Owner<'s, 'a, 'm, P, D, T>,
+    from: u64,
+    now: &mut impl FnMut() -> u64,
+    patience_us: u64,
+) -> u64
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    let mut at = from;
+    while at.saturating_sub(from) <= patience_us && writes(owner, at) {
+        let owed = owner.storage().with_suffix_counted(|log| {
+            log.seal();
+            log.backlog(|| None)
+                .is_some_and(|backlog| backlog.blocks > 0)
+        });
+        match owed {
+            Ok(true) | Err(CaptureError::Unavailable) => {}
+            Ok(false) | Err(_) => break,
+        }
+        owner.drain(DrainStage::Mutations, at);
+        owner.poll(at);
+        at = now();
+    }
+    at
+}
+
+fn writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    at: u64,
+) -> bool {
+    !owner.poisoned()
+        && !owner.lost()
+        && !owner.closing()
+        && matches!(owner.authority_state(), State::Serving)
+        && (owner.window_basis() != Some(Basis::Record) || owner.record_window_open(at))
+        && matches!(owner.volume_metadata_outcome(), MetadataOutcome::Open)
 }
 
 /// The names of the recovery phases in a [`recovery_line`], in phase order.
@@ -1448,7 +1514,7 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
 /// ```text
 /// recovery g <g> a <a> <phase> <start>..<end> operations <n> rows <n> ... installed <n> omitted <n>
 /// failed-units <n> unread-units <n> suffix-damage <n> suffix-tails <n> suffix-dropped <n> suffix-unread <n>
-/// slot-superseded <n> slot-withheld <n>
+/// slot-superseded <n> slot-withheld <n> failed-reads <n> failed-read-units <unit>,<unit>...
 /// ```
 ///
 /// on one line. `(g, a)` is the tenure. The phases follow in the order initialization, adoption, replay,
@@ -1498,7 +1564,8 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let _ = write!(
         line,
         " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
-         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {}",
+         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} failed-reads {} \
+         failed-read-units {}",
         warm.installed,
         warm.omitted,
         warm.expired,
@@ -1509,7 +1576,9 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.suffix_dropped,
         warm.suffix_unread,
         warm.slot_superseded,
-        warm.slot_withheld
+        warm.slot_withheld,
+        warm.failed_reads.count(),
+        warm.failed_reads
     );
     line
 }

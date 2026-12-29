@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 87 |
+| Revision | 93 |
 | Status | DRAFT |
-| Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
+| Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. For step 3, the hand-over of the host directory to each host agent of the zone and the reading of the version each agent holds: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, and for the start of its stopped instance in that step's Deviation, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the volume's row ahead of that start, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. For step 3, the hand-over of the host directory to each host agent of the zone and the reading of the version each agent holds: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
@@ -146,7 +146,8 @@
   `entries.serving` `serving` at the record's tenure, an `Abandon` of its action or no `Abandon`, do not stop, start
   or reboot the old host's instance: the target
   of a handoff completes its recovery by preempting the old host's registration, and its restart refuses `unheld`
-  and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3).
+  and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3). The start of an
+  instance that is stopped already goes by [RB-handoff](RB-handoff.md) step 4's Deviation.
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
@@ -365,7 +366,8 @@
   replaces `status.json` at each publication, so you can miss that tick's document: take the first document you read
   of the same run whose `tick` is at least two above the number you read, and record its `observed_us`. Then wait for
   the document of a later tick of the same run whose `observed_us` is
-  more than the full fresh window (`report_period_us` times `fresh_periods` of `{config}`) above the recorded one.
+  more than the full fresh window above the recorded one: `report_period_us` times `fresh_periods` of `{config}`, 3
+  periods where the file states none. The run's first line prints that window in microseconds as `windows: fresh=`.
   Two whole ticks of the service then stand behind the last report: by the first the loop read it, and by the second
   the loop no longer reads the host live on it and has left every survey that did. The fresh window counts in both
   cases, also while the agent keeps running, since its later publications can fail. Where the documents are of two
@@ -435,13 +437,44 @@
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
   (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it,
   the flip refuses it, and the retired row is no evidence of a lost disk, so that shard would have no owner that can act
-  for as long as the instance stands; do not retire the host. Where the stop was the supervisor's, undo it so that
+  for as long as the instance stands; do not retire the host. Once the host reads `retired`, the documents read such a
+  shard as they read it before the edit. Under the warm-up hold its row reads `Protected` with no blocker and its
+  `class` turns from `Silent` to `Fresh`; outside the hold its row reads `LossUnconfirmed` with the class `Blocked`,
+  which `shard-blocked` has counted since the hold ended. `part.needs.fresh` counts shards of shared reach alone,
+  and each row of the catalog reads a count or a blocker, so the record reads of the Target proof are the one proof
+  of this state, ahead of the edit and behind it. Where the stop was the supervisor's, undo it so that
   the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. Where the stop was the instance's and
-  the record states shared reach, leave the instance stopped: on the kernel's driver a stopped holder's registration
-  was gone at that host's next start, and the owner's restart then refuses `unheld` and parks, with no code that
-  opens the shard ([RB-handoff](RB-handoff.md) step 3). The loop reads the stopped host lost once its stop has stood
+  the record states shared reach, the instance's start is the shard's way back, behind three reads: the shard
+  record still names the old host owner; in the record of the shard's active volume the old host's latest
+  `event:` line reads the kind `attach`; and
+  `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>` lists the
+  old host's instance under `Attachments` with
+  `State` `attached`. The start waits while another shard
+  holds it: one that moved off the stopped host and whose new owner does not serve yet, or one of `Instance`
+  reach that the host owns, as [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4's Deviation
+  states.
+  Where the three hold, start the instance so that the host's processes start again. The
+  boot returns the volume's controller to the kernel's driver, so the owner's restart waits for the bind: the
+  unit of [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes it for the one state directory that it
+  serves, where it is enabled and its run exits 0; a person makes every other bind as that section states, with
+  the owner's service stopped until the bind has returned. A restart ahead of the bind refuses `driver` and
+  holds, the next
+  one behind it goes on, and that hold is no fault of the device. The owner's restart then meets its own
+  registration as the holder or, where a takeover by this host or a transfer to it stopped ahead of its preempt,
+  the earlier owner's, which it preempts; it takes the next tenure by its own bump and opens warm, as
+  [RB-handoff](RB-handoff.md) step 4's Deviation states with the reading it rests on: four stops and starts of a
+  holder's instance on one volume, under the cache's own driver
+  ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). Then hand the shard off by step 2
+  and repeat this step, as behind the supervisor's stop. An owner's restart that reads nobody holding behind the
+  start parks, with no code that opens the shard: follow
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where no entry of the shard reads `serving`
+  behind the start, make the first two reads again: where the host's latest `event:` line reads another kind
+  than `attach`, the loop's fence came first, the restart parks with no entry in a report, and the standby's
+  takeover is the way. Where one of
+  the three reads fails, leave the
+  instance stopped. The loop reads the stopped host lost once its stop has stood
   for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record
   names or, where it names none, of a fresh host (`need-fresh`, behind `StandbyGate` on this tree). Escalate to
   `{escalation_owner}` with the shard record and the volume record, and with the old host's last accepted report:
@@ -564,8 +597,17 @@ For the shard of each role, the named host:
    host's latest publication alone and can pass over the first of the two. The shard record's standby naming
    the host proves that the planner counted it. A census entry naming the host proves that a reservation
    exists, which another writer can have made: it shows this loop's count only where the entry
-   stands at the shard record's target and the shard row reads `Enrolling` with no blocker, since the planner
-   takes no step for an entry at an earlier target, or for one whose row carries `NoEligibleHost`.
+   stands at the shard record's target and the shard row reads `Enrolling` with no blocker, since an entry at
+   an earlier target was reserved for a tenure the record has left, and the planner takes no step for one
+   whose row carries `NoEligibleHost`.
+   An entry at an earlier attempt of the record's owner does not show that the loop sent nothing: for a row
+   whose `need` reads `Standby` the planner reserves that entry again at the record's target and, on a tick
+   whose writes cover it, takes the host's next step behind that reservation (`Start::next` in
+   `failover/zone_loop/plan.rs`), and the row reads phase `Unreserved`, the state of its reservation, on each
+   tick whose plan holds that reservation. The host's attach entry in the active volume's record shows that the
+   attach was recorded, and the shard record's `standby:` line that the host was designated
+   ([reading a store record](README.md#reading-a-store-record)). Neither shows whether the attach request was
+   sent: the volume's attachment listing shows whether it landed.
    A report that holds no entry
    for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
@@ -624,7 +666,7 @@ For the shard of each role, the named host:
    case unless it matches an exception above or the restart diagnostic with `entries.recovery.store` `refused`
    instead of `unknown`;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
-   `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
+   `standbys_per_host_max` (read from `{config}`; 10 when the file leaves the default), where a standby role is a
    census entry that names it, or a record that names it standby while the shard's census entry names another host
    and it holds a live attach of that shard's active volume (read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does). A record that names it standby over an ended, detached,
@@ -740,13 +782,22 @@ For the shard of each role, the named host:
    debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event
    alone. It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
    of two reports of the host from one boot, the second of a later sequence, each with a known
-   `headroom.attachments` gauge and an entry of the volume; the second of two volume listings
-   `detach_settle_us` or more apart that both omit the host's instance on the volume; a survey that reads the
-   shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. A
-   sighting of the instance between the two listings, in a listing or in the replacement step's own read of the
-   volume's attachments, starts that pair again, and so does an attach request of that step that the control
-   plane does not refuse, whether it accepts it, answers it as already listed or leaves its outcome unknown; a
-   failed listing counts as no listing. The loop keeps its
+   `headroom.attachments` gauge and an entry of the volume; the second of two volume listings that both omit the
+   host's instance on the volume, read by two surveys of the loop whose times stand `detach_settle_us` or more
+   apart; a survey that reads the
+   shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. The
+   loop takes a survey's time once, ahead of the survey's reads, so the two listings themselves can stand closer
+   than `detach_settle_us` where the first survey ran long before it listed the volumes. A
+   sighting of the instance on the volume between the two listings, in a whole listing or in the rows that a
+   failed listing read, starts that pair again. The replacement step starts it again for the volume, whichever
+   host the debt charges: where the step's own read of the volume's attachments shows the instance of the host
+   that the volume's record names in its attach event, and where the control plane does not refuse the step's
+   attach request, whether it accepts it,
+   answers it as already listed or leaves its outcome unknown. A failed listing counts as neither of the two
+   listings, and neither does a whole listing whose rows of the volume do not show the host's instance and
+   cannot be read as one set of attachments: rows of the volume that disagree, a row with an identifier that is
+   no instance's, or a row that reads in use with no attachment. The
+   loop keeps its
    debts in memory and no record or status field shows one. For `debt_max_us` from its first survey a new loop
    also makes the restart read of ATTACH-DEBT, and while that read is owed it charges every host every
    attachment slot, which no status field shows: read this item on a document whose `observed_us - started_us`

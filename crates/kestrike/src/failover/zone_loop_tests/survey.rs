@@ -1280,7 +1280,11 @@ fn each_candidate_filter_excludes_its_host_and_names_its_blocker() {
         .collect();
     capped.census = census_of(&others);
     capped.listing.shards.extend((2..=7).map(shard_entry));
-    assert_eq!(blocker(&capped), (no_candidate, Some(Blocker::PerHostCap)));
+    let six = bounds_with(|config| config.standbys_per_host_max = 6);
+    assert_eq!(
+        state_of(&capped.plan_under(&six), 1),
+        (no_candidate, Some(Blocker::PerHostCap))
+    );
 
     let mut roles = Scene::standby_needs(1);
     roles
@@ -1430,6 +1434,119 @@ fn the_zone_host_hold_stops_new_attaches_and_keeps_recorded_ones() {
         1,
         "control: with the hold disabled a start appears"
     );
+}
+
+#[test]
+fn a_served_shard_whose_standby_is_gone_names_no_eligible_host_under_the_zone_host_hold() {
+    let scene = |named: bool, unknown: usize| {
+        let mut scene = hold_scene(unknown);
+        if named {
+            let active = lineage(&[(host(16), c_pair())]);
+            scene.shards[0] = records(1, OWNER, Some(16), active);
+            scene.verdicts.insert(16, HostEvidence::Lost);
+            let c = c_host().get();
+            let slots = [(0, 16), (1, c), (2, c), (3, 12)];
+            scene.census = census_of(&slots.map(|(at, host)| (scene.shards[at].record, host)));
+        }
+        scene
+    };
+    let start = |plan: &Plan| match state_of(plan, 1) {
+        (
+            ShardState::Enrolling {
+                need: Need::Standby,
+                phase: EnrollPhase::Unreserved,
+                host,
+            },
+            blocker,
+        ) => (host.get(), blocker),
+        other => panic!("{other:?}"),
+    };
+    for named in [true, false] {
+        let free = scene(named, 0).plan();
+        assert!(!free.holds.zone_host && !free.holds.operator, "{named}");
+        let (chosen, blocker) = start(&free);
+        assert_eq!(blocker, None, "{named}");
+        assert!(reserves(&free).contains(&(1, chosen)), "{named}");
+
+        let held = scene(named, 5).plan();
+        assert!(held.holds.zone_host && !held.holds.operator, "{named}");
+        assert!(reserves(&held).is_empty(), "{named}");
+        assert_eq!(
+            start(&held),
+            (chosen, Some(Blocker::NoEligibleHost)),
+            "{named}"
+        );
+
+        let mut stopped = scene(named, 0);
+        stopped.listing.zone_hold = true;
+        let stopped = stopped.plan();
+        assert!(
+            stopped.holds.operator && !stopped.holds.zone_host,
+            "{named}"
+        );
+        assert!(reserves(&stopped).is_empty(), "{named}");
+        assert_eq!(start(&stopped), (chosen, None), "{named}");
+    }
+}
+
+#[test]
+fn a_silent_standby_s_row_reads_standby_silent_under_the_zone_host_hold() {
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), volume_record())]);
+    let silent = BTreeSet::from([shard(1)]);
+    let start = |plan: &Plan| match state_of(plan, 1) {
+        (
+            ShardState::Enrolling {
+                need: Need::Standby,
+                phase: EnrollPhase::Unreserved,
+                host,
+            },
+            blocker,
+        ) => (host.get(), blocker),
+        other => panic!("{other:?}"),
+    };
+    let free = plan_silent(&scene, &silent);
+    assert!(!free.holds.zone_host && !free.holds.operator);
+    let (chosen, blocker) = start(&free);
+    assert_eq!(blocker, Some(Blocker::StandbySilent));
+    assert_eq!(reserves(&free), [(1, chosen)]);
+    for n in [14, 15, 17, 19, 20] {
+        scene.verdicts.insert(n, HostEvidence::Unknown);
+    }
+    let held = plan_silent(&scene, &silent);
+    assert!(held.holds.zone_host && !held.holds.operator);
+    assert!(reserves(&held).is_empty());
+    assert_eq!(start(&held).1, Some(Blocker::StandbySilent));
+}
+
+#[test]
+fn a_standby_start_the_full_window_stops_behind_a_cleared_zone_host_hold_reads_the_window_s_limit()
+{
+    use crate::failover::zone_loop::status::Limit;
+    let mut scene = Scene::standby_needs(1);
+    let bounds = bounds_with(|config| config.attach_starts_per_window = 1);
+    let full = BTreeMap::from([((shard(2), host(16), volume(2)), START)]);
+    let plan_with = |scene: &Scene, starts: &BTreeMap<(Shard, Host, VolumeId), u64>| {
+        plan_at(&scene.observation(), &bounds, START, starts, false)
+    };
+    let doubted = [14, 15, 17, 19, 20];
+    for n in doubted {
+        scene.verdicts.insert(n, HostEvidence::Unknown);
+    }
+    let held = plan_with(&scene, &full);
+    assert!(held.holds.zone_host && !held.holds.operator);
+    assert!(reserves(&held).is_empty());
+    assert_eq!(state_of(&held, 1).1, Some(Blocker::NoEligibleHost));
+    assert_eq!(held.shards[0].limit, None);
+    for n in doubted {
+        scene.verdicts.insert(n, HostEvidence::Live);
+    }
+    let cleared = plan_with(&scene, &full);
+    assert!(!cleared.holds.zone_host && !cleared.holds.operator);
+    assert!(reserves(&cleared).is_empty());
+    assert_eq!(state_of(&cleared, 1).1, None);
+    assert_eq!(cleared.shards[0].limit, Some(Limit::AttachStartsPerWindow));
+    let open = plan_with(&scene, &BTreeMap::new());
+    assert_eq!(reserves(&open).len(), 1, "control: a window with room");
 }
 
 #[test]
@@ -2763,7 +2880,10 @@ fn one_tick_reserves_a_host_up_to_its_limits_once_across_shards() {
     scene.census = census_of(&others);
     scene.listing.shards.extend((5..=9).map(shard_entry));
     scene.listing.host_roles_max = 64;
-    let bounds = bounds_with(|config| config.enroll_inflight_max = 64);
+    let bounds = bounds_with(|config| {
+        config.enroll_inflight_max = 64;
+        config.standbys_per_host_max = 6;
+    });
     let plan = scene.plan_under(&bounds);
     assert_eq!(reserves(&plan), [(1, 12)]);
 }
@@ -2977,8 +3097,9 @@ fn census_entries_of_shards_outside_the_directory_count_against_host_limits() {
         .map(|n| (shard_record(n, OWNER, None), 12))
         .collect();
     capped.census = census_of(&others);
+    let six = bounds_with(|config| config.standbys_per_host_max = 6);
     assert_eq!(
-        state_of(&capped.plan(), 1),
+        state_of(&capped.plan_under(&six), 1),
         (ShardState::NoCandidate, Some(Blocker::PerHostCap))
     );
     let mut outside = Scene::standby_needs(1);
@@ -4501,8 +4622,10 @@ fn a_limit_keeps_a_stale_slot_of_a_live_incumbent() {
         let plan = scene.plan_under(&bounds_with(|config| config.enroll_inflight_max = 1));
         assert_eq!(plan.inflight, 1);
         if live_open(scene) {
+            assert_eq!(plan.withholds.get(&shard(1)), Some(&true));
             let wide = scene.plan_under(&bounds_with(|config| config.enroll_inflight_max = 2));
             assert!(reserves(&wide).contains(&(1, 16)), "{:?}", wide.steps);
+            assert_eq!(wide.withholds.get(&shard(1)), Some(&false));
         }
         plan
     });
@@ -4648,6 +4771,70 @@ fn in_flight_steps_order_by_need_then_shard() {
         })
         .collect();
     assert_eq!(recorded, [(2, 14), (1, 12), (3, 16)]);
+}
+
+#[test]
+fn reservations_that_bring_a_step_stand_behind_the_fresh_needs_steps_and_ahead_of_the_standby_needs()
+ {
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume_record()),
+        unattached(2, 13, Some(15), volume_record()),
+        records(3, OWNER, None, volume_record()),
+    ]);
+    scene.verdicts.insert(13, HostEvidence::Lost);
+    scene.verdicts.insert(15, HostEvidence::Lost);
+    let slots = [
+        (scene.shards[0].record, 12),
+        (shard_record(2, 13, None), 14),
+        (scene.shards[2].record, 16),
+    ];
+    scene.census = census_of(&slots);
+    scene.shards[0].record.attempts = 2;
+    scene.shards[2].record.attempts = 2;
+    let plan = scene.plan();
+    let steps: Vec<(&str, u32, u64, u32)> = (plan.steps.iter())
+        .map(|step| match *step {
+            Step::Reserve {
+                shard,
+                host,
+                target,
+            } => ("reserve", shard.get(), host.get(), target.attempts),
+            Step::RecordAttach {
+                shard,
+                host,
+                target,
+            } => ("record", shard.get(), host.get(), target.attempts),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let expected = [
+        ("record", 2, 14, 1),
+        ("reserve", 1, 12, 2),
+        ("reserve", 3, 16, 2),
+        ("record", 1, 12, 2),
+        ("record", 3, 16, 2),
+    ];
+    assert_eq!(steps, expected);
+    let kinds = |writes: u32| {
+        let bounds = bounds_with(|config| config.writes_per_tick = writes);
+        let plan = scene.plan_under(&bounds);
+        let kind = |step: &Step| match *step {
+            Step::Reserve { shard, .. } => ("reserve", shard.get()),
+            Step::RecordAttach { shard, .. } => ("record", shard.get()),
+            other => panic!("{other:?}"),
+        };
+        plan.steps.iter().map(kind).collect::<Vec<_>>()
+    };
+    let alone = [("record", 2), ("reserve", 1), ("reserve", 3)];
+    assert_eq!(
+        kinds(3),
+        alone,
+        "three writes cover the three steps and no fourth"
+    );
+    let one = [("record", 2), ("reserve", 1), ("record", 1), ("reserve", 3)];
+    assert_eq!(kinds(4), one, "a fourth write covers shard 1's step");
+    let both = expected.map(|(kind, shard, ..)| (kind, shard));
+    assert_eq!(kinds(5), both, "a fifth write covers shard 3's step");
 }
 
 /// The zone host hold needs more lost or unknown hosts than the largest partition holds, counted over the hosts
@@ -5464,16 +5651,20 @@ fn a_named_standby_s_listed_attach_fails_at_the_bound_through_an_unread_listing_
 }
 
 #[test]
-fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
-    let at_attempt = |attempts: u32| {
+fn a_reservation_at_a_later_attempt_keeps_the_slot_s_clock_and_a_new_tenure_or_attach_starts_it_again()
+ {
+    let at = |generation: u64, attempts: u32| {
         let record = ShardRecord {
+            generation: ShardGeneration::new(generation).unwrap(),
             attempts,
             ..shard_record(1, OWNER, None)
         };
         census_of(&[(record, 12)])
     };
+    let first_generation = record().generation.get();
+    let at_attempt = |attempts: u32| at(first_generation, attempts);
     // A new live attach for host 12 restarts the slot's clock even when the census target stays the same.
-    for replaced in [false, true] {
+    for (replaced, moved) in [(false, false), (false, true), (true, false)] {
         let enrolled = lineage(&[(host(12), c_pair())]);
         let mut scene = Scene::new(vec![records(1, OWNER, None, enrolled)]);
         scene.shards[0].active.volume = volume(1);
@@ -5483,7 +5674,7 @@ fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
         let mut failed =
             |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
         let first = [0, stuck_us].map(|at_us| failed(&scene, at_us));
-        assert_eq!(first, [0, 0], "{replaced}");
+        assert_eq!(first, [0, 0], "{replaced} {moved}");
         if replaced {
             let active = &mut scene.shards[0].active;
             let old = active.live(host(12)).unwrap();
@@ -5492,12 +5683,16 @@ fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
             events.find(|event| event.seq == old).unwrap().kind = EventKind::Gone;
             live_attach(active, 12, true);
             assert_ne!(active.live(host(12)), Some(old));
+        } else if moved {
+            scene.census = at(first_generation + 1, 1);
         } else {
             scene.census = at_attempt(2);
         }
         let again = [stuck_us + 1, 2 * stuck_us + 1, 2 * stuck_us + 2];
         let later = again.map(|at_us| failed(&scene, at_us));
-        assert_eq!(later, [0, 0, 1], "{replaced}");
+        let counted_on = !replaced && !moved;
+        let expected = if counted_on { [1, 1, 1] } else { [0, 0, 1] };
+        assert_eq!(later, expected, "{replaced} {moved}");
     }
 }
 
@@ -6773,8 +6968,113 @@ fn every_planned_step_carries_its_shard_record_target() {
         host: host(16),
         target: current,
     };
-    assert_eq!(plan.steps, [reserve]);
+    let record_attach = Step::RecordAttach {
+        shard: shard(1),
+        host: host(16),
+        target: current,
+    };
+    assert_eq!(plan.steps, [reserve, record_attach]);
     assert_eq!(plan.shards[0].target, Some(Target::of(&older)));
+    stale.verdicts.insert(OWNER, HostEvidence::Lost);
+    let plan = stale.plan();
+    let need = Need::Fresh;
+    assert!(
+        matches!(plan.shards[0].state, ShardState::Enrolling { need: held, .. } if held == need),
+        "{:?}",
+        plan.shards[0]
+    );
+    assert_eq!(plan.steps, [reserve]);
+    stale.verdicts.insert(OWNER, HostEvidence::Live);
+    stale.shards[0].record.generation = ShardGeneration::new(8).unwrap();
+    let reserve = Step::Reserve {
+        shard: shard(1),
+        host: host(16),
+        target: Target::of(&stale.shards[0].record),
+    };
+    assert_eq!(stale.plan().steps, [reserve]);
+    let former = ShardRecord {
+        owner: host(13),
+        attempts: 1,
+        ..stale.shards[0].record
+    };
+    stale.census = census_of(&[(former, 16)]);
+    assert_eq!(stale.plan().steps, [reserve], "a slot of another owner");
+}
+
+#[test]
+fn the_operator_hold_stops_the_attach_request_behind_a_reservation_at_a_later_attempt() {
+    let mut scene = hold_scene(0);
+    for held in &mut scene.shards[1..] {
+        held.record.attempts = 2;
+    }
+    scene.listing.zone_hold = true;
+    let plan = scene.plan();
+    assert!(plan.holds.operator && !plan.holds.zone_host);
+    let target = Target {
+        generation: record().generation,
+        owner: host(OWNER),
+        attempts: 2,
+    };
+    let c = c_host();
+    let reserve = |number: u32| Step::Reserve {
+        shard: shard(number),
+        host: c,
+        target,
+    };
+    let designate = Step::Designate {
+        shard: shard(2),
+        host: c,
+        target,
+    };
+    assert_eq!(
+        plan.steps,
+        [reserve(2), designate, reserve(3)],
+        "{:?}",
+        plan.steps
+    );
+}
+
+#[test]
+fn each_reservation_at_a_later_attempt_stands_ahead_of_every_step_that_follows_one() {
+    let mut scene = hold_scene(0);
+    for held in &mut scene.shards[1..] {
+        held.record.attempts = 2;
+    }
+    let plan = scene.plan();
+    let target = Target {
+        generation: record().generation,
+        owner: host(OWNER),
+        attempts: 2,
+    };
+    let reserve = |number: u32, host: Host| Step::Reserve {
+        shard: shard(number),
+        host,
+        target,
+    };
+    let c = c_host();
+    let expected = [
+        reserve(2, c),
+        reserve(3, c),
+        reserve(4, host(12)),
+        Step::Designate {
+            shard: shard(2),
+            host: c,
+            target,
+        },
+        Step::Attach {
+            shard: shard(3),
+            host: c,
+            target,
+        },
+        Step::RecordAttach {
+            shard: shard(4),
+            host: host(12),
+            target,
+        },
+    ];
+    assert_eq!(plan.steps[..6], expected, "{:?}", plan.steps);
+    assert_eq!(plan.steps.len(), 7, "{:?}", plan.steps);
+    assert!(matches!(plan.steps[6], Step::Reserve { shard: at, .. } if at == shard(1)));
 }
 
 #[test]
@@ -10392,10 +10692,11 @@ fn a_fresh_need_charged_on_a_live_attach_takes_no_start_credit() {
 /// FRESH-FIRST: a standby start the in-flight limit leaves out after a charge is judged by a hold that would stop it
 /// with a unit free. Host 12 holds a live attach of shard 2's volume, so no hold stops shard 2's fresh need and its
 /// charge takes the tick's one in-flight unit. Shard 1's candidate needs a new attach, which the operator hold and
-/// the zone host hold each withhold: shard 1's entry is released, the plan's steps are those of the same scene with
-/// a unit free, and shard 1 reads the blocker it has there, none, or `RestartHeld` once its owner's report matches a
-/// held restart. Control: with host 12 attached to shard 1's volume too, neither hold stops shard 1's start, the
-/// charged unit alone leaves it out, and shard 1 reads `CensusFull` ahead of `RestartHeld`.
+/// the zone host hold each withhold: shard 1's entry is released, the plan's steps are those of the same scene with a
+/// unit free, and shard 1 reads the blocker it has there: `NoEligibleHost` under the zone host hold and none under
+/// the operator hold, or `RestartHeld` under each once its owner's report matches a held restart. Control: with host
+/// 12 attached to shard 1's volume too, neither hold stops shard 1's start, the charged unit alone leaves it out, and
+/// shard 1 reads `CensusFull` ahead of `RestartHeld`.
 #[test]
 fn a_standby_start_a_hold_stops_at_the_in_flight_limit_reads_no_census_full() {
     let attach = |scene: &mut Scene, at: usize| {
@@ -10432,8 +10733,10 @@ fn a_standby_start_a_hold_stops_at_the_in_flight_limit_reads_no_census_full() {
             "operator {operator}: {:?}",
             plan.steps
         );
-        assert_eq!(state_of(&plan, 1).1, None, "operator {operator}");
+        let unplaced = (!operator).then_some(Blocker::NoEligibleHost);
+        assert_eq!(state_of(&plan, 1).1, unplaced, "operator {operator}");
         let free = scene.plan_under(&units(2));
+        assert_eq!(state_of(&free, 1).1, unplaced, "operator {operator}");
         assert_eq!(plan.steps, free.steps, "operator {operator}");
         scene.shards[0].held = true;
         let plan = scene.plan_under(&units(1));
@@ -10448,6 +10751,139 @@ fn a_standby_start_a_hold_stops_at_the_in_flight_limit_reads_no_census_full() {
             state_of(&plan, 1)
         );
     }
+}
+
+#[test]
+fn a_start_the_tick_s_census_refuses_reads_census_full_at_each_in_flight_limit() {
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    for (held, operator) in [(true, false), (false, true), (false, false)] {
+        let mut scene = Scene::new(vec![
+            records(1, OWNER, None, volume_record()),
+            records(2, 13, None, volume_record()),
+            records(3, 13, None, volume_record()),
+        ]);
+        scene.verdicts.insert(13, HostEvidence::Lost);
+        let live = (scene.shards[1].active).push(EventKind::Attach, host(12), ERA);
+        live.unwrap();
+        bind(&mut scene.shards[1].active, 12);
+        for n in [14, 15, 17, 19, 20].into_iter().filter(|_| held) {
+            scene.verdicts.insert(n, HostEvidence::Unknown);
+        }
+        scene.listing.zone_hold = operator;
+        for units in [1, 2] {
+            let plan = scene.plan_under(&bounds_with(|config| {
+                config.population_cap = 1;
+                config.enroll_inflight_max = units;
+            }));
+            let holds = plan.holds;
+            assert_eq!((holds.zone_host, holds.operator), (held, operator));
+            assert_eq!(reserves(&plan), [(2, 12)], "{holds:?}, units {units}");
+            for number in [1, 3] {
+                let at = format!("shard {number}, {holds:?}, units {units}");
+                assert_eq!(state_of(&plan, number), refused, "{at}");
+                let row = plan.shards.iter().find(|row| row.shard == shard(number));
+                assert_eq!(row.unwrap().limit, None, "{at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_silent_standby_s_row_reads_standby_silent_beside_a_census_the_tick_filled() {
+    let mut scene = Scene::new(vec![
+        records(1, 14, None, volume_record()),
+        records(2, OWNER, Some(13), volume_record()),
+    ]);
+    scene.verdicts.insert(14, HostEvidence::Lost);
+    let silent = BTreeSet::from([shard(2)]);
+    let under = |cap: usize, units: u32| {
+        let bounds = bounds_with(|config| {
+            config.population_cap = cap;
+            config.enroll_inflight_max = units;
+        });
+        plan_silent_under(&scene, &bounds, &silent, &[])
+    };
+    let room = under(2, 2);
+    let reserved: Vec<u32> = reserves(&room).iter().map(|&(at, _)| at).collect();
+    assert_eq!(reserved, [1, 2], "control: a census with room");
+    let (state, blocker) = state_of(&room, 2);
+    assert!(
+        matches!(state, ShardState::Enrolling { .. }),
+        "control: {state:?}"
+    );
+    assert_eq!(blocker, Some(Blocker::StandbySilent), "control");
+    for units in [1, 2] {
+        let plan = under(1, units);
+        let reserved: Vec<u32> = reserves(&plan).iter().map(|&(at, _)| at).collect();
+        assert_eq!(reserved, [1], "units {units}");
+        let named = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
+        assert_eq!(state_of(&plan, 2), named, "units {units}");
+        let row = plan.shards.iter().find(|row| row.shard == shard(2));
+        assert_eq!(row.unwrap().limit, None, "units {units}");
+        let mut observed = scene.observation();
+        let hosts = &mut observed.zone.as_mut().unwrap().hosts;
+        let named = hosts.iter_mut().find(|view| view.entry.host == host(13));
+        named.unwrap().unhealthy = 3;
+        let bounds = bounds_with(|config| {
+            config.population_cap = 1;
+            config.enroll_inflight_max = units;
+        });
+        let plan = plan_silent_of(&scene, &observed, &bounds, &silent, &[], &Moves::NONE, &[]);
+        let unhealthy = (ShardState::StandbyUnhealthy, Some(Blocker::StandbySilent));
+        assert_eq!(state_of(&plan, 2), unhealthy, "units {units}");
+    }
+}
+
+#[test]
+fn a_remembered_first_format_hold_reads_from_the_records_under_a_row_the_full_census_names() {
+    use crate::failover::zone_loop::plan::owner_hold;
+    let mut scene = Scene::new(vec![
+        records(1, 13, None, volume_record()),
+        records(2, OWNER, Some(14), volume_record()),
+    ]);
+    for lost in [13, 14] {
+        scene.verdicts.insert(lost, HostEvidence::Lost);
+    }
+    let active = &mut scene.shards[1].active;
+    let seq = active.live(host(OWNER)).expect("the owner's live attach");
+    let entry = active.events.iter_mut().find(|event| event.seq == seq);
+    entry.expect("the owner's entry").kind = EventKind::Ended;
+    scene.shards[1].entries.clear();
+    scene.shards[1].unformatted = true;
+    let hold = Some(Blocker::DeviceFailureHold);
+    let under = |cap: usize, units: u32| {
+        scene.plan_under(&bounds_with(|config| {
+            config.population_cap = cap;
+            config.enroll_inflight_max = units;
+        }))
+    };
+    let room = under(2, 2);
+    let (state, blocker) = state_of(&room, 2);
+    let fresh = matches!(
+        state,
+        ShardState::Enrolling {
+            need: Need::Fresh,
+            phase: EnrollPhase::Unreserved,
+            ..
+        }
+    );
+    assert!(fresh, "control: {state:?}");
+    assert_eq!(blocker, hold, "control: the row names the hold");
+    for units in [1, 2] {
+        let plan = under(1, units);
+        let reserved: Vec<u32> = reserves(&plan).iter().map(|&(at, _)| at).collect();
+        assert_eq!(reserved, [1], "units {units}");
+        let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+        assert_eq!(state_of(&plan, 2), refused, "units {units}");
+    }
+    assert_eq!(owner_hold(&scene.shards[1]), hold);
+    let holder = |entry: &mut VolumeEntry| entry.withdrawal = Some(Withdrawal::RecordedHolder);
+    scene.shards[1].entries = vec![owner_entry(2, holder)];
+    let recorded = Some(Blocker::RecordedHolderHold);
+    assert_eq!(owner_hold(&scene.shards[1]), recorded, "the owner's entry");
+    scene.shards[1].held = true;
+    let restart = Some(Blocker::RestartHeld);
+    assert_eq!(owner_hold(&scene.shards[1]), restart, "a held restart");
 }
 
 /// FRESH-FIRST: a standby start the in-flight limit leaves out after a charge is judged by the start window that
@@ -12322,8 +12758,8 @@ fn a_host_past_the_standby_limit_by_its_displaced_designations_reclaims_up_to_th
 }
 
 /// A re-reservation of the host's own census entry at a bumped target adds no entry, so the host's displaced
-/// designations do not count against it. Host 16 holds five entries, shard 1's at a stale target, and two
-/// designations whose census entries name host 12.
+/// designations do not count against it. Host 16 holds one entry fewer than the limit, shard 1's at a stale target,
+/// and two designations whose census entries name host 12.
 #[test]
 fn a_host_past_the_standby_limit_by_its_displaced_designations_re_reserves_its_own_entry() {
     let cap = bounds_with(|_| {}).config().standbys_per_host_max;
@@ -12351,8 +12787,8 @@ fn a_host_past_the_standby_limit_by_its_displaced_designations_re_reserves_its_o
     assert_eq!(reserves(&plan), [(1, 16)], "{:?}", plan.shards);
 }
 
-/// One plan holds a reclaim and a new entry for host 16 in either queue order. With four entries both fit under a
-/// limit of six. With five the reclaim takes the sixth and the new shard, whose best candidate is 16 through its
+/// One plan holds a reclaim and a new entry for host 16 in either queue order. With two entries fewer than the limit
+/// both fit. With one fewer the reclaim takes the last place and the new shard, whose best candidate is 16 through its
 /// live attach, reserves another host.
 #[test]
 fn a_reclaim_and_a_new_entry_of_one_host_share_the_standby_limit_in_either_order() {

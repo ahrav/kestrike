@@ -36,12 +36,6 @@
 //!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one`).
 //!   At `E = 1` the next restart refuses the named checkpoint as `SingleReachCheck::Unconfirmed` while the hold
 //!   stands (HoldUntilConfirmed).
-//! - RereadJudges: the fresh sequence rereads the shard record.
-//!   A later tenure yields `Superseded`, a named checkpoint yields
-//!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
-//!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`
-//!   (`tests::a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check`,
-//!   `tests::single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails`).
 //! - HoldUntilConfirmed: the fresh sequence writes the hold of its attachment after its host-local record write and
 //!   before its enrollment and bump, and returns `SingleReachCheck::Hold` if the hold write fails. Each sequence
 //!   releases the hold after the store acknowledges the sequence's exact-version write of a record that names no
@@ -108,6 +102,8 @@ use crate::storage::{
 
 /// WindowCeiling: the longest serving window, in microseconds, that a single-reach sequence starts with. Raising it
 /// requires that `GENERATION_WAIT_US` in every build that can run a successor already covers the raised window.
+/// Raising `WINDOW_MAX_US` above the [`WAIT_CEILINGS`] ceiling for [`WAIT_VERSION`] requires a new row and a new
+/// version.
 pub const WINDOW_MAX_US: u64 = 10_000_000;
 
 /// GenerationWait: how far past its gate's clock reading, in microseconds, an unlabeled tenure above generation 1
@@ -116,8 +112,11 @@ pub const WINDOW_MAX_US: u64 = 10_000_000;
 pub const GENERATION_WAIT_US: u64 = 20_000_000;
 
 /// The wait's length assumes that each serving clock runs within this many parts per million of true time.
-const CLOCK_RATE_PPM: u64 = 226_000;
+pub(crate) const CLOCK_RATE_PPM: u64 = 226_000;
 
+/// The generation wait version this build writes. The [`WAIT_CEILINGS`] row of this version bounds `WINDOW_MAX_US`.
+/// Raising `WINDOW_MAX_US` above that row's ceiling requires a new row and a new version. Lowering `WINDOW_MAX_US`
+/// keeps the row and the version.
 pub(crate) const WAIT_VERSION: u32 = 1;
 
 /// For each version, the longest serving window in microseconds that a build declaring it starts a single-reach
@@ -126,6 +125,11 @@ pub(crate) const WAIT_VERSION: u32 = 1;
 /// `rollout_tests/rule_rows.rs` holds each row to its declared value.
 pub(crate) const WAIT_CEILINGS: [(u32, u64); 1] = [(1, 10_000_000)];
 
+/// The inclusive range of versions this build reads: `GENERATION_WAIT_US` on the fastest clock outlasts the
+/// [`WAIT_CEILINGS`] ceiling of each version in the range on the slowest clock. A version leaves the range when
+/// `GENERATION_WAIT_US` on the fastest clock is at most that version's ceiling on the slowest clock. The range
+/// contains [`WAIT_VERSION`], so a build whose `GENERATION_WAIT_US` on the fastest clock is at most the ceiling of
+/// its own `WAIT_VERSION` row on the slowest clock declares a new version with a lower ceiling.
 pub(crate) const WAIT_COVERS: (u32, u32) = (1, 1);
 
 const fn ceiling(version: u32) -> Option<u64> {

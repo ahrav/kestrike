@@ -1,6 +1,3 @@
-//! These tests check compatibility between present and target builds for three versioned rules: the takeover
-//! fence, the wave grade, and the generation wait.
-//!
 //! Each table fixes the expected answers for a rule version, so the test fails if an answer changes under the same
 //! version.
 
@@ -12,7 +9,8 @@ use crate::failover::rollout::grade;
 use crate::failover::single_reach::{
     GENERATION_WAIT_US, WAIT_CEILINGS, WAIT_COVERS, WAIT_VERSION, WINDOW_MAX_US,
 };
-use crate::storage::LoadRefusal;
+use crate::storage::{LoadRefusal, SUFFIX_BOUND_VERSION, SUFFIX_BOUNDS_CHARGED};
+use crate::version::family_row;
 
 const WAIT: Family = Family::GenerationWait;
 
@@ -97,42 +95,50 @@ fn decided(command: Make, present: FormatSet, target: FormatSet) -> (TickOutcome
 
 const ADMITTED: &str = "a wave was admitted beside a build whose window the wait does not cover";
 
-fn wait_failures() -> Vec<String> {
-    let current = FormatSet::current();
+/// Each case names a present build, a target build, and the expected `FormatRefusal`.
+type Pair = (String, FormatSet, FormatSet, FormatRefusal);
+
+/// `unrefused` reports each `Start` or `Rollback` whose outcome or installation state differs from the pair's
+/// expected refusal.
+fn unrefused(pairs: &[Pair], admitted: &str) -> Vec<String> {
     let mut failures = Vec::new();
-    for (name, other, onto, back) in uncovered() {
-        let pairs = [
-            ("target", current, other, onto),
-            ("present", other, current, back),
-        ];
-        for (role, present, target, refusal) in pairs {
-            for (command, kind) in commands() {
-                let (outcome, installed) = decided(command, present, target);
-                let detail = Detail::Incompatible {
-                    host: host(1),
-                    digest: OLD,
-                    refusal,
-                };
-                let refused = outcome.decisions == [Decision::Refused(Reason::Incompatible)]
-                    && outcome.details == [Some(detail)]
-                    && outcome.admitted.is_empty()
-                    && !installed;
-                let admitted = outcome.decisions == [Decision::Accepted]
-                    && outcome.details == [None]
-                    && admitted_pairs(&outcome) == [(1, 1)]
-                    && installed;
-                let read = match (refused, admitted) {
-                    (true, _) => continue,
-                    (false, true) => ADMITTED,
-                    (false, false) => "the command read neither the row's refusal nor an admission",
-                };
-                failures.push(format!(
-                    "{read}: {kind} with the other build as {role}: {name}"
-                ));
-            }
+    for (name, present, target, refusal) in pairs {
+        for (command, kind) in commands() {
+            let (outcome, installed) = decided(command, *present, *target);
+            let detail = Detail::Incompatible {
+                host: host(1),
+                digest: OLD,
+                refusal: *refusal,
+            };
+            let refused = outcome.decisions == [Decision::Refused(Reason::Incompatible)]
+                && outcome.details == [Some(detail)]
+                && outcome.admitted.is_empty()
+                && !installed;
+            let accepted = outcome.decisions == [Decision::Accepted]
+                && outcome.details == [None]
+                && admitted_pairs(&outcome) == [(1, 1)]
+                && installed;
+            let read = match (refused, accepted) {
+                (true, _) => continue,
+                (false, true) => admitted,
+                (false, false) => "the command read neither the row's refusal nor an admission",
+            };
+            failures.push(format!("{read}: {kind} with {name}"));
         }
     }
     failures
+}
+
+fn wait_failures() -> Vec<String> {
+    let current = FormatSet::current();
+    let mut pairs = Vec::new();
+    for (name, other, onto, back) in uncovered() {
+        let target = format!("the other build as target: {name}");
+        let present = format!("the other build as present: {name}");
+        pairs.push((target, current, other, onto));
+        pairs.push((present, other, current, back));
+    }
+    unrefused(&pairs, ADMITTED)
 }
 
 #[test]
@@ -189,6 +195,239 @@ fn control_the_generation_wait_s_row_taken_out_admits_each_pair_that_this_row_al
     assert_eq!(kept, Vec::<String>::new());
 }
 
+const BOUND: Family = Family::SuffixBound;
+
+fn bound_row(reads: (u32, u32), version: u32) -> FormatSet {
+    let writes = (version, version);
+    with_row(FormatSet::current(), BOUND, Versions { reads, writes })
+}
+
+fn bound_builds() -> [FormatSet; 3] {
+    [
+        bound_row((1, 1), 1),
+        bound_row((1, 2), 1),
+        bound_row((1, 2), 2),
+    ]
+}
+
+#[test]
+fn the_suffix_bound_line_that_step_11_appends_for_a_landed_build_of_one_bound_is_this_build_s_row()
+{
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/runbooks/failover/RB-activation.md");
+    let guide = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let row = family_row("SuffixBound", FormatSet::current().versions(BOUND));
+    let appended = guide.matches(&format!("append the line `{row}`")).count();
+    assert_eq!(
+        appended, 1,
+        "the guide lists a landed build that records every delta block by the row this build states: {row}"
+    );
+}
+
+const UNCHARGED: &str = "a wave was admitted beside a build that charges a warm start less than the other build records";
+
+fn bound_failures() -> Vec<String> {
+    let [older, _, writer] = bound_builds();
+    let (present, target) = (
+        FormatRefusal::PresentReads(BOUND),
+        FormatRefusal::TargetReads(BOUND),
+    );
+    let pairs = [
+        (
+            "the older build as target".to_owned(),
+            writer,
+            older,
+            target,
+        ),
+        (
+            "the older build as present".to_owned(),
+            older,
+            writer,
+            present,
+        ),
+    ];
+    unrefused(&pairs, UNCHARGED)
+}
+
+#[test]
+fn a_build_that_charges_a_start_the_records_of_1_027_blocks_is_refused_beside_one_that_records_to_the_region_s_end()
+ {
+    let [older, reader, writer] = bound_builds();
+    let rows = [(1, reader), (2, writer)];
+    let own = rows.iter().find(|row| row.0 == SUFFIX_BOUND_VERSION);
+    let (_, own) = own
+        .expect("each version of `suffix::BOUND_VERSION` has the row of the build that writes it");
+    assert_eq!(
+        FormatSet::current(),
+        *own,
+        "this build reads `delta_replay::BOUNDS_CHARGED` and writes `suffix::BOUND_VERSION`"
+    );
+    assert_eq!(SUFFIX_BOUNDS_CHARGED, (1, 2));
+    assert!(!BOUND.loop_rule());
+    for rollback in [false, true] {
+        assert_eq!(
+            compatible(&older, &writer, rollback),
+            Err(FormatRefusal::PresentReads(BOUND)),
+            "rollback {rollback}"
+        );
+        assert_eq!(
+            compatible(&writer, &older, rollback),
+            Err(FormatRefusal::TargetReads(BOUND)),
+            "rollback {rollback}"
+        );
+    }
+    assert_eq!(bound_failures(), Vec::<String>::new());
+    let pairs = [
+        (older, reader, "the older build under the reader"),
+        (reader, older, "the reader under the older build"),
+        (reader, writer, "the reader under the writer"),
+        (writer, reader, "the writer under the reader"),
+    ];
+    for (present, target, pair) in pairs {
+        for (command, kind) in commands() {
+            let rollback = kind == "rollback";
+            assert_eq!(
+                compatible(&present, &target, rollback),
+                Ok(()),
+                "{kind}: {pair}"
+            );
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert_eq!(outcome.details, [None], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+}
+
+#[test]
+fn control_the_suffix_bound_s_row_taken_out_admits_the_older_build_beside_one_that_records_to_the_region_s_end()
+ {
+    let failures = with_plant(Plant::HostRowOut(BOUND), bound_failures);
+    let violation = "a wave was admitted beside a build that charges a warm start less than the other build records";
+    assert_eq!(violation, UNCHARGED);
+    let expected: Vec<String> = ["target", "present"]
+        .into_iter()
+        .flat_map(|role| {
+            ["start", "rollback"]
+                .map(|kind| format!("{violation}: {kind} with the older build as {role}"))
+        })
+        .collect();
+    assert_eq!(expected.len(), 4);
+    assert_eq!(failures, expected);
+    for other in [WAIT, Family::Probe] {
+        let kept = with_plant(Plant::HostRowOut(other), bound_failures);
+        assert_eq!(kept, Vec::<String>::new(), "{other:?}");
+    }
+}
+
+const RUN: Family = Family::SuffixRun;
+
+fn run_row(reads: (u32, u32), version: u32) -> FormatSet {
+    let writes = (version, version);
+    with_row(FormatSet::current(), RUN, Versions { reads, writes })
+}
+
+fn run_readers() -> [(&'static str, FormatSet); 4] {
+    [
+        ("the landed writer of run form 2", run_row((0, 2), 2)),
+        ("the landed reader of run forms 0 to 2", run_row((0, 2), 0)),
+        ("a reader of run forms 0 to 1", run_row((0, 1), 0)),
+        ("a reader of single blocks", run_row((0, 0), 0)),
+    ]
+}
+
+const SHORT_READ: &str =
+    "a wave was admitted beside a build that reads a shorter command than the other build writes";
+
+fn run_failures() -> Vec<String> {
+    let long = run_row((0, 3), 3);
+    let (present, target) = (
+        FormatRefusal::PresentReads(RUN),
+        FormatRefusal::TargetReads(RUN),
+    );
+    let mut pairs = Vec::new();
+    for (name, less) in run_readers() {
+        let as_present = format!("the writer of run form 3 as present: {name}");
+        let as_target = format!("the writer of run form 3 as target: {name}");
+        pairs.push((as_present, long, less, target));
+        pairs.push((as_target, less, long, present));
+    }
+    unrefused(&pairs, SHORT_READ)
+}
+
+#[test]
+fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_this_build()
+ {
+    let this = run_row((0, 3), 2);
+    assert_eq!(
+        FormatSet::current(),
+        this,
+        "this build reads run forms 0 to 3 and writes form 2"
+    );
+    assert!(!RUN.loop_rule());
+    let long = run_row((0, 3), 3);
+    for (name, less) in run_readers() {
+        for rollback in [false, true] {
+            assert_eq!(
+                compatible(&long, &less, rollback),
+                Err(FormatRefusal::TargetReads(RUN)),
+                "{name} as target, rollback {rollback}"
+            );
+            assert_eq!(
+                compatible(&less, &long, rollback),
+                Err(FormatRefusal::PresentReads(RUN)),
+                "{name} as present, rollback {rollback}"
+            );
+        }
+    }
+    assert_eq!(run_failures(), Vec::<String>::new());
+    let [(_, landed), (_, reader), ..] = run_readers();
+    let pairs = [
+        (this, long, "this build under the writer of run form 3"),
+        (long, this, "the writer of run form 3 under this build"),
+        (this, landed, "this build under the landed writer"),
+        (landed, this, "the landed writer under this build"),
+        (this, reader, "this build under the landed reader"),
+        (reader, this, "the landed reader under this build"),
+    ];
+    for (present, target, pair) in pairs {
+        for (command, kind) in commands() {
+            let rollback = kind == "rollback";
+            assert_eq!(
+                compatible(&present, &target, rollback),
+                Ok(()),
+                "{kind}: {pair}"
+            );
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert_eq!(outcome.details, [None], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+}
+
+#[test]
+fn control_the_suffix_run_s_row_taken_out_admits_a_writer_of_run_form_3_beside_each_build_that_reads_less()
+ {
+    let failures = with_plant(Plant::HostRowOut(RUN), run_failures);
+    let expected: Vec<String> = (run_readers().iter())
+        .flat_map(|(name, _)| {
+            ["present", "target"].into_iter().flat_map(move |role| {
+                ["start", "rollback"].map(|kind| {
+                    format!("{SHORT_READ}: {kind} with the writer of run form 3 as {role}: {name}")
+                })
+            })
+        })
+        .collect();
+    assert_eq!(expected.len(), 16);
+    assert_eq!(failures, expected);
+    for other in [BOUND, Family::Probe] {
+        let kept = with_plant(Plant::HostRowOut(other), run_failures);
+        assert_eq!(kept, Vec::<String>::new(), "{other:?}");
+    }
+}
+
 type Arrange = fn(&mut World, &Action);
 
 fn graded_behind(saved: bool, arrange: Arrange) -> Grade {
@@ -229,6 +468,16 @@ const FULL: Grade = Grade::Healthy { full: true };
 const SHORT: Grade = Grade::Inconclusive;
 const REFUSED: Grade = Grade::Unhealthy(Reason::RestartRefused);
 const DAMAGED: Grade = Grade::Unhealthy(Reason::LoadDamage);
+
+/// Host 3 publishes the standby entry of shard 1 with the supplied `role` in place of the generated entry.
+fn standby_in_role(world: &mut World, role: RecordedRole) {
+    world.unlisted.push(shard(1));
+    let entry = VolumeEntry {
+        role: Some(role),
+        ..standby_entry(&world.records[&shard(1)])
+    };
+    world.departed.push((host(3), entry));
+}
 
 fn grade_rows() -> Vec<(&'static str, Arrange, Grade)> {
     vec![
@@ -343,6 +592,25 @@ fn standby_rows() -> Vec<(&'static str, Arrange, Grade)> {
             |world, _| {
                 world.states.insert(shard(1), (enrolling(3), None));
             },
+            SHORT,
+        ),
+        (
+            "the shard reads its standby unknown",
+            |world, _| {
+                world
+                    .states
+                    .insert(shard(1), (ShardState::StandbyUnknown, None));
+            },
+            SHORT,
+        ),
+        (
+            "the standby's entry republished in the standby role",
+            |world, _| standby_in_role(world, RecordedRole::Standby),
+            FULL,
+        ),
+        (
+            "the standby's entry reads the role unrecorded",
+            |world, _| standby_in_role(world, RecordedRole::Unrecorded),
             SHORT,
         ),
         (

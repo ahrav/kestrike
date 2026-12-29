@@ -284,6 +284,10 @@ impl Action {
         }
     }
 
+    fn reported(&self) -> bool {
+        (self.seen).is_none_or(|(boot, sequence)| boot != [0; 16] && sequence >= 1)
+    }
+
     fn compared(&self, shard: Shard, running: Option<[u8; 32]>) -> [Option<End>; 2] {
         let own = (Some(self.host), running);
         match self.kind {
@@ -1294,6 +1298,13 @@ impl Admitted {
         here.saturating_add(self.stood_us)
     }
 
+    /// Installing `release` ends an unsent, unverified row when `self.action.release()` differs from `Some(release)`.
+    fn ends_unsent(&self, release: u64) -> bool {
+        self.unsent
+            && self.progress == Progress::Unverified
+            && self.action.release() != Some(release)
+    }
+
     fn overdue(&self, now_us: u64, bounds: &Bounds) -> bool {
         let opens_us = self.action.admitted_us.saturating_add(bounds.window_us);
         self.stood(now_us) > bounds.progress_us && now_us >= opens_us
@@ -1919,6 +1930,13 @@ impl Gate {
             self.rebuilt = false;
             return Err(RebuildError::Unfit(reason));
         }
+        let unreported = (earlier.as_deref())
+            .and_then(|gate| gate.actions.iter().find(|row| !row.action.reported()))
+            .map(|row| row.action.id);
+        if let Some(id) = unreported {
+            self.rebuilt = false;
+            return Err(RebuildError::Malformed(id));
+        }
         let taken = earlier.map(|earlier| self.succeed(*earlier, now_us));
         let handed = taken.is_some();
         let staged = (taken.as_ref().unwrap_or(&*self)).stage(log, moves, now_us, handed);
@@ -2266,6 +2284,9 @@ impl Gate {
             }
             let (_, _, attempts) = action.shard;
             if !action.well_formed() || action.seen.is_none() || attempts > ATTEMPTS_MAX {
+                return Err(RebuildError::Malformed(action.id));
+            }
+            if !action.reported() {
                 return Err(RebuildError::Malformed(action.id));
             }
             let logged_us = action.admitted_us;
@@ -4170,10 +4191,12 @@ impl Gate {
             (started.release.id, started.authorization.wave) == (release.id, wave)
         });
         let renewal = renewed && !rollback && self.wave.as_ref().is_some_and(|held| held.lapsed);
-        let other = (self.unreleased()).any(|action| match action.release() {
-            Some(id) => id != release.id,
-            None => !renewal,
-        });
+        let other = (self.actions.iter())
+            .filter(|row| row.progress == Progress::Unverified && !row.ends_unsent(release.id))
+            .any(|row| match row.action.release() {
+                Some(id) => id != release.id,
+                None => !renewal,
+            });
         if other {
             return Decision::Refused(Reason::Busy);
         }
@@ -4227,6 +4250,14 @@ impl Gate {
         if rollback || !renewed {
             self.changed = false;
             self.began.against = false;
+        }
+        for row in &mut self.actions {
+            if row.ends_unsent(release.id) {
+                row.progress = Progress::Abandoned {
+                    past: false,
+                    spent: true,
+                };
+            }
         }
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
@@ -5646,6 +5677,8 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
 /// For each family, the first flag requires the running build to read every version the target writes, and the
 /// second requires the target to read every version the running build writes. A new family compiles only with
 /// its two flags. The gate checks [`Family::WaveGrade`] only when `rollback` is false.
+///
+/// The zone loop both writes and reads [`Family::Census`].
 pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
     match family {
         Family::ShardRecord | Family::VolumeRecord => (true, true),
@@ -5668,6 +5701,7 @@ pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
         | Family::Heartbeat
         | Family::Probe
         | Family::SuffixRun
+        | Family::SuffixBound
         | Family::GenerationWait => (false, false),
     }
 }

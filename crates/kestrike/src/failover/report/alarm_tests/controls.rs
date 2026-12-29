@@ -259,6 +259,7 @@ pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -293,6 +294,7 @@ pub(crate) fn unit_disputed() -> Twin<Option<Retention>> {
 pub(crate) fn block_disputed() -> Twin<Option<Retention>> {
     let failed = Retention {
         suffix_unread: 1,
+        suffix_wide: None,
         ..retention_damage().clean.unwrap()
     };
     let disputed = Retention {
@@ -706,6 +708,13 @@ pub(crate) fn moved_unserved() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn surveys_late() -> Twin<[u32; 3]> {
+    Twin {
+        fault: [1, 2, 3],
+        clean: [1, 2, 0],
+    }
+}
+
 /// A tick whose instance listing failed while its other sources read, and one that read all four.
 pub(crate) fn instances_unread() -> Twin<bool> {
     Twin {
@@ -804,6 +813,27 @@ pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
 
 /// The first report uses the `other_version_frames` count at index 0; each later report uses the count at index 1.
 pub(crate) fn frames_other_version() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [3, 4],
+        clean: [3, 3],
+    }
+}
+
+pub(crate) fn read_failed() -> Twin<[u8; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn write_failed() -> Twin<[u8; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn statuses_other_version() -> Twin<[u64; 2]> {
     Twin {
         fault: [3, 4],
         clean: [3, 3],
@@ -942,7 +972,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 97] = [
+    let rows: [(&'static str, Build); 101] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1428,6 +1458,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let moved = moved_unserved().pick(f);
             zones(span(row), |_, z| z.moved_unserved = moved)
         }),
+        ("surveys_late", |row, f| {
+            let late = surveys_late().pick(f);
+            zones(span(row), |at, z| {
+                z.surveys_late = late[(at as usize).min(2)]
+            })
+        }),
         ("instances_unread", |row, f| {
             let read = instances_unread().pick(f);
             zones(span(row), |_, z| {
@@ -1533,6 +1569,24 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = frames_other_version().pick(f);
             hosts(span(row), |at, h| {
                 h.other_version_frames = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("read_failed", |row, f| {
+            let counts = read_failed().pick(f);
+            entries(span(row), |at, e| {
+                e.read_errors = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("write_failed", |row, f| {
+            let counts = write_failed().pick(f);
+            entries(span(row), |at, e| {
+                e.write_errors = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("statuses_other_version", |row, f| {
+            let counts = statuses_other_version().pick(f);
+            hosts(span(row), |at, h| {
+                h.other_version_statuses = Some(counts[(at as usize).min(1)])
             })
         }),
         ("first_format_held", |row, f| {

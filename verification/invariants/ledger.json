@@ -151,7 +151,7 @@
       },
       "mutant": {
         "path": "tla/Recovery.tla",
-        "old": "/\\ \\A e \\in fresh.feed : e.r = r => e.at > vol.replayed}",
+        "old": "/\\ \\A e \\in fresh.feed : e.r = rec => e.at > vol.replayed}",
         "new": "/\\ TRUE}",
         "expect": "control recover-invalidated: Error: Invariant ServeFresh is violated."
       },
@@ -776,7 +776,7 @@
       },
       "mutant": {
         "path": "tla/Recovery.tla",
-        "old": "    /\\ Durable(r)",
+        "old": "    /\\ Durable(rec)",
         "new": "    /\\ TRUE",
         "expect": "control publish-without-evidence: Error: Invariant AdmissionNeedsEvidence is violated."
       },
