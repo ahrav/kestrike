@@ -72,6 +72,20 @@ pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     resolved(path).is_none_or(|path| own(&path)) || walked(path, 40, &own)
 }
 
+/// The variable that names the serial of the volume the run's caller admits.
+pub(super) const SERIAL_VARIABLE: &str = "KESTRIKE_CELL_ADMITTED_SERIAL";
+
+/// The variables of `var` as the shared input check reads them behind the admission's one read of the serial: [`SERIAL_VARIABLE`] gives that reading, `serial`, its absence included, and every other variable still comes from the caller. So the input check and the comparison with the volume take one serial, also where the caller would answer a second read otherwise.
+pub(super) fn serial_reader<'a>(
+    var: &'a dyn Fn(&str) -> Option<std::ffi::OsString>,
+    serial: Option<&'a str>,
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+    move |name| match name {
+        SERIAL_VARIABLE => serial.map(std::ffi::OsString::from),
+        _ => var(name),
+    }
+}
+
 /// The six input paths with their variables' names. `targets` is the path the variable gives, since the checked inputs name a sealed copy in its place.
 fn given<'i>(
     targets: Option<&'i PathBuf>,

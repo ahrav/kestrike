@@ -18,7 +18,7 @@ use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted};
 use super::node::{node_of, node_opened};
 use super::probe::probed;
-use super::reserved::{aliased, colliding_input, reserved_input, unlocked};
+use super::reserved::{aliased, colliding_input, reserved_input, serial_reader, unlocked};
 use super::sums::Sums;
 
 /// The class `characterization` alone. Every other class is a measure of the cache, and a raw figure recorded under one would stand as the cache's.
@@ -117,6 +117,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         return Err(refusal.to_owned());
     }
     let serial = serial_named(var)?;
+    let var = &serial_reader(var, serial.as_deref());
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let Checked {
         inputs,
