@@ -186,6 +186,8 @@ pub(crate) use limits::MAX_COMMAND;
 pub use limits::{LimitsError, Slice};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use marked_start::Proven as QuietProven;
+#[cfg(test)]
+pub(crate) use marked_start::tests::NextOwner;
 #[cfg(any(test, kestrike_lab))]
 pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};

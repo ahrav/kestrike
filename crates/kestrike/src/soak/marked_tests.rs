@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -10,7 +10,7 @@ use crate::bind::authority_tests::{Setup, states};
 use crate::bind::{BOOT_MARK_NAME, Custody, HeldStart, Unguarded, guarded};
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::native::DmaObserved;
-use crate::storage::device::{Scripted, connect, marked_ahead, quiet_boot};
+use crate::storage::device::{NextOwner, Scripted, connect, marked_ahead, quiet_boot};
 
 const PAGE: u64 = 2 << 20;
 
@@ -28,8 +28,12 @@ const TRANSLATED: DmaObserved = DmaObserved {
     movable: None,
 };
 
+const ADMISSION: &str = "cell-unstopped holds this boot's id: a process may have taken this state directory's device \
+                         in this boot, and no stop of it was proven; reboot the host before the next start";
+
 pub(in crate::soak) const MARKED: &str = "cell-unstopped holds this boot's id: a process may have taken this state directory's device \
-                      in this boot, and no stop of it was proven; reboot the host before the next start";
+                      in this boot, and no stop of it was proven; start this state directory's owner once, whose \
+                      proofs lift the mark, or reboot the host where no owner is set up here";
 
 fn names(dir: &Path) -> Vec<String> {
     let listed = fs::read_dir(dir).unwrap();
@@ -196,16 +200,11 @@ fn a_child_soaks_until_it_is_killed_behind_its_attach() {
     panic!("the soak ended ahead of its attach: {ran:?}");
 }
 
-#[test]
-fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of_the_boot_follows()
-{
-    let user = fs::metadata("/proc/self").unwrap().uid();
-    let [state, pool] = ["soak-killed", "soak-killed-pool"]
-        .map(|tag| crate::scratch::own_dir(&states(user), tag, 0o700));
+fn killed_soak(state: &Path, pool: &Path, boot: &str) {
     let env = [
         (KILLED_STATE, state.as_os_str()),
         (KILLED_POOL, pool.as_os_str()),
-        (KILLED_BOOT, OsStr::new(BOOT)),
+        (KILLED_BOOT, OsStr::new(boot)),
     ];
     let mut child = ExactChild::spawn(KILLED, &env).expect("premise: the child starts");
     let until = Instant::now() + Duration::from_secs(60);
@@ -223,6 +222,15 @@ fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of
         other => panic!("the kill ends the child: {other:?}"),
     };
     assert_eq!(signal, libc::SIGKILL);
+}
+
+#[test]
+fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of_the_boot_follows()
+{
+    let user = fs::metadata("/proc/self").unwrap().uid();
+    let [state, pool] = ["soak-killed", "soak-killed-pool"]
+        .map(|tag| crate::scratch::own_dir(&states(user), tag, 0o700));
+    killed_soak(&state, &pool, BOOT);
 
     let owner = starts(&state, &pool);
     let first = owner.join("0");
@@ -270,7 +278,7 @@ fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of
     let mut held = lock;
     let owner = guarded(&mut held, Some(BOOT), true, |_| Custody::Released(()));
     assert!(
-        matches!(owner, Err(Unguarded::Marked(refused)) if refused.to_string() == MARKED),
+        matches!(owner, Err(Unguarded::Marked(refused)) if refused.to_string() == ADMISSION),
         "the next owner's admission"
     );
     left();
@@ -278,6 +286,44 @@ fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of
     for made in [&state, &pool] {
         fs::remove_dir_all(made).unwrap();
     }
+}
+
+#[test]
+fn an_owner_s_start_behind_a_killed_soak_proves_the_devices_gives_its_files_back_and_lifts_its_mark()
+ {
+    let user = fs::metadata("/proc/self").unwrap().uid();
+    let state = crate::scratch::own_dir(&states(user), "soak-owner", 0o700);
+    let pool = state.with_extension("pool");
+    fs::create_dir(&pool).unwrap();
+    fs::set_permissions(&pool, fs::Permissions::from_mode(0o700)).unwrap();
+    killed_soak(&state, &pool, BOOT);
+    let owner = NextOwner::over("0000:c7:01.0", &state);
+    assert_eq!(owner.pool(), pool, "premise: one pool for both");
+    let (host, lock) = owner.held();
+    let stands = || {
+        let mark = fs::read_to_string(state.join(BOOT_MARK_NAME)).ok();
+        (mark, names(&starts(&state, &pool)))
+    };
+    let left = (Some(BOOT.to_owned()), vec!["0".to_owned()]);
+    let look = || unmarked(host, lock, true, || PHYSICAL);
+    assert_eq!((look(), stands()), (Err(MARKED.to_owned()), left.clone()));
+
+    let refused = owner.start(false).expect("a card that never answers");
+    assert!(
+        refused.ends_with("; reboot the host before the next start"),
+        "{refused}"
+    );
+    assert_eq!(stands(), left, "a refused start gives nothing back");
+
+    let lifted = owner.start(true).expect("the lifting start ends");
+    let back = "; 1 file of 8388608 bytes in length of this owner's earlier starts went back to the pool; \
+                the next start goes on";
+    assert!(lifted.ends_with(back), "{lifted}");
+    assert_eq!(stands(), (None, Vec::new()));
+    assert_eq!(owner.start(true), None, "the next start is admitted");
+    assert_eq!(look(), Ok(()), "and so is the next soak");
+    drop(owner);
+    fs::remove_dir_all(&pool).unwrap();
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
