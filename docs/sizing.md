@@ -547,7 +547,7 @@ zone's adapter creates each volume as io2 with the IOPS of its spec, and the
 spec gives the two figures for that volume's owner (`VolumeSpec::rates`):
 the IOPS, and 0.256 MiB a second for each of them up to 4,000 MiB a second.
 
-For an io2 volume of 16,000 operations and 4,194,304,000 bytes a second,
+For an io2 volume of 64,000 operations and 4,194,304,000 bytes a second,
 under a `report_deadline_us` of 100,000, the plan asks its driver for a table
 of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 2 for the reservation commands. It holds 128 gets and 32 puts, 160 request
@@ -569,16 +569,33 @@ half. The 5 ms stand above the most an idle `io2` volume took for a Report in
 one night, 4.8 ms of 1,711 readings; that is a measurement of one volume
 kind, and the provider guarantees no such time. Under the deadline of 100 ms
 the table has 45 ms, and under a deadline of 10 ms or less it has none, so
-the plan refuses every stated rate there. A volume of 3,000
+the plan refuses every stated rate there. A volume of 4,000
 operations and 131,072,000 bytes a second ends 22 commands of 262,144 bytes
-in those 45 ms, and its table is 22. A volume of 1,000 operations a second
-ends 45, and its table is 45. A rate whose bound is under the table of an
+in those 45 ms, and its table is 22. A rate whose bound is under the table of an
 owner with no stated rate is refused at the plan, with both numbers: under
 that deadline the least rates that plan are 356 operations and 93,323,264
 bytes a second, which end the 16 commands of that table. The bound holds for a volume that
 completes at its stated rates: a Report that returns late renews no serving
 window, so an owner whose Reports stay late serves to its window's end and
 nothing behind it until a Report certifies, and keeps its state.
+
+The table is also at most what the volume needs to reach its rate: the
+commands of 6 ms of its stated operations, rounded down, and no fewer than
+the 16 commands of an owner with no stated rate. A volume of 16,000
+operations and 4,194,304,000 bytes a second takes a table of 96 commands: 70
+for reads and 23 for writes, 70 gets and 23 puts. A volume of 32,000
+operations a second or more takes the 192 commands of the driver's queue, and
+one of 2,833 or fewer the 16 of an owner with no stated rate. The need counts
+the stated operations where the bound counts the lesser of the two rates,
+since a volume ends small commands at its operation rate. The 6 ms stand on
+the runs of one night: `io2` volumes of 16,000 operations a second reached
+that rate with some 47 commands of 241,664 bytes open, and with 16 to 32
+where writes alone stood open. That is a measurement of one volume kind at
+one rate and one command size, and the provider guarantees no such depth. A
+deeper table adds no throughput on such a volume, and it lengthens a Report's
+wait on a volume that gives less than its rate: on one volume that gave half
+of its 16,000 operations a second, a Report behind 160 to 189 open commands
+waited 87 to 93 ms at the median.
 
 A rated plan keeps more of the volume free for its 32 puts than the plan of
 no stated rate keeps for its 4: its low-unit mark is 6,050 units, 24,780,800

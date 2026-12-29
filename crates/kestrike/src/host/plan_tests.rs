@@ -306,7 +306,7 @@ fn the_plan_s_inputs_state_its_storage_s_limits_on_ebs_and_none_where_the_unit_s
     }
 }
 
-/// The lab configuration over an io2 volume of 16,000 operations a second takes every count from the one shape:
+/// The lab configuration over an io2 volume of 64,000 operations a second takes every count from the one shape:
 /// a queue of 192 commands leaves 128 reads and 61 writes, 128 GETs and 32 PUTs, whose 32 writes are the most
 /// that stand open. Each figure
 /// is worked by hand from those two. The table holds 128 + 32 = 160 request slots; each of two clients holds
@@ -320,7 +320,7 @@ fn the_plan_s_inputs_state_its_storage_s_limits_on_ebs_and_none_where_the_unit_s
 fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pools_from_the_one_shape()
  {
     let config = Config {
-        volume_iops: Some(16_000),
+        volume_iops: Some(64_000),
         ..configured()
     };
     let plan = planned(&config).expect("the rated lab configuration plans");
@@ -334,7 +334,7 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     assert_eq!((shaped.write_commands, shaped.open_writes), (61, 32));
     assert_eq!((shaped.gets, shaped.puts), (128, 32));
     assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
-    assert_eq!(plan.grant().operations, Some(16_000));
+    assert_eq!(plan.grant().operations, Some(64_000));
     // A poll submits and takes as many commands as the table of 192 holds, where the plan of no stated rate
     // takes 8.
     let tick = plan.tick();
@@ -406,9 +406,9 @@ fn the_layout_of_a_volume_is_one_at_every_grant_and_its_record_is_admitted_under
         ..configured()
     };
     let plans = [
-        (rated(16_000, None), 192),
-        (rated(3_700, None), 166),
-        (rated(3_000, Some(125 << 20)), 22),
+        (rated(64_000, None), 192),
+        (rated(27_700, None), 166),
+        (rated(4_000, Some(125 << 20)), 22),
         (rated(356, None), 16),
     ];
     let record = VolumeRecord {
@@ -844,12 +844,12 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
             "{entry:?}"
         );
     }
-    // 16,000 operations and 4,194,304,000 bytes a second end 720 commands of 262,144 bytes in the 45 ms that
+    // 64,000 operations and 4,194,304,000 bytes a second end 720 commands of 262,144 bytes in the 45 ms that
     // half the Report deadline of 100 ms leaves the table, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
     // the two reservation commands; the 256 read buffers back 128 gets, the writes keep 61, and a put takes
     // one of the 96 write buffers up to 32.
     let rated = Config {
-        volume_iops: Some(16_000),
+        volume_iops: Some(64_000),
         volume_bytes_per_sec: Some(4_194_304_000),
         ..configured()
     };
@@ -909,6 +909,50 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
         }
         let unstated = Plan::starting(&configured(), cpus(), Some(&entry));
         assert!(unstated.is_ok(), "{kind:?}: {:?}", unstated.err());
+    }
+}
+
+#[test]
+fn a_start_over_a_volume_of_16_000_operations_a_second_holds_a_table_of_96_with_70_gets_and_23_puts()
+ {
+    let rated = Config {
+        volume_iops: Some(16_000),
+        volume_bytes_per_sec: Some(4_194_304_000),
+        ..configured()
+    };
+    let ebs = mapped(DeviceKind::Ebs);
+    for entry in [None, Some(&ebs)] {
+        let plan = Plan::starting(&rated, cpus(), entry);
+        let plan = plan.unwrap_or_else(|refused| panic!("{entry:?}: {refused}"));
+        let shaped = plan.shaped();
+        assert_eq!(
+            (
+                shaped.shape.table_depth,
+                shaped.shape.read_commands,
+                shaped.write_commands
+            ),
+            (96, 70, 23),
+            "{entry:?}: 16,000 operations a second end 96 commands in the 6 ms of the need, under the 720 \
+             that 4,194,304,000 bytes a second end in the 45 ms and under the queue of 192: 93 slots \
+             beside the metadata command and the two reservation commands, 93 / 4 = 23 kept for the \
+             writes and 70 for the reads; a depth by the Report's bound alone gives 192, 128 and 61"
+        );
+        assert_eq!(
+            (shaped.gets, shaped.puts, shaped.open_writes),
+            (70, 23, 23),
+            "{entry:?}: a GET for each read command, a PUT for each write slot and one open write a PUT"
+        );
+        let tick = plan.tick();
+        assert_eq!(
+            (tick.submit_burst, tick.terminal_burst),
+            (96, 96),
+            "{entry:?}: a poll takes the table"
+        );
+        assert_eq!(
+            (plan.depth(), plan.spdk().queue_depth),
+            (96, 96),
+            "{entry:?}: the plan asks its driver for the one derived table"
+        );
     }
 }
 
@@ -4800,7 +4844,7 @@ fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
         }
         _ => {
             let rated = Config {
-                volume_iops: Some(16_000),
+                volume_iops: Some(64_000),
                 ..lab.clone()
             };
             let plan = planned(&rated).expect("the configuration plans");
@@ -6739,7 +6783,7 @@ fn a_write_that_ends_in_a_stop_s_wait_answers_no_put_and_publishes_nothing() {
 }
 
 /// An owner planned under a stated rate starts with 32 PUTs at once and answers each. The plan over a volume
-/// of 16,000 operations a second holds 32 PUTs and gives each of its two clients half of them. Each client
+/// of 64,000 operations a second holds 32 PUTs and gives each of its two clients half of them. Each client
 /// sends 16 PUTs of 1,024 bytes, each of a key of its own, in one round, and each of the 32 is published. A
 /// reply ring of the 12 entries a plan with no stated rate holds would leave a client's thirteenth reply no
 /// entry.
@@ -6748,7 +6792,7 @@ fn an_owner_of_a_rated_plan_publishes_the_sixteen_puts_each_of_two_clients_sends
     const EACH: usize = 16;
     let (lab, _) = lab();
     let config = Config {
-        volume_iops: Some(16_000),
+        volume_iops: Some(64_000),
         ..lab
     };
     let plan = planned(&config).expect("the configuration plans");

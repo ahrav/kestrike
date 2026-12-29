@@ -184,20 +184,20 @@ fn ebs(queue: u32, host: &HostGrant) -> Result<Shaped, ShapeRefusal> {
     AttachShape::derive(Some(DeviceKind::Ebs), &driver, CHUNK, host)
 }
 
-/// Each row is worked by hand from the rule's text. Half of 100 ms less the 5 ms of a Report's own service is
-/// 45 ms. An io2 volume of 16,000 operations a second ends 720 commands in it and one of 256,000 ends 11,520,
-/// so the queue of 192 binds both: 189 slots beside the
-/// metadata command and the two reservation commands, of which the writes keep 189 / 4 = 47; the 256 read buffers
-/// back 128 GETs of one command each, under the 142 the writes leave; 61 slots are left, 32 PUTs take 32 of the
-/// 96 write buffers and the writes all 61. A gp3 volume of 3,000 operations and 125 MiB a second ends
-/// 131,072,000 / 262,144 = 500 commands a second, 22 in the 45 ms: 19 slots, 5 for the writes, 14 for
-/// the reads, 5 PUTs. By its operations alone the same volume would hold 135: 132 slots, 33 for the writes and
-/// 99 for the reads.
 #[test]
 fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() {
-    for operations in [16_000, 256_000] {
+    for operations in [64_000, 256_000] {
         let shaped = ebs(192, &host(Some(operations), None)).expect("an io2 volume");
-        assert_eq!(row(&shaped), [192, 128, 61, 0, 128, 32], "{operations}");
+        assert_eq!(
+            row(&shaped),
+            [192, 128, 61, 0, 128, 32],
+            "{operations} operations a second end 2,880 commands or more in the 45 ms that half of 100 ms \
+             leaves beside a Report's 5 ms, and 384 or more in the 6 ms of the need, so the queue of 192 is \
+             the table: 189 slots beside the metadata command and the two reservation commands, of which \
+             the writes keep 189 / 4 = 47; the 256 read buffers back 128 GETs of one command each, under \
+             the 142 the writes leave; 61 slots are left, 32 PUTs take 32 of the 96 write buffers and the \
+             writes all 61"
+        );
         assert_eq!((shaped.read_buffers, shaped.write_buffers), (256, 96));
         assert_eq!(shaped.shape.read_ops, 128);
         assert_eq!(
@@ -206,11 +206,24 @@ fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() 
         );
     }
     let gp3 = ebs(192, &host(Some(3_000), Some(125 * MIB))).expect("a gp3 volume");
-    assert_eq!(row(&gp3), [22, 14, 5, 0, 14, 5]);
+    assert_eq!(
+        row(&gp3),
+        [18, 10, 5, 0, 10, 5],
+        "131,072,000 / 262,144 = 500 commands a second end 22 in the 45 ms, and 3,000 operations end 18 in \
+         the 6 ms: 15 slots, 5 for the writes, 10 for the reads, 5 PUTs"
+    );
     let by_operations = ebs(192, &host(Some(3_000), None)).expect("its operations alone");
-    assert_eq!(row(&by_operations), [135, 99, 33, 0, 99, 32]);
+    assert_eq!(
+        by_operations, gp3,
+        "3,000 operations alone end the same 18 in the 6 ms, and 135 in the 45 ms"
+    );
     let by_bytes = ebs(192, &host(None, Some(125 * MIB))).expect("its bytes alone");
-    assert_eq!(by_bytes, gp3);
+    assert_eq!(
+        row(&by_bytes),
+        [16, 8, 5, 0, 8, 5],
+        "bytes alone state no operations, so the need counts the 500 commands a second, 3 in the 6 ms, \
+         and the table is the 16 of the ebs shape"
+    );
 }
 
 /// What the rule gives `nvme` and `hdd` once their rows follow their grants, each worked by hand, beside what it
@@ -297,25 +310,20 @@ fn driver_queues_of_64_192_and_896_commands_give_three_tables() {
     );
 }
 
-/// REPORT-SERVICE: the bound leaves a Report 5 ms of half its deadline, so the table holds the commands the
-/// volume ends in the rest, each figure worked by hand under a deadline of 100 ms. A volume of 1,000
-/// operations a second ends 45 commands in 45 ms: 42 slots beside the metadata command and the two reservation
-/// commands, 10 for the writes and 32 for the reads, a GET and a PUT for each. Volumes of 16,000 and of 256,000
-/// operations end 720 and 11,520, above the queue of 192, and keep their result member for member. The least
-/// rate that holds the 16 commands of the `ebs` shape is 356 operations a second, which end 16.02 commands in
-/// the 45 ms; 355 end 15.975 and are refused with both numbers. The bound stands beside the driver's queue of
-/// 192 at 4,267 operations a second, which end 192.015 commands, and under it at 4,266, which end 191.97: of
-/// 191 commands 188 stand beside the three, the writes keep 47, the 128 GETs take 128 and the writes the 60
-/// left. The bytes bind a gp3 volume: 131,072,000 bytes a second are 500 commands, 22 in the 45 ms, under the
-/// 135 of its 3,000 operations. A deadline of 10 ms or less leaves the table no time, so the bound is 0 at
-/// every rate and the rule refuses by `ReportBound`; under 10,002 microseconds the table has 1, in which
-/// 16,000,000 operations a second end 16 commands.
-///
-/// A bound with the constant left out gives 1,000 operations 50 commands and admits 355 with 17.
+/// REPORT-SERVICE: for a 100 ms deadline, the bound reserves 5 ms of the 50 ms half-deadline for the Report
+/// and caps the table at the commands the volume completes in 45 ms.
 #[test]
-fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_operations_a_second_hold_45_commands() {
-    let slow = ebs(192, &host(Some(1_000), None)).expect("1,000 operations a second");
-    assert_eq!(row(&slow), [45, 32, 10, 0, 32, 10]);
+fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_commands_a_second_hold_45_commands() {
+    let by_commands = |commands: u64| ebs(192, &host(Some(64_000), Some(commands * 262_144)));
+    let slow = by_commands(1_000).expect("1,000 commands a second");
+    assert_eq!(
+        row(&slow),
+        [45, 32, 10, 0, 32, 10],
+        "bytes of 1,000 commands a second end 45 in the 45 ms: 42 slots beside the metadata command and \
+         the two reservation commands, 10 for the writes and 32 for the reads, a GET and a PUT for each; \
+         the 64,000 operations stated beside them end 384 in the 6 ms of the need, above the queue; a \
+         bound with the constant left out gives 50"
+    );
     assert_eq!(slow.open_writes, 10);
     let io2 = Shaped {
         shape: AttachShape {
@@ -335,21 +343,26 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_operations_a_second_hold_45
         open_writes: 32,
         maintain: 1,
     };
-    for operations in [16_000, 256_000] {
+    for operations in [64_000, 256_000] {
         assert_eq!(
             ebs(192, &host(Some(operations), None)),
             Ok(io2),
-            "{operations}"
+            "{operations} operations a second end 2,880 commands or more in the 45 ms, above the queue"
         );
     }
     let edge = ebs(192, &host(Some(356), None)).expect("the least rate");
-    assert_eq!(row(&edge), [16, 8, 5, 0, 8, 5]);
+    assert_eq!(
+        row(&edge),
+        [16, 8, 5, 0, 8, 5],
+        "356 operations a second end 16.02 commands in the 45 ms, the 16 of the ebs shape"
+    );
     assert_eq!(
         ebs(192, &host(Some(355), None)),
         Err(ShapeRefusal::ReportBound {
             bound: 15,
             today: 16
-        })
+        }),
+        "355 operations a second end 15.975; a bound with the constant left out admits them with 17"
     );
     // The bytes bind the same way: 356 commands of 262,144 bytes a second are 93,323,264 bytes.
     let by_bytes = |bytes| ebs(192, &host(None, Some(bytes))).map(|shaped| row(&shaped));
@@ -361,12 +374,25 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_operations_a_second_hold_45
             today: 16
         })
     );
-    let by_operations =
-        |operations| ebs(192, &host(Some(operations), None)).map(|shaped| row(&shaped));
-    assert_eq!(by_operations(4_267), Ok([192, 128, 61, 0, 128, 32]));
-    assert_eq!(by_operations(4_266), Ok([191, 128, 60, 0, 128, 32]));
-    let gp3 = ebs(192, &host(Some(3_000), Some(125 << 20))).expect("a gp3 volume");
-    assert_eq!(row(&gp3), [22, 14, 5, 0, 14, 5]);
+    let rows = |commands| by_commands(commands).map(|shaped| row(&shaped));
+    assert_eq!(
+        rows(4_267),
+        Ok([192, 128, 61, 0, 128, 32]),
+        "4,267 commands a second end 192.015 in the 45 ms, the driver's queue"
+    );
+    assert_eq!(
+        rows(4_266),
+        Ok([191, 128, 60, 0, 128, 32]),
+        "4,266 commands a second end 191.97: of 191 commands 188 stand beside the three, the writes keep \
+         47, the 128 GETs take 128 and the writes the 60 left"
+    );
+    let gp3 = ebs(192, &host(Some(4_000), Some(125 << 20))).expect("the bytes of a gp3 volume");
+    assert_eq!(
+        row(&gp3),
+        [22, 14, 5, 0, 14, 5],
+        "131,072,000 bytes a second are 500 commands, 22 in the 45 ms, under the 24 that 4,000 operations \
+         end in the 6 ms of the need"
+    );
     let under = |deadline_us, operations| {
         let report = ReportShare {
             commands: 2,
@@ -384,11 +410,143 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_operations_a_second_hold_45
                     bound: 0,
                     today: 16
                 }),
-                "{operations} operations a second under {deadline_us} microseconds"
+                "{operations} operations a second under {deadline_us} microseconds, which leave the \
+                 table no time"
             );
         }
     }
-    assert_eq!(under(10_002, 16_000_000), Ok([16, 8, 5, 0, 8, 5]));
+    assert_eq!(
+        under(10_002, 16_000_000),
+        Ok([16, 8, 5, 0, 8, 5]),
+        "under 10,002 microseconds the table has 1, in which 16,000,000 operations a second end 16 \
+         commands"
+    );
+}
+
+#[test]
+fn a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_ebs_shape() {
+    let by = |operations, bytes| ebs(192, &host(operations, bytes)).map(|shaped| row(&shaped));
+    let full = [192, 128, 61, 0, 128, 32];
+    let today = [16, 8, 5, 0, 8, 5];
+    let rows = [
+        (
+            256_000,
+            full,
+            "1,536 commands in the 6 ms, above the queue of 192",
+        ),
+        (32_000, full, "192 commands in the 6 ms, the queue"),
+        (
+            31_999,
+            [191, 128, 60, 0, 128, 32],
+            "191.994 commands, rounded down: 188 slots, 47 kept, 128 reads, 60 writes",
+        ),
+        (
+            30_000,
+            [180, 128, 49, 0, 128, 32],
+            "180 commands: 177 slots, 44 kept, 128 reads, 49 writes",
+        ),
+        (
+            16_000,
+            [96, 70, 23, 0, 70, 23],
+            "96 commands: 93 slots, 23 kept, 70 reads with a GET for each, 23 writes with a PUT for \
+             each; a depth by the Report's bound alone gives the 192 of the queue, under a bound of 720",
+        ),
+        (
+            3_000,
+            [18, 10, 5, 0, 10, 5],
+            "18 commands: 15 slots, 5 kept, 10 reads",
+        ),
+        (
+            2_834,
+            [17, 9, 5, 0, 9, 5],
+            "17.004 commands, rounded down: 14 slots, 5 kept, 9 reads",
+        ),
+        (2_833, today, "16.998 commands, rounded down to 16"),
+        (2_667, today, "16.002 commands, rounded down to 16"),
+        (
+            2_666,
+            today,
+            "15.996 commands round down to 15, under the 16 of the ebs shape, which the table keeps",
+        ),
+        (
+            1_000,
+            today,
+            "6 commands, under the 16 of the ebs shape, which the table keeps; a need with that floor \
+             left out gives a table of 6, which the rule refuses by its table depth",
+        ),
+        (
+            356,
+            today,
+            "2 commands, under the 16 of the ebs shape, which the bound of 16.02 admits",
+        ),
+    ];
+    for (operations, held, worked) in rows {
+        assert_eq!(
+            by(Some(operations), None),
+            Ok(held),
+            "{operations} operations a second: {worked}"
+        );
+    }
+    for operations in [2_833, 1_000, 356] {
+        let shaped = ebs(192, &host(Some(operations), None)).expect("the ebs shape");
+        assert_eq!(
+            (shaped.shape, shaped.write_commands, shaped.open_writes),
+            (EBS, 5, 5),
+            "{operations} operations a second keep the ebs shape member for member"
+        );
+    }
+    assert_eq!(
+        by(Some(355), None),
+        Err(ShapeRefusal::ReportBound {
+            bound: 15,
+            today: 16
+        }),
+        "the floor raises no bound: 355 operations a second end 15.975 commands in the 45 ms"
+    );
+    let io2 = ebs(192, &host(Some(16_000), None)).expect("16,000 operations a second");
+    assert_eq!(
+        (io2.open_writes, io2.read_buffers, io2.write_buffers),
+        (23, 256, 96),
+        "23 PUTs of one command each hold 23 writes open, and the buffers follow the byte grants"
+    );
+    assert_eq!(
+        by(Some(3_000), Some(131_072_000)),
+        Ok([18, 10, 5, 0, 10, 5]),
+        "the bytes end 500 commands a second, 22 in the 45 ms, and the need of 3,000 operations is 18"
+    );
+    assert_eq!(
+        by(Some(4_000), Some(131_072_000)),
+        Ok([22, 14, 5, 0, 14, 5]),
+        "the need of 4,000 operations is 24 and the bound 22; a need taken from the lesser rate, 500 \
+         commands a second, gives 3 and so the 16 of the ebs shape"
+    );
+    assert_eq!(
+        by(Some(64_000), Some(4_194_304_000)),
+        Ok(full),
+        "the bytes end 16,000 commands a second, 720 in the 45 ms, and the need of 64,000 operations \
+         is 384; a need taken from the lesser rate gives 96"
+    );
+    assert_eq!(
+        by(None, Some(4_194_304_000)),
+        Ok([96, 70, 23, 0, 70, 23]),
+        "bytes alone state no operations, so their 16,000 commands a second stand in: 96; a rule with \
+         no need where no operations are stated gives the 192 of the queue"
+    );
+    assert_eq!(by(None, Some(32_000 * 262_144)), Ok(full));
+    assert_eq!(
+        by(None, Some(32_000 * 262_144 - 1)),
+        Ok([191, 128, 60, 0, 128, 32]),
+        "31,999 commands a second by the bytes alone"
+    );
+    let unreported = driver(192, 262_144, None);
+    let rated = host(Some(16_000), None);
+    let local = AttachShape::derive(Some(DeviceKind::Ebs), &unreported, CHUNK, &rated);
+    assert_eq!(
+        local.map(|shaped| row(&shaped)),
+        Ok([192, 128, 63, 0, 128, 32]),
+        "a device with no Reports takes no need: 191 slots beside the metadata command, 47 kept, 128 \
+         reads, and of the 63 left the writes take all, under the 64 write buffers that 32 PUTs leave"
+    );
 }
 
 /// A volume of 100 operations a second ends 4 commands in the 45 ms that half of 100 ms leaves beside a
@@ -407,7 +565,7 @@ fn a_bound_and_a_grant_under_the_ebs_shape_are_each_refused_by_name_with_both_nu
         row(&ebs(192, &host(Some(356), None)).expect("16 commands")),
         [16, 8, 5, 0, 8, 5]
     );
-    let io2 = host(Some(16_000), None);
+    let io2 = host(Some(64_000), None);
     let below = |member, derived, today| {
         Err(ShapeRefusal::BelowToday {
             member,
@@ -519,9 +677,9 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
 #[test]
 fn the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_caller_s_bound() {
     let open = |host: &HostGrant| ebs(192, host).map(|shaped| shaped.open_writes);
-    let io2 = host(Some(16_000), None);
+    let io2 = host(Some(64_000), None);
     assert_eq!(open(&io2), Ok(32));
-    assert_eq!(open(&host(Some(3_000), Some(125 * MIB))), Ok(5));
+    assert_eq!(open(&host(Some(4_000), Some(125 * MIB))), Ok(5));
     let capped = |host: HostGrant, most| HostGrant {
         open_writes: Some(most),
         ..host
@@ -595,7 +753,7 @@ fn the_read_ahead_follows_the_extents_of_the_largest_object_up_to_seven_commands
     let of = |extents| {
         let host = HostGrant {
             extents,
-            ..host(Some(16_000), None)
+            ..host(Some(64_000), None)
         };
         let shaped = ebs(192, &host).expect("an io2 volume");
         (row(&shaped), shaped.shape.read_ops)

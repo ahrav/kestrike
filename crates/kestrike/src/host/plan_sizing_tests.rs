@@ -22,8 +22,8 @@ use crate::storage::store::dynamo::text;
 use crate::storage::store::{ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    AttachShape, CpuSet, EXTENT_PAYLOAD, IO_UNIT, REPORT_SERVICE_US, ReservationLimits,
-    StorageCharges, delta_room,
+    AttachShape, CpuSet, EXTENT_PAYLOAD, IO_UNIT, RATE_NEED_US, REPORT_SERVICE_US,
+    ReservationLimits, StorageCharges, delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -630,11 +630,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
          entries at {STANDBYS_PER_HOST_MAX} by default"
     ));
 
-    // The same owner of two clients over a volume that states its two rates: an io2 volume of 16,000
-    // operations a second, whose bytes a second are those operations of 262,144 bytes.
     let rated = Config {
         clients: (2..4).map(client).collect(),
-        volume_iops: Some(16_000),
+        volume_iops: Some(64_000),
         volume_bytes_per_sec: Some(16_000 * 262_144),
         ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
     };
@@ -728,7 +726,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         kept.puts
     ));
     let slower = Config {
-        volume_iops: Some(3_000),
+        volume_iops: Some(4_000),
         volume_bytes_per_sec: Some(125 << 20),
         ..rated.clone()
     };
@@ -778,12 +776,53 @@ fn the_sizing_page_states_the_plan_s_figures() {
         2 * REPORT_SERVICE_US / 1_000
     ));
     let most = rated.volume_bytes_per_sec.unwrap();
+    assert_eq!(RATE_NEED_US, 6_000);
+    let needed = Config {
+        volume_iops: Some(16_000),
+        ..rated.clone()
+    };
+    let needed = Plan::of(&needed, CpuSet::empty(), None).expect("a volume of 16,000 operations");
+    let held = needed.shaped();
     page.states(&format!(
-        "A volume of {} operations a second ends {}, and its table is {}.",
-        grouped(1_000),
-        stating(1_000, most).unwrap(),
-        stating(1_000, most).unwrap()
+        "A volume of {} operations and {} bytes a second takes a table of {} commands: {} for reads and {} \
+         for writes, {} gets and {} puts.",
+        grouped(16_000),
+        grouped(most),
+        held.shape.table_depth,
+        held.shape.read_commands,
+        held.write_commands,
+        held.gets,
+        held.puts
     ));
+    let (queue, floor) = (raised.depth(), AttachShape::EBS.table_depth);
+    assert_eq!(
+        (stating(32_000, most), stating(31_999, most)),
+        (Ok(queue), Ok(queue - 1)),
+        "the least operations that take the driver's queue"
+    );
+    assert_eq!(
+        (stating(2_834, most), stating(2_833, most)),
+        (Ok(floor + 1), Ok(floor)),
+        "the most operations that keep the table of no stated rate"
+    );
+    page.states(&format!(
+        "A volume of {} operations a second or more takes the {} commands of the driver's queue, and one \
+         of {} or fewer the {} of an owner with no stated rate.",
+        grouped(32_000),
+        queue,
+        grouped(2_833),
+        floor
+    ));
+    page.states(
+        "The 6 ms stand on the runs of one night: `io2` volumes of 16,000 operations a second reached that \
+         rate with some 47 commands of 241,664 bytes open, and with 16 to 32 where writes alone stood \
+         open. That is a measurement of one volume kind at one rate and one command size, and the \
+         provider guarantees no such depth.",
+    );
+    page.states(
+        "on one volume that gave half of its 16,000 operations a second, a Report behind 160 to 189 open \
+         commands waited 87 to 93 ms at the median.",
+    );
     // The least rates that plan: one operation or one byte a second fewer is refused.
     let today = AttachShape::EBS.table_depth;
     let least = (1_u64..).find(|&rate| stating(rate, most).is_ok()).unwrap();
