@@ -6948,6 +6948,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(super) fn withhold_hits(&mut self, threads: usize) -> Vec<crate::storage::HitTaker> {
+        let mut budget = EngineBudget::new(1 << 24);
+        let takers = self.volume.check_hits_apart(threads, &mut budget);
+        takers.expect("the volume gives its takers once")
+    }
+
+    #[cfg(test)]
     pub(super) fn uploads_and_hits_owed(&self) -> [Vec<u64>; 2] {
         let hits = self.volume.hit_bytes_owed();
         [self.checks.owes().collect(), hits.collect()]

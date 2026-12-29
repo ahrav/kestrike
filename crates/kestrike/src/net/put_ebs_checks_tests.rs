@@ -284,6 +284,7 @@ fn an_upload_s_fragment_beside_a_hit_whose_sums_wait_goes_to_the_thread_that_owe
         if permitted.cpus().count() < 2 {
             return;
         }
+        let _untaken = scene.owner.withhold_hits(2);
         check_on(&mut scene, 2);
         scene.owner.track_put_validation();
         let object = payload(8_000, 4404);
