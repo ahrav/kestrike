@@ -3730,9 +3730,9 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
 /// cannot be read around the answer, here as a file of one line that holds no seven counts. Under a still census
 /// the same answer passes, and the capture takes those two reads. A capture that gave its IPv6
 /// program no census would pass the first two rows. The compare is the fake kernel's here; the case of
-/// `interrupted_listing_tests.rs` that scripts the census holds the tool runner's own to the count of deletions
-/// and to the three counts the census leaves out, and a case of `tests/kernel_tools.rs` holds it to each of the
-/// seven places of a reading.
+/// `interrupted_listing_tests.rs` that scripts the census holds the tool runner's own to each of the four counts
+/// the census of the runs holds and to the three it leaves out, and a case of `tests/kernel_tools.rs` holds it to
+/// each of the seven places of a reading.
 #[test]
 fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
     let fixture = Fixture::new(512);

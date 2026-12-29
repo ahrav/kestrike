@@ -4036,3 +4036,7 @@ pub fn is_eni_id(text: &str) -> bool {
     text.strip_prefix("eni-")
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
+
+#[cfg(test)]
+#[path = "eni_route_census_tests.rs"]
+mod route_census_tests;
