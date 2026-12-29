@@ -22424,7 +22424,7 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
         "measure.rs"
     );
     assert_eq!(source.matches("stderr").count(), 0, "measure.rs");
-    let usage = body("\npub(crate) fn usage(");
+    let usage = body("\nfn usage(");
     let sent = "super::said::said(format_args!(\"measure: {why}\\n{USAGE}\"));";
     assert_eq!(usage.matches(sent).count(), 1, "{usage}");
 }

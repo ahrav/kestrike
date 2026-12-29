@@ -1126,7 +1126,7 @@ fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
     assert_eq!(free(), whole);
 }
 
-/// For `nvme`, `hdd`, and `ebs`, every fragmented fill must lend its body. Restart must hit on eight of the nine gets: earlier phases filled those keys, and restart requests key 9 for the first time.
+/// Each fragmented fill lends its body, except the small fills of `ebs`, which join by copy. Restart must hit on eight of the nine gets: earlier phases filled those keys, and restart requests key 9 for the first time.
 #[test]
 fn under_the_plan_of_each_kind_each_fill_of_a_run_in_fragments_lends_and_the_restart_hits_each_get()
 {
@@ -1200,10 +1200,13 @@ fn under_the_plan_of_each_kind_each_fill_of_a_run_in_fragments_lends_and_the_res
             8,
             "{word}: each fill's every fragment passed"
         );
+        // Two records of more than 131,072 bytes pass the 262,144 bytes of one `ebs` command, so that kind sends each from
+        // its fragments and copies the three small fills into joined commands.
+        let copied = if word == "ebs" { 3 } else { 0 };
         assert_eq!(
             (count("first_lent") + count("first_copied"), count("copied")),
-            (8, 0),
-            "{word}: each fill of the load lent its fragments, and no body went by a copy: {fragments}"
+            (8 - copied, copied),
+            "{word}: the fills of the load that lent their fragments, and those that went by a copy: {fragments}"
         );
         let phase = |name: &str| ran.busy.iter().position(|(phase, _)| *phase == name);
         let restart = phase("restart").expect("the restart ran");
