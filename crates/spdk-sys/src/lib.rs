@@ -91,6 +91,10 @@
 //! statistics reads and `0009-ena-reset-before-freeing-admin-queues.patch`
 //! on its failed probe, and refuses no install for either:
 //! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
+//! The build checks the linked ENA driver archive for the mark of
+//! `0010-ena-keep-queues-of-a-failed-start.patch` and accepts the install
+//! regardless of the result. [`ENA_START_MARKED`] records whether the
+//! archive contains the mark.
 //!
 //! It reads nothing for `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`
 //! and refuses no install for it. The shim reaches the setter that patch
@@ -502,6 +506,12 @@ pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
 /// them, notes nothing.
 pub const ENA_PROBE_MARKED: bool = !env!("SPDK_SYS_ENA_PROBE_MARKED").is_empty();
 
+/// The build checks the linked ENA driver archive for this symbol.
+pub const ENA_START_MARK: &str = env!("SPDK_SYS_ENA_START_MARK");
+
+/// `true` when the build finds [`ENA_START_MARK`] in the linked ENA driver archive.
+pub const ENA_START_MARKED: bool = !env!("SPDK_SYS_ENA_START_MARKED").is_empty();
+
 #[cfg(test)]
 extern crate std;
 
@@ -518,6 +528,9 @@ mod doorbell_tests;
 
 #[cfg(all(test, spdk_sys_ena_probe_marked))]
 mod ena_probe_tests;
+
+#[cfg(all(test, spdk_sys_ena_start_marked))]
+mod ena_start_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;
