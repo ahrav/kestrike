@@ -532,10 +532,7 @@ fn tenure<'s>(
         }
         range.turns.fetch_add(1, Ordering::AcqRel);
         range.served.lock().unwrap().push(Instant::now());
-        report.rooted(Some(FORMAT), |_| {
-            sim.rooted.store(true, Ordering::Release);
-            true
-        });
+        report.rooted(Some(FORMAT), |_| sim.rooted.store(true, Ordering::Release));
         let beside = sim.turns((owner + 1) % OWNERS) >= 3;
         let strikes = matches!(act, Act::StrikeInTurn(from) if turn.get() >= from && beside);
         assert!(!strikes, "planted in a turn of owner {owner}");

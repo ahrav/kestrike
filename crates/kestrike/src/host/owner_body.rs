@@ -111,13 +111,14 @@ impl<'r> Report<'r> {
         self.pulse.status(status);
     }
 
-    /// When `owner == 0`, `Report::rooted` calls `head(id)` for `Some(id)` until a call returns `true`.
-    pub fn rooted(&self, format: Option<FormatId>, head: impl FnOnce(FormatId) -> bool) {
+    /// When `owner == 0`, `Report::rooted` calls `head(id)` once, for the first `Some(id)` it receives.
+    pub fn rooted(&self, format: Option<FormatId>, head: impl FnOnce(FormatId)) {
         if self.owner != 0 || self.rooted.get() {
             return;
         }
         if let Some(format) = format {
-            self.rooted.set(head(format));
+            self.rooted.set(true);
+            head(format);
         }
     }
 
