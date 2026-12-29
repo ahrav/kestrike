@@ -76,12 +76,12 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
         .expect("the storage initializes");
     let owner = plan.owner(&storage).expect("the plan's caps");
     let shares = (owner.caps.slots, owner.peer_requests, owner.request_slots);
-    assert_eq!(shares, (88, 88, 176));
+    assert_eq!((shares, owner.common_gets), ((120, 56, 176), 64));
     assert_eq!(
         (owner.put.puts, owner.put.peer_puts, owner.peer_put_reserve),
         (48, 24, 24)
     );
-    assert_eq!((owner.serve.slots, owner.serve.replies), (88, 176));
+    assert_eq!((owner.serve.slots, owner.serve.replies), (120, 176));
     assert_eq!(owner.maintain_work, 4 * storage.maintain_minimum());
     let dataplane = plan.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");

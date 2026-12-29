@@ -860,8 +860,9 @@ states a figure for the network traffic of a role.
 A client process reaches the hosts its one slot lists, an owner and where
 listed its standby, of one shard
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)).
-An owner's plan divides its gets and its puts among the `client.<n>` lines of
-its file, and each client holds at least one get and one large put. So the
+An owner's plan divides its puts among the `client.<n>` lines of its file and
+gives each client gets of its own, and each client holds at least one get and
+one large put. So the
 smaller of the two counts is the most client processes that read one owner:
 
 | Owner | Gets | Large puts | Most clients |
@@ -879,9 +880,9 @@ a second an owner of up to 23 clients holds 70 gets and 23 puts. On `nvme` an
 owner of up to 23 clients holds 168 gets and 23 puts. On both, each further
 client adds a put and takes a get.
 
-The most clients is a limit of this plan, which gives each place to one
-client: places shared between clients would lift it, and this plan shares
-none. The owner file's loader takes 862 `client.<n>` lines, and the plan
+The most clients is a limit of this plan, which gives each client a get and a
+put that no other client takes. The owner file's loader takes 862 `client.<n>`
+lines, and the plan
 refuses a client past the table ahead of the owner's start:
 
 ```text
@@ -892,22 +893,30 @@ A driver that keeps fewer commands than the plan asked lowers the gets and
 the puts, and the start ends with the same words where the lower counts leave
 a client no place.
 
-Each share is rounded down, and the owner's table keeps the rest: at 64,000
-operations each of five clients holds 25 gets and 6 puts, and 3 gets and 2
-puts belong to no client.
+**What a client may have open.** Of two or more clients each has gets of its
+own: half of an even share of the owner's gets, rounded up. No other client
+takes them, also while their client is quiet. Every other get is common: a
+client that holds its own gets takes a common one while one is free, and the
+place is free again once the get that held it has ended. At 64,000 operations
+each of five clients holds 13 gets of its own and 63 are common, so one client
+reaches 76. Of two busy clients the one that asks first takes the common gets,
+and the slower one keeps its own 13 at the least. Clients that each stay at an
+even share, 25 of 128 gets, are refused none. An owner's one client holds
+every get. The puts are divided evenly and rounded down: each of the five holds
+6, and 2 belong to no client.
 
 The counts of this section are those of an owner on `ebs` with no stated
 rate and with one client or two; [Under a stated rate](#under-a-stated-rate)
 gives a rated owner's, and the sections on `nvme` and on `hdd` below give
 those kinds' own.
-A client's session gets 6 request slots, and 3 where the owner has four
-clients. A client that asks more slots keeps the owner's count: its further
+A client's session gets 6 request slots, 8 where the owner has two clients and
+6 where it has four. A client that asks more slots keeps the owner's count: its further
 operations wait at the client, and each ends by its deadline. The owner holds a client's gets
-and its puts on places of their own: 4 places for the gets of each of two
-clients, 8 for the gets of an owner's one client, and 2 for a client's
+and its puts on places apart: 2 places for the gets of each of two
+clients beside 4 common ones, 8 for the gets of an owner's one client, and 2 for a client's
 puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
-that cap. A get past its client's places ends in pressure and a put past
-them ends `Failed`, each with status 7, whatever the other kind holds. A get
+that cap. A get past its client's own places that finds no common one ends in pressure and a put past
+its client's places ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places.
@@ -1079,7 +1088,8 @@ For an io2 volume of 64,000 operations and 4,194,304,000 bytes a second,
 under a `report_deadline_us` of 100,000, the plan asks its driver for a table
 of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 2 for the reservation commands. It holds 128 gets and 32 puts, 160 request
-slots, and gives each of two clients a share of 80 and a session 80 slots.
+slots, gives each of two clients 48 slots of its own, 16 of them for its puts,
+and a session 112 with the 64 common gets.
 At most 62 writes stand open at the device at once: the 61 write slots and
 the metadata slot. Its
 arena holds 1,024 read buffers of 65,536 bytes and 96 write buffers of
@@ -1196,8 +1206,8 @@ free and takes 48 puts. Its table is 179 commands: 128 for reads, 48 for
 writes, 1 for the metadata command and 2 for the reservation commands,
 since its 48 puts take 48 of the 96 write buffers and leave the write
 commands the other 48. It holds 176 request slots, gives each of two
-clients a share of 88, 24 of them for the client's puts, and a session 88
-slots, and at most 49 writes stand open at the device at once. Its arena
+clients 56 slots of its own, 24 of them for its puts, and a session 120 with
+the 64 common gets, and at most 49 writes stand open at the device at once. Its arena
 holds 2,136 receive buffers where the smaller volume's holds 1,624:
 134,217,728 bytes, 64 pages of 2 MiB. Its retired allowance is the
 units of two objects of the largest size for each put, and one unit, beside
@@ -1346,9 +1356,9 @@ each, so each owner reaches the whole drive. In one reading of five owners with
 one pair each, the three on queues of one parity completed 283,000 to 284,400
 of the 295,919 operations of 4,096 bytes a second asked of each, and the two on
 the other parity all of them; with two pairs each, all five did alike. It holds
-168 gets and 23 puts, 191 request slots, and gives each of two clients a share
-of 95 and a session 95 slots, 11 of them for a client's puts. At most 24 writes
-stand open at the device at once: the
+168 gets and 23 puts, 191 request slots, gives each of two clients 53 slots of
+its own, 11 of them for its puts, and a session 137 with the 84 common gets. At
+most 24 writes stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 288 read buffers and 64
 write buffers of 131,072 bytes, 16 maintenance buffers and 2,048 receive
 buffers: 85,983,232 bytes, 41 pages of 2 MiB. On `nvme` the owner takes 32
@@ -1748,16 +1758,16 @@ takes the same rule with neither rate key, under the kind's row: at most 8
 read commands at the device. The plan asks the driver for a table of 48
 commands: 8 for reads, 39 for writes and 1 for the metadata command. Its
 writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
-40 request slots, and gives each of two clients a share of 20 and a session
-20 slots, 16 of them for a client's puts. At most 32 writes stand open at the
+40 request slots, gives each of two clients 18 slots of its own, 16 of them
+for its puts, and a session 22 with the 4 common gets. At most 32 writes stand open at the
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 16 maintenance buffers and 1,112 receive buffers: 79,691,776 bytes, 38 pages
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 95,128,176 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 95,128,184 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,721,552;
+stages and the capture's side list, where one on `ebs` charges 58,721,560;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

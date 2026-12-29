@@ -36,7 +36,7 @@ impl<C: Retaining> Core<C> {
     ) -> Result<Self, EngineBudgetExceeded> {
         assert_eq!(table.peers(), peers);
         let requests = Requests::new(table, config.slots, budget)?;
-        let reads = (windows, 0, requests.table().slots(), u32::MAX);
+        let reads = (windows, 0, requests.table().slots(), (u32::MAX, 0));
         let serve = ServeCore::new(config, &requests, batch, now_us, reads, budget)?;
         Ok(Self { serve, requests })
     }
@@ -51,7 +51,7 @@ impl<C: Retaining> Core<C> {
             &requests,
             128,
             0,
-            (4, ahead, 4, u32::MAX),
+            (4, ahead, 4, (u32::MAX, 0)),
             &mut budget,
         )
         .expect("the budget holds the core");
@@ -2620,8 +2620,15 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
     let mut budget = EngineBudget::new(1 << 20);
     let table = RequestTable::<Request<Chunk, ()>>::new(4, 2, 2);
     let mut requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
-    let mut serve =
-        ServeCore::new(CONFIG, &requests, 128, 0, (4, 0, 4, u32::MAX), &mut budget).unwrap();
+    let mut serve = ServeCore::new(
+        CONFIG,
+        &requests,
+        128,
+        0,
+        (4, 0, 4, (u32::MAX, 0)),
+        &mut budget,
+    )
+    .unwrap();
     let (peer, wire) = (PeerId(0), RequestId::from_wire(1 << 48 | 1));
     let id = requests.admit(peer, wire, || Request::Put(())).unwrap();
     let error = PutReply {
@@ -5561,6 +5568,41 @@ fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
     let woken = core.take_woken().map(|(_, peer, _, _)| peer);
     assert_eq!(woken, Some(PeerId(0)));
     assert_eq!(core.requests().census().live(), 4);
+    core.check_indexes();
+}
+
+#[test]
+fn a_release_admits_its_own_peer_s_waiting_get_past_an_earlier_one_of_another_peer() {
+    let mut core = core();
+    let other = Admitted {
+        peer: PeerId(1),
+        ..session(1)
+    };
+    let mut ids = Vec::new();
+    for by in [session(1), other] {
+        for slot in 0..2 {
+            let request = get(slot, 0, 1);
+            let GetOutcome::Read { id, .. } = core.get(by, &request, 1) else {
+                panic!("premise: a share of two");
+            };
+            let cancel = Header {
+                kind: Kind::Cancel,
+                status: Status::Cancelled as u16,
+                ..request
+            };
+            core.cancel(by, &cancel, 1);
+            ids.push(id);
+        }
+    }
+    for (by, now_us) in [(other, 6), (session(1), 7), (session(1), 8)] {
+        let slot = now_us as u16 - 4;
+        assert_eq!(core.get(by, &get(slot, 0, 1), now_us), GetOutcome::Waiting);
+    }
+    for (id, peer) in [(ids[0], 0), (ids[2], 1), (ids[1], 0)] {
+        assert_eq!(core.release_at(9, |ended| ended == id), 1);
+        let woken = core.take_woken().map(|(_, peer, _, _)| peer);
+        assert_eq!(woken, Some(PeerId(peer)));
+    }
     core.check_indexes();
 }
 

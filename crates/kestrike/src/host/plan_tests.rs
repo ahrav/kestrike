@@ -258,7 +258,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!((dataplane.receive, dataplane.reserve), (1024, 600));
     assert!(512 + owner.batch <= dataplane.reserve);
     let shares = (owner.caps.slots, owner.peer_requests, owner.request_slots);
-    assert_eq!(shares, (6, 6, 12));
+    assert_eq!((shares, owner.common_gets), ((8, 4, 12), 4));
     let put = owner.put;
     assert_eq!((put.puts, put.peer_puts), (4, 2), "the PUT caps");
     assert_eq!(
@@ -267,7 +267,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
             owner.serve.slots,
             owner.serve.replies
         ),
-        (2, 6, 12),
+        (2, 8, 12),
         "a peer's GETs leave its PUTs their two places"
     );
     let follow = owner.follow;
@@ -276,7 +276,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
         follow.fill_followers,
         follow.peer_followers,
     );
-    assert_eq!(followers, (8, 2, 4), "a follower place for each GET place");
+    assert_eq!(followers, (8, 2, 6), "a follower place for each GET place");
     let per_poll = (owner.caps.window, put.window, owner.batch);
     assert_eq!(
         per_poll,
@@ -401,14 +401,14 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
         .owner(&storage)
         .expect("the plan's caps over its own storage");
     let shares = (owner.caps.slots, owner.peer_requests, owner.request_slots);
-    assert_eq!(shares, (80, 80, 160));
+    assert_eq!((shares, owner.common_gets), ((112, 48, 160), 64));
     assert_eq!(
         (owner.put.puts, owner.put.peer_puts, owner.peer_put_reserve),
         (32, 16, 16)
     );
-    assert_eq!((owner.serve.slots, owner.serve.replies), (80, 160));
+    assert_eq!((owner.serve.slots, owner.serve.replies), (112, 160));
     let follow = owner.follow;
-    assert_eq!((follow.followers, follow.peer_followers), (128, 64));
+    assert_eq!((follow.followers, follow.peer_followers), (128, 96));
     let dataplane = plan.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");
     let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
@@ -430,7 +430,8 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     alone.clients.truncate(1);
     alone.put.truncate(1);
     let alone = planned(&alone).expect("one client").owner;
-    assert_eq!((alone.peer_requests, alone.caps.slots), (128 + 16, 80));
+    let held = (alone.peer_requests, alone.common_gets, alone.caps.slots);
+    assert_eq!(held, (128 + 16, 0, 80));
 }
 
 /// A volume's layout is one at every grant: the plan of a configuration with no rate, of the same keys under
@@ -6772,7 +6773,7 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1
     assert_eq!((put.run_waiters, put.run_wait_us), (256, 60_000));
     let owner = plan.owner;
     assert_eq!((owner.request_slots, owner.serve.replies), (264, 264));
-    assert_eq!((owner.peer_requests, owner.peer_put_reserve), (132, 128));
+    assert_eq!((owner.peer_requests, owner.peer_put_reserve), (130, 128));
     assert_eq!(plan.index.fills(), [256]);
     let dataplane = plan.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");
@@ -8910,9 +8911,9 @@ fn rated(operations: u64) -> Config {
     }
 }
 
-/// Under a stated rate the plan takes its GETs from the shape and gives each of two clients half of them. In
+/// Under a stated rate the plan takes its GETs from the shape. In
 /// the 50 microseconds that half the Report deadline leaves a volume of 640,000 operations a second ends 32
-/// commands: a table of 32 with 22 reads, a GET for each, 11 a client. Each client sends 11 GETs while the device answers
+/// commands: a table of 32 with 22 reads, a GET for each. Each client sends 11 GETs while the device answers
 /// nothing. 300 rounds on, no GET has ended, so none was refused, and the device holds 22 read commands at
 /// once. Behind the hold each GET reads its object: one poll takes the terminals of all 22 reads. A plan that
 /// kept 8 GETs beside the raised table would refuse 14 of them, and a shape that kept 8 read commands beside
@@ -9069,7 +9070,7 @@ fn reports_behind_a_load(config: &Config, each: usize, pace: u64) -> Behind {
 /// The driver states a Report deadline of 11,600 microseconds. Half of it less the 5,000 of a Report's own
 /// service is 800 microseconds, 8 rounds, in which a volume of 80,000 operations a second ends 64 commands, so
 /// the table is 64: 61 beside the metadata command and the two reservation
-/// commands, of which the writes keep 61 / 4 = 15 and the reads take 46, a GET for each, 23 a client. The second
+/// commands, of which the writes keep 61 / 4 = 15 and the reads take 46, a GET for each. The second
 /// plan states ten times the operations and 80,000 commands of 262,144 bytes a second, 20,971,520,000 bytes, so
 /// the bytes bind it to the same table. The device ends 64 commands every 8 rounds, which is 80,000 a second,
 /// and a Report waits behind the commands the device held when the driver took it.
@@ -9106,9 +9107,7 @@ fn each_report_behind_a_full_read_share_returns_inside_half_its_deadline_at_the_
 
 /// Of the 192 commands a start asks, its driver keeps 48. The start keeps its storage, its index and its
 /// arena, attaches once and serves with the counts of 48: 45 slots beside the metadata command and the two
-/// reservation commands, of which the writes keep 45 / 4 = 11 and the reads take 34, a GET for each, 17 a
-/// client. Each of two clients sends 18 GETs while the device answers nothing. 300 rounds on, one GET of each
-/// has ended refused for its client's places, and the device holds 34 read commands. The volume has room for
+/// reservation commands, of which the writes keep 45 / 4 = 11 and the reads take 34, a GET for each. The volume has room for
 /// the 11 writes of its 11 PUTs. Behind the hold each of the 34 reads its object. A start that kept the counts
 /// of 192 over that driver would end at the gate, for a table the driver does not hold, one that lowered the
 /// table alone would refuse no GET, and one that kept the plan's bursts of 192 would be refused by the attach
@@ -9169,19 +9168,22 @@ fn a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_
     SLOTS.set(None);
     QUEUE.set(None);
     assert_eq!(exit, Exit::Stopped);
-    let pressure = vec![Fetched::Pressure(Status::RequestPressure)];
+    let standing = standing.map(|(ended, reads)| (ended.concat(), reads));
     assert_eq!(
         standing,
-        Some(([pressure.clone(), pressure], 34)),
-        "17 GETs of each client stand at the device and the 18th is refused"
+        Some((vec![Fetched::Pressure(Status::RequestPressure); 2], 34)),
+        "34 of the 36 GETs stand at the device and the other two are refused"
     );
     assert_eq!(room, Some(11), "the writes of 11 PUTs");
     // Behind the hold the 17 read their object: the tick's bursts are lowered with the counts, to the table of 48.
     let read = (Fetched::Complete, object);
-    for (peer, gets) in gets.iter().enumerate() {
-        let complete = gets.iter().flatten().filter(|got| **got == read).count();
-        assert_eq!(complete, EACH - 1, "client {peer}");
-    }
+    let complete = |gets: &Vec<Got>| gets.iter().flatten().filter(|got| **got == read).count();
+    let [first, second] = gets.each_ref().map(complete);
+    assert_eq!(first + second, 34);
+    assert!(
+        first.min(second) >= 9,
+        "a client's own places: {first} and {second}"
+    );
 }
 
 /// An owner over a volume with no stated rate runs 8 reads in a table of 16 and no checking thread. One that asked
@@ -12202,16 +12204,19 @@ fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents
 
 type Beside = (Vec<Fetched>, [Option<UploadOutcome>; 2]);
 
-fn six_gets_and_two_puts_of_one_client(config: &Config) -> (Option<Beside>, usize, Beside) {
-    SLOTS.set(Some(6));
+fn gets_and_two_puts_of_one_client(
+    config: &Config,
+    (asked, slots): (usize, u32),
+) -> (Option<Beside>, usize, Beside) {
+    SLOTS.set(Some(slots));
     let plan = planned(config).expect("the configuration plans");
     let peers = config.clients.len();
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let hit = vec![0x5A_u8; 4_000];
     let fills = [vec![0xA5_u8; 4_000], vec![0xC3_u8; 4_000]];
     let (mut seeded, mut seed) = (None, None);
-    let mut fetches: [Option<(RequestId, Vec<u8>)>; 6] = Default::default();
-    let mut gets: [Option<(Fetched, Vec<u8>)>; 6] = Default::default();
+    let mut fetches: Vec<Option<(RequestId, Vec<u8>)>> = vec![None; asked];
+    let mut gets: Vec<Option<(Fetched, Vec<u8>)>> = vec![None; asked];
     let (mut uploads, mut puts): ([Upload; 2], [Option<UploadOutcome>; 2]) = Default::default();
     let (mut held, mut beside) = (0_u64, None);
     let script = &mut |round: &mut Round<'_, '_>| {
@@ -12254,15 +12259,16 @@ fn six_gets_and_two_puts_of_one_client(config: &Config) -> (Option<Beside>, usiz
 }
 
 #[test]
-fn a_client_s_gets_fill_its_four_places_and_its_two_puts_are_admitted_beside_them() {
-    let (beside, complete, (ends, puts)) = six_gets_and_two_puts_of_one_client(&six_keys());
+fn a_client_s_gets_fill_its_own_two_places_and_the_four_common_ones_and_its_two_puts_are_admitted_beside_them()
+ {
+    let (beside, complete, (ends, puts)) = gets_and_two_puts_of_one_client(&six_keys(), (8, 8));
     let pressure = Fetched::Pressure(Status::RequestPressure);
     assert_eq!(
         beside,
         Some((vec![pressure; 2], [None; 2])),
-        "while four GETs stand at the device, two more are refused and both PUTs stay in flight"
+        "while six GETs stand at the device, two more are refused and both PUTs stay in flight"
     );
-    assert_eq!(complete, 4, "{ends:?}");
+    assert_eq!(complete, 6, "{ends:?}");
     assert_eq!(puts, [Some(UploadOutcome::Published); 2]);
 }
 
@@ -12271,7 +12277,7 @@ fn an_owner_s_one_client_holds_six_gets_at_the_device_and_none_is_refused() {
     let mut alone = six_keys();
     alone.clients.truncate(1);
     alone.put.truncate(1);
-    let (beside, complete, (ends, puts)) = six_gets_and_two_puts_of_one_client(&alone);
+    let (beside, complete, (ends, puts)) = gets_and_two_puts_of_one_client(&alone, (6, 6));
     assert_eq!(
         beside,
         Some((Vec::new(), [None; 2])),

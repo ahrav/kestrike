@@ -1031,9 +1031,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let caps = &raised.owner;
     page.states(&format!(
-        "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
-         session {} slots.",
-        shaped.gets, shaped.puts, caps.request_slots, caps.peer_requests, caps.caps.slots
+        "It holds {} gets and {} puts, {} request slots, gives each of two clients {} slots of its own, {} of \
+         them for its puts, and a session {} with the {} common gets.",
+        shaped.gets,
+        shaped.puts,
+        caps.request_slots,
+        caps.peer_requests,
+        caps.put.peer_puts,
+        caps.caps.slots,
+        caps.common_gets
     ));
     page.states(&format!(
         "At most {} writes stand open at the device at once: the {} write slots and the metadata slot.",
@@ -1211,11 +1217,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     // The client host page states what such a session takes of a client: its slots, and its gets among them.
     let client_page = document("../../docs/client-host.md");
+    let sole = |config: &Config| {
+        let mut config = config.clone();
+        config.clients.truncate(1);
+        let plan = Plan::of(&config, CpuSet::empty(), None).expect("one client plans");
+        plan.owner
+    };
+    let one = sole(&rated);
     let session = format!(
         "{} for an io2 volume on a driver that keeps {} commands, {} of them a client's gets.",
-        caps.caps.slots,
+        one.caps.slots,
         shape.table_depth,
-        caps.peer_requests - caps.peer_put_reserve
+        one.caps.slots - one.put.peer_puts
     );
     assert!(
         flat(&client_page).contains(&session),
@@ -1313,19 +1326,21 @@ fn the_sizing_page_states_the_plan_s_figures() {
         wider.write_buffers - wider.puts
     ));
     page.states(&format!(
-        "It holds {} request slots, gives each of two clients a share of {}, {} of them for the client's puts, \
-         and a session {} slots, and at most {} writes stand open at the device at once.",
+        "It holds {} request slots, gives each of two clients {} slots of its own, {} of them for its puts, \
+         and a session {} with the {} common gets, and at most {} writes stand open at the device at once.",
         wide_caps.request_slots,
         wide_caps.peer_requests,
         wide_caps.peer_put_reserve,
         wide_caps.caps.slots,
+        wide_caps.common_gets,
         wider.open_writes
     ));
+    let wide_one = sole(&keyed(98_240));
     let wide_session = format!(
         "Over a volume of {} slots the session holds {}, {} of them a client's puts.",
         grouped(slots(98_240)),
-        wide_caps.caps.slots,
-        wide_caps.peer_put_reserve
+        wide_one.caps.slots,
+        wide_one.put.peer_puts
     );
     assert!(
         flat(&client_page).contains(&wide_session),
@@ -1731,22 +1746,46 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let five = Plan::of(&listing(&stating(64_000), 5), CpuSet::empty(), None);
     let five = five.expect("five clients plan at the stated rate");
     let (each, all) = (five.owner, five.shaped());
-    let each_gets = each.peer_requests - each.peer_put_reserve;
+    let own = each.peer_requests - each.peer_put_reserve;
+    assert_eq!(all.gets, 5 * own + each.common_gets);
     page.states(&format!(
-        "at 64,000 operations each of five clients holds {each_gets} gets and {} puts, and {} gets and {} puts \
-         belong to no client.",
+        "At 64,000 operations each of five clients holds {own} gets of its own and {} are common, so one client \
+         reaches {}. Of two busy clients the one that asks first takes the common gets, and the slower one keeps \
+         its own {own} at the least. Clients that each stay at an even share, {} of {} gets, are refused none.",
+        each.common_gets,
+        own + each.common_gets,
+        all.gets / 5,
+        all.gets
+    ));
+    page.states(&format!(
+        "each of the five holds {}, and {} belong to no client.",
         each.put.peer_puts,
-        all.gets - 5 * each_gets,
         all.puts - 5 * each.put.peer_puts
     ));
-    let session = format!(
-        "five clients get {} slots each, {each_gets} of them for gets",
-        each.caps.slots
-    );
-    assert!(
-        flat(&client_page).contains(&session),
-        "the client host page states: {session}"
-    );
+    let two = &raised.owner;
+    let gets = |owner: &crate::net::OwnerConfig| owner.caps.slots - owner.put.peer_puts;
+    let asked = 32 * u64::from(each.caps.slots);
+    for session in [
+        format!(
+            "each of two clients gets {} slots, {} of them for gets, and each of five clients gets {}, {} of \
+             them for gets, of which {own} are its own",
+            two.caps.slots,
+            gets(two),
+            each.caps.slots,
+            gets(&each)
+        ),
+        format!(
+            "`--slots {}` takes {} receive buffers, {} bytes.",
+            each.caps.slots,
+            grouped(asked),
+            grouped(asked * 16_384)
+        ),
+    ] {
+        assert!(
+            flat(&client_page).contains(&session),
+            "the client host page states: {session}"
+        );
+    }
     let crowd = |clients| listing(&unstated, clients);
     let (admitted, fullest) = most_clients(&unstated, None);
     let past = Plan::of(&crowd(admitted + 1), CpuSet::empty(), None).unwrap_err();
@@ -1775,15 +1814,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!(pair.owner.peer_put_reserve, put.peer_puts);
     assert_eq!(admitted, 4);
     page.states(&format!(
-        "A client's session gets {} request slots, and {} where the owner has four clients.",
-        owner.caps.slots, fullest.owner.caps.slots
+        "A client's session gets {} request slots, {} where the owner has two clients and {} where it has four.",
+        owner.caps.slots, pair.owner.caps.slots, fullest.owner.caps.slots
     ));
     page.states(&format!(
-        "The owner holds a client's gets and its puts on places of \
-         their own: {} places for the gets of each of two clients, {} for the gets of an owner's one client, \
-         and {} for a client's puts. The owner holds {} puts in all, so two clients that each hold {} fill \
+        "The owner holds a client's gets and its puts on places apart: {} places for the gets of each of two \
+         clients beside {} common ones, {} for the gets of an owner's one client, and {} for a client's puts. The owner holds {} puts in all, so two clients that each hold {} fill \
          that cap.",
         gets(&pair),
+        pair.owner.common_gets,
         gets(&plan),
         put.peer_puts,
         put.puts,
@@ -1995,14 +2034,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let caps = &local.owner;
     page.states(&format!(
-        "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
-         session {} slots, {} of them for a client's puts.",
+        "It holds {} gets and {} puts, {} request slots, gives each of two clients {} slots of its own, {} of \
+         them for its puts, and a session {} with the {} common gets.",
         shaped.gets,
         shaped.puts,
         caps.request_slots,
         caps.peer_requests,
+        caps.put.peer_puts,
         caps.caps.slots,
-        caps.put.peer_puts
+        caps.common_gets
     ));
     page.states(&format!(
         "At most {} writes stand open at the device at once: the {} write slots and the metadata slot.",
@@ -2452,14 +2492,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let caps = &rotating.owner;
     page.states(&format!(
-        "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
-         session {} slots, {} of them for a client's puts.",
+        "It holds {} gets and {} puts, {} request slots, gives each of two clients {} slots of its own, {} of \
+         them for its puts, and a session {} with the {} common gets.",
         shaped.gets,
         shaped.puts,
         caps.request_slots,
         caps.peer_requests,
+        caps.put.peer_puts,
         caps.caps.slots,
-        caps.put.peer_puts
+        caps.common_gets
     ));
     page.states(&format!(
         "At most {} writes stand open at the device at once, under the {} write slots and the metadata \

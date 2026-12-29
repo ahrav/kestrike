@@ -615,8 +615,9 @@ never routed. The clock runs to `Linger + 1` and on while a retained row is
 current, so every row reaches its expiry before `Done`.
 
 PUT admission also requires room under the PUT caps, which correspond to the
-owner's `put.puts` and `put.peer_puts`; `Table` and `Share` correspond to
-`request_slots` and `peer_requests`. The base configuration sets each cap to
+owner's `put.puts` and `put.peer_puts`; `Table` corresponds to
+`request_slots`, and `Share` to `peer_requests` with the owner's
+`common_gets`. The base configuration sets each cap to
 the table or the share, where admission depends on `Table` and `Share` alone.
 The model admits any `PutCap` and `PeerPutCap` combination, a superset of the
 owner's `peers * peer_puts <= puts`, so it also explores the global cap

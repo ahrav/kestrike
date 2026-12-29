@@ -114,14 +114,15 @@ pub struct OwnerConfig {
     pub lookup_work: usize,
     /// Table slots shared by the owner's operation records.
     pub request_slots: u32,
-    /// Live records one peer may hold across operations, active and draining together.
     pub peer_requests: u32,
     /// Live PUTs, active and draining, leave at least `get_reserve` request slots available to GETs: `put.puts` must be at most `request_slots - get_reserve`. `get_reserve` must be positive and at most `request_slots`. Each retired request slot reduces this headroom by one.
     pub get_reserve: u32,
     /// A peer's live PUTs leave at least `peer_get_reserve` slots of its share available to its GETs: `put.peer_puts` must be at most `peer_requests - peer_get_reserve`. `peer_get_reserve` must be positive and at most `peer_requests`. Each reserve bounds its own PUT cap, so `get_reserve` may be below the sum of the peers' reserves, and the peers' GETs share the table as every peer's operations do. Their GET records share the owner's read-backed count too: a peer's reserve stays read-backed while `(peers - 1) * peer_requests + peer_get_reserve` is at most that count, which start leaves unchecked; past it, other peers' GETs can leave a peer fewer GETs than its reserve.
     pub peer_get_reserve: u32,
-    /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `peer_requests - peer_put_reserve` GET records. Start requires `peer_put_reserve <= peer_requests - peer_get_reserve`.
+    /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `peer_requests - peer_put_reserve` GET records or that a common place be free. Start requires `peer_put_reserve <= peer_requests - peer_get_reserve`.
     pub peer_put_reserve: u32,
+    /// A peer that holds `peer_requests - peer_put_reserve` GET records may use a free common place for each further GET. Releasing a GET record that occupies a common place frees that place. To preserve each peer's own GET places when `common_gets > 0`, start requires both `put.peer_puts <= peer_put_reserve` and `peers * (peer_requests - peer_put_reserve) + common_gets + put.puts <= request_slots`.
+    pub common_gets: u32,
     /// The owner's maintenance stage spends up to `maintain_work` work steps in each storage maintenance call; at zero the stage makes no call. When `put.puts > 0`, start requires maintenance watermarks on the storage's volume ([`NoWatermarks`](OwnerError::NoWatermarks)) and either a positive `maintain_work` or [`caller_maintains`](Self::caller_maintains) set ([`NoMaintainer`](OwnerError::NoMaintainer)). At any `put.puts`, start returns [`Maintenance`](OwnerError::Maintenance) for a positive `maintain_work` below the storage's maintenance minimum.
     pub maintain_work: usize,
     /// Setting `caller_maintains` commits the caller to invoking [`Storage::maintain`](crate::storage::Storage::maintain), or the certification and slot service calls that return retired slots, throughout the tenure. The owner checks the flag only at start and requires it when `put.puts > 0` and `maintain_work == 0`.
@@ -154,6 +155,14 @@ impl OwnerConfig {
             true => least,
             false => self.maintain_work,
         }
+    }
+
+    fn common_fits(&self, peers: u16, get_places: u32) -> bool {
+        let own = u64::from(peers) * u64::from(get_places);
+        self.common_gets == 0
+            || self.put.peer_puts <= self.peer_put_reserve
+                && own + u64::from(self.common_gets) + u64::from(self.put.puts)
+                    <= u64::from(self.request_slots)
     }
 
     fn reserves_fit(&self) -> bool {
@@ -229,6 +238,7 @@ mod verification {
             get_reserve,
             peer_get_reserve,
             peer_put_reserve: 0,
+            common_gets: 0,
             maintain_work: 0,
             caller_maintains: false,
             maintain_by_marks: false,
@@ -338,6 +348,8 @@ pub enum OwnerError {
     },
     /// `get_reserve` is zero or above `request_slots`, `peer_get_reserve` is zero or above `peer_requests`, `put.puts` exceeds `request_slots - get_reserve`, or `put.peer_puts` or `peer_put_reserve` exceeds `peer_requests - peer_get_reserve`.
     GetReserve,
+    /// `common_gets` is positive, and either `put.peer_puts` exceeds `peer_put_reserve` or `peers * (peer_requests - peer_put_reserve) + common_gets + put.puts` exceeds `request_slots`.
+    CommonGets,
     /// Joins are on and a follower cap or the wake allowance is zero.
     Followers,
     /// Joins are on and `serve.replies` lies below `follow.peer_followers`: a peer's reply ring has fewer entries than the GETs that cap lets one peer hold parked, so the PARKED answers of that many GETs alone can fill it, and an answer that finds it full drops. The check compares the two values alone. It reads the cap as configured, also where `follow.followers` or the peer's request share holds a peer's parked GETs below it, and it leaves unchecked the room for the other replies the ring holds, the entries that emptied answers keep until the ring's head passes them, and the ring's drain.
@@ -365,7 +377,7 @@ impl std::fmt::Display for OwnerError {
         match self {
             Self::ReplyRing { replies, floor } => write!(
                 f,
-                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each {} further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests and caps.slots less those PUTs",
+                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each {} further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests with common_gets and caps.slots less those PUTs",
                 super::serve::READ_ROUNDS
             ),
             other => write!(f, "{other:?}"),
@@ -1746,7 +1758,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `NoWatermarks`, `NoMaintainer`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `CommonGets`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `NoWatermarks`, `NoMaintainer`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1866,6 +1878,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let (true, Some(get_places)) = (config.reserves_fit(), get_places) else {
             return refuse(OwnerError::GetReserve, bundle, transport);
         };
+        if !config.common_fits(peers, get_places) {
+            return refuse(OwnerError::CommonGets, bundle, transport);
+        }
+        let most = share.saturating_add(config.common_gets);
         if !config.follow.fits() {
             return refuse(OwnerError::Followers, bundle, transport);
         }
@@ -1907,7 +1923,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return refuse(error, bundle, transport);
         }
         // Each PUT a peer holds requires one reply-ring entry and occupies one request slot that would otherwise be available to GETs.
-        let places = share.min(config.caps.slots);
+        let places = most.min(config.caps.slots);
         let peer_puts = config.put.peer_puts.min(places);
         let gets = (places - peer_puts).min(read_backed);
         let follow = config.follow;
@@ -2008,7 +2024,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let built = staged.charge(turn).and_then(|()| {
             let sessions = Sessions::new(Role::Owner, nonce, config.caps, peers, &mut staged)?;
             let requests = Requests::new(
-                RequestTable::new(slots, peers, share),
+                RequestTable::new(slots, peers, most),
                 config.serve.slots,
                 &mut staged,
             )?;
@@ -2021,7 +2037,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     shape.read_windows,
                     shape.read_ahead,
                     read_backed,
-                    get_places,
+                    (get_places, config.common_gets),
                 ),
                 &mut staged,
             )?;
@@ -2706,6 +2722,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(super) fn live_gets(&self) -> u32 {
         self.serve.live_gets()
+    }
+
+    #[cfg(test)]
+    pub(super) fn common_held(&self) -> u32 {
+        self.serve.common_held()
     }
 
     /// The volume's read operation records a read holds now.
