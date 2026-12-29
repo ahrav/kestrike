@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 92 |
+| Revision | 93 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1285,7 +1285,11 @@
         operator's own, where it is read. That line,
         naming `{directory_file}` and the journal's error, opens the repair, and `check` and `install` then run
         with `--uncompared`, as [the rules state](README.md#editing-the-directory-file). Then
-        start.
+        start. Under that word both commands
+        hold the candidate to the hosts of the file as found, where its values read: every host stays listed,
+        every host but the one that the error names keeps its row and its keys, and `version` lies above the
+        file's. A refusal there names the host, and a change that belongs to another host than the error names
+        has no repair in this step: keep the unit stopped and escalate to `{escalation_owner}`.
       - An error of `disks` or of one of its entries, `host 0` where that entry is one of them included, takes the
         same repair by the same rules, and the change is a removal alone: take out each entry that the line's
         condition fits, and for `DuplicateDisk(..)` each entry of that volume, since no field of the file shows
@@ -1433,7 +1437,10 @@
     asks, and the last admitted status can be older than the bad file. In its place `{approver}` checks the change
     against the document's `directory_read` and the last content the loop admitted, which is the previous file where
     an edit broke it (the rules' words: restore the previous content at a version above both the admitted version
-    and the refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those
+    and the refused version, by their repair with `--prior` and the kept copy). `check` and `install` take that
+    copy only where the unit's document, written inside three tick periods, reads `refused` for the file as it
+    stands and states the copy's SHA-256 as `directory_held`; a copy that they refuse with two digests is not
+    the content that the loop holds, and the copy to name is the one of the first digest. The refusal counts only as those
     rules hold it, read afresh under the lock: with `{directory_lock}` held, take their reading, whose baseline is
     the first document that carries the `InvocationID` of the `active` reply as its `run.invocation`, and whose
     deadline is three tick periods behind the read of that baseline. Read `run.directory` of the baseline and of each
