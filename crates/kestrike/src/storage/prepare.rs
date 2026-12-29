@@ -514,7 +514,6 @@ fn peek(pool: &Pool, next: &Entry<'_>) {
     {
         pool.prefetch_record_read(slot);
         pool.prefetch_columns_read(slot);
-        pool.kept().hint(slot);
     }
 }
 
