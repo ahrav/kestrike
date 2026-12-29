@@ -457,13 +457,23 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// counters are asked directly ahead of the reading of the begin and directly behind the
     /// reading of the end, of a phase that stops as well, so neither call stands inside the
     /// span; the opening line holds the first answer and the closing line the second, each
-    /// with the count of the poll's turns at that bound, as [`Run::poll_turns`] gives it. Returns
-    /// the phase's rows, so a pass over them stands behind the phase's end.
+    /// with the count of the poll's turns at that bound, as [`Run::poll_turns`] gives it. The
+    /// saturation's two readings of the volume's page are asked outside those two calls, as
+    /// [`Run::page`] asks them: the open's lines stand directly ahead of the opening line and
+    /// the close's directly behind the closing line, and a phase that stopped is asked no
+    /// close. Returns the phase's rows, so a pass over them stands behind the phase's end.
+    ///
+    /// # Errors
+    ///
+    /// The stop of `body`, behind the opening line and the rows that ended; the stop of
+    /// [`Run::page`], at the open ahead of the phase's begin and of every line of the phase,
+    /// and at the close in the place of the closing line; and a write that fails.
     fn phase(
         &mut self,
         phase: Phase,
         body: impl FnOnce(&mut Self, u64, &mut Vec<Option<Row>>) -> Result<(), Stop>,
     ) -> Result<Vec<Option<Row>>, Stop> {
+        let opened = self.page(phase, Bound::Begin)?;
         let ahead = self.client.bound(phase, Bound::Begin);
         let opens = self.poll_turns(&ahead);
         let begin_us = self.now();
@@ -472,13 +482,39 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         let end_us = self.now();
         let behind = self.client.bound(phase, Bound::End);
         let closes = self.poll_turns(&behind);
+        let closed = ended.and_then(|()| self.page(phase, Bound::End));
+        self.samples.page(&opened)?;
         self.samples.begin(phase, begin_us, &ahead, opens)?;
         for row in rows.iter().flatten() {
             self.samples.row(row)?;
         }
-        ended?;
+        let closed = closed?;
         self.samples.end(phase, end_us, &behind, closes)?;
+        self.samples.page(&closed)?;
         Ok(rows)
+    }
+
+    /// The lines of the client's reading of the volume's statistics page at `bound` of the
+    /// saturation, and no line for another phase, which is asked nothing, and for a client
+    /// that answers none.
+    ///
+    /// # Errors
+    ///
+    /// `Stop::Client` for an answer of no line, of more than three or with a line feed inside
+    /// a line.
+    fn page(&mut self, phase: Phase, bound: Bound) -> Result<Vec<String>, Stop> {
+        let asked = (phase == Phase::Saturation).then(|| self.client.page(bound));
+        let Some(lines) = asked.flatten() else {
+            return Ok(Vec::new());
+        };
+        let formed =
+            (1..=3).contains(&lines.len()) && !lines.iter().any(|line| line.contains('\n'));
+        match formed {
+            true => Ok(lines),
+            false => Err(Stop::Client(
+                "a reading of the volume's page is no one to three lines without a line feed",
+            )),
+        }
     }
 
     /// The count of turns of the thread that turns the client's poll, as the run stands at the

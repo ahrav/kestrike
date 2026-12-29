@@ -477,6 +477,14 @@ impl<W: Write> Samples<W> {
         self.named(format_args!("the closing line of {phase}"), &line)
     }
 
+    /// Writes the lines of one reading of the volume's statistics page as the client gave
+    /// them, each with its line feed. The writer reads no line and holds none to a bound.
+    pub(super) fn page(&mut self, lines: &[String]) -> io::Result<()> {
+        lines
+            .iter()
+            .try_for_each(|line| writeln!(self.out, "{line}"))
+    }
+
     /// Writes the last line of a run that closed and flushes the file.
     pub(super) fn closed(&mut self, read_back: u64) -> io::Result<()> {
         let (hits, compared, fills) = (self.hits, self.compared_bytes, self.fills);

@@ -196,4 +196,24 @@ pub trait Client {
             poll: Poll::Unstated,
         }
     }
+
+    /// One reading of the volume's statistics page, asked at `bound` of the saturation's span:
+    /// its lines for the samples file, each without its line feed, or `None` from a client
+    /// that has no volume to ask. A reading is the three lines of a page or the one line of a
+    /// reading that gave none, in the forms the raw volume case writes, with `open` as its word
+    /// at [`Bound::Begin`] and `close` at [`Bound::End`]; the driver writes the lines as given
+    /// and reads none of them. It holds an answer to one, two or three lines with no line feed
+    /// inside one: another answer breaks the interface and stops the run.
+    ///
+    /// The driver asks the saturation's open ahead of the call of [`Client::bound`] that
+    /// stands ahead of the phase's begin, and its close behind the call that stands behind
+    /// the phase's end, so neither ask and none of the time it takes stands inside the span.
+    /// It asks the close of no phase that stopped and nothing of another phase. The call is
+    /// no turn: the client decides no request in it.
+    ///
+    /// The provided body answers `None`, and the file of a client that keeps it holds no line
+    /// of a page.
+    fn page(&mut self, _bound: Bound) -> Option<Vec<String>> {
+        None
+    }
 }
