@@ -1029,6 +1029,10 @@ mod reused_victim_slot_tests;
 mod revoked_producer_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod run_bound_return_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod runs;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod runs_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sector_damage_tests;
 #[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]

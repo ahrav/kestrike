@@ -345,6 +345,10 @@ impl<P: Platform> Storage<P> {
         // a thread that was already unwinding.
         let mut access = access.poison_on_unwind();
         let claimed = claim(&mut access, live, &layout, window, budget);
+        if claimed.is_ok() {
+            let kept = live.telemetry().kept_run();
+            self.maintain.take_runs(kept, layout.units() as u64, 1);
+        }
         // A claim refused for room while a slot is retired asks the store for a certified end, and says that a
         // slot awaits its return.
         if matches!(

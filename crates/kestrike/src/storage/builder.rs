@@ -428,6 +428,8 @@ impl<'s, P: Platform> Builder<'s, P> {
                 }
                 let mut charge = extent.units * u64::from(run.taken);
                 self.placed += run.taken;
+                let kept = live.telemetry().kept_run();
+                (self.storage.maintain).take_runs(kept, extent.units, u64::from(run.taken));
                 if let Some(located) = run.tail {
                     if let Err(error) = sequence.push(located.ending_at(last.record_len())) {
                         panic!("a builder's block refuses its own identity: {error:?}");

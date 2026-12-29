@@ -1,0 +1,165 @@
+//! Headroom reserves whole runs for uploads.
+
+use super::recovery::{LSN_SHIFT, reusable};
+
+pub(super) const BLOCKS: usize = 4096;
+
+const ROUND_LEAST_US: u64 = 1_000;
+
+#[derive(Debug)]
+pub(super) struct Flying {
+    pub(super) blocks: [u16; BLOCKS],
+    pub(super) head: u64,
+    pub(super) runs: u64,
+}
+
+impl Flying {
+    pub(super) fn push(&mut self, block: u64) {
+        if self.runs == 0 {
+            self.head = block;
+        }
+        if block < self.head {
+            return;
+        }
+        let at = block.min(self.head + BLOCKS as u64 - 1) % BLOCKS as u64;
+        let count = &mut self.blocks[at as usize];
+        if let Some(more) = count.checked_add(1) {
+            *count = more;
+            self.runs += 1;
+        }
+    }
+
+    pub(super) fn land(&mut self, under: u64) {
+        while self.runs > 0 && self.head < under {
+            let landed = std::mem::take(&mut self.blocks[(self.head % BLOCKS as u64) as usize]);
+            self.runs -= u64::from(landed);
+            self.head += 1;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reading {
+    pub(super) tail: u64,
+    pub(super) under: u64,
+    pub(super) kept: u64,
+    pub(super) taken: u64,
+    pub(super) free: u64,
+    pub(super) waiting: u64,
+    pub(super) most: u64,
+    pub(super) now_us: u64,
+}
+
+#[derive(Debug)]
+struct Goal {
+    runs: u64,
+    kept: u64,
+    from: u64,
+    end: u64,
+    began_us: u64,
+    length_us: u64,
+    quiet_us: u64,
+    taken: u64,
+    seen: u64,
+    asked: bool,
+    dry: bool,
+}
+
+impl Goal {
+    fn read(&mut self, at: &Reading) {
+        if self.kept != at.kept {
+            (self.kept, self.runs) = (at.kept, 0);
+            (self.taken, self.seen) = (at.taken, at.taken);
+        }
+        self.asked |= at.waiting > 0 && at.free == 0;
+        self.dry |= at.free == 0;
+        if at.waiting > 0 || at.taken != self.seen {
+            (self.quiet_us, self.seen) = (at.now_us, at.taken);
+        }
+        let length = self.length_us.max(ROUND_LEAST_US);
+        let quiet = at.now_us.saturating_sub(self.quiet_us);
+        if quiet > length {
+            self.runs >>= (quiet / length).min(63);
+            self.quiet_us = at.now_us;
+        }
+        if self.end == 0 {
+            if at.tail > self.from {
+                (self.end, self.began_us) = (at.tail, at.now_us);
+            }
+        } else if reusable(0, self.end - 1, at.under, false) {
+            self.turn(at);
+        }
+        self.runs = self.runs.min(at.most);
+    }
+
+    fn turn(&mut self, at: &Reading) {
+        let used = at.taken.wrapping_sub(self.taken);
+        if self.asked {
+            self.runs = (2 * self.runs).max(1);
+        } else if !self.dry {
+            let half = self.runs / 2;
+            self.runs = match half > 1 {
+                true => half.max(used.min(self.runs)),
+                false => half,
+            };
+        }
+        self.length_us = at.now_us.saturating_sub(self.began_us);
+        (self.from, self.end, self.taken) = (at.tail, 0, at.taken);
+        (self.asked, self.dry) = (false, false);
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Ahead {
+    goal: Goal,
+    flying: Flying,
+    lacks: u64,
+}
+
+impl Ahead {
+    pub(super) const fn none() -> Self {
+        Self {
+            goal: Goal {
+                runs: 0,
+                kept: 0,
+                from: 0,
+                end: 0,
+                began_us: 0,
+                length_us: 0,
+                quiet_us: 0,
+                taken: 0,
+                seen: 0,
+                asked: false,
+                dry: false,
+            },
+            flying: Flying {
+                blocks: [0; BLOCKS],
+                head: 0,
+                runs: 0,
+            },
+            lacks: 0,
+        }
+    }
+
+    pub(super) fn read(&mut self, at: &Reading) -> (u64, u64) {
+        self.flying.land(at.under);
+        self.goal.read(at);
+        let wanted = at.waiting.max(self.goal.runs).clamp(1, at.most.max(1));
+        self.lacks = match wanted > 1 && at.tail > 0 {
+            true => wanted.saturating_sub(at.free + self.flying.runs),
+            false => 0,
+        };
+        (self.flying.runs, wanted)
+    }
+
+    pub(super) fn lacks(&self) -> u64 {
+        self.lacks
+    }
+
+    pub(super) fn named(&mut self, tail: u64) {
+        if let Some(position) = tail.checked_sub(1) {
+            self.flying.push(position >> LSN_SHIFT);
+            self.lacks = self.lacks.saturating_sub(1);
+        }
+    }
+}

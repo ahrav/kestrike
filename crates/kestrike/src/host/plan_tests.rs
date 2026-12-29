@@ -5908,6 +5908,88 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
     }
 }
 
+fn large_puts_behind_the_mix(store_us: u64) -> (u64, u64) {
+    const SECOND: u64 = 1_000_000 / ROUND_US;
+    const SIZES: [usize; 4] = [4_096, 30_000, 200_000, LARGEST];
+    const FILL: u64 = 12_000;
+    const EACH: usize = 4;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 100_064,
+        volume_iops: Some(4_000),
+        volume_bytes_per_sec: Some(1_000 << 20),
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    LIMITS.set(Some(config.limits));
+    SLOTS.set(Some(EACH as u32));
+    let object = vec![0x5A_u8; LARGEST];
+    let size = |n: u64| match n < FILL {
+        true => SIZES[((n + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as usize % 4],
+        false => LARGEST,
+    };
+    let mut uploads: Vec<(Upload, Option<u64>)> = vec![(None, None); 2 * EACH];
+    let (mut rounds, mut sent, mut ended) = (0_u64, 0_u64, 0_u64);
+    let (mut from, mut published, mut refused) = (None::<u64>, 0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if round.storage.with_suffix(|log| log.is_open()) != Ok(true) {
+            assert!(rounds < 20 * SECOND, "the suffix never opened");
+            return;
+        }
+        if ended >= FILL {
+            from.get_or_insert(rounds);
+        }
+        if from.is_some_and(|from| rounds >= from + 4 * SECOND) {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        for (at, (upload, named)) in uploads.iter_mut().enumerate() {
+            let n = *named.get_or_insert_with(|| {
+                sent += 1;
+                sent - 1
+            });
+            let client = &mut round.clients[at % 2];
+            let key = (turning_key(n as u32), 0);
+            let body = (&object[..size(n)], 3_600_000);
+            let Some(outcome) = put_for(client, upload, key, body, round.now).0 else {
+                continue;
+            };
+            (*named, ended) = (None, ended + 1);
+            if n >= FILL {
+                published += u64::from(outcome == UploadOutcome::Published);
+                refused += u64::from(outcome != UploadOutcome::Published);
+            }
+        }
+    };
+    let stepping = Stepping { store_us, ..LAB };
+    let fresh = (Role::Fresh, &volume);
+    let bytes = config.volume_bytes;
+    let (exit, _) = tenure_under(&plan, bytes, fresh, (2, Some(stepping)), script);
+    LIMITS.set(None);
+    SLOTS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    (published, refused)
+}
+
+#[test]
+fn a_volume_full_of_four_sizes_takes_nine_tenths_of_its_large_puts_while_a_store_call_takes_four_milliseconds()
+ {
+    let (at_once, none) = large_puts_behind_the_mix(0);
+    assert!(
+        at_once > 5_000 && none == 0,
+        "premise: with an answer at once eight uploads of the largest body turn the volume over: {at_once} \
+         published, {none} refused"
+    );
+    let (late, refused) = large_puts_behind_the_mix(4_000);
+    assert!(
+        refused == 0 && 10 * late >= 9 * at_once,
+        "with a store call of 4 ms the full volume publishes {late} large bodies in four seconds and refuses \
+         {refused}, where it publishes {at_once} with an answer at once"
+    );
+}
+
 const CLASSED_KEYS: u64 = 524_224;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11017,10 +11099,10 @@ fn a_restart_with_no_request_evicts_one_window_behind_a_hundred_and_thirty_six_o
 }
 
 #[test]
-fn a_restart_with_no_request_evicts_one_window_behind_eleven_objects_of_sixty_two_units() {
+fn a_restart_with_no_request_evicts_one_window_behind_ten_objects_of_sixty_two_units() {
     let _marks = Unrested::held();
     let mut fill = vec![63];
-    fill.extend([62; 11]);
+    fill.extend([62; 10]);
     one_window_a_restart(&fill);
 }
 

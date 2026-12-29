@@ -783,7 +783,8 @@ impl<P: Platform> Storage<P> {
             || (rest.slots != 0 && slots >= rest.slots.div_ceil(2));
         let retired = tables.state.ledger.retired != 0;
         let fills = self.returns.fills.load(Ordering::Relaxed);
-        let asks = half || (slots != 0 && (fills || Self::pressed(live, tables)));
+        let runs = self.maintain.runs_pressed.load(Ordering::Relaxed);
+        let asks = half || (slots != 0 && (fills || runs || Self::pressed(live, tables)));
         self.set_asks(asks, retired);
     }
 
