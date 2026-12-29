@@ -336,6 +336,6 @@ pub(super) fn released<'l, N: Native, P: Platform>(
         ordinal: 0,
     };
     let outcome = (release.run().map(|()| None)).map_err(|kept| kept.line(own));
-    parks_behind(&outcome);
+    parks_behind(&outcome, true);
     (outcome, release.into_driver(patience))
 }
