@@ -18,7 +18,6 @@ use std::sync::{
 };
 
 use super::super::geometry::UNIT_BYTES;
-use super::super::prefetch::{LINE, hint_read};
 use super::super::record::Crc32c;
 
 pub(super) const HAND_LEAST: usize = 4096;
@@ -613,33 +612,12 @@ impl HitTaker {
             return false;
         }
         let mask = ring.order.len() - 1;
-        let place = |job: &Job| {
-            (
-                job.base.load(Ordering::Relaxed).cast_const(),
-                job.total.load(Ordering::Relaxed),
-                job.first.load(Ordering::Relaxed),
-                job.chunk.load(Ordering::Relaxed),
-            )
-        };
         let slot = ring.order[self.next as usize & mask].load(Ordering::Relaxed) as usize;
         let job = &ring.jobs[slot];
-        let (base, total, first, chunk) = place(job);
+        let base = job.base.load(Ordering::Relaxed).cast_const();
+        let [total, first, chunk] =
+            [&job.total, &job.first, &job.chunk].map(|word| word.load(Ordering::Relaxed));
         let parts = parts_of(total, first, chunk);
-        let ahead = if self.part + 1 < parts {
-            let (start, len) = span_of(self.part + 1, total, first, chunk);
-            Some((base.wrapping_add(start), len))
-        } else if self.next + 1 < told {
-            let next = ring.order[(self.next + 1) as usize & mask].load(Ordering::Relaxed);
-            let (base, total, first, chunk) = place(&ring.jobs[next as usize]);
-            Some((base, span_of(0, total, first, chunk).1))
-        } else {
-            None
-        };
-        if let Some((from, len)) = ahead {
-            for line in (0..len).step_by(LINE) {
-                hint_read(from.wrapping_add(line));
-            }
-        }
         let (start, len) = span_of(self.part, total, first, chunk);
         let noted = (job.noted.load(Ordering::Relaxed) != 0).then(|| Noted {
             note: std::array::from_fn(|at| job.note[at].load(Ordering::Relaxed)),
