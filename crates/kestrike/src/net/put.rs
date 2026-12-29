@@ -313,6 +313,7 @@ pub struct Put<'s, 'a, P: Platform> {
     journal: Option<SuffixShort>,
     class: Option<PutClass>,
     ahead: Ahead,
+    grants: bool,
     stage: Option<Stage<'s, 'a, P>>,
 }
 
@@ -829,6 +830,7 @@ pub(super) struct PutCore<'m> {
     work: usize,
     write_cap: u64,
     live: u32,
+    granting: u32,
     peers: Box<[u32]>,
     classed: [u32; 2],
     peer_classed: Box<[[u32; 2]]>,
@@ -1043,6 +1045,7 @@ impl<'m> PutCore<'m> {
             work: limits.work,
             write_cap: limits.write_cap,
             live: 0,
+            granting: 0,
             peers: vec![0; usize::from(peers)].into_boxed_slice(),
             classed: [0; 2],
             peer_classed: vec![[0; 2]; usize::from(peers)].into_boxed_slice(),
@@ -1653,10 +1656,22 @@ impl<'m> PutCore<'m> {
             Some(Request::Put(put)) => Some(put),
             _ => None,
         };
+        let mut granting = 0;
         let mut from = 0;
         while let Some(slot) = next_set(&self.occupied, from) {
             from = slot + 1;
             let put = put_in(slot).ok_or_else(|| format!("occupied slot {slot} holds no PUT"))?;
+            let holds = matches!(
+                put.stage,
+                Some(Stage::Placing(_) | Stage::Priming(_) | Stage::Ready(_))
+            );
+            if holds != put.grants && put.stage.is_some() {
+                return Err(format!(
+                    "slot {slot} holds a grant {holds}, marked {}",
+                    put.grants
+                ));
+            }
+            granting += u32::from(put.grants);
             let marked = self.holding[usize::from(put.lane) / 64] & (1 << (put.lane % 64)) != 0;
             if put.commands > 0 && !marked {
                 return Err(format!(
@@ -1664,6 +1679,12 @@ impl<'m> PutCore<'m> {
                     put.commands, put.lane
                 ));
             }
+        }
+        if granting != self.granting {
+            return Err(format!(
+                "{granting} PUTs hold a grant, counted {}",
+                self.granting
+            ));
         }
         let mut from = 0;
         while let Some(lane) = next_set(&self.holding, from) {
@@ -1970,6 +1991,7 @@ impl<'m> PutCore<'m> {
             journal: None,
             class: None,
             ahead: Ahead::Unasked,
+            grants: false,
             stage: Some(Stage::Authority(attempt)),
         };
         let table = requests
@@ -2077,7 +2099,7 @@ impl<'m> PutCore<'m> {
         now_us: u64,
     ) {
         let (tries, work, window) = (self.tries, self.work, self.config.window);
-        let asking = self.granted_puts(requests) + 1;
+        let asking = self.granting + 1;
         let room = self.class_room(session.peer);
         let behind = self.report.room_waiters != 0;
         if !behind {
@@ -2110,6 +2132,8 @@ impl<'m> PutCore<'m> {
                     self.classed[class as usize] += 1;
                     self.peer_classed[usize::from(session.peer.0)][class as usize] += 1;
                 }
+                put.grants = !matches!(put.stage, Some(Stage::Claiming(..)));
+                self.granting += u32::from(put.grants);
                 put.window = window.min(session.caps.window);
                 put.granted = put.count().min(put.window);
                 self.wait(table.slot());
@@ -2304,7 +2328,7 @@ impl<'m> PutCore<'m> {
         if !due {
             return;
         }
-        let holding = *granted.get_or_insert_with(|| self.granted_puts(requests));
+        let holding = *granted.get_or_insert(self.granting);
         let Some(put) = requests.put_mut(table) else {
             return;
         };
@@ -2371,6 +2395,8 @@ impl<'m> PutCore<'m> {
                 match claimed {
                     Ok(fill) => {
                         *granted = Some(holding + 1);
+                        put.grants = true;
+                        self.granting += 1;
                         put.stage = Some(Stage::Priming(fill));
                         self.deadlines.remove(table.slot());
                         self.deadlines.push(table.slot(), put.deadline_us);
@@ -2383,22 +2409,6 @@ impl<'m> PutCore<'m> {
                 }
             }
         }
-    }
-
-    fn granted_puts<C, P: Platform>(&self, requests: &mut Requests<C, Put<'_, '_, P>>) -> u32 {
-        let (mut from, mut granted) = (0, 0);
-        while let Some(slot) = next_set(&self.occupied, from) {
-            from = slot + 1;
-            let stage = requests.live_put(slot).map(|(_, put)| &put.stage);
-            let holds = matches!(
-                stage,
-                Some(Some(
-                    Stage::Placing(_) | Stage::Priming(_) | Stage::Ready(_)
-                ))
-            );
-            granted += u32::from(holds);
-        }
-        granted
     }
 
     fn start_run_wait<C, P: Platform>(
@@ -2981,6 +2991,7 @@ impl<'m> PutCore<'m> {
         debug_assert!(past.iter().all(Option::is_none));
         lane.owed.fill(0);
         put.held = 0;
+        self.granting -= u32::from(std::mem::take(&mut put.grants));
         if std::mem::take(&mut put.recording) {
             self.report.record_waiters -= 1;
         }
