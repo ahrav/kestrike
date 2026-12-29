@@ -2210,6 +2210,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.write_room() as usize
     }
 
+    /// See `Volume::bound_open_writes`.
+    #[cfg(test)]
+    pub(crate) fn bound_open_writes(&mut self, most: u32) {
+        self.volume.bound_open_writes(most);
+    }
+
     #[cfg(test)]
     pub(crate) fn put_peer_share(&self) -> usize {
         self.put.peer_share() as usize
