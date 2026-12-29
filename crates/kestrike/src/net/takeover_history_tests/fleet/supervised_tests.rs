@@ -1435,13 +1435,16 @@ fn a_final_status_a_run_published_itself_gives_way_to_a_status_built_under_a_new
 }
 
 /// A deposed tenure's sample is no later publication of its volume for the take of the incarnations' statuses,
-/// on the host-loss fleet. H3's boot tenure of s3 is deposed and stays on the host. A second run of the volume's
-/// process publishes the held final status of a restart refused under `RecordedHolder` to the volume's cell
-/// through its own link, and the process ends there ([`Fleet::note_waited`]). The agent's turn samples the
+/// on the host-loss fleet. H3's boot tenure of report shard 4 (cell 3) is deposed and stays on the host. A second
+/// run of the volume's process publishes the held final status of a restart refused under `RecordedHolder` to
+/// the volume's cell through its own link, and the process ends there ([`Fleet::note_waited`]). The case reads
+/// the statuses that [`Fleet::statuses`] hands on for the host's turn, and no agent. That call samples the
 /// deposed tenure under the run its supervisor holds at the sampling ([`Fleet::serving_status`]), a run the
-/// sampling itself starts and so a greater incarnation than the second run's. The turn hands on the second
-/// run's final status, whole, and behind it the sample, and the take emptied the cell. A take that read the
-/// sample as a newer run's publication would drop the final status and hand on the sample alone.
+/// sampling itself starts and so a greater incarnation than the second run's: the later run is the fleet's
+/// stamp, and the case's premise. The call hands on the second run's final status, whole, and behind it the
+/// sample, and the take emptied the cell. A take that read the sample as a newer run's publication would drop
+/// the final status and hand on the sample alone. An agent that receives the pair clears the latch of the final
+/// status at the sample, a later status of the volume (HELD-RESTART-LATCH of `host::agent`).
 #[test]
 fn a_deposed_tenure_s_sample_drops_no_final_status_that_waits_in_its_volume_s_cell() {
     use crate::failover::restart::Check;
