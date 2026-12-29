@@ -59,6 +59,7 @@ fn rig(bdf: &str, function: impl FnOnce(&Path)) -> Rig {
         format!("{MARK}\n"),
     )
     .unwrap();
+    super::super::super::withheld_tests::record_mark(&setup.state, MARK);
     Rig {
         setup,
         env: Environment::detached(),
@@ -1016,7 +1017,7 @@ fn a_kill_run_that_already_failed_its_verdict_does_not_wait() {
 }
 
 /// CLAIMS-BEFORE-IT-READS: a run that refuses ahead of its environment leaves the function's registers unopened.
-/// A withheld run's entry carries no mark here, as an entry read from the mappings file carries none, so its
+/// A withheld run's entry carries no mark here, as an entry of mappings format 4 carries none, so its
 /// claim refuses; a registration run's function shows another PCI pair than its entry records. Under the mark the
 /// host shows, the withheld run claims and then reads, which the same watch sees.
 #[test]

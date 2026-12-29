@@ -482,7 +482,7 @@ fn incarnation_through<S: Store, R>(
     let wire = Wire::new();
     let receive = wire.pool();
     let faults_of_link = [crate::net::link::Faults::default(); 2];
-    let (_far, owner_end, net) = crate::net::link::network(64, 8384, 21, faults_of_link);
+    let (_far, owner_end, net) = crate::net::link::network(64, 8400, 21, faults_of_link);
     let mut budget = EngineBudget::new(BUDGET.get());
     let mut ticks = turns(&control);
     let applied = RefCell::new(vec![0_u32; faults.len()]);
@@ -1971,6 +1971,30 @@ pub(crate) const LIMIT_ROWS: [(Volume, &str); 2] = [
     (limit_volume, "LoadRefusal::StaleWrite cause=Limit"),
     (capped_volume, "LoadRefusal::Unrestorable cause=Limit"),
 ];
+
+/// The suffix's REPLACE carries a new entry of two extents, and this storage's largest record takes one. The load
+/// reaches `Live` with the checkpoint's other three objects and classifies the oversized INSERT as `suffix_wide`.
+#[test]
+fn a_suffix_insert_of_two_extents_stays_out_of_an_installed_load_and_the_recovery_report_counts_it()
+{
+    use crate::storage::warm_sim::past_limits;
+    let (store, media, _) = warm_volume_holding((1, 1), false, |replace, captured| {
+        vec![past_limits(replace, captured, true)]
+    });
+    let registry = own_holds();
+    let warm = incarnation((&store, &registry, &media), |brought, _, _, _| {
+        let Ok(owner) = brought else {
+            panic!("the load ended short of Live");
+        };
+        owner.recovery_report().warm
+    });
+    assert_eq!(
+        (warm.suffix_wide, warm.installed, warm.cause),
+        (1, 3, None),
+        "four objects in the checkpoint, one replaced, and the replacement left out: {warm:?}"
+    );
+    assert_eq!((warm.suffix_dropped, warm.suffix_damage), (0, 0));
+}
 
 #[test]
 fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_cold() {

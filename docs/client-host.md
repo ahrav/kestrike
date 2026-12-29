@@ -72,6 +72,11 @@ an owner's volume, and its ENI with it, again at each boot, as that
 runbook's section The bind at boot states, on a host whose configuration
 gives the ENI at each boot the network state a bind takes; it binds no ENI
 alone, so on a client host the bind behind a reboot is an operator's act.
+A client unit that starts by itself at a boot, ahead of that bind, counts as
+a hosted client that ran on the boot and bars the bind until the next
+reboot, so enable the unit only where each of its starts stands behind a
+bind of the same boot, or leave it disabled and start it by hand behind the
+bind.
 
 A start reads this instance's ID and the boot's ID as `kestrike-bind` stamps
 them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
@@ -339,6 +344,12 @@ no name that it links, and lifts it by a rename and a removal. So that
 directory's file system takes `O_TMPFILE` as well, and the unit's mount
 namespace lets the start create, link, rename and remove an entry there.
 
+Put neither `--state` nor the directory of `--mappings` back from a copy
+while the boot runs in which one of their processes ended, since a copy
+from ahead of that process's start holds no mark of the boot and the next
+start is admitted, and behind a restore of either reboot the host ahead of
+the first start.
+
 A step works in the directory that check judged and holds it open from the
 check on. `serve`, `start-fail` and `check` take their lock in that
 directory, and refuse a path that leads to another directory once they hold
@@ -426,3 +437,24 @@ recovery"). Three of them shape a caller that reads at a low rate:
   the owner has served again. A get in flight when the new session arrives
   ends `Failed` with status 20. The caller reads each as a miss and submits
   again.
+
+What a caller can count on from an INVALIDATE that the owner acknowledged:
+
+- **`0..=high` keeps every version up to `high` out,** through a crash, a
+  restart and a takeover. A caller who sends `v..=v` behind the PUT of `v`
+  can read version `v-1` behind a cut while that PUT's block rested; to keep
+  every earlier version out through a crash it sends `0..=high`.
+- **An interval keeps out every version it names, and it can keep out
+  more.** One interval of a key keeps out version 0 of that key as well. A
+  coverage page holds 4 intervals of one key: a fifth that neither meets nor
+  touches the four makes the page hold one interval from their lowest
+  version to their highest, which keeps out the versions between them too.
+  A coverage page that is full keeps out every version of every key on it,
+  the keys that no INVALIDATE named among them
+  ([Invalidated keys](sizing.md#invalidated-keys)).
+- **So a PUT of a version that no INVALIDATE named can be refused,** for the
+  shard's life: it ends `Failed` with status 30, and with status 27 where the
+  owner knows the page full when the PUT begins
+  (`docs/agents/hosted-client.md`, "Status and endpoint"). The same version
+  sent again is refused again. A version above every interval that was sent
+  for its key meets that refusal on a full page alone.

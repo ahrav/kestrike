@@ -413,6 +413,31 @@ impl<P: Platform> Storage<P> {
         Ok(report)
     }
 
+    pub(super) fn leave_step(
+        &self,
+        (slot, low): (usize, u32),
+        budget: &mut WorkBudget,
+    ) -> Result<Option<Commit>, EvictError> {
+        let live = self.live_pool().ok_or(EvictError::TornDown)?;
+        budget.preflight(SELECT_MIN + self.commit_bundle())?;
+        let refuse_replacing = true;
+        let framed = self.framed_step(live, refuse_replacing, budget, |tables, _| {
+            if slot >= live.records().len() {
+                return None;
+            }
+            let current = word::checked(tables.word(slot));
+            let incarnation = word::incarnation(current);
+            let stands = incarnation & super::failed_writes::INCARNATION == low
+                && current & (ABANDONED | STATE) == SlotState::Resident.bits()
+                && word::refs(current) != 0;
+            stands.then(|| {
+                prefetch_retirement_lines(tables, live, slot);
+                Victim::read(live, slot, incarnation)
+            })
+        })?;
+        Ok(framed.commit)
+    }
+
     /// The frame one removal step shares: the pool-gate try and the
     /// selection controls, the pending mark applied first, `choose` run under
     /// the hold with the visits the allowance funds above the commit bundle,
@@ -1038,6 +1063,8 @@ const NEWEST_SHARE: u32 = 10;
 /// to the tail at the next such candidate.
 const VICTIMS_A_MEMBER: u64 = 4;
 
+const PREVIEW_LINKS: usize = 64;
+
 #[derive(Clone, Copy)]
 struct Newest<'a> {
     steps: &'a [AtomicU64],
@@ -1347,6 +1374,49 @@ fn prefetch_after_selection(tables: &Tables<'_>, live: &Pool, victim: usize, nex
 }
 
 impl<P: Platform> Storage<P> {
+    /// `candidates_fit` takes at most `PREVIEW_LINKS` steps and counts candidates for which `held_units` is at least `units`. It stops after examining `most` candidates for which `Newest::turns` is false. On `POLICY_NONE` or a candidate for which `Newest::turns` is true, the scan restarts at the tail the first time and stops the second time.
+    pub(super) fn candidates_fit(&self, tables: &mut Tables<'_>, units: u64, most: u8) -> u8 {
+        let Some(live) = self.live_pool() else {
+            return 0;
+        };
+        let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
+        let kept = tables.domain.bound_since.clamp(1, limit.max(1));
+        let newest = Newest::of(live, tables.domain, kept, &self.maintain.sweep);
+        let records = live.records();
+        let domain = *tables.domain;
+        let mut at = match domain.hand {
+            POLICY_NONE => domain.tail,
+            hand => hand,
+        };
+        let (mut fit, mut seen, mut turned) = (0, 0, false);
+        for _ in 0..PREVIEW_LINKS {
+            if seen == most || (at == POLICY_NONE && turned) {
+                break;
+            }
+            if at == POLICY_NONE {
+                (turned, at) = (true, domain.tail);
+                continue;
+            }
+            let record = &records[at as usize];
+            if matches!(
+                visit(record.ident.load(Ordering::Relaxed)),
+                Visit::Candidate(_)
+            ) {
+                if newest.turns(&domain, at) {
+                    if turned {
+                        break;
+                    }
+                    (turned, at) = (true, domain.tail);
+                    continue;
+                }
+                seen += 1;
+                fit += u8::from(u64::from(tables.held_units(at as usize)) >= units);
+            }
+            at = record.prev();
+        }
+        fit
+    }
+
     /// Asks the cache for the record of the member after `ahead`, the member
     /// the hand names, which the next selection reads when it passes `ahead`,
     /// as it does when `ahead` keeps a hit; and for the base bucket of

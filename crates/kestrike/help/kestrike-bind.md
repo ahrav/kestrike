@@ -171,7 +171,18 @@ mappings file also fails the bind or release before any driver write.
 For each such directory the kernel must report a local file system type,
 as for the state directory: the tool reads the type on the directory it
 opened, ahead of the mappings file, and another type or a failed read of
-the type also fails the bind or release before any driver write. A
+the type also fails the bind or release before any driver write. The
+tool then judges the directory it opened and, behind it, the mappings
+file it opens there, since another owner on the host can run as another
+user than this tool: the directory's owner is that owner's user, and the
+tool reads no record in a directory that its group or other users can
+write or whose owner reads as the overflow user ID, and takes a mappings
+file there only where root or the directory's owner owns it and neither
+its group nor other users can write it. A release, and a bind with
+`--earlier-boot`, take the mappings file of their own state directory
+under the same rule, with root and the state directory's owner: the tool
+writes that file with mode 0600, and a file that another user owns or
+can write could hold another user's lines. A
 release whose own state directory holds no mappings file ends ahead of
 every read of an `--other-state-dir`: with no `--volume` it prints
 `nothing to release` and exits 0.
@@ -726,9 +737,12 @@ driver write for the ENI. It returns a controller that it had moved to
 `nvme`, and a bind without `--earlier-boot` then removes the record.
 Where the controller's return fails,
 the bind answers `Unrestored` and keeps the record. Where the record's
-removal fails, a bind of an ENI alone prints that failure at its
-`mappings` step in the lock's place, and a bind that had moved a
-controller still prints the lock's line. The record stays where its
+removal fails, the bind prints that failure at its `mappings` step in
+the lock's place, and a bind that had moved a controller prints the
+lock's refusal behind it on that line. The same holds behind every
+other refusal of a bind that had moved a device and returned it: a
+removal that fails is printed as `mappings failed`, with the bind's
+refusal behind it. The record stays where its
 unlink failed, and the next bind in the directory without
 `--earlier-boot` then refuses with `AlreadyBound`; it is gone where the
 removal failed behind the unlink.
@@ -1090,7 +1104,7 @@ apart:
 | 0 | go | A bind or a release that completes, a release with no `--volume` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, `format-set` that prints its set, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. A valid `format-set` that did not print a complete set also exits 2. This is not a usage error; its diagnostic, if any, is its own, never the usage line. |
-| 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. At that bind also `mappings failed: <error>` and `Lock(<error>)` where the error is of no room, of a quota or of a read-only file system: the run made no driver write, and behind `mappings failed` at this status a record of the earlier boot stands. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
 A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
 behind `Lock(Kind(WouldBlock))` is the one status 1 that is run again,
@@ -1151,7 +1165,13 @@ could not examine, whose error the cause repeats, whose path does not
 resolve, or that is no directory; a release whose state directory does
 not stand and a bind whose state directory has no directory above it; an
 `--other-state-dir` that stands on a file system type outside the tool's
-list or whose file system type could not be read; a
+list or whose file system type could not be read, that its group or other
+users can write, or whose owner reads as the overflow user ID; a mappings
+record, the tool's own at a release and at a bind with `--earlier-boot`
+or that of an `--other-state-dir`, that another user than root and its
+state directory's owner owns or that its group or other users can write
+(`Mappings(Io(..))` whose error holds `Unruled` with the record's path,
+its owner and its mode); a
 manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, a FIFO, a socket or a device, below an entry that is no
@@ -1166,7 +1186,9 @@ system type outside the list prints `Manifest("file system")` alone;
 a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
-`Lock(Kind(WouldBlock))`;
+`Lock(Kind(WouldBlock))`; at a bind with `--earlier-boot` that ends at
+status 75, `mappings failed` and any other `Lock(<error>)`, whose cause
+names the file that found no room or a read-only file system;
 `Request` for more
 than 65535 peers and for a peer that names no single station;
 `AlreadyBound`; `OtherOwner`; an absent record or `--other-state-dir`
@@ -1236,8 +1258,9 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation. An `--other-state-dir` on a file system type outside the
-  tool's list prints the line with that directory as `<path>`, behind
-  the state directory's own check and its locks.
+  tool's list, one that its group or other users can write and one whose
+  owner reads as the overflow user ID print the line with that directory
+  as `<path>`, behind the state directory's own check and its locks.
 - `the state directory "<directory>" does not stand, and a release makes none`:
   a release reads the state directory it is given and creates neither it
   nor a directory above it. The line prints the directory's bytes with
@@ -1418,8 +1441,8 @@ directory. A bind and a release print the kept line behind `owner lock:`.
 of the state directory, and behind `kestrike-soak: soak store:` and
 `kestrike-soak: soak watermark:` for an entry of the state directory's
 `soak-store`; it ends at exit 2 behind the watermark's line, and behind
-`kestrike-soak: soak store: Unknown` where the entry holds the staging
-name of a record the run creates. `kestrike-client` prints it behind
+`kestrike-soak: soak store: Unknown: <file>: <error>` where the entry
+holds the staging name of a record the run creates. `kestrike-client` prints it behind
 `kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of
 its `--state` directory and ends at exit 1, and behind
 `kestrike-client: the mappings' directory:` for an entry of the directory
@@ -1483,7 +1506,7 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
-  bare kind or operating system error names none:
+  bare kind or operating system error names none on the first line:
   `Lock(Kind(PermissionDenied))` stands, among others, for a device lock
   directory that its group or other users can reach.
 - `OtherOwner { bdf: .., state_dir: .. }`: the mappings file of that
@@ -1610,6 +1633,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   size of the namespace than that check resolved; a device's
   address named another function behind the bind's driver writes, or
   ahead of the bind's return, than the one its second check resolved;
+  the ENI's network device did not stand on the function that the
+  bind's first check of the ENI opened, by its name, its MAC or its
+  `device` link: the bind wrote no record and no driver file, and one
+  more run of the same command resolves the ENI afresh, while under
+  RB-bind-volume its step 3 escalates the line;
   or the ENI,
   its driver, its driver override or its network configuration differs
   from its first check. The network configuration is the ENI's MTU, its
@@ -1659,7 +1687,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   cause names the record's format and the formats this build reads and
   writes, and its remedy clears no release and no bind
   and names step 9 of RB-wave, in which the build that wrote the record
-  releases it; at a bind with no `--earlier-boot`, where the record is
+  releases it; at a release and at a bind with `--earlier-boot` the
+  remedy says that this build did not write the record and that the
+  step withholds a host whose installed build is not the writer:
+  release nothing, install nothing and escalate with the output and a
+  listing of the state directory; at a bind with no `--earlier-boot`, where the record is
   another owner's, the remedy withholds the host and escalates, since
   that step crosses one state directory; a release that names a volume
   with `--volume` is sent to the escalation, since this build could not
@@ -1696,10 +1728,14 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   no driver file.
 - `Exchanged { bdf: .. }`: at a bind, the address showed another mark
   than the bind recorded, or none, behind the bind's second check or
-  behind its move: the function that the bind resolved left the address
-  while the bind ran. The bind restored each device it moved, and no
+  behind its move: the bind could not confirm that the function it
+  checked still stands at the address. A mark that differs shows
+  another function there, and a mark that could not be read shows
+  neither. The bind restored each device it moved, and no
   record of this boot stands; for a bind with `--earlier-boot` a record
-  of the earlier boot stands in its place.
+  of the earlier boot stands in its place. Where the removal of the
+  record fails, the bind prints `mappings failed` with this refusal
+  behind it, as stated above.
 - `Marked: <refusal>`: at a bind, with `--earlier-boot` or without, and
   at a release, with `--detached` or without, the state directory holds
   the mark of the boot, the entry `cell-unstopped`, or an entry that a
@@ -1980,7 +2016,9 @@ its own record, as `Unrestored` does at every bind. Where the write of
 the earlier boot's record fails, the tool prints
 `mappings failed: <error>; device now <device>`, with that write's error
 and the bind's refusal in `<error>` and the device at the address this
-run resolved. Where that write failed ahead of its rename, the record
+run resolved. A bind whose own `mappings` step failed for want of room or
+on a read-only file system, and behind which the tool reads a record of
+the earlier boot, exits 75, and every other end with that line exits 1. Where that write failed ahead of its rename, the record
 that stood at the record's name ahead of it stands. That is the bind's
 own record, of this boot and over devices on their kernel drivers, where
 the `mappings` step had put it there, and each later run of this boot

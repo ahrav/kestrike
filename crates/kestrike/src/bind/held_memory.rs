@@ -9,7 +9,7 @@
 //! - ONE-NAME: [`named`] alone names the directory, from the device and inode numbers of the owner's state
 //!   directory.
 //! - UNDER-THE-OWNER-LOCK: The opener holds the owner lock.
-//! - POOL-KEPT: [`started`] takes a pool directory whose sticky bit is set or whose write right is its
+//! - POOL-KEPT: [`started`] takes a pool directory that root or the calling thread's user owns and whose sticky bit is set or whose write right is its
 //!   owner's alone.
 //! - OWN-DIRECTORY: Creation is exclusive and sets mode 0700. For an existing entry, the opener uses
 //!   `O_NOFOLLOW` and requires a directory on the pool's file system owned by the calling thread's user,
@@ -33,7 +33,7 @@ use super::lock::OwnerLock;
 const PREFIX: &str = "kestrike-held-";
 
 /// The directory-length check reserves 34 bytes of the native library's 4,096-byte path budget.
-const LIBRARY_PATH: usize = 4096 - 34;
+pub(super) const LIBRARY_PATH: usize = 4096 - 34;
 
 /// The native library's start unlinks each unlocked entry of its hugepage directory whose name contains
 /// this text.
@@ -41,6 +41,28 @@ pub const SWEPT: &str = "map_";
 
 fn named(state: &Metadata) -> String {
     format!("{PREFIX}{:x}-{:x}", state.dev(), state.ino())
+}
+
+pub(super) fn owner_named(part: &OsStr) -> bool {
+    part.as_bytes().starts_with(PREFIX.as_bytes())
+}
+
+/// `apart` resolves the hugepage directory of a start that holds no memory there. It refuses a directory that
+/// does not resolve and one whose resolved path has a component with the owner directories' prefix: the native
+/// library's start unlinks each unlocked [`SWEPT`] entry of its directory, and a killed start's entries are
+/// unlocked.
+pub fn apart(directory: &Path) -> io::Result<PathBuf> {
+    let why = match fs::canonicalize(directory) {
+        Ok(resolved) if !resolved.iter().any(owner_named) => return Ok(resolved),
+        Ok(resolved) => format!(
+            "{} is or lies in a held start's directory, where the native library's start unlinks the files \
+             a killed start left",
+            resolved.display()
+        ),
+        Err(error) => format!("the directory does not resolve ({error})"),
+    };
+    let why = format!("{why}; name the mount of the hugepage pool");
+    Err(refused(directory, &why))
 }
 
 /// The entry count of a directory and the sum of the entries' lengths in bytes.
@@ -324,18 +346,28 @@ impl HeldStart {
     }
 }
 
-/// `kept_pool` returns `PermissionDenied` for a pool directory that its group or other users can write while
-/// its sticky bit is clear.
-fn kept_pool(above: &HeldDirectory, pool: &Path) -> io::Result<()> {
-    let mode = above.metadata()?.mode();
+/// `kept` refuses a pool directory of mode `mode` that `owner` owns for a start of the user `own`. The sticky
+/// bit leaves a directory's owner the right to rename each entry, so the owner is root or `own`.
+fn kept(mode: u32, owner: u32, own: u32) -> Result<(), &'static str> {
+    if owner != 0 && owner != own {
+        return Err(
+            "a user other than root and this owner's owns the pool and can rename this owner's directory",
+        );
+    }
     if mode & 0o022 != 0 && mode & 0o1000 == 0 {
-        return Err(refused(
-            pool,
+        return Err(
             "the pool's group or other users can write it and its sticky bit is clear, so another user can \
-             rename this owner's directory",
-        ));
+                    rename this owner's directory",
+        );
     }
     Ok(())
+}
+
+/// `kept_pool` returns `PermissionDenied` with the refusal of [`kept`].
+fn kept_pool(above: &HeldDirectory, pool: &Path) -> io::Result<()> {
+    let found = above.metadata()?;
+    let own = fs::metadata("/proc/thread-self")?.uid();
+    kept(found.mode(), found.uid(), own).map_err(|why| refused(pool, why))
 }
 
 fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
@@ -346,12 +378,12 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
         _ => {}
     }
     let (owner, at) = own(&above, pool, OsStr::new(owner))?;
-    super::owner_budgets::names_held(&at)?;
     let numbers = owner.names_where(|_| true)?;
     let highest = numbers
         .iter()
         .filter_map(|name| super::canonical_number::<u64>(name.as_bytes()))
-        .max();
+        .max()
+        .max(super::owner_budgets::named_under(&at)?);
     let next = match highest {
         None => 0,
         Some(highest) => highest
@@ -369,6 +401,10 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
     }
     make(&owner, &name)?;
+    if let Err(refused) = super::owner_budgets::names_held(&at.join(&name)) {
+        let _ = owner.remove_directory(&name);
+        return Err(refused);
+    }
     HeldMemory::opened(owner, &at, name)
 }
 

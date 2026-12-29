@@ -3491,6 +3491,10 @@ unsafe impl Disk for Recording<'_> {
     fn attach_facts(&self) -> Option<&crate::storage::AttachFacts> {
         self.0.attach_facts()
     }
+
+    fn ring(&mut self) -> u32 {
+        self.0.ring()
+    }
 }
 
 #[test]
@@ -4236,7 +4240,7 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, qpair: Qpair) {
             (0, true),
             "{entries} entries: the warm attempt writes nothing to the medium, so the checkpoint and its roots stand as the tenure left them"
         );
-        let live = match volume.begin_replay(storage.feed_contract(), 0) {
+        let live = match crate::storage::store_tests::replay_fixture(volume) {
             Ok(Readiness::Replaying) => volume.complete_replay(),
             began => began,
         };

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -35,8 +35,16 @@
   ring. `store-refused-rate` reads the gain of `entries.store.refused` and `store-unavailable-rate` the gain of
   `entries.store.unavailable`, each over 600 s of one tenure. A write the store denies (`Refusal::Denied`, the
   code `AccessDeniedException`) counts as `refused` as an unsent one does: an owner whose role reads the table
-  and may not write it serves its hits, acknowledges FILLs up to its log's reserved end and refuses each later
-  FILL `History`, and `store-refused-rate` fires for it once the tenure has counted three refused writes. The
+  and may not write it serves its hits, acknowledges FILLs while its log's reserved end leaves the journal room
+  for them and refuses each later PUT ahead of its grant, with status 5 (`ObjectPressure`) at the client and no
+  payload written, a PUT of one extent at the end of its wait for that room and a PUT of several extents at its
+  PREPARE, and `store-refused-rate` fires for it once the tenure has counted three refused
+  writes. The owner's PUT report counts each such PUT as one refused reservation under
+  `refused_journal` and counts no refused publication (`Storage::admits_prepare`, `journal_admits` and
+  `PutCore::reserve_status`). The publication's refusal `FillPublishError::History`, which a PUT answers with
+  status 5 (`ObjectPressure`) as well and the report counts under `failed_publish`, is left for a fill whose
+  publication is the first to meet that end: a PUT whose PREPARE lost its one try of the capture mutex, or
+  one behind whose grant the log filled. The
   tenure ends at the first INVALIDATE it holds: the store denies that INVALIDATE's coverage page write, the
   denial withdraws the tenure (`Owner::cover_end` in `net/owner.rs`), and the incarnation ends
   `Rerun::Withdrawn`. Where that end comes ahead of the tenure's third refused write, `store-refused-rate`
@@ -1073,7 +1081,8 @@ ends the process `Rerun::Records` (`Rerun` in `host/exit.rs`). The next incarnat
 client over the watermark the log then holds, and where the log reloads that client starts admitted
 (`Client::open` in `storage/store/client.rs`). After a failed write the log holds each raised mark at its value
 from before the raise or at the raised one (`raise` in `storage/store/watermark.rs`), so that watermark can lack
-the raise the client did not record. The alarm shows a fault of the host's own log. It shows no change of the
+the raise the client did not record. A log whose file another writer cut or lengthened can hold a raised
+mark at neither value. The alarm shows a fault of the host's own log. It shows no change of the
 store, so it is no ground for the steps of [a store restore](#store-restore).
 
 ### Step L1: Read the withdrawal
