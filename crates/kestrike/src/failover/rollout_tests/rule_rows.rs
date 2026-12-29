@@ -461,7 +461,7 @@ fn page_build(reads: &[Family], writes: &[Family]) -> FormatSet {
     let rows = [
         (Family::RecordHeader, (3, 3), (3, 3), 4),
         (Family::CheckpointUnit, (0, 3), (3, 3), 4),
-        (RUN, (0, 4), (2, 2), 5),
+        (RUN, (0, 4), (2, 3), 5),
     ];
     (rows.into_iter()).fold(
         FormatSet::current(),
