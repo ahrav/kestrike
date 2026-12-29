@@ -13,8 +13,8 @@ use super::hit_walk::{Keyed, ThreadWalk};
 use super::link::{Faults, network};
 use super::owner::DropReason;
 use super::owner_tests::{
-    Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, client, collect, drive, entries, key, open, payload,
-    pool, start_on,
+    Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, TestOwner, client, collect, drive, entries, key, open,
+    payload, pool, start_on,
 };
 use super::put_tests::{Scene, request, scene_roomy_over};
 use super::put_turn_tests::{THREE, Upload, free, piece, ready};
@@ -672,4 +672,55 @@ fn a_wrong_tag_in_the_middle_fragment_of_a_fill_checked_on_the_thread_publishes_
             fills_cross_on_the_checking_thread(len, ahead, true);
         }
     }
+}
+
+/// Each checking thread has job and verdict queues of its own. The expected charges are equal steps: the
+/// second and the third thread add the same bytes, and a thread the owner charged before adds none.
+#[test]
+fn an_owner_charges_its_budget_for_the_queues_of_each_checking_thread_beyond_the_first() {
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let device = Device::new(&storage, &buffers);
+    let (mut owner, _control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    let plain = owner.start_bytes().expect("the owner's charges");
+    let mut budget = EngineBudget::new(1 << 24);
+    let mut used = |owner: &mut TestOwner<'_, '_, '_>, threads: usize| {
+        let started = owner.check_bodies_on(&vec![cpu; threads], &mut budget);
+        started.expect("the checking threads start");
+        assert_eq!(owner.body_check_threads(), threads);
+        assert_eq!(owner.start_bytes(), Some(plain + budget.used()));
+        budget.used()
+    };
+    let one = used(&mut owner, 1);
+    let two = used(&mut owner, 2);
+    let three = used(&mut owner, 3);
+    assert!(
+        two > one,
+        "an owner that starts a second thread and charges the queues of one"
+    );
+    assert_eq!(
+        three - two,
+        two - one,
+        "each thread's queues are the same bytes"
+    );
+    assert_eq!(
+        used(&mut owner, 2),
+        three,
+        "the owner charged three threads' queues before"
+    );
+    let mut tight = EngineBudget::new(two - one - 1);
+    let refused = owner.check_bodies_on(&[cpu; 4], &mut tight);
+    let refused = refused.expect_err("a budget one byte short of a fourth thread's queues");
+    assert!(
+        refused
+            .to_string()
+            .contains("3 checking threads beyond the first"),
+        "{refused}"
+    );
+    assert_eq!((owner.body_check_threads(), tight.used()), (2, 0));
 }

@@ -383,7 +383,10 @@ struct Values {
 /// `hosts` preserves duplicate host entries from the file.
 pub(crate) struct Rows {
     pub(crate) version: u64,
+    pub(crate) zone_hold: bool,
+    pub(crate) host_roles_max: u32,
     pub(crate) hosts: Vec<HostEntry>,
+    pub(crate) shards: Vec<ShardEntry>,
     keys: Vec<(Host, DerivedKey)>,
 }
 
@@ -408,13 +411,22 @@ pub(crate) fn rows(bytes: &[u8]) -> Option<Rows> {
     let Values { listing, keys, .. } = values(bytes, false).ok()?;
     Some(Rows {
         version: listing.version,
+        zone_hold: listing.zone_hold,
+        host_roles_max: listing.host_roles_max,
         hosts: listing.hosts,
+        shards: listing.shards,
         keys,
     })
 }
 
-/// `named` returns the host in `refusal`, or `None` for a refusal that carries a shard or no entry.
-pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Host> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    Host(Host),
+    Shard(Shard),
+    RolesMax,
+}
+
+pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Named> {
     use DirectoryRefusal as Refusal;
     match *refusal {
         Refusal::DuplicateHost(host)
@@ -428,13 +440,12 @@ pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Host> {
         | Refusal::ForeignKey(host)
         | Refusal::DuplicateKey(host)
         | Refusal::SharedKey(host)
-        | Refusal::UnlistedKey(host) => Some(host),
-        Refusal::TooMany
-        | Refusal::RolesMax
-        | Refusal::DuplicateShard(_)
-        | Refusal::ForeignShard(_)
-        | Refusal::Layout(..)
-        | Refusal::TooManyDisks => None,
+        | Refusal::UnlistedKey(host) => Some(Named::Host(host)),
+        Refusal::DuplicateShard(shard)
+        | Refusal::ForeignShard(shard)
+        | Refusal::Layout(shard, _) => Some(Named::Shard(shard)),
+        Refusal::RolesMax => Some(Named::RolesMax),
+        Refusal::TooMany | Refusal::TooManyDisks => None,
     }
 }
 

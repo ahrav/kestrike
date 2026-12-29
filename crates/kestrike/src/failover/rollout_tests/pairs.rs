@@ -45,7 +45,7 @@ fn a_wave_admits_no_restart_beside_an_unplanned_withdrawal_of_the_owner_its_rest
 
     withdrawn(&mut world, 3);
     assert_eq!(
-        pairs(host(1), &world.observation()),
+        pairs(host(1), &|_| false, &world.observation()),
         Pairs::Withdrawn(shard(3))
     );
     let beside = tick(&mut gate, &mut world, Vec::new());
@@ -178,6 +178,13 @@ fn a_planned_exit_of_the_pair_s_owner_holds_the_wave_halts_nothing_and_the_resta
     let (mut gate, mut world) = behind_host_1();
     world.entry(3).withdrawal = Some(Withdrawal::Planned);
     world.entry(3).serving = Some(Serving::Withdrawn);
+    let first = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (first.state, admitted_pairs(&first)),
+        (State::Verifying, vec![]),
+        "the tick that first reads the owner out leaves the restart beside it unreleased"
+    );
+    world.later(TICK_US);
     let during = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (during.state, during.reason, admitted_pairs(&during)),
@@ -239,7 +246,17 @@ fn a_retirement_that_the_pair_s_owner_requested_holds_the_wave_until_its_owner_s
         Some(Blocker::RetirementRequested),
     );
     world.states.insert(shard(3), row);
-    assert_eq!(pairs(host(1), &world.observation()), Pairs::Whole);
+    assert_eq!(
+        pairs(host(1), &|_| false, &world.observation()),
+        Pairs::Whole
+    );
+    let first = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (first.state, admitted_pairs(&first)),
+        (State::Admitting, vec![(2, 2)])
+    );
+    world.later(TICK_US);
+    world.complete(&first.admitted[0]);
     let (mut unheld_gate, mut unheld_world) = (gate.clone(), world.clone());
     let unheld = with_plant(Plant::PairHoldUnread, || {
         tick(&mut unheld_gate, &mut unheld_world, Vec::new())
@@ -247,7 +264,7 @@ fn a_retirement_that_the_pair_s_owner_requested_holds_the_wave_until_its_owner_s
     assert!(changed());
     assert_eq!(
         (unheld.state, admitted_pairs(&unheld)),
-        (State::Admitting, vec![(2, 2)])
+        (State::Done, vec![])
     );
     let beside = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
@@ -264,8 +281,8 @@ fn a_retirement_that_the_pair_s_owner_requested_holds_the_wave_until_its_owner_s
     let after = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (after.state, admitted_pairs(&after)),
-        (State::Admitting, vec![(2, 2)]),
-        "the tick that reads an owner serving at the record's tenure admits the next host with no command"
+        (State::Done, vec![]),
+        "the tick that reads an owner serving at the record's tenure goes on with no command"
     );
 }
 
