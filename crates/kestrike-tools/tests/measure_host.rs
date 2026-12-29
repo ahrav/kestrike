@@ -1469,6 +1469,11 @@ fn runs_that_ended_behind_their_saturation_give_the_figures_of_whole_ones_and_no
     let text = |text: &str| Value::Text(text.to_owned());
     let phases = ["load", "steady", "saturation"].map(text);
     assert_eq!(*at(&record, "run_phases"), Value::Array(phases.into()));
+    let extent = [
+        ("extent.begin_us", 4_999_000),
+        ("extent.end_us", 9_100_000 + 357),
+    ];
+    numbers(&record, &extent);
     let none = "rows count for no measure";
     let notes = [
         format!("phase load: 0 refused and 0 error {none}"),
@@ -2222,10 +2227,13 @@ fn an_owner_s_queue_pairs_are_carried_and_another_count_than_was_asked_is_refuse
     let counts = ["pairs_requested", "pairs"].map(|name| (name.to_owned(), Value::Integer(2)));
     assert_eq!(*at(&record, "owners.1.queue"), Value::Object(counts.into()));
     assert_eq!(*at(&record, "owners.0.queue"), Value::Null);
-    let why = "cell-record io queue states 1 queue pairs where 2 were asked";
-    refused("queue", SECOND, why, |case| {
-        case.units[1].record.push(("io", io(2, 1)));
-    });
+    for (asked, held) in [(2, 1), (1, 2)] {
+        let why =
+            format!("cell-record io queue states {held} queue pairs where {asked} were asked");
+        refused("queue", SECOND, &why, |case| {
+            case.units[1].record.push(("io", io(asked, held)));
+        });
+    }
     for (own, why) in [
         ("7", "no object as the member io"),
         ("{\"queue\":7}", "no object as the member queue"),
@@ -2287,6 +2295,53 @@ fn a_load_of_thirty_seconds_states_its_rate_behind_the_burst_s_seconds_or_bytes(
         );
         assert_eq!(*at(&record, "phases.1.settled"), Value::Null);
     }
+}
+
+#[test]
+fn a_saturation_settles_behind_the_burst_s_seconds_at_the_bytes_of_its_hits_alone() {
+    let known = workload("ebs");
+    let long = changed(&known, "\"saturation_s\": 1,", "\"saturation_s\": 11,");
+    let digest = |text: &str| sha256::hex(text.as_bytes());
+    let mut case = Case::new();
+    case.extra = vec!["--burst-s", "5"];
+    fs::write(case.scratch.0.join("workload.json"), &long).expect("the workload");
+    for (unit, by) in case.units.iter_mut().zip([0, 357]) {
+        short(unit);
+        let stated = format!("\"{}\"", digest(&long));
+        set(&mut unit.record, "workload_sha256", &stated);
+        let generator = generator("5255168", "6305472", "11000000", "22727");
+        set(&mut unit.record, "generator", &generator);
+        let row = |[start, end]: [u64; 2], rest: &str| {
+            let [intended, start, end] = [start.min(15_000_000), start, end].map(|at| at + by);
+            format!("[{intended},{start},{end},{rest}]\n")
+        };
+        let early = [8_900_000, 9_100_000];
+        let hits = ["\"get\",7,4096,\"hit\"", "\"get\",1,1048576,\"hit\""];
+        let early = hits.map(|rest| row(early, rest)).concat();
+        let late = [
+            row([15_000_000, 15_200_000], hits[0]),
+            row([15_000_000, 15_100_000], "\"get\",1,1048576,\"miss\""),
+            row([15_100_000, 15_200_000], "\"fill\",1,1048576,\"acked\""),
+        ];
+        let samples = changed(&unit.samples, &digest(&known), &digest(&long));
+        let samples = changed(&samples, &early, &late.concat());
+        let end = |at: u64| format!("{{\"phase\":\"saturation\",\"end_us\":{}}}", at + by);
+        unit.samples = changed(&samples, &end(9_100_000), &end(19_100_000));
+    }
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    numbers(
+        &record,
+        &[
+            ("phases.2.end_us", 19_100_000),
+            ("phases.2.settled.begin_us", 13_100_357),
+            ("phases.2.settled.owners.0.bytes", 4_096),
+            ("phases.2.settled.owners.1.bytes", 4_096),
+            ("phases.2.settled.bytes", 8_192),
+            ("phases.2.settled.bytes_per_s", 1_365),
+        ],
+    );
 }
 
 fn counts(phase: usize, change: impl FnOnce(&mut Case)) -> [u64; 3] {

@@ -5035,8 +5035,9 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
   such member. Units that differ in `shape_selected` are not refused.
 - An owner's `queue` in the record holds the two counts `pairs_requested` and `pairs` of `io.queue` in its
   `cell-record`, and is null where `io` or its `queue` is null or absent, as in a record of a build from before the
-  member. The command refuses, as `queue`, an owner whose `io.queue.pairs` is not its `io.queue.pairs_requested`:
-  such an owner ran on another count of queue pairs than it asked. The record's `shape` states neither count.
+  member. An owner that its drive grants fewer pairs than it asked ends at its attach, and its record, with a cut and
+  an exit other than 0, is refused as `missing`. The word `queue` refuses any other record whose
+  `io.queue.pairs` is not its `io.queue.pairs_requested`. The record's `shape` states neither count.
 - For a whole run, an owner's `measures` and `notes` in the record are what this command's own judge gives for its
   samples file, over each whole phase, `restart` and `refill` among them. They are not the lines that the unit
   printed: no targets file selects them and none holds `warm_install_run`. `tools_sha256` names the units' tools.
@@ -5068,12 +5069,13 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
 - `settled` under a phase is its rate behind a drive's burst, the rate above the held one that a drive can serve
   to the first load that asks for more, with each owner's part under `owners`. It leaves out `--burst-s` seconds of
   the shared window, or for `load` the bytes that ended up to and in the microsecond that brought `--burst-bytes`
-  together. Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in
+  together, which is one sum over all owners. Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in
   the same seconds. A completion at `begin_us` itself counts where seconds are left out, and is left out where bytes
   are. For `saturation` it counts the hits alone, so a miss lowers it. It is null where under five seconds stand
   behind.
 - Compare two records only where `instance_type`, the drives, `workload_sha256`, `shape`, `compare`, `clock`,
-  `fills_in_flight` and `journal` agree and `instance_type` is not null. `edges` and `whole` do different work on the owner's thread.
+  `fills_in_flight` and `journal` agree and `instance_type` is not null, and two `settled` parts only where `burst_s`
+  and `burst_bytes` agree too. `edges` and `whole` do different work on the owner's thread.
   `unstated` agrees with no word, itself among them: read the build's source for what it did. The record states
   no condition of the drives, so the caller holds it alike.
 
@@ -5124,12 +5126,16 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - The raw point runs behind a condition record of its own and reads `as-found` itself; its condition is then that
   record's. A side of another condition than its series states is refused as an unequal pair is. A point that made
   its condition itself is refused: the rest is counted from the record's own instant, `conditioned_us`, which the
-  series has to repeat. A drive's namespace is the NSID on the raw side and the number of the node's name on the
-  cache's, since no record of an owner states an NSID. The two agree on a drive of one namespace.
+  series has to repeat. The ceiling's point and each raw side are late where the release stands other than 60 to 61
+  seconds behind that instant, or where the series' `first_us` or the point's own `fio_start_us` stands ahead of the
+  release or over 10 seconds behind it: such a point refuses the call, and such a side voids its pair. A drive's
+  namespace is the NSID on the raw side and the number of the node's name on the cache's, since no record of an owner
+  states an NSID. The two agree where the namespace's NSID is the number in its node's name.
 - One series holds one build, one shape, one count of queue pairs for each owner's drive, and one value each of
   `compare`, `clock`, `journal`, `fills_in_flight` and `run_phases`. The record names them, `unstated` where the
   host's record has no such member. Its `queue_pairs` holds the distinct counts and does not say which owner's drive
-  held which.
+  held which. In that comparison a cache side whose clock reads `segment-untrusted`, beside a whole side of another
+  clock, is asked for its commit and executable alone, and its pair is void.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
@@ -5140,10 +5146,11 @@ without words prints the rows, the states, the words of a void pair and of a ref
   its held rung stands `burst_s` seconds or more into the load, as `load_ahead_s` counts them over separate runs.
 - `write_cache` is the kernel's reading of the drive's queue. It proves no state of the drive's own cache, so leave it
   as the driver set it: `volatile` refuses what the kernel reports, and no more.
-- A rung of the same depth and queues can reach half a drive where its device queues are of one parity. The sides
-  agree in the count of distinct device queues and of the odd ones, which does not show equal rates. Over several
-  drives begin each drive's slice of `--cpus` at a processor whose device queue has one parity: where the slices
-  differ in it and the rung holds an odd count of queues, the series is refused as `unlike` in `queue spread`.
+- A rung of the same depth and queues can reach half a drive where its device queues are of one parity. The ceiling
+  and the raw sides agree in the count of distinct device queues and of the odd ones, which does not show equal rates.
+  A cache side states no count of device queues, so none is asked of it. `queue spread` holds the two counts over the
+  first N processors of a drive's slice, for a rung of N queues, and not the order of the queues. Over several drives
+  a slice whose counts differ from those of the ceiling's climb refuses the series as `unlike`.
 - Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,
   behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even
   share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.
@@ -5160,16 +5167,20 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - A fault of one run voids its pair, and a row under ten whole pairs reads `no verdict`. So does a row behind two
   pairs in which the cache's own side was at fault, whatever word names the pair: absent beside a raw side, but not
   where that side ran first and was cut; cut, late, failed or idle; short beside a raw side that ran whole; or
-  refused by `judge` as `missing`, `judge`, `queue`, `idle` or `apart`. A cache that fails its slow runs would else
-  be judged by its fast ones. The other refusals of `judge` are faults of the call or of the harness.
+  refused by `judge` as `missing`, `judge`, `queue`, `idle` or `apart`. Such a void has the cache's word and reason,
+  whatever the raw side did. A side that reads `segment-untrusted` counts among them where it failed, was idle or was
+  short beside a whole raw side, and not for being late. A cache that fails its slow runs would else be judged by its
+  fast ones. The other refusals of `judge` are faults of the call or of the harness.
 - A latency reads `no verdict` over a ceiling on the kernel's road, with `kernel road` in `unjudged`. That road adds
   its own time to the raw side's figure, and by how much is unknown on a given drive, so a low ratio says nothing of
-  the drive. It also reads `no verdict` where the bound of `delivered` is under 0.95, with `load not served`: the
-  tail is then that of a drive at a lower load than the raw side carried. Rates keep their verdicts.
+  the drive. `measure-raw` writes every sweep on that road, so today no latency has a verdict. It also reads `no
+  verdict` where the bound of `delivered` is under 0.95, with `load not served`: the tail is then that of a drive at
+  a lower load than the raw side carried. Rates keep their verdicts.
 - A cache side is held to the first begin and the last end of any owner, `extent` of its record. A record without
   that member is held to the owners' shared windows, which are the same instants for one owner and hide a part of
-  the run for several. A raw side is held to its own start, `fio_start_us`, and the
-  ceiling's raw point to its own as well; no record states the end of either.
+  the run for several. A raw side is held to its own start, `fio_start_us`, and the ceiling's raw point to its own as
+  well; no record states the end of either. `measure-raw point` writes `fio_start_us`, the `length` that was asked and
+  `settled`, which a point without a length has as null, and `measure-raw condition` writes `conditioned_us`.
 - A failed request is one of 1,000 requests, and a miss with its fill is one request. A hit series counts hits
   alone, so a cache that misses reads lower in the rate and in `delivered`.
 - Over several drives a latency reads `met` against the quickest drive's raw figure and `missed` against the
