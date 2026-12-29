@@ -153,7 +153,9 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
 /// `tenure` runs the tenure of start `ordinal` on the calling thread under the watch of `given`'s instant, while
 /// `commands` runs on a thread of its own once the open record stands. A park or a raised `kill` ends the tenure
 /// as a kill does; the end of `commands` asks for its stop. It returns the tenure, what `commands` returned and
-/// how often the owner parked.
+/// how often the owner parked. A tenure that a lane instant arms, one of `publish-submitted` and
+/// `publish-committed` at a start behind no earlier start, runs a threaded lane, which that instant holds; every
+/// other tenure keeps the inline lane.
 fn tenure<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
@@ -195,6 +197,11 @@ fn tenure<T: Send>(
             commands(&kill)
         });
         let turns = PacedTicks::default();
+        let lane = matches!(
+            given.instant,
+            Some(Instant::PublishSubmitted | Instant::PublishCommitted)
+        );
+        let behind = super::instants::earlier(cycle.dir(), cycle.base(), ordinal).unwrap();
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
             keys: cycle.exercise.keys,
@@ -204,6 +211,7 @@ fn tenure<T: Send>(
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
             ticks_ns: &|| turns.read(),
+            threaded: lane && behind.is_none(),
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, doubled, &cycle.setup, run);
@@ -3323,11 +3331,10 @@ fn a_pass_instant_s_hold_that_states_an_ask_s_number_stands_only_at_a_start_arme
     assert_eq!(
         (exit, out.as_str(), result_of(&report)),
         (1, "", &Value::Null),
-        "a cycle armed with a pass instant stays no result: {report}"
+        "a record that shows no pass held at the instant's stage is no result: {report}"
     );
     let why = report["no_result"].as_str().unwrap_or_default();
-    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
-    assert!(why.contains(unjudged), "{report}");
+    assert!(why.contains(WALK_DONE_UNSHOWN), "{report}");
 }
 
 #[test]
@@ -3371,12 +3378,11 @@ fn a_pass_instant_s_hold_with_no_ask_s_number_is_held_to_no_count_of_acknowledge
     assert_eq!(
         (exit, out.as_str(), result_of(&report)),
         (1, "", &Value::Null),
-        "a cycle armed with a pass instant stays no result: {report}"
+        "a record that shows no pass held at the instant's stage is no result: {report}"
     );
     let why = report["no_result"].as_str().unwrap_or_default();
-    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
     assert!(
-        why.contains(unjudged) && !why.contains("is armed behind"),
+        why.contains(WALK_DONE_UNSHOWN) && !why.contains("is armed behind"),
         "the check's refusal names no bound of acknowledged acts: {report}"
     );
 }
@@ -5063,7 +5069,7 @@ fn a_pass_instant_s_hold_is_judged_by_no_rule_of_a_parked_owner_s_hold_and_its_c
         [filling, counted]
     };
     let (checked, ()) = behind_a_halt(&cycle, judged, |_, _, _| ());
-    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
+    let unjudged = WALK_DONE_UNSHOWN;
     let rows = [
         "a fill in flight",
         "a count above the rows beside a reuse record",
@@ -5077,8 +5083,8 @@ fn a_pass_instant_s_hold_is_judged_by_no_rule_of_a_parked_owner_s_hold_and_its_c
         let told = report["no_result"].as_str().unwrap_or_default();
         assert!(
             told.contains(unjudged) && !told.contains("the hold's record"),
-            "{row}: the refusal is the one of a pass-armed start and names no rule of a parked owner's \
-             hold: {report}"
+            "{row}: the refusal is the one of a record that shows no pass held and names no rule of a parked \
+             owner's hold: {report}"
         );
     }
 }
@@ -6103,9 +6109,14 @@ fn a_last_start_behind_a_clean_stop_and_an_entered_start_with_no_open_stands_beh
     );
 }
 
-/// The refusal that `check` gives for start 1 where that start was interrupted under `walk-done`.
-const WALK_DONE_UNJUDGED: &str =
-    "start 1 was armed with walk-done, and check judges no pass instant";
+/// The refusal that `check` gives for start 1 where that start was interrupted under `walk-done` below the
+/// latest interruption of its cycle, or ahead of a clean stop.
+const WALK_DONE_UNJUDGED: &str = "start 1 was armed with walk-done, and check judges a pass instant at the latest \
+                                  interruption alone";
+
+/// The refusal that `check` gives where start 1 is the latest interrupted start, was armed with `walk-done`
+/// and left a record that shows no pass held there.
+const WALK_DONE_UNSHOWN: &str = "the record of start 1 does not show the pass held at walk-done";
 
 /// `behind_a_pass_armed_kill_and_a_clean_stop` runs the first tenure of `cycle` to the end of a fill and kills
 /// it, lodges the armed record of `walk-done` at start 1, runs `check` in the second tenure, which stops clean,
@@ -6143,7 +6154,7 @@ fn behind_a_pass_armed_kill_and_a_clean_stop<T: Send>(
     );
     assert_eq!(
         (behind, &cycle.report(2)["no_result"]),
-        ((1, String::new()), &json!(WALK_DONE_UNJUDGED)),
+        ((1, String::new()), &json!(WALK_DONE_UNSHOWN)),
         "premise: the check of start 2, which stands behind the interruption, is no result"
     );
     cycle.ended(2);
@@ -8653,13 +8664,45 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         "publish-submitted",
         "publish-committed",
     ] {
-        for record in [None, Some(asked.clone())] {
-            let pass = cut(word, record, None, 16);
-            assert!(
-                pass.contains("check judges no pass instant"),
-                "{word}: a cycle armed with a pass instant is no result, whatever its record: {pass}"
-            );
-        }
+        let silent = cut(word, None, None, 16);
+        assert!(silent.contains("left no record"), "{word}: {silent}");
+        // An answer of an owner that no pass instant armed states no pass.
+        let unheld = cut(word, Some(asked.clone()), None, 16);
+        assert!(
+            unheld.contains(&format!("does not show the pass held at {word}")),
+            "{word}: a record that shows no pass held at the instant's stage: {unheld}"
+        );
+        let named = super::instants::Checkpoint {
+            slot: 1,
+            session: SESSION,
+            capture: 2,
+            units: 2,
+        };
+        let passing = |held: bool, named: Option<super::instants::Checkpoint>| {
+            let mut record = asked.clone();
+            record.pass = Some(super::passes::Passing {
+                stage: word.to_owned(),
+                unit: None,
+                held,
+                turns: 1,
+                reached: true,
+                before: named,
+                committed: named,
+            });
+            cut(word, Some(record), None, 16)
+        };
+        assert_eq!(
+            passing(true, Some(named)),
+            "",
+            "{word}: a record that shows the pass held there, with its checkpoint"
+        );
+        let released = passing(false, Some(named));
+        assert!(
+            released.contains(&format!("does not show the pass held at {word}")),
+            "{word}: a pass that stands at the stage and is not held: {released}"
+        );
+        let unnamed = passing(true, None);
+        assert!(unnamed.contains("names no checkpoint"), "{word}: {unnamed}");
     }
     let none = cut(payload, Some(held_record(payload, (0, 1), &[])), None, 0);
     assert!(none.contains("0 device operations"), "{none}");
@@ -8767,20 +8810,27 @@ fn twice_interrupted(words: [&str; 2], result: &Value) -> (Result<Value, String>
 }
 
 #[test]
-fn a_pass_armed_interruption_at_an_older_start_is_no_result_as_one_at_the_latest_is() {
+fn a_pass_armed_interruption_below_the_latest_is_no_result_and_one_at_the_latest_is_judged_by_its_record()
+ {
     let passing = json!({"ok": true, "reason_code": "opened warm"});
     assert_eq!(
         twice_interrupted(["", ""], &passing),
         (Ok(passing.clone()), passing.clone(), Value::Null),
         "premise: two interruptions with no instant and no row leave the standing result"
     );
-    for (words, start) in [(["walk-done", ""], 1), (["", "walk-done"], 2)] {
-        let why =
-            format!("start {start} was armed with walk-done, and check judges no pass instant");
+    let cases = [
+        (["walk-done", ""], WALK_DONE_UNJUDGED),
+        (
+            ["", "walk-done"],
+            "start 2 was armed with walk-done and its owner left no record",
+        ),
+    ];
+    for (words, why) in cases {
         assert_eq!(
             twice_interrupted(words, &passing),
-            (Err(why.clone()), Value::Null, json!(why)),
-            "{words:?}: a pass instant at any interrupted start of the cycle withholds the result"
+            (Err(why.to_owned()), Value::Null, json!(why)),
+            "{words:?}: the older start's pass instant is judged by no rule, and the latest start's by its \
+             record, which this cycle lacks"
         );
     }
 }
@@ -10698,62 +10748,6 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
         planted && unanswered.contains("stated no record for ask 3"),
         "a pass instant's hold that states the ask's number does not answer it: {unanswered}"
     );
-}
-
-#[test]
-fn a_fill_given_a_pass_instant_sends_nothing_and_exits_2() {
-    let passes = [
-        Instant::WalkDone,
-        Instant::UnitWritten,
-        Instant::UnitsVerified,
-        Instant::PublishSubmitted,
-        Instant::PublishCommitted,
-    ];
-    for instant in passes {
-        let word = instant.word();
-        let cycle = Cycle::new();
-        let given = Given {
-            instant: Some(instant),
-            ..Given::default()
-        };
-        let arena = shape().arena(TestPlatform::heap(4096));
-        let (mut rig, _) = rig(&arena);
-        let mut doubled = Doubled::new();
-        // The fill runs beside the accepted open of a start that the same pass word armed, whose owner serves: a
-        // fill that did not refuse the word would connect to that owner and send its pattern.
-        let (first, (exit, out, made), _) =
-            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-                let (made, mut out) = (Cell::new(false), Vec::new());
-                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                    made.set(true);
-                    commands::remote(exercise, acts, opening)
-                };
-                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-                let exit = filling(
-                    &cycle.exercise,
-                    own_euid(),
-                    &given,
-                    connect,
-                    timing,
-                    &mut out,
-                );
-                kill.store(true, Ordering::Release);
-                (exit, String::from_utf8(out).unwrap(), made.get())
-            });
-        assert_eq!(first.open, Opened::Cold, "{word}: {first:?}");
-        assert_eq!(
-            (exit, out.as_str(), made),
-            (2, "", false),
-            "{word}: no command of the crash cycle holds a pass, so a fill under a pass word is refused ahead of \
-             its connection"
-        );
-        let asked = cycle.dir().join(record_name("ask", 1)).exists();
-        let filled = Book::open(cycle.dir(), &cycle.exercise.header()).unwrap();
-        assert!(
-            !asked && filled.is_none(),
-            "{word}: the refusal stands ahead of the ledger and of any ask"
-        );
-    }
 }
 
 fn connected(exercise: &Exercise) -> u64 {
@@ -14934,5 +14928,6 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
     );
 }
 
+mod capture;
 mod mutation;
 mod point;

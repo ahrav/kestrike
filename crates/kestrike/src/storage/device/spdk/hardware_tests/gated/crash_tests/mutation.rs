@@ -253,7 +253,7 @@ const CLAIM: &str = "cell-mutate";
 
 /// An output that refuses each write and keeps the bytes it was offered.
 #[derive(Default)]
-struct Closed(Vec<u8>);
+pub(super) struct Closed(pub(super) Vec<u8>);
 
 impl std::io::Write for Closed {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -288,13 +288,13 @@ fn answers(exercise: &Exercise, acts: &Acts) -> Vec<Replied> {
 }
 
 /// The rows of the cycle's ledger, each as its act with its session.
-fn rows(cycle: &Cycle) -> Vec<(Op, u64, u64, u64)> {
+pub(super) fn rows(cycle: &Cycle) -> Vec<(Op, u64, u64, u64)> {
     let row = |line: &Line| (line.op, line.key, line.version, line.session);
     cycle.ledger().lines.iter().map(row).collect()
 }
 
 /// The first tenure of `cycle` with no instant, over a simulated device of its own; `commands` runs beside it.
-fn served<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) -> T {
+pub(super) fn served<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) -> T {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
