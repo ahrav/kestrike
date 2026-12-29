@@ -3,12 +3,15 @@ use crate::failover::loss::Phase;
 use crate::failover::reconcile::{Fence, Flip, ReconcileError, Settle, StandbyGate};
 use crate::failover::records::{EventKind, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::Target;
-use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Tick, Verdict};
+use crate::failover::zone_loop::observe::ShardView;
+use crate::failover::zone_loop::plan::Survey;
+use crate::failover::zone_loop::reclaim::{Fenced as Stepped, Marks};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::DetachReply;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::super::actuate::{Cell, Faults, plant_record, plant_stored, shard};
@@ -4255,4 +4258,186 @@ fn a_survey_with_no_fence_step_behind_it_dates_a_fence_s_first_listing() {
     assert_eq!(flip, Some(Replaced::Flipped));
     generation_once(&cell, &lost);
     cell.clean();
+}
+
+/// What drops a fence's first listing in a row of
+/// `each_drop_of_a_fence_s_first_listing_drops_one_that_has_no_time`.
+#[derive(Debug, Clone, Copy)]
+enum Dropped {
+    /// Another step of the keeping call lists the volume with this entry, the owner's instance for `None`
+    /// (`ZoneLoop::saw`).
+    Seen(Option<&'static str>),
+    /// Another step of the keeping call reads the volume unlisted (`ZoneLoop::unread`).
+    Unread,
+    /// A whole survey listing shows the owner's instance on the volume (`ZoneLoop::forget_sighted`).
+    Row,
+    /// A whole survey listing omits the volume (`ZoneLoop::forget_sighted`, LISTED-VOLUME).
+    Omitted,
+    /// The rows that a refused listing read show the owner's instance (`ZoneLoop::forget_seen`).
+    Refused,
+    /// A survey reads no whole listing (`ZoneLoop::none_listed`).
+    Unlisted,
+    /// A detach request of the fence (`ZoneLoop::fence_sent`).
+    Sent,
+    /// The fence's renewal behind a barrier (`ZoneLoop::fence_barred`).
+    Barred,
+    /// A second fence step of the keeping call, whose attaching host a report disowns.
+    Contradicted,
+    /// A second fence step of the keeping call, whose fresh read fails over a sighting of the owner's instance.
+    Failed,
+    /// The next survey's listing shows the owner's instance.
+    Sighting,
+    /// The next survey's listing fails.
+    Survey,
+}
+
+/// Runs rounds through the one whose step keeps the fence's first clean listing, and returns that round's survey.
+fn keeping_survey(cell: &mut Cell) -> Survey {
+    for _ in 0..FLIP_TICKS {
+        let (survey, _) = cell.tick();
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            return survey;
+        }
+    }
+    panic!("no first listing within {FLIP_TICKS} ticks");
+}
+
+/// A second fence step of the call that `survey` planned, at the survey's time, over a tick that holds `sighted`
+/// as an earlier step's listing of the displaced volume. The loop's own plan holds one fence step a call, so
+/// this is how an arm of `ZoneLoop::fence` meets a first listing that has no time yet.
+fn second_step(cell: &mut Cell, survey: &Survey, disowned: bool, sighted: Option<&str>) -> Stepped {
+    let view = survey.observation().zone.as_ref().expect("a whole view");
+    let mut ordered: Vec<&ShardView> = view.shards.iter().collect();
+    ordered.sort_by_key(|held| held.shard);
+    let (_, started_us, surveyed_us) = cell.zone.survey.times().expect("a survey");
+    let witness = cell.zone.fence_witness(shard(1), None);
+    let witness = witness.expect("the fence's witness");
+    let mut fresh = BTreeMap::new();
+    if let Some(id) = sighted {
+        fresh.insert(witness.volume(), vec![vec![id.to_owned()]]);
+    }
+    let mut tick = Tick {
+        view,
+        ordered,
+        now_us: surveyed_us,
+        surveyed_us,
+        started_us,
+        ended: BTreeSet::new(),
+        fresh,
+        named: BTreeSet::new(),
+        settling: BTreeSet::new(),
+        fenced: BTreeSet::new(),
+        marks: Marks::new(),
+        silent: survey.silent(),
+        taking: survey.taking(),
+        failed: survey.failed(),
+        picks: &survey.plan().picks,
+    };
+    (cell.zone).fence(&mut tick, &witness, disowned, &mut cell.fixture.world)
+}
+
+/// A fence's first listing has no time from the step that keeps it to the start of the next survey, which gives it
+/// that survey's time. Whatever drops a first listing drops one that has no time yet: a sighting or an unread answer
+/// of another step of the keeping call, each rule of a survey's listing, a detach request, the fence's renewal
+/// behind a barrier, and a fence step that reads a contradicted witness or a failed fresh read. The survey's rules
+/// and the fence's arms are called behind the keeping step, since in the loop's own order the next survey's start
+/// dates the listing ahead of them. Behind each drop the fence holds no listing, and the flip follows a first
+/// listing kept behind the drop, so no sooner than a tick and a settle time behind the next survey. The last two
+/// rows run the next survey itself: its start dates the listing, and its listing then drops it.
+#[test]
+fn each_drop_of_a_fence_s_first_listing_drops_one_that_has_no_time() {
+    let Fenced { mut cell, .. } = fenced_zone();
+    let own = keeping(&mut cell);
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(None), "no time yet");
+    drop(cell.survey());
+    let dated = Some(Some(own + TICK_US));
+    assert_eq!(cell.zone.fence_kept(shard(1)), dated, "the next survey");
+    let drops = [
+        Dropped::Seen(None),
+        Dropped::Seen(Some("")),
+        Dropped::Seen(Some("i-0BAD")),
+        Dropped::Unread,
+        Dropped::Row,
+        Dropped::Omitted,
+        Dropped::Refused,
+        Dropped::Unlisted,
+        Dropped::Sent,
+        Dropped::Barred,
+        Dropped::Contradicted,
+        Dropped::Failed,
+        Dropped::Sighting,
+        Dropped::Survey,
+    ];
+    for dropped in drops {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let survey = keeping_survey(&mut cell);
+        let kept = cell.zone.fence_kept(shard(1));
+        assert_eq!(kept, Some(None), "{dropped:?}: no time yet");
+        let owner = instance(lost.owner.get());
+        let shown = [owner.as_str().to_owned()];
+        let witness = cell.zone.fence_witness(shard(1), None);
+        let witness = witness.expect("the fence's witness");
+        match dropped {
+            Dropped::Seen(entry) => {
+                let seen = [entry.unwrap_or(owner.as_str()).to_owned()];
+                cell.zone.saw(&mut BTreeMap::new(), lost.active, &seen);
+            }
+            Dropped::Unread => cell.zone.unread(lost.active),
+            Dropped::Row => {
+                let mut rows = cell.fixture.world.volumes.clone();
+                let row = rows.iter_mut().find(|row| row.volume == lost.active);
+                row.unwrap().attachments = shown.to_vec();
+                cell.zone.forget_sighted(&rows);
+            }
+            Dropped::Omitted => {
+                let rows = cell.fixture.world.omitting(lost.active);
+                cell.zone.forget_sighted(&rows);
+            }
+            Dropped::Refused => {
+                let rows = [(lost.active, &shown[..])];
+                cell.zone.forget_seen(rows.into_iter());
+            }
+            Dropped::Unlisted => cell.zone.none_listed(),
+            Dropped::Sent => {
+                let sent = crate::failover::zone_loop::reclaim::Sent {
+                    at_us: cell.now_us,
+                    returned_us: None,
+                    undated: false,
+                };
+                cell.zone.fence_sent(&witness, owner, sent);
+            }
+            Dropped::Barred => cell.zone.fence_barred(&witness),
+            Dropped::Contradicted => {
+                let stepped = second_step(&mut cell, &survey, true, None);
+                assert!(
+                    matches!(stepped, Stepped::Contradicted { sighted: false }),
+                    "{stepped:?}"
+                );
+            }
+            Dropped::Failed => {
+                cell.fixture.world.faults.unlisted.insert(lost.active);
+                let stepped = second_step(&mut cell, &survey, false, Some(owner.as_str()));
+                assert!(matches!(stepped, Stepped::Listed { .. }), "{stepped:?}");
+                cell.fixture.world.faults.unlisted.clear();
+            }
+            Dropped::Sighting => {
+                cell.fixture.world.attach(lost.active, owner);
+                turn(&mut cell);
+            }
+            Dropped::Survey => {
+                cell.fixture.world.faults.volumes = true;
+                turn(&mut cell);
+                cell.fixture.world.faults.volumes = false;
+            }
+        }
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "{dropped:?}");
+        let resumed = cell.now_us;
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip_at = turns.last().unwrap().at;
+        assert!(
+            flip_at >= resumed + TICK_US + SETTLE_US,
+            "{dropped:?}: flip {flip_at}, the next survey {resumed}"
+        );
+        generation_once(&cell, &lost);
+    }
 }
