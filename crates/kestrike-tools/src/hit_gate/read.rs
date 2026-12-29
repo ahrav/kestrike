@@ -29,6 +29,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -319,8 +320,7 @@ fn no_length(size: i64) -> io::Error {
 }
 
 /// `read_open_with` reports a close failure even when `read_sized` also fails, and passes the
-/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close. Bytes
-/// whose place did not resolve are a fault, `<what> <path> cannot be placed: <reason>`.
+/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close.
 fn read_open_with(
     file: File,
     path: &Path,
@@ -331,12 +331,10 @@ fn read_open_with(
 ) -> Result<Vec<u8>, Refusal> {
     let name = || named(path, form, what);
     let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
-    let place = placed(&spelled(path, form));
+    let place = placed(&spelled(path, form), Some(&file));
     (steps.close)(file)
         .map_err(|error| Refusal::fault(text!(name(), " cannot be closed: ", strerror(&error))))?;
     let data = outcome?;
-    let place = place
-        .map_err(|error| Refusal::fault(text!(name(), " cannot be placed: ", strerror(&error))))?;
     noted(place.as_deref(), Some(&data));
     Ok(data)
 }
@@ -388,28 +386,26 @@ impl Drop for Watch {
 /// does. The place is `path` made absolute with [`std::path::absolute`], with the directory of its
 /// last name resolved by [`fs::canonicalize`] and the last name as `path` spells it: a file read
 /// through a link to its directory stands under the directory's own name, and a link that is the
-/// last name stands under the link's name. A path with no last name, as one that ends in `..`,
-/// stands in its absolute form. A reader that returns bytes asks while it holds the file open.
-///
-/// # Errors
-///
-/// The error of [`std::path::absolute`], or of [`fs::canonicalize`] for the directory.
-pub(crate) fn placed(path: &Path) -> io::Result<Option<PathBuf>> {
+/// last name stands under the link's name. Where the directory does not resolve by its name, the
+/// place is the name the kernel gives the open `file`, the link `/proc/self/fd/<descriptor>`; and
+/// where the reader holds no file or that link does not read, as for a path with no last name,
+/// the absolute path as spelled. A reader that returns bytes asks while it holds the file open, so
+/// a name that goes behind the read still gives the file's place.
+pub(crate) fn placed(path: &Path, file: Option<&File>) -> Option<PathBuf> {
     if watched().is_empty() {
-        return Ok(None);
+        return None;
     }
-    let place = std::path::absolute(path)?;
-    let (Some(directory), Some(name)) = (place.parent(), place.file_name()) else {
-        return Ok(Some(place));
-    };
-    Ok(Some(fs::canonicalize(directory)?.join(name)))
+    let place = std::path::absolute(path).ok()?;
+    let named = place.parent().zip(place.file_name());
+    let resolved =
+        named.and_then(|(directory, name)| Some(fs::canonicalize(directory).ok()?.join(name)));
+    let held = || fs::read_link(format!("/proc/self/fd/{}", file?.as_raw_fd())).ok();
+    resolved.or_else(held).or(Some(place))
 }
 
-/// `absent` records a read that found no file at `path`, under the place [`placed`] gives or,
-/// where the path's directory does not resolve, under the path's absolute form.
+/// `absent` records a read that found no file at `path`, under the place [`placed`] gives.
 pub(crate) fn absent(path: &Path) {
-    let place = placed(path).unwrap_or_else(|_| std::path::absolute(path).ok());
-    noted(place.as_deref(), None);
+    noted(placed(path, None).as_deref(), None);
 }
 
 /// For each watched directory that `place` is below, `noted` records the path below that

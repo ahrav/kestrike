@@ -3625,7 +3625,8 @@ the reader spelled it. A file that a reader reaches through a link, inside
 the checkout or above it, is so compared under its directory's own name,
 and a link that is the path's last name is compared as the link the
 revision stores. The reader takes the place while it holds the file open,
-and bytes whose place does not resolve are a fault of the read. It refuses, with exit 2, a path
+and where the directory does not resolve by its name, the name the kernel
+gives the open file stands in. It refuses, with exit 2, a path
 whose ID differs, a path the revision stores as a link or a submodule, a
 path the index holds and the revision does not, and an optional pinned file
 or the runbook README that its read found absent and the revision stores;
