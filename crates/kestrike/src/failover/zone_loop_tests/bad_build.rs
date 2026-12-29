@@ -102,6 +102,23 @@ struct Day {
     rises: BTreeMap<u32, Vec<(u64, u32)>>,
 }
 
+fn every(_: u64) -> bool {
+    true
+}
+
+thread_local! {
+    static ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FROM: std::cell::Cell<fn(u64) -> bool> = const { std::cell::Cell::new(every) };
+    static BY_PROCESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAILS: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
+    static BACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GONE: std::cell::RefCell<BTreeSet<u32>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
+}
+
+#[path = "bad_build_person.rs"]
+mod person;
+
 fn lay_out(cell: &mut Cell, colors: u64) {
     let mut listing = cell.fixture.listing.clone().unwrap();
     for entry in &mut listing.hosts {
@@ -261,23 +278,35 @@ impl Day {
             Fault::Pairs => true,
             Fault::Sound => false,
         };
-        ends && self.faulty.contains(&number)
+        (ends && self.faulty.contains(&number)) || GONE.with(|gone| gone.borrow().contains(&number))
     }
 
     fn strike(&mut self) {
         let now_us = self.cell.now_us;
+        let records = self.records();
         let digests = &self.cell.fixture.digests;
         let (delay_us, since) = (self.late.0, &self.since);
-        let on = |at: Host| digests[&at.get()] == NEW;
+        let (by_process, processes) = (BY_PROCESS.get(), &self.processes);
+        let runs = |at: Host| {
+            let owned = records.iter().filter(|record| record.owner == at);
+            owned
+                .map(|record| &processes[&record.shard.get()])
+                .any(|process| process.build == NEW)
+        };
+        let on = |at: Host| match by_process {
+            true => runs(at),
+            false => digests[&at.get()] == NEW,
+        };
         let due = |at: Host| {
             let first_us = since.get(&at.get());
             first_us.is_some_and(|&first_us| now_us >= first_us + delay_us)
         };
+        let (any, from) = (ANY.get(), FROM.get());
         let ends = |record: &&ShardRecord| {
             let named = record.standby.filter(|&named| named != record.owner);
-            named.is_some_and(|named| on(named) && due(named)) && !on(record.owner)
+            named.is_some_and(|named| on(named) && due(named) && from(named.get()))
+                && (any || !on(record.owner))
         };
-        let records = self.records();
         let faulty: BTreeSet<u32> = (records.iter().filter(ends))
             .map(|record| record.shard.get())
             .collect();
@@ -583,8 +612,28 @@ impl Day {
     fn leave(&mut self, number: u32, to: Host) {
         let now_us = self.cell.now_us;
         self.restarts += 1;
-        self.cell.fixture.digests.insert(to.get(), NEW);
-        self.since.entry(to.get()).or_insert(now_us);
+        let installed = self.installed.as_ref();
+        let target = installed.map_or(NEW, |(release, _)| release.target);
+        self.cell.fixture.digests.insert(to.get(), target);
+        if target == NEW {
+            self.since.entry(to.get()).or_insert(now_us);
+        } else {
+            let others = self.records();
+            let stays = BY_PROCESS.get()
+                && others.iter().any(|record| {
+                    let other = record.shard.get();
+                    record.owner == to && other != number && self.processes[&other].build == NEW
+                });
+            if !stays {
+                self.since.remove(&to.get());
+            }
+            let backs = BACKS.get() + 1;
+            BACKS.set(backs);
+            let (each, whole) = FAILS.get();
+            if (each > 0 && backs.is_multiple_of(each)) || to.get() == whole {
+                GONE.with(|gone| gone.borrow_mut().insert(number));
+            }
+        }
         if self.fault == Fault::Own {
             self.faulty.insert(number);
         }

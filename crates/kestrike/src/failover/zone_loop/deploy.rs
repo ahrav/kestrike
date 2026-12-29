@@ -605,6 +605,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|action| deploy.resend(action, view, now_us))
             .copied()
             .collect();
+        #[cfg(test)]
+        if crate::failover::rollout::gate::proto::debug() {
+            let unreleased: Vec<Action> = deploy.gate.unreleased().copied().collect();
+            for action in unreleased {
+                let resend = deploy.resend(&action, view, now_us);
+                let read = deploy.gate.deliverable(action.id, &observation);
+                eprintln!(
+                    "SEND t={} host={} shard={} resend={resend} deliverable={read:?}",
+                    now_us / 10_000_000,
+                    action.host.get(),
+                    action.shard.0.get()
+                );
+            }
+        }
         waiting.retain(|action| deploy.gate.deliverable(action.id, &observation).is_ok());
         let next_us = budget.next_entry_us(tick_us);
         let resent = |action: &Action| deploy.sent.contains_key(&action.id.bytes());

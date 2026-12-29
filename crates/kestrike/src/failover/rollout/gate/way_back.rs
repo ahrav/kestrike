@@ -32,6 +32,10 @@ impl<'a> WayBack<'a> {
     }
 
     pub(super) fn leaves(&self, host: Host, observation: &Observation<'_>) -> bool {
+        #[cfg(test)]
+        if super::proto::left(self.release, host.get()) {
+            return true;
+        }
         reported(host, observation).is_some_and(|digest| digest != self.target)
     }
 

@@ -162,7 +162,8 @@ pub(crate) fn graded(
         && entry.served.is_some_and(|served| served > 0)
         && entry.read_defects == Some(0)
         && (!action.saved || entry.retention.is_some())
-        && standby_of(fact, record, observation).is_ok()
+        && (standby_of(fact, record, observation).is_ok()
+            || waits_unhealthy(fact, record, observation))
         && beside == Pairs::Whole
         && windowed;
     let grade = match basic {
@@ -554,4 +555,90 @@ pub(crate) fn target(action: &Action) -> Option<Host> {
         ActionKind::Restart { .. } => None,
         ActionKind::Transfer { target } => Some(target),
     }
+}
+
+#[cfg(test)]
+fn waits_unhealthy(
+    fact: &ShardFact<'_>,
+    record: &ShardRecord,
+    observation: &Observation<'_>,
+) -> bool {
+    use crate::failover::rollout::gate::proto;
+    let read = ShardFact {
+        state: ShardState::Protected,
+        ..*fact
+    };
+    proto::v()
+        && proto::backs()
+        && fact.state == ShardState::StandbyUnhealthy
+        && standby_of(&read, record, observation).is_ok()
+}
+
+#[cfg(not(test))]
+fn waits_unhealthy(_: &ShardFact<'_>, _: &ShardRecord, _: &Observation<'_>) -> bool {
+    false
+}
+
+#[cfg(test)]
+pub(crate) fn clauses(
+    action: &Action,
+    observation: &Observation<'_>,
+    bounds: &Bounds,
+    passed: &dyn Fn(&ShardRecord) -> bool,
+) -> String {
+    let (shard, generation, attempts) = action.shard;
+    let Some(fact) = observation.shard(shard) else {
+        return "no fact".to_owned();
+    };
+    let (Some(record), Some(report)) = (fact.record, observation.report(action.host)) else {
+        return "no record or report".to_owned();
+    };
+    let Some(entry) = entry_of(report, record) else {
+        return format!("no entry state={:?}", fact.state);
+    };
+    let moved = record.generation == generation && record.attempts > attempts;
+    let renewed = moved && at_record(entry, record);
+    let later = action
+        .seen
+        .is_some_and(|(boot, sequence)| report.writer.boot != boot || report.sequence > sequence);
+    let standby = standby_of(fact, record, observation).map(|(standby, _)| standby.get());
+    let eased = waits_unhealthy(fact, record, observation);
+    let beside = pairs(action.host, passed, observation);
+    let windowed = observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
+    let mut short = Vec::new();
+    for fact in &observation.shards {
+        let Some(pair) = fact.record else { continue };
+        if pair.standby != Some(action.host) || pair.owner == action.host {
+            continue;
+        }
+        let owner = observation.report(pair.owner);
+        let serves = owner
+            .and_then(|report| owner_entry(report, pair))
+            .is_some_and(usable);
+        let waits = waiting(report, pair);
+        if !passed(pair) && !(serves && waits) {
+            short.push(format!(
+                "{}@{} serves={serves} waits={waits} state={:?}",
+                pair.shard.get(),
+                pair.owner.get(),
+                fact.state
+            ));
+        }
+    }
+    format!(
+        "renewed={renewed} later={later} owner={} built={} role={} in_service={} withheld={} refusal={} \
+         withdrawal={} served={:?} defects={:?} retention={} standby_of={standby:?} state={:?} eased={eased} \
+         beside={beside:?} windowed={windowed} short={short:?}",
+        record.owner == action.host,
+        built(report, action),
+        entry.role == Some(RecordedRole::Owner),
+        entry.in_service(),
+        entry.withheld,
+        entry.refusal.is_some(),
+        entry.withdrawal.is_some(),
+        entry.served,
+        entry.read_defects,
+        entry.retention.is_some(),
+        fact.state,
+    )
 }

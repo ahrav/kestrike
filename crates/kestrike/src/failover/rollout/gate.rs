@@ -189,6 +189,66 @@ mod reading;
 mod spells;
 mod way_back;
 
+#[cfg(test)]
+pub(crate) mod proto {
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
+
+    thread_local! {
+        static RULES: Cell<(bool, bool, bool)> = const { Cell::new((false, false, false)) };
+        static LEFT: RefCell<BTreeSet<(u64, u64)>> = const { RefCell::new(BTreeSet::new()) };
+        static BACK: Cell<bool> = const { Cell::new(false) };
+        static DEBUG: Cell<bool> = const { Cell::new(false) };
+        static WIDE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn widen(on: bool) {
+        WIDE.set(on);
+    }
+
+    pub(crate) fn wide() -> bool {
+        WIDE.get()
+    }
+
+    pub(crate) fn debugs(on: bool) {
+        DEBUG.set(on);
+    }
+
+    pub(crate) fn debug() -> bool {
+        DEBUG.get()
+    }
+
+    pub(crate) fn set(v: bool, h: bool, l: bool) {
+        RULES.set((v, h, l));
+        LEFT.with(|left| left.borrow_mut().clear());
+        BACK.set(false);
+    }
+
+    pub(crate) fn v() -> bool {
+        RULES.get().0
+    }
+
+    pub(crate) fn h() -> bool {
+        RULES.get().1
+    }
+
+    pub(crate) fn note(release: u64, host: u64) {
+        LEFT.with(|left| left.borrow_mut().insert((release, host)));
+    }
+
+    pub(crate) fn left(release: u64, host: u64) -> bool {
+        RULES.get().2 && LEFT.with(|left| left.borrow().contains(&(release, host)))
+    }
+
+    pub(crate) fn back(on: bool) {
+        BACK.set(on);
+    }
+
+    pub(crate) fn backs() -> bool {
+        BACK.get()
+    }
+}
+
 pub use reading::{ABANDONED_MAX, Abandoned, GateReading, Installed, published};
 use spells::Spells;
 use way_back::WayBack;
@@ -1425,6 +1485,20 @@ impl Admitted {
         if restart && graded == Grade::Unhealthy(Reason::Takeover) {
             row.latched = Latched::Taken;
         }
+        #[cfg(test)]
+        if restart && proto::debug() && row.progress == Progress::Unverified {
+            let passed = |record: &ShardRecord| {
+                back.is_some_and(|back| back.passes(&row, record, observation))
+            };
+            let told =
+                crate::failover::rollout::grade::clauses(&row.action, observation, bounds, &passed);
+            eprintln!(
+                "READ t={} host={} shard={} graded={graded:?} backed={backed} {told}",
+                observation.now_us / 10_000_000,
+                row.action.host.get(),
+                row.action.shard.0.get()
+            );
+        }
         let verifies = match open {
             true => row.completes(graded, observation, backed),
             false => {
@@ -2596,6 +2670,8 @@ impl Gate {
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
         let observation = &*observation.keyed();
+        #[cfg(test)]
+        proto::back(self.way_back().is_some());
         self.ticked_us = observation.now_us;
         self.refused = self.overfull(observation);
         self.name(observation);
@@ -4923,6 +4999,10 @@ impl Gate {
             let names = self.tick_names(observation);
             match self.check(&action, observation, &flight, &pairs, names) {
                 Ok(()) => {
+                    #[cfg(test)]
+                    if let Some(release) = action.release().filter(|_| leaves) {
+                        proto::note(release, action.host.get());
+                    }
                     self.admit(action, out);
                     return (State::Admitting, None);
                 }
@@ -5119,6 +5199,33 @@ impl Gate {
 
     fn leaves(&self, host: Host, observation: &Observation<'_>) -> bool {
         (self.way_back()).is_some_and(|back| back.leaves(host, observation))
+    }
+
+    #[cfg(test)]
+    fn eased(&self, action: &Action, observation: &Observation<'_>) -> (bool, bool, bool) {
+        let host = action.host;
+        let progress_us = self.bounds.progress_us;
+        let back = self.way_back().filter(|_| target(action).is_none());
+        let stands = |back: WayBack<'_>| {
+            (observation.shards.iter()).any(|fact| {
+                (fact.record).is_some_and(|record| {
+                    record.standby == Some(host)
+                        && back.admits(host, fact, record, observation, progress_us)
+                })
+            })
+        };
+        let kept = proto::wide()
+            && action
+                .release()
+                .is_some_and(|id| proto::left(id, host.get()));
+        let leaves =
+            back.is_some_and(|back| back.leaves(host, observation) && (stands(back) || kept));
+        (leaves, proto::h(), proto::v())
+    }
+
+    #[cfg(not(test))]
+    fn eased(&self, _: &Action, _: &Observation<'_>) -> (bool, bool, bool) {
+        (false, false, false)
     }
 
     /// For each verified action matching `(release, host, shard)`, the pair gives the action's admission generation
@@ -5535,7 +5642,9 @@ impl Gate {
         if !entry.is_some_and(usable) {
             return Err(Reason::OwnerNotServing);
         }
-        if target(action).is_none() && report.host.health == Some(Health::Unhealthy) {
+        let eased = self.eased(action, observation);
+        let unhealthy = report.host.health == Some(Health::Unhealthy) && !(eased.1 && eased.0);
+        if target(action).is_none() && unhealthy {
             return Err(Reason::HostUnhealthy);
         }
         if self.unwritten(action, observation).is_some() {
@@ -5554,7 +5663,19 @@ impl Gate {
             let Some(record) = fact.record else { continue };
             if record.owner == host {
                 let compared = action.compared(fact.shard, running);
-                standby_ready(fact, record, own, (observation, self.commanded()), compared)?;
+                let waits = eased.0 && eased.2 && fact.state == ShardState::StandbyUnhealthy;
+                let read = ShardFact {
+                    state: ShardState::Protected,
+                    ..*fact
+                };
+                let ready = if waits { &read } else { fact };
+                standby_ready(
+                    ready,
+                    record,
+                    own,
+                    (observation, self.commanded()),
+                    compared,
+                )?;
             }
             let passed = || {
                 let progress_us = self.bounds.progress_us;
@@ -5818,9 +5939,24 @@ fn standby_writes(
     let fact = observation.shard(action.shard.0);
     let record = fact.and_then(|fact| fact.record);
     fact.zip(record).is_some_and(|(fact, record)| {
-        standby_of(fact, record, observation)
+        standby_of(&waited(fact), record, observation)
             .is_ok_and(|(_, report)| takes(release, report.host.build.digest, record, observation))
     })
+}
+
+#[cfg(test)]
+fn waited<'a>(fact: &ShardFact<'a>) -> ShardFact<'a> {
+    let eased = proto::v() && proto::backs() && fact.state == ShardState::StandbyUnhealthy;
+    let state = match eased {
+        true => ShardState::Protected,
+        false => fact.state,
+    };
+    ShardFact { state, ..*fact }
+}
+
+#[cfg(not(test))]
+fn waited<'a>(fact: &ShardFact<'a>) -> ShardFact<'a> {
+    *fact
 }
 
 fn owner_serving<'a>(
