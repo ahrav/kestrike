@@ -152,12 +152,13 @@ fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
         store_ms,
     )
     .expect("the product plans the simulated drive");
+    let state = setup.state.clone();
     Ground {
         setup,
         mapped,
         plan,
         store: Behind::new(store_ms),
-        marks: Marks::default(),
+        marks: Marks::laid(&state).expect("the watermark file"),
         media: None,
     }
 }
@@ -259,7 +260,8 @@ fn a_simulated_drive_opens_fresh_under_the_product_s_plan_stops_clean_and_opens_
         ("fresh", true, &Ok(())),
         "{report:?}"
     );
-    assert!(report.work.turns > 0, "{report:?}");
+    assert!(report.work.turns > 0 && report.selected, "{report:?}");
+    eprintln!("{}", serde_json::to_string(report).unwrap());
     let second = lived(&mut ground, 2, Duration::from_millis(300), &mut |_, _| {});
     let report = &second.report;
     assert_eq!(

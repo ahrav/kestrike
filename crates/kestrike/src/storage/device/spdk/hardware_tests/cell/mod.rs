@@ -25,6 +25,8 @@ pub(super) mod clocked;
 mod clocked_tests;
 pub(super) mod commands;
 #[cfg(test)]
+pub(super) mod counted;
+#[cfg(test)]
 mod commands_tests;
 pub(super) mod device;
 #[cfg(test)]
