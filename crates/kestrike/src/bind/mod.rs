@@ -126,11 +126,16 @@
 //!   an `ip` of iproute2
 //!   6.2.0 or newer alone: a bind refuses an older one ahead of its first
 //!   other `ip` process and a release ahead of its first driver write. A
+//!   bind that names an ENI also needs an `ip` that prints the kernel's
+//!   message for an absent proxy entry, which the version does not show:
+//!   with another `ip` no next hop is shown absent, and each bind that
+//!   resolves a next hop is refused. A
 //!   release that clears the record of an earlier boot starts no `ip`
 //!   and meets no floor, under its own checks. A
-//!   bind reads its capture's address listing and the two listings of each
+//!   bind reads its capture's address listing, the two listings of each
 //!   neighbor read, the proxy entries
-//!   of every device and the ordinary entries of the ENI's, and
+//!   of every device and the ordinary entries of the ENI's, and the
+//!   entries that such a read's lookups of its next hops print, and
 //!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
@@ -459,6 +464,8 @@ mod owner_budgets_tests;
 #[cfg(test)]
 mod peer_station_tests;
 #[cfg(test)]
+mod proxy_lookup_tests;
+#[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
@@ -605,7 +612,8 @@ pub(crate) use held_memory::{KILLED_AT, step as removal_step};
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
 pub use host::{
-    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
+    Census, Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+    serial_of,
 };
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;

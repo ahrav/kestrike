@@ -6181,7 +6181,7 @@
         "bind::guest_tests::the_binder_binds_and_releases_the_guest_s_controller"
       ],
       "controls": [],
-      "reference": "the QEMU inventory binds eight exact namespace IDs to registry causes and literal test functions; guest receipts require every member once"
+      "reference": "the QEMU inventory binds nine exact namespace IDs to registry causes and literal test functions; guest receipts require every member once"
     },
     {
       "id": "binder-fault-situations-reached-process",
