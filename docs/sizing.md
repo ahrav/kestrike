@@ -797,9 +797,26 @@ of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 2 for the reservation commands. It holds 128 gets and 32 puts, 160 request
 slots, and gives each of two clients a share of 80 and a session 80 slots.
 At most 32 writes stand open at the device at once, one for each put. Its
-arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
-maintenance buffers and 1,624 receive buffers: 125,829,120 bytes, 60 pages of
-2 MiB.
+arena holds 1,024 read buffers of 65,536 bytes and 96 write buffers of
+262,144 bytes, 16 maintenance buffers and 1,624 receive buffers: 125,829,120
+bytes, 60 pages of 2 MiB.
+
+A read command fills one read buffer at the most, and a read holds its
+further commands at the device beside its first. The plan cuts the 262,144
+bytes of a buffer into 1, 2 or 4 read buffers: the most of those counts that
+the stated operations give for each 262,144 bytes of the stated bytes. The
+commands that move the volume's stated bytes then number at most its stated
+operations. This volume's 64,000 operations are 4 for each 262,144 of its
+4,194,304,000 bytes, so its 64 MiB of read buffers are 1,024 of 65,536 bytes
+and a read holds 3 commands ahead of its first: the record of the largest
+object leaves in four commands at once, and a record of
+65,536 bytes or fewer in one. A volume of 32,000 operations and the same
+bytes reads it in two commands of 131,072 bytes. A volume of 16,000
+operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
+bytes and reads it in one command, as an owner with no stated rate does. The
+table's shares, the gets and the puts are those of whole buffers at each
+count, so a read's further commands take read commands that stand free and
+wait where none does.
 
 An owner whose file states more than 2,980,000,000 bytes and at least 100,000
 operations a second checks the bodies of its uploads and of its hits on one

@@ -30,9 +30,10 @@
 //! [`HostGrant::free_slots`].
 
 use super::super::checkpoint::READ_DEPTH;
-use super::super::geometry::EXTENT_CHARGE_LIMIT;
+use super::super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT};
 use super::super::os::Platform;
 use super::super::owner::Storage;
+use super::super::record::first_window_end;
 use super::super::volume::MAX_READ_AHEAD;
 use super::acceptance::serving_selected;
 use super::arena::BufferArena;
@@ -262,6 +263,8 @@ pub(crate) struct KindFacts {
     /// The most PUTs a result of the kind's row holds, at most [`PUTS_MAX`].
     pub(crate) puts: u32,
     pub(crate) reads: Option<u32>,
+    /// `read_parts` caps the number of commands per buffer read for this device kind.
+    pub(crate) read_parts: u32,
     pub(crate) best_fit: bool,
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
@@ -414,8 +417,10 @@ pub struct Shaped {
     pub shape: AttachShape,
     /// Table slots the read, metadata and reservation shares leave the writes.
     pub write_commands: u32,
-    /// Buffers of the arena's read-response pool, each of `shape.buffer_bytes`.
+    /// Buffers of the arena's read-response pool, each of `read_buffer_bytes`.
     pub read_buffers: u32,
+    /// One read command can return at most `read_buffer_bytes` bytes.
+    pub read_buffer_bytes: u32,
     /// Buffers of the arena's receive-write pool, each of `shape.buffer_bytes`.
     pub write_buffers: u32,
     /// GETs the owner holds at once.
@@ -457,6 +462,7 @@ impl Shaped {
             shape,
             write_commands,
             read_buffers,
+            read_buffer_bytes: shape.buffer_bytes,
             write_buffers,
             gets: shape.read_ops,
             get_bytes: None,
@@ -526,6 +532,26 @@ fn rate_need(operations: u64) -> u32 {
     u32::try_from(commands).unwrap_or(u32::MAX)
 }
 
+/// `read_parts` chooses a power-of-two command count for one buffer read.
+fn read_parts(most: u32, host: &HostGrant, buffer: u32, chunk: u32) -> u32 {
+    let (Some(operations), Some(bytes)) = (host.operations, host.bytes) else {
+        return 1;
+    };
+    let afforded = u128::from(operations) * u128::from(buffer) / u128::from(bytes.max(1));
+    let afforded = u32::try_from(afforded.min(u128::from(most))).unwrap_or(most);
+    let mut parts = afforded.checked_ilog2().map_or(1, |log| 1 << log);
+    let chunk = chunk.max(1);
+    let first = first_window_end(LOCAL_HEADER_LIMIT, u64::from(chunk));
+    while parts > 1 {
+        let part = buffer / parts;
+        if buffer.is_multiple_of(parts) && part.is_multiple_of(chunk) && u64::from(part) >= first {
+            break;
+        }
+        parts /= 2;
+    }
+    parts
+}
+
 impl ShapeHeld {
     pub(crate) fn of<P: Platform>(storage: &Storage<P>, arena: &BufferArena<P>) -> Self {
         let pools = arena.config();
@@ -592,7 +618,7 @@ impl AttachShape {
         geometry: DeviceGeometry,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
-        self.departs(held, depth)?;
+        self.departs(held, depth, self.buffer_bytes)?;
         check_geometry(geometry, depth).map_err(ShapeRefusal::Table)?;
         Ok(())
     }
@@ -601,7 +627,7 @@ impl AttachShape {
     ///
     /// [`ShapeRefusal::Departs`] for the first member of `held` and `depth` that differs from the shape, in the
     /// order of [`ShapeMember`]'s variants.
-    fn departs(&self, held: &ShapeHeld, depth: u16) -> Result<(), ShapeRefusal> {
+    fn departs(&self, held: &ShapeHeld, depth: u16, read_buffer: u32) -> Result<(), ShapeRefusal> {
         let members = [
             (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
@@ -614,7 +640,7 @@ impl AttachShape {
                 u32::from(held.read_ahead),
                 u32::from(self.read_ahead),
             ),
-            (ShapeMember::ReadBuffer, held.read_buffer, self.buffer_bytes),
+            (ShapeMember::ReadBuffer, held.read_buffer, read_buffer),
             (
                 ShapeMember::ReceiveBuffer,
                 held.receive_buffer,
@@ -728,6 +754,7 @@ impl AttachShape {
                 maintain_by_marks: false,
                 puts: PUTS_MAX,
                 reads: None,
+                read_parts: 4,
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
@@ -749,6 +776,7 @@ impl AttachShape {
                 maintain_by_marks: true,
                 puts: 32,
                 reads: None,
+                read_parts: 1,
                 best_fit: false,
                 hold_full: false,
                 write_join: 0,
@@ -770,6 +798,7 @@ impl AttachShape {
                 maintain_by_marks: false,
                 puts: 32,
                 reads: Some(8),
+                read_parts: 1,
                 best_fit: false,
                 hold_full: false,
                 write_join: 262_144,
@@ -1108,7 +1137,7 @@ impl AttachShape {
         });
         let today = Shaped::today(shape, driver.report, row);
         let shaped = match facts {
-            Some(facts) => Self::follow(facts, today, driver, host)?,
+            Some(facts) => Self::follow(facts, today, driver, (host, chunk))?,
             None => today,
         };
         // The caller's bound holds every result, the kind's shape of today among them.
@@ -1176,7 +1205,7 @@ impl AttachShape {
         facts: &KindFacts,
         today: Shaped,
         driver: &DriverGrant,
-        host: &HostGrant,
+        (host, chunk): (&HostGrant, u32),
     ) -> Result<Shaped, ShapeRefusal> {
         let shape = today.shape;
         let rate = host.commands_a_second(shape.buffer_bytes);
@@ -1258,10 +1287,13 @@ impl AttachShape {
             None => gets,
         };
         let beyond = count.saturating_sub(reads);
+        let parts = read_parts(facts.read_parts, host, shape.buffer_bytes, chunk);
+        let parted =
+            (commands.saturating_mul(parts).saturating_sub(1)).min(u32::from(MAX_READ_AHEAD));
         let shape = Self {
             read_ops: count,
             read_commands: reads + beyond,
-            read_ahead: ahead as u8,
+            read_ahead: parted as u8,
             table_depth: (depth + beyond) as u16,
             ..shape
         };
@@ -1270,7 +1302,8 @@ impl AttachShape {
         Ok(Shaped {
             shape,
             write_commands: writes,
-            read_buffers,
+            read_buffers: read_buffers.saturating_mul(parts),
+            read_buffer_bytes: shape.buffer_bytes / parts,
             write_buffers,
             gets: count,
             get_bytes: (facts.bodies_out).map(|out| out / u64::from(host.owners.max(1))),
@@ -1367,7 +1400,7 @@ impl AttachShape {
             ..driver
         };
         let asked = Self::derive(kind, &row, held.chunk, host)?;
-        asked.shape.departs(held, depth)?;
+        asked.shape.departs(held, depth, asked.read_buffer_bytes)?;
         let kept = match driver.queue < u32::from(depth) {
             true => {
                 let kept = Self::derive(kind, &driver, held.chunk, host)?;

@@ -1077,6 +1077,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
         shape,
         write_commands: 5,
         read_buffers: 64,
+        read_buffer_bytes: 262_144,
         write_buffers: 8,
         gets: 8,
         get_bytes: None,
@@ -4654,6 +4655,9 @@ mod life;
 
 #[path = "plan_places_tests.rs"]
 mod places;
+
+#[path = "plan_parts_tests.rs"]
+mod parts;
 
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];

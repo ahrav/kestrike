@@ -982,16 +982,34 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let backed = pools.backing_len() as u64;
     assert_eq!(backed % huge, 0);
     let count = |kind| pools.pool(kind).count;
+    let read = pools.pool(crate::storage::PoolKind::ReadResponse);
     page.states(&format!(
-        "Its arena holds {} read buffers and {} write buffers of {} bytes, {} maintenance buffers and {} \
-         receive buffers: {} bytes, {} pages of 2 MiB.",
-        count(crate::storage::PoolKind::ReadResponse),
+        "Its arena holds {} read buffers of {} bytes and {} write buffers of {} bytes, {} maintenance \
+         buffers and {} receive buffers: {} bytes, {} pages of 2 MiB.",
+        grouped(u64::from(read.count)),
+        grouped(u64::from(read.buffer_len)),
         count(crate::storage::PoolKind::ReceiveWrite),
         grouped(u64::from(shape.buffer_bytes)),
         count(crate::storage::PoolKind::Maintenance),
         grouped(u64::from(count(crate::storage::PoolKind::PacketReceive))),
         grouped(backed),
         backed / huge
+    ));
+    let parts = shape.buffer_bytes / read.buffer_len;
+    assert_eq!(
+        u128::from(rates.0) * u128::from(shape.buffer_bytes) / u128::from(rates.1),
+        u128::from(parts)
+    );
+    page.states(&format!(
+        "This volume's {} operations are {parts} for each {} of its {} bytes, so its {} MiB of read \
+         buffers are {} of {} bytes and a read holds {} commands ahead of its first",
+        grouped(rates.0),
+        grouped(u64::from(shape.buffer_bytes)),
+        grouped(rates.1),
+        (u64::from(read.count) * u64::from(read.buffer_len)) >> 20,
+        grouped(u64::from(read.count)),
+        grouped(u64::from(read.buffer_len)),
+        shape.read_ahead
     ));
     // The puts follow the volume's free slots: the 1,024 keys above keep 64 slots free, and 98,240 keys keep 96.
     let free = |plan: &Plan| {

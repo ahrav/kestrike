@@ -239,7 +239,7 @@ pub(crate) fn io_shape(
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": reservation_commands,
-        "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        "buffer_bytes": arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
     })
 }
 
