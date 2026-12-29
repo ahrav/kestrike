@@ -405,6 +405,7 @@ impl<P: Platform> Transaction<P> {
                 table.control.init(&self.root, |_| FillControl {
                     next_serial: NextFillSerial::new(),
                     cursor: AtomicUsize::new(0),
+                    top: AtomicUsize::new(0),
                 });
                 table.custody.init(&self.root, |_| FillCustody {
                     record: AtomicUsize::new(NO_RECORD),
