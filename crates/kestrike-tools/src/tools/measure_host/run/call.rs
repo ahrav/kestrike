@@ -45,10 +45,7 @@ pub(super) fn arguments(args: &[OsString]) -> Result<Call, String> {
     let mut words = args.iter();
     while let Some(flag) = words.next() {
         match flag.to_str() {
-            Some("--drive") => drives.push(start::owner(words.next()).ok_or(
-                "--drive takes DEVICE=SERIAL@CPUS, a node under /dev and two processors or more \
-                 below 128",
-            )?),
+            Some("--drive") => drives.push(start::owner("--drive", words.next())?),
             Some("--ceiling") => {
                 let file = words.next().ok_or("--ceiling takes a file")?;
                 ceilings.push(PathBuf::from(file));

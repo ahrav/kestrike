@@ -116,12 +116,12 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
     fs::set_permissions(at("open"), fs::Permissions::from_mode(0o777)).expect("its mode");
     let own = scratch.0.display();
     let line = format!(
-        "--kind nvme --drive /dev/a=A@0-1 --ceiling {own}/ceiling-nvme-A --metric hit --load half \
+        "--kind nvme --drive /dev/nvme0n1=A@0-1 --ceiling {own}/ceiling-nvme-A --metric hit --load half \
          --pairs 10 --raw-cpus 4-5 --fio /fio --measure {own}/image --burst-s 5 \
          --commit 0123456789abcdef0123456789abcdef01234567 --wc-manifest /w --shape {own}/shape \
          --dir {own}/run"
     );
-    let second = format!(" --drive /dev/b=B@2-3 --ceiling {own}/ceiling-nvme-B --dir");
+    let second = format!(" --drive /dev/nvme1n1=B@2-3 --ceiling {own}/ceiling-nvme-B --dir");
     let two = line.replace(" --dir", &second);
     let fill = "--metric fill --load saturation";
     let half = "--metric hit --load half";
@@ -132,7 +132,10 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
         ),
         (two.clone(), "a drive 1 processors and its ceiling 2 queues"),
         (line.replace("4-5", "4-4,4"), "no list of processors"),
-        (line.replace("nvme", "io2"), "attaches the kind io2"),
+        (
+            line.replace("--kind nvme", "--kind io2"),
+            "attaches the kind io2",
+        ),
         (
             two.replace("4-5", "4-7").replace(half, fill),
             "fill at saturation takes one drive",

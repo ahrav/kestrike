@@ -114,6 +114,7 @@ fn a_word_that_one_owner_does_not_take_reaches_no_owner_behind_it_and_opens_no_p
     for (at, why) in [
         (0, "owner 0 takes no word load behind 0 others: cut"),
         (1, "owner 1 takes no word load behind 1 others: cut"),
+        (2, "owner 2 takes no word load behind 2 others: cut"),
     ] {
         let mut gate = Gate::new(3, &WORDS[..3], 0);
         (0..3).for_each(|owner| gate.heard(owner, word("load")));

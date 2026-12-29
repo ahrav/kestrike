@@ -1,10 +1,11 @@
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use super::super::owners::{Ended, OWN, Ran};
-use super::{arguments, free, host_clock, prepared, record, run, share, written};
+use super::{arguments, free, host_clock, host_pids, prepared, record, run, share, written};
 use crate::hardware_host::{BOOT_ID, boot_id};
 use crate::paths::tests::Scratch;
 
@@ -39,13 +40,13 @@ fn a_call_gives_each_owner_its_drive_and_processors_and_reads_the_words_from_the
         ("m".into(), vec!["x".into(), "--dir".into()])
     );
     assert_eq!((asked.load_at_us, asked.limit_us), (7, 210_000_000));
-    let whole = read("--owner /dev/a=A@0-1 --dir /d -- m", &[LIMIT]).expect("a call");
+    let whole = read("--owner /dev/nvme0n1=A@0-1 --dir /d -- m", &[LIMIT]).expect("a call");
     assert_eq!(
         whole.words,
         ["load", "steady", "saturation", "restart", "refill"]
     );
     let padded = [("KESTRIKE_CELL_LIMIT_S", "090")];
-    let last = read("--owner /dev/a=A@126-127 --dir /d -- m", &padded).expect("a call");
+    let last = read("--owner /dev/nvme0n1=A@126-127 --dir /d -- m", &padded).expect("a call");
     assert_eq!(
         (&last.owners[0].cpus[..], last.limit_us),
         (&[126, 127][..], 210_000_000)
@@ -55,43 +56,51 @@ fn a_call_gives_each_owner_its_drive_and_processors_and_reads_the_words_from_the
 #[test]
 fn a_faulty_call_is_refused_by_its_reason() {
     for (line, reason) in [
-        ("--owner /dev/a=A@0-1 --dir /d", "behind -- is missing"),
-        ("--owner /dev/a=A@0-1 --dir /d --", "behind -- is missing"),
+        (
+            "--owner /dev/nvme0n1=A@0-1 --dir /d",
+            "behind -- is missing",
+        ),
+        (
+            "--owner /dev/nvme0n1=A@0-1 --dir /d --",
+            "behind -- is missing",
+        ),
         ("--dir /d -- m", "--owner is missing"),
-        ("--owner /dev/a=@0-1 --dir /d -- m", "--owner takes"),
+        ("--owner /dev/nvme0n1=@0-1 --dir /d -- m", "--owner takes"),
         (
-            "--owner /dev/a=A@0-1 --dir d -- m",
+            "--owner /dev/nvme0n1=A@0-1 --dir d -- m",
             "--dir takes an absolute",
         ),
         (
-            "--owner /dev/a=A@0-1 --dir /a/../d -- m",
+            "--owner /dev/nvme0n1=A@0-1 --dir /a/../d -- m",
             "--dir takes an absolute",
         ),
-        ("--owner /dev/a=A@0 --dir /d -- m", "two processors or more"),
-        ("--owner /dev/a=A@127-128 --dir /d -- m", "below 128"),
-        ("--owner a=A@0-1 --dir /d -- m", "a node under /dev"),
         (
-            "--owner /dev/a=A@0-1 --owner /dev/b=B@1-2 --dir /d -- m",
+            "--owner /dev/nvme0n1=A@0 --dir /d -- m",
+            "two processors or more",
+        ),
+        ("--owner /dev/nvme0n1=A@127-128 --dir /d -- m", "below 128"),
+        (
+            "--owner /dev/nvme0n1=A@0-1 --owner /dev/nvme1n1=B@1-2 --dir /d -- m",
             "A and B share",
         ),
         (
-            "--owner /dev/a=A@0-1 --owner /dev/b=A@2-3 --dir /d -- m",
+            "--owner /dev/nvme0n1=A@0-1 --owner /dev/nvme1n1=A@2-3 --dir /d -- m",
             "A and A share",
         ),
         (
-            "--owner /dev/a=A@0-1 --owner /dev/a=B@2-3 --dir /d -- m",
+            "--owner /dev/nvme0n1=A@0-1 --owner /dev/nvme0n1=B@2-3 --dir /d -- m",
             "A and B share",
         ),
-        ("--owner /dev/a=A@0-1 -- m", "--dir is missing"),
+        ("--owner /dev/nvme0n1=A@0-1 -- m", "--dir is missing"),
         (
-            "--owner /dev/a=A@0-1 --dir /d --load-at-us +5 -- m",
+            "--owner /dev/nvme0n1=A@0-1 --dir /d --load-at-us +5 -- m",
             "--load-at-us takes",
         ),
     ] {
         let refused = read(line, &[LIMIT]).err().expect(line);
         assert!(refused.contains(reason), "{line}: {refused}");
     }
-    let line = "--owner /dev/a=A@0-1 --dir /d -- m";
+    let line = "--owner /dev/nvme0n1=A@0-1 --dir /d -- m";
     for (environ, reason) in [
         (vec![], "KESTRIKE_CELL_LIMIT_S takes"),
         (
@@ -168,7 +177,7 @@ fn ended(pid: Option<u32>, exit: Option<i32>, signal: Option<i32>, unread: Optio
 #[test]
 fn the_record_states_each_owner_s_own_end_and_a_failed_write_leaves_it_to_the_caller() {
     let scratch = Scratch::new("measure-host-start-record");
-    let line = "--owner /dev/a=A@0-1 --owner /dev/b=B@2-3 --owner /dev/c=C@4-5 --owner /dev/e=E@6-7 \
+    let line = "--owner /dev/nvme0n1=A@0-1 --owner /dev/nvme1n1=B@2-3 --owner /dev/nvme2n1=C@4-5 --owner /dev/nvme3n1=E@6-7 \
                 --dir /d --load-at-us 7 -- m";
     let mut asked = read(line, &[LIMIT]).expect("a call");
     (asked.dir, asked.pages) = (scratch.0.clone(), 9);
@@ -192,7 +201,7 @@ fn the_record_states_each_owner_s_own_end_and_a_failed_write_leaves_it_to_the_ca
     for text in [
         kernel.as_str(),
         r#""refusal": "a \"quoted\" cause""#,
-        r#""device": "/dev/a", "serial": "A", "cpus": [0, 1], "state": "/d/owner", "pid": 11, "exit": 0, "signal": null, "unread": null"#,
+        r#""device": "/dev/nvme0n1", "serial": "A", "cpus": [0, 1], "state": "/d/owner", "pid": 11, "exit": 0, "signal": null, "unread": null"#,
         r#""serial": "B", "cpus": [2, 3], "state": "/d/owner", "pid": 12, "exit": null, "signal": 9, "unread": null"#,
         r#""serial": "C", "cpus": [4, 5], "state": "/d/owner", "pid": 13, "exit": null, "signal": null, "unread": "it still ran""#,
         r#""serial": "E", "cpus": [6, 7], "state": "/d/owner", "pid": null, "exit": null, "signal": null, "unread": null"#,
@@ -221,7 +230,7 @@ fn the_record_states_each_owner_s_own_end_and_a_failed_write_leaves_it_to_the_ca
 fn a_call_that_is_refused_ahead_of_its_owners_exits_2_and_leaves_an_entry_at_dir() {
     let scratch = Scratch::new("measure-host-start-refused");
     let call = |dir: &str| {
-        let line = format!("--owner /dev/a=A@0-1 --dir {dir} -- m");
+        let line = format!("--owner /dev/nvme0n1=A@0-1 --dir {dir} -- m");
         let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
         let environ = vec![(LIMIT.0.into(), LIMIT.1.into())];
         prepared(&args, environ).err().expect(dir)
@@ -239,6 +248,11 @@ fn a_call_that_is_refused_ahead_of_its_owners_exits_2_and_leaves_an_entry_at_dir
         assert!(refused.contains("/open\""), "{refused}");
     }
     assert!(!scratch.0.join("open/run").exists());
+    let odd = scratch.0.join(OsString::from_vec(b"odd-\xff".to_vec()));
+    fs::create_dir(&odd).expect("a directory of no UTF-8 name");
+    symlink(&odd, at("plain")).expect("a link of a UTF-8 name");
+    let refused = call(&at("plain/run"));
+    assert!(refused.contains("which is not UTF-8"), "{refused}");
     assert_eq!(run(&["--dir".into(), at("run").into()]), 2);
 }
 
@@ -247,9 +261,73 @@ fn a_variable_that_an_owner_gets_from_the_command_is_refused_in_its_environment(
     let named = ["DEVICE", "ADMITTED_SERIAL", "STATE", "STEP", "HUGEPAGES"];
     let named = named.map(|name| format!("KESTRIKE_CELL_{name}"));
     assert_eq!(OWN.map(str::to_owned), named);
-    for name in &named {
-        let refused = read("--owner /dev/a=A@0-1 --dir /d -- m", &[LIMIT, (name, "x")]);
+    let line = "--owner /dev/nvme0n1=A@0-1 --dir /d -- m";
+    let local = ["VOLUME", "SERIAL"].map(|name| format!("KESTRIKE_CELL_{name}"));
+    for name in named.iter().chain(&local) {
+        let refused = read(line, &[LIMIT, (name, "x")]);
         let refused = refused.err().expect(name);
         assert!(refused.starts_with(&format!("{name} is set")), "{refused}");
     }
+    for kind in ["nvme", "hdd"] {
+        read(line, &[LIMIT, ("KESTRIKE_CELL_KIND", kind)]).expect(kind);
+    }
+    let refused = read(line, &[LIMIT, ("KESTRIKE_CELL_KIND", "ebs")]);
+    let refused = refused.err().expect("a kind that has no local drive");
+    let reason = "KESTRIKE_CELL_KIND reads \"ebs\" and takes nvme or hdd";
+    assert_eq!(refused, reason);
+}
+
+#[test]
+fn an_owner_s_device_is_the_plain_node_of_a_whole_nvme_namespace_and_no_other_name() {
+    for device in [
+        "/dev/sda1",
+        "/dev/sdap",
+        "/dev/disk/by-id/nvme-made_A",
+        "/dev/../dev/nvme0n1",
+        "/dev/nvme0n1p1",
+        "/dev/nvme0n1/",
+        "/dev/nvme0",
+        "/dev/nvme0n",
+        "/dev/nvmen1",
+        "/dev/nvme0c0n1",
+        "/dev/nvme0n1 ",
+        "nvme0n1",
+        "dev/nvme0n1",
+    ] {
+        let args = [
+            "--owner",
+            &format!("{device}=A@0-1"),
+            "--dir",
+            "/d",
+            "--",
+            "m",
+        ];
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let environ = vec![(LIMIT.0.into(), LIMIT.1.into())];
+        let refused = arguments(&args, environ).err().expect(device);
+        let named = format!(
+            "/dev/nvme0n1 and two processors or more below 128, and not Some(\"{device}=A@0-1\")"
+        );
+        assert!(refused.starts_with("--owner takes"), "{refused}");
+        assert!(refused.contains(&named), "{device}: {refused}");
+    }
+    for device in ["/dev/nvme0n1", "/dev/nvme12n34"] {
+        let line = format!("--owner {device}=A@0-1 --dir /d -- m");
+        let asked = read(&line, &[LIMIT]).expect(device);
+        assert_eq!(asked.owners[0].device, device);
+    }
+}
+
+#[test]
+fn a_process_table_is_the_host_s_in_the_first_pid_namespace_alone() {
+    let own = PathBuf::from("/proc/self/ns");
+    assert!(
+        host_pids(&own).expect("the namespaces"),
+        "the case runs in the host's PID namespace"
+    );
+    let scratch = Scratch::new("measure-host-start-pids");
+    let pids = || host_pids(&scratch.0).map_err(|error| error.kind());
+    assert_eq!(pids(), Err(std::io::ErrorKind::NotFound));
+    symlink("/proc/self/ns/uts", scratch.0.join("pid")).expect("another namespace");
+    assert_eq!(pids(), Ok(false));
 }

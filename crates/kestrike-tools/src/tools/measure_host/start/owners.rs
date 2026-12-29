@@ -346,8 +346,14 @@ impl Asked {
             for (at, owner) in started.iter_mut().enumerate() {
                 let exited = !gate.ended(at) && matches!(owner.child.try_wait(), Ok(Some(_)));
                 while exited && !gate.ended(at) {
-                    let (at, heard) = hears.recv_timeout(LOOK).unwrap_or((at, Heard::End));
-                    gate.heard(at, heard);
+                    match hears.recv_timeout(LOOK) {
+                        Ok((at, heard)) => gate.heard(at, heard),
+                        Err(_) => {
+                            let open = "exited and left its gate open".to_owned();
+                            gate.heard(at, Heard::Fault(open));
+                            gate.heard(at, Heard::End);
+                        }
+                    }
                 }
             }
             match gate.act(now) {

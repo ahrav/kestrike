@@ -47,6 +47,7 @@ for word in load steady saturation; do
   if ! eval "read -r held <&$go"; then echo "closed at $word"; exit 4; fi
   echo "$own $held" >> "$LOG"
 done
+if [ "$FAULT" = "$own lingers" ]; then (sleep 1; eval "echo refill >&$ready") & fi
 eval "exec $ready>&-"
 if eval "read -r held <&$go"; then echo "a word behind the last: $held"; exit 7; fi
 : > "$LOG.ended.$own"
@@ -320,6 +321,31 @@ fn a_drive_that_is_held_starts_its_owners_once_when_it_is_free_and_never_while_i
     let log = fs::read_to_string(scratch.0.join("log")).expect("the owner's log");
     assert_eq!(log.lines().count(), 3, "one start: {log}");
     let scratch = Scratch::new("measure-host-start");
+    let mut own = asked(&scratch.0, "");
+    own.owners.truncate(2);
+    let asks = Cell::new(0);
+    let second = |device: &str| {
+        if device == "/dev/made0" {
+            asks.set(asks.get() + 1);
+            return Ok(None);
+        }
+        let started = [0, 1].map(|at| own.dir.join(format!("owner-{at}")).exists());
+        assert_eq!(
+            started,
+            [false; 2],
+            "an owner started at ask {}",
+            asks.get()
+        );
+        Ok([1, 3]
+            .contains(&asks.get())
+            .then(|| "process 72".to_owned()))
+    };
+    let ran = own
+        .ran(&now_us, &second, &Interrupt::new())
+        .expect("the owners run");
+    assert_eq!((ran.refusal.as_deref(), ran.asks, asks.get()), (None, 5, 5));
+    assert_eq!(exits(&ran), [(Some(0), None); 2]);
+    let scratch = Scratch::new("measure-host-start");
     let own = asked(&scratch.0, "");
     let clock = Cell::new(0);
     let late = || {
@@ -431,7 +457,7 @@ fn a_gate_s_fault_opens_no_phase_and_closes_the_gates_of_the_others() {
     }
     let deaf = "owner 1 takes no word steady behind 1 others: Broken pipe (os error 32)";
     let cut = "owner 2 wrote \"saturation\" with no line feed";
-    let helper = "owner 2 ended its gate behind 1 words";
+    let helper = "owner 2 exited and left its gate open";
     for (fault, why, words, closed) in [
         ("B steady deaf", deaf, 1, [(0, "saturation"), (2, "steady")]),
         (
@@ -458,6 +484,17 @@ fn a_gate_s_fault_opens_no_phase_and_closes_the_gates_of_the_others() {
             assert_eq!(exits(&ran)[at], (Some(4), None), "{fault}");
         }
     }
+}
+
+#[test]
+fn an_owner_that_exits_0_and_leaves_its_gate_open_in_a_helper_is_a_fault() {
+    let scratch = Scratch::new("measure-host-start");
+    let asked = asked(&scratch.0, "A lingers");
+    let ran = self::ran(&asked).expect("the owners run");
+    assert_eq!(exits(&ran), [(Some(0), None); 3]);
+    assert_eq!(ran.released_us.len(), 3);
+    let why = ran.refusal.as_deref();
+    assert_eq!(why, Some("owner 0 exited and left its gate open"));
 }
 
 #[test]
@@ -670,13 +707,9 @@ fn locked(pipe: File) -> UnixStream {
     far
 }
 
-#[test]
-fn an_owner_whose_pipe_is_locked_delays_no_other_gate_and_not_the_end() {
-    if !alone() {
-        return;
-    }
+fn ran_with_the_first_pipe_locked(fault: &str) -> (Scratch, Asked, Ran, UnixStream) {
     let scratch = Scratch::new("measure-host-start");
-    let mut asked = asked(&scratch.0, "B load");
+    let mut asked = asked(&scratch.0, fault);
     let hold = scratch.0.join("hold");
     asked.environ.push(("HOLD".into(), hold.clone().into()));
     asked.limit_us = 4_000_000;
@@ -701,11 +734,20 @@ fn an_owner_whose_pipe_is_locked_delays_no_other_gate_and_not_the_end() {
     let start = Instant::now();
     let ran = asked.ran(&clock, &free, &Interrupt::new());
     let ran = ran.expect("the call ends");
-    let mut far = lock.take().expect("the lock was held");
+    let far = lock.take().expect("the lock was held");
     assert!(
         start.elapsed() < Duration::from_secs(10),
         "the lock held the command"
     );
+    (scratch, asked, ran, far)
+}
+
+#[test]
+fn an_owner_whose_pipe_is_locked_delays_no_other_gate_and_not_the_end() {
+    if !alone() {
+        return;
+    }
+    let (_scratch, asked, ran, mut far) = ran_with_the_first_pipe_locked("B load");
     assert_eq!(
         exits(&ran),
         [(None, None), (Some(3), None), (Some(4), None)]
@@ -722,6 +764,22 @@ fn an_owner_whose_pipe_is_locked_delays_no_other_gate_and_not_the_end() {
 }
 
 #[test]
+fn a_word_that_the_first_owner_s_locked_pipe_does_not_take_reaches_no_owner_behind_it() {
+    if !alone() {
+        return;
+    }
+    let (scratch, _asked, ran, mut far) = ran_with_the_first_pipe_locked("");
+    assert_eq!(ran.released_us.len(), 0, "no phase opens");
+    assert_eq!(log(&scratch), "", "no owner took load");
+    assert_eq!(exits(&ran)[0], (None, None));
+    let why = ran.refusal.expect("a refusal");
+    assert!(why.starts_with("the command reached its limit"), "{why}");
+    far.set_read_timeout(Some(Duration::from_millis(1)))
+        .expect("a bound");
+    assert!(far.read(&mut [0]).is_err(), "the lock is held to the end");
+}
+
+#[test]
 fn an_error_file_that_is_a_pipe_with_no_writer_gives_no_line_and_a_long_one_its_first() {
     let scratch = Scratch::new("measure-host-start-line");
     let (pipe, long) = (scratch.0.join("pipe"), scratch.0.join("long"));
@@ -732,4 +790,9 @@ fn an_error_file_that_is_a_pipe_with_no_writer_gives_no_line_and_a_long_one_its_
     assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(None));
     fs::write(&long, format!("\n why\n{}", "x".repeat(5_000))).expect("a long file");
     assert_eq!(first_line(&long).as_deref(), Some(" why"));
+    let far = scratch.0.join("far");
+    for (blank, line) in [(1_022, Some("wh")), (1_024, None)] {
+        fs::write(&far, format!("{}\nwhy\n", " ".repeat(blank - 1))).expect("a late line");
+        assert_eq!(first_line(&far).as_deref(), line, "{blank} bytes ahead");
+    }
 }

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use super::super::command::said;
 use super::super::record::or_null;
 use super::super::share::rows::members;
-use super::super::unit::{in_host_time, listed};
+use super::super::unit::{in_host_time, listed, namespace};
 use super::gate::WORDS;
 use super::held::holder;
 use super::owners::{Asked, CPUS_BELOW, KIND, LOCAL, OWN, Owner, Ran};
@@ -24,6 +24,7 @@ const SLACK_S: u64 = 120;
 const RECORD: &str = "start-record";
 const NODE: &str = "/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages";
 const COUNT_MAX_BYTES: usize = 4096;
+const HOST_PID_INO: u64 = 0xEFFF_FFFC;
 
 const USAGE: &str = "\
 usage: measure-host start --owner DEVICE=SERIAL@CPUS [--owner DEVICE=SERIAL@CPUS]... --dir DIR
@@ -65,15 +66,24 @@ holds the cause. Exit 2: a usage fault, too few pages, a variable, the boot or t
 or an entry at DIR. Exit 3: a write failed, and start-record may stand; its text follows on standard error.
 ";
 
-pub(in super::super) fn owner(word: Option<&OsString>) -> Option<Owner> {
-    let (device, rest) = word?.to_str()?.split_once('=')?;
-    let (serial, cpus) = rest.rsplit_once('@')?;
-    let cpus = processors(cpus)?;
-    let held = cpus.len() >= CPUS_LEAST && cpus.iter().all(|cpu| *cpu < CPUS_BELOW);
-    (device.starts_with("/dev/") && !serial.is_empty() && held).then(|| Owner {
-        device: device.to_owned(),
-        serial: serial.to_owned(),
-        cpus,
+pub(in super::super) fn owner(flag: &str, word: Option<&OsString>) -> Result<Owner, String> {
+    let read = || {
+        let (device, rest) = word?.to_str()?.split_once('=')?;
+        let (serial, cpus) = rest.rsplit_once('@')?;
+        let cpus = processors(cpus)?;
+        let held = cpus.len() >= CPUS_LEAST && cpus.iter().all(|cpu| *cpu < CPUS_BELOW);
+        let node = device.strip_prefix("/dev/").and_then(namespace);
+        (node.is_some() && !serial.is_empty() && held).then(|| Owner {
+            device: device.to_owned(),
+            serial: serial.to_owned(),
+            cpus,
+        })
+    };
+    read().ok_or_else(|| {
+        format!(
+            "{flag} takes DEVICE=SERIAL@CPUS, the node of a whole NVMe namespace as /dev/nvme0n1 \
+             and two processors or more below 128, and not {word:?}"
+        )
     })
 }
 
@@ -115,10 +125,7 @@ fn arguments(args: &[OsString], environ: Environ) -> Result<Asked, String> {
     let mut words = own.iter();
     while let Some(flag) = words.next() {
         match flag == "--owner" {
-            true => owners.push(owner(words.next()).ok_or(
-                "--owner takes DEVICE=SERIAL@CPUS, a node under /dev and two processors or more \
-                 below 128",
-            )?),
+            true => owners.push(owner("--owner", words.next())?),
             false => others.extend([Some(flag), words.next()].into_iter().flatten().cloned()),
         }
     }
@@ -197,6 +204,11 @@ fn host_clock(namespaces: &Path) -> io::Result<bool> {
     Ok(own && inode("time")? == inode("time_for_children")?)
 }
 
+/// The kernel gives the `ns/pid` file of the host's PID namespace the inode `HOST_PID_INO`.
+fn host_pids(namespaces: &Path) -> io::Result<bool> {
+    Ok(namespaces.join("pid").metadata()?.ino() == HOST_PID_INO)
+}
+
 fn record(asked: &Asked, ran: &Ran, boot: &str) -> String {
     let owners = asked.owners.iter().zip(&ran.owners).map(|(owner, ended)| {
         members([
@@ -243,7 +255,17 @@ pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
     if !host.map_err(|error| format!("the time namespace is not read: {error}"))? {
         return Err("a time namespace of this command is not the host's".to_owned());
     }
-    Ok(above.join(dir.file_name().unwrap_or_default()))
+    let host = host_pids(Path::new("/proc/self/ns"));
+    if !host.map_err(|error| format!("the PID namespace is not read: {error}"))? {
+        let why = "the PID namespace of this command is not the host's, so it sees no holder \
+                   of a drive outside its own";
+        return Err(why.to_owned());
+    }
+    let dir = above.join(dir.file_name().unwrap_or_default());
+    match dir.to_str() {
+        Some(_) => Ok(dir),
+        None => Err(format!("--dir leads to {dir:?}, which is not UTF-8")),
+    }
 }
 
 fn prepared(args: &[OsString], environ: Environ) -> Result<Asked, String> {
