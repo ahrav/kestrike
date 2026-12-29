@@ -7804,3 +7804,81 @@ mod admitted_layout;
 
 #[path = "suffix_lost_try_tests.rs"]
 mod lost_tries;
+
+/// The stages of one maintenance call that acted: eviction, certification and slot service.
+fn stages_that_acted(storage: &Storage<TestPlatform>) -> [bool; 3] {
+    let maintained = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    let super::super::super::Maintained::Open(report) = maintained else {
+        panic!("{maintained:?}")
+    };
+    [
+        report.evicted > 0,
+        report.certify.ran && report.certify_stall.is_none(),
+        report.reclaimed_bytes > 0,
+    ]
+}
+
+/// Two tenures take one drawn history of publications, invalidations and device ticks. The first caller makes a
+/// maintenance call in every turn; the second leaves the call out while `Storage::maintain_due` answers `Settled`.
+/// The stages that act are equal in every turn, also in the turns in which removed slots wait for their blocks.
+#[test]
+fn a_caller_that_asks_the_word_returns_each_removed_slot_in_the_turn_of_a_caller_that_calls_in_every_turn()
+ {
+    use super::super::super::MaintainDue;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 60,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let (mut waited, mut returned, mut calls) = (0u32, 0u32, [0u32; 2]);
+    for seed in 0..48 {
+        let mut stream = super::super::super::seeded::SplitMix64::new(seed);
+        let storages = [1, 1].map(|shards| super::sim_tests::storage_with(shards, Some(marks)));
+        let buffers = [arena_with(4, 9), arena_with(4, 9)];
+        let mut every = tenure(&storages[0], &buffers[0], 16);
+        let mut word = tenure(&storages[1], &buffers[1], 16);
+        let mut next = 0u8;
+        for turn in 0..96 {
+            let act = stream.below(8);
+            next += u8::from(act < 2);
+            let earlier = 1 + stream.below(u64::from(next.max(1))) as u8;
+            for (storage, dev) in storages.iter().zip([&mut every, &mut word]) {
+                match act {
+                    0 | 1 => drop(publish(storage, dev, &key(next), &[next; 40])),
+                    2 => drop(storage.invalidate(&key(earlier), 4, &mut WorkBudget::new(1 << 20))),
+                    3 | 4 => tick(&mut dev.volume, &dev.control),
+                    _ => {}
+                }
+            }
+            let in_every = stages_that_acted(&storages[0]);
+            calls[0] += 1;
+            let due = storages[1].maintain_due();
+            waited += u32::from(due == MaintainDue::Settled { more_work: true });
+            let by_word = match due {
+                MaintainDue::Settled { .. } => [false; 3],
+                MaintainDue::Now => {
+                    calls[1] += 1;
+                    stages_that_acted(&storages[1])
+                }
+            };
+            returned += u32::from(in_every[2]);
+            assert_eq!(
+                by_word, in_every,
+                "seed {seed}, turn {turn}, act {act}: the stages that acted, of eviction, certification and slot \
+                 service. A word that misses the durable prefix leaves out the call that returns a removed slot"
+            );
+        }
+    }
+    assert!(
+        waited >= 200 && returned >= 200,
+        "premise: the second caller left calls out in {waited} turns in which removed slots waited for their \
+         blocks, and slot service returned extents in {returned} turns"
+    );
+    assert!(
+        2 * calls[1] < calls[0],
+        "premise: the word leaves out more than half of the calls: {calls:?}"
+    );
+}

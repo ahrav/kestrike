@@ -657,6 +657,7 @@ impl<P: Platform> Storage<P> {
         // call makes on it.
         let prefix = live.journal_words().prefix.load(Ordering::Acquire);
         let closed = self.is_closed();
+        self.maintain.judged_under(prefix);
         // A waiting mark holds while the durable prefix it was made under
         // stands and admission is open. Under another prefix or a close a
         // marked slot may return, so the marks go and the pass visits every

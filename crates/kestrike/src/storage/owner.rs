@@ -842,11 +842,7 @@ impl Pool {
     /// Waiting gate access for reports (polls with backoff); `None` if poisoned.
     pub(super) fn lock(&self) -> Option<PoolAccess<'_>> {
         // SAFETY: as for `try_lock`.
-        let access = unsafe { self.image.tables.lock(&self.control) };
-        if access.is_some() {
-            self.count_hold();
-        }
-        access
+        unsafe { self.image.tables.lock(&self.control) }
     }
 
     /// The caller holds the pool gate across the load and store, so increments to [`holds`](Self::holds) cannot
