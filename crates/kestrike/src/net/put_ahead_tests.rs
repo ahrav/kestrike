@@ -290,6 +290,59 @@ fn a_fragment_ahead_waits_for_the_grant_and_is_taken_at_it() {
 }
 
 #[test]
+fn a_second_flagged_prepare_of_other_lengths_is_refused_and_the_first_one_s_grant_takes_the_held_fragment()
+ {
+    let config = acting(OWNER.put.run_wait_us);
+    scene_over(fragmentable_storage(), config, &PRINCIPALS, |mut scene| {
+        let pins = queued(&mut scene);
+        let object = payload(1000, 75);
+        let at = request(1, 1);
+        let (begin, lengths, data, body) = set(&mut scene, at, &object);
+        scene.inject(PEER, &begin);
+        scene.inject(PEER, &lengths);
+        scene.inject_edited(PEER, &data, &body, |_| {});
+        scene.polls(1);
+        let replies = scene.replies(PEER);
+        assert_eq!(kinds(&replies), [Kind::PutAuthority], "{replies:?}");
+        assert_eq!(
+            ahead(&scene.owner.put_report()),
+            (0, 1, 0, 0),
+            "premise: the fragment is held behind the first PREPARE"
+        );
+        let other = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+            prepare(0, object.len() as u32 + 1, 60_000)(header);
+            header.flags = PUT_AHEAD;
+            header.grant = 1;
+        });
+        scene.inject(PEER, &other);
+        scene.turns(12);
+        let replies = scene.replies(PEER);
+        assert_eq!(
+            replies.first().and_then(error),
+            Some(Status::ConflictingRequest),
+            "the PREPARE of other lengths is refused by name: {replies:?}"
+        );
+        assert_eq!(
+            kinds(&replies[1..]),
+            [Kind::PutReady, Kind::PutAck, Kind::PutResult],
+            "{replies:?}"
+        );
+        assert_eq!(
+            (replies[1].flags, replies[1].offset, replies[1].grant),
+            (PUT_AHEAD, 0, 1),
+            "the first PREPARE's grant and cut"
+        );
+        let put = scene.owner.put_report();
+        assert_eq!(
+            (ahead(&put), put.published),
+            ((0, 1, 0, 0), 1),
+            "the fragment held behind the first PREPARE is the one taken"
+        );
+        drop(pins);
+    });
+}
+
+#[test]
 fn a_changed_fragment_ahead_is_refused_at_the_grant_and_not_before() {
     let unauthenticated = DropReason::Unauthenticated as usize;
     let config = acting(OWNER.put.run_wait_us);
