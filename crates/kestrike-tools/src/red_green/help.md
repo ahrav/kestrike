@@ -161,11 +161,12 @@ each leg's `artifact.json` path and the SHA-256 of it and of each attempt
 output file taken after the leg ends, the leg's exit, verdict and wall time on
 the monotonic clock, read at the first pause of at most 20 ms that finds the
 runner exited and both its streams ended, the codegen-unit count and the LTO
-setting the leg's `artifact.json` records for its build (`codegen_units` and
-`lto`: 16 and `false` for a `--release` leg, which the runner builds at the
-loom lane's values, and null for a leg whose environment named none), the base streams that held the text, the result, and the
-command that repeats the run from the repository root with both revisions as
-full commit IDs. The base verdict reads the same attempt bytes that the
+setting as the texts that the leg's `artifact.json` records for its build
+(`codegen_units` and `lto`: `"16"` and `"false"` for a `--release` leg, which
+the runner builds at the loom lane's values; each of the two is null by itself
+where that file holds no readable text for it), the base streams that held the
+text, the result, and the command that repeats the run from the repository
+root with both revisions as full commit IDs. The base verdict reads the same attempt bytes that the
 receipt hashes. A refused run writes its receipt with the legs that ran; the
 head leg runs only on a red base. The stderr line `receipt: PATH` names the
 file. The run directory and the file are created exclusively, so an existing

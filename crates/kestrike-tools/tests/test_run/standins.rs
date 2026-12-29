@@ -5,10 +5,10 @@
 //! A stand-in writes the bytes and exits with the status that `replay.json` of its state directory gives
 //! its call: `version`, `metadata` and `build` for `cargo`, `rustc` for `rustc`. The stand-in asserts the
 //! arguments of each call. For `metadata` and `build`, the stand-in expects the replay answer's `argv`
-//! when present and the library's default arguments otherwise. It appends the call and its codegen
-//! units to
-//! `units.log`. When `hang` names the call, the stand-in runs `hung`. A stand-in that panics
-//! after its role's check writes its role, its arguments and the panic to `standin.failed`.
+//! when present and the library's default arguments otherwise. It appends the call, its codegen
+//! units and its LTO setting to `units.log`. When `hang` names the call, the stand-in runs `hung`. A
+//! stand-in that panics after its role's check writes its role, its arguments and the panic to
+//! `standin.failed`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -29,13 +29,14 @@ pub const GRANDCHILD: &str = "TEST_RUN_GRANDCHILD";
 pub const SENTINEL: &str = "TEST_RUN_SENTINEL";
 const ROLE_TEST: &str = "test_run::standins::role";
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+const LTO: &str = "CARGO_PROFILE_RELEASE_LTO";
 /// The longest sleep of a stand-in that hangs and of its grandchild.
 const HANG: Duration = Duration::from_secs(600);
 
 /// `install` writes the wrappers `<state>/cargo` and `<state>/bin/rustc`, makes `<state>/starts`, the
 /// directory of their tokens, and writes this process's working directory to `<state>/cwd`, which each
-/// stand-in requires as its own. It writes `<state>/bin/git`, which appends `git set:<units>` or
-/// `git unset` to `units.log` and then runs Git by its absolute path with its own arguments.
+/// stand-in requires as its own. It writes `<state>/bin/git`, which appends the line of [`noted`] for
+/// `git` to `units.log` and then runs Git by its absolute path with its own arguments.
 pub fn install(state: &Path) {
     fs::create_dir(state.join("starts")).expect("the starts directory is made");
     fs::create_dir_all(state.join("bin")).expect("the bin directory is made");
@@ -48,7 +49,8 @@ pub fn install(state: &Path) {
         .find(|git| Path::new(git).is_file())
         .expect("Git stands in /usr/bin or /bin");
     let noted = format!(
-        "#!/bin/sh\nprintf 'git %s\\n' \"${{{UNITS}+set:}}${{{UNITS}-unset}}\" >> {}\nexec {git} \"$@\"\n",
+        "#!/bin/sh\nprintf 'git %s %s\\n' \"${{{UNITS}+set:}}${{{UNITS}-unset}}\" \
+         \"${{{LTO}+set:}}${{{LTO}-unset}}\" >> {}\nexec {git} \"$@\"\n",
         shell_word(&state.join("units.log"))
     );
     executable(&state.join("bin/git"), &noted);
@@ -171,19 +173,20 @@ fn built(answer: Option<&Object>) -> Option<Vec<String>> {
     Some(argv.iter().map(word).collect())
 }
 
-/// `noted` appends a line to `units.log` of the state: the call, then `set:` and the value of
-/// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` it was given, or `unset` where it was given none.
+/// `noted` appends a line to `units.log` of the state: the call, then for each of
+/// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` and `CARGO_PROFILE_RELEASE_LTO` `set:` and the value it was
+/// given, or `unset` where it was given none.
 fn noted(state: &Path, call: &str) {
-    let units = match std::env::var_os(UNITS) {
-        Some(units) => format!("set:{}", units.to_string_lossy()),
+    let [units, lto] = [UNITS, LTO].map(|name| match std::env::var_os(name) {
+        Some(value) => format!("set:{}", value.to_string_lossy()),
         None => "unset".to_owned(),
-    };
+    });
     let mut log = OpenOptions::new()
         .create(true)
         .append(true)
         .open(state.join("units.log"))
         .expect("units.log opens");
-    log.write_all(format!("{call} {units}\n").as_bytes())
+    log.write_all(format!("{call} {units} {lto}\n").as_bytes())
         .expect("units.log is written");
 }
 
