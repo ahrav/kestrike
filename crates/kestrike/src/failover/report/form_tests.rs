@@ -915,10 +915,33 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
             ..narrow
         },
     ];
-    for entry in known {
-        assert_eq!(entry.encode(), Err(ReportError::Field));
-        assert_eq!(entry.encode_as::<ENTRY_11>(), Err(ReportError::Field));
-        assert_eq!(entry.encode_as::<ENTRY_10>(), Err(ReportError::Field));
+    let valued = VolumeEntry {
+        holds_refused: Some(7),
+        ..narrow
+    };
+    let without = |entry: VolumeEntry| VolumeEntry {
+        read_failed: None,
+        write_failed: None,
+        holds_refused: None,
+        holdings: none,
+        retention: entry.retention.map(|account| Retention {
+            suffix_wide: None,
+            ..account
+        }),
+        ..entry
+    };
+    for entry in known.into_iter().chain([valued]) {
+        let stated = without(entry);
+        let twelve = entry.encode_as::<ENTRY_12>().unwrap();
+        assert_eq!(VolumeEntry::decode_as(&twelve), Ok(stated));
+        assert_eq!(
+            entry.encode_as::<ENTRY_11>(),
+            stated.encode_as::<ENTRY_11>()
+        );
+        assert_eq!(
+            entry.encode_as::<ENTRY_10>(),
+            stated.encode_as::<ENTRY_10>()
+        );
         let bytes = entry.encode_as::<ENTRY_13>().unwrap();
         assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry));
     }
@@ -949,9 +972,13 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     assert_eq!(sealed.len(), 354 + 611);
     let report = Reader::default().accept(&sealed, key).unwrap();
     assert_eq!((report.schema, report.entries), (13, vec![held]));
+    let earlier = sealed_as::<ENTRY_12>(12, id, &state(), &[held], (1, 0));
+    let report = Reader::default().accept(&earlier, key).unwrap();
+    assert_eq!((report.schema, report.entries), (12, vec![without(held)]));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let unsealed = writer.seal(&state(), &[held], 0, 0);
-    assert_eq!(unsealed, Err(SealError::Field(ReportError::Field)));
+    let written = writer.seal(&state(), &[held], 0, 0).unwrap();
+    let report = Reader::default().accept(&written, key).unwrap();
+    assert_eq!((report.schema, report.entries), (12, vec![without(held)]));
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");

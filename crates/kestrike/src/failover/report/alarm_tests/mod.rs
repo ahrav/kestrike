@@ -690,11 +690,13 @@ fn validate_condition(
                 }
             }
         }
-        (Some("above"), Some(Kind::Number)) if scope_of(signal) != Some("entries") => {
+        (Some("above"), Some(Kind::Number))
+            if !matches!(scope_of(signal), Some("entries" | "zones")) =>
+        {
             refuse(
                 out,
                 id,
-                "above reads an entry field, once per shard and tenure".into(),
+                "above reads an entry field, once per shard and tenure, or a zone field".into(),
             );
             vec![]
         }
@@ -1231,12 +1233,12 @@ impl<'r> Rule<'r> {
         i128::from(self.condition["at_least"].as_u64().unwrap())
     }
 
-    /// Whether a present value meets an `in`, `positive`, `full` or `ratio` condition.
     fn meets(&self, value: &Value) -> bool {
         let c = self.condition;
         match self.op {
             "in" => c["values"].as_array().unwrap().contains(value),
             "positive" => value.as_f64().is_some_and(|n| n > 0.0),
+            "above" => self.over(Some(value)),
             "full" => gauge(value).is_some_and(|(used, limit)| limit > 0 && used >= limit),
             "ratio" => gauge(value).is_some_and(|(used, limit)| {
                 limit > 0
@@ -1464,9 +1466,6 @@ impl<'r> Rule<'r> {
             .is_some_and(|n| n > self.condition["value"].as_u64().unwrap())
     }
 
-    /// Advances an `above` condition: the row fires once per shard and tenure on a value above its number. The
-    /// tenure is the entry's as read, and a null tenure and a tenure whose epoch no session activated are each one
-    /// key of the entry: a recovery that runs before its tenure's activation reads `recovery-stuck` beside one.
     fn above(&self, state: &mut Series, scope: &Value, over: bool) -> bool {
         over && state.tenures.insert(scope["tenure"].to_string())
     }
@@ -1609,7 +1608,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                 "delta" if partial => continue,
                 "delta" => rule.delta(state, record, scope, at_us, deltas, ahead.as_ref()),
                 "flat" => rule.flat(state, record, scope, deltas),
-                "above" => {
+                "above" if rule.source == "report" => {
                     let over = rule.over(field(record, scope, rule.signal));
                     if partial && !over {
                         continue;
@@ -1637,7 +1636,8 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
         }
         let carries = (rule.is_run() && !rule.retention()) || rule.reports.is_some();
         let held = rule.guarded(record, &Value::Null).is_none();
-        if scope_of(rule.signal).is_some() && carries && rule.op != "above" && !held {
+        let tenured = rule.op == "above" && rule.source == "report";
+        if scope_of(rule.signal).is_some() && carries && !tenured && !held {
             let wanted = rule.wanted(record, &Value::Null, |field| scope_of(field).is_none());
             let host = format!("{}/", record["writer"]["host"]);
             let omitted = (series.iter_mut())
@@ -2035,7 +2035,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 100);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 101);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2410,6 +2410,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         hold("host-silent"),
         hold("fresh-held-zone-host"),
         hold("fresh-held-operator"),
+        hold("moved-unserved"),
         ("retirement-parked-fresh", "entries.role", "standby".into()),
         (
             "retirement-parked-fresh",
@@ -2734,12 +2735,12 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "stale-serving",
-            "above reads an entry field, once per shard and tenure",
-            &|c| above(c, "stale-serving", "zones.stale_oldest_us"),
+            "above reads an entry field, once per shard and tenure, or a zone field",
+            &|c| above(c, "stale-serving", "sealed_at_us"),
         ),
         (
             "self-suspect-host",
-            "above reads an entry field, once per shard and tenure",
+            "above reads an entry field, once per shard and tenure, or a zone field",
             &|c| above(c, "self-suspect-host", "detector.self_suspect_us"),
         ),
         (

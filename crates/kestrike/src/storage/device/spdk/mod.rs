@@ -113,7 +113,7 @@ test_module! { mod notice_tests; }
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
-test_module! { mod pairs_tests; }
+mod pairs_tests;
 mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod quiet;
@@ -125,6 +125,8 @@ mod record_tests;
 test_module! { mod report_share_tests; }
 #[cfg(test)]
 mod reservation_tests;
+#[cfg(test)]
+mod ring_tests;
 #[cfg(test)]
 mod rollback_tests;
 mod staging;

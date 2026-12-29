@@ -5413,7 +5413,7 @@ mod long_ticks {
 
     /// Runs the child over `shards` shards under `shape` and returns its exit code, its standard error and
     /// each tick's `status.json`.
-    fn documents(
+    fn published(
         name: &str,
         shards: u32,
         tick_us: u64,
@@ -5452,11 +5452,23 @@ mod long_ticks {
                 _ => read_json(&scratch.path().join(format!("status-{tick}.json"))),
             };
             assert_eq!(document["tick"], json!(tick), "{name}: {document}");
-            assert_eq!(document["overran"], json!(true), "{name}: {document}");
             assert_eq!(document["complete"]["volumes"], json!(true), "{name}");
             document
         });
         (code, log, documents.collect())
+    }
+
+    fn documents(
+        name: &str,
+        shards: u32,
+        tick_us: u64,
+        shape: Shape,
+    ) -> (Option<i32>, String, Vec<Value>) {
+        let (code, log, documents) = published(name, shards, tick_us, shape);
+        for document in &documents {
+            assert_eq!(document["overran"], json!(true), "{name}: {document}");
+        }
+        (code, log, documents)
     }
 
     fn state(document: &Value) -> Value {
@@ -5513,6 +5525,10 @@ mod long_ticks {
                 let took = |field: &str| document[field].as_u64().unwrap();
                 let length_us = took("ended_us") - took("observed_us");
                 assert_eq!(length_us, 7 * READ_US, "{name}, {seven}: {document}");
+                assert_eq!(
+                    document["part"]["surveys_late"], document["tick"],
+                    "{name}, a survey of 2.8 s on each tick of 1 s: {document}"
+                );
                 let store = &document["complete"]["store"];
                 assert_eq!(store, &json!(true), "{name}: {document}");
             }
@@ -5527,6 +5543,34 @@ mod long_ticks {
             let printed = log.matches(slow).count();
             let expected = if shape.publish_us > 0 { LAST_TICK } else { 0 };
             assert_eq!(printed, expected, "{name}: {log}");
+        }
+    }
+
+    #[test]
+    fn the_part_counts_the_one_tick_whose_survey_outlasts_its_period_and_no_tick_that_a_slow_publish_follows()
+     {
+        let slow_publish = Shape {
+            read_us: 100_000,
+            publish_us: 1_500_000,
+            ..Shape::default()
+        };
+        let one_wait = Shape {
+            wait_us: TICK_US,
+            ..slow_publish
+        };
+        for (name, shape, late) in [
+            ("survey-in-time", slow_publish, [0, 0, 0, 0]),
+            ("survey-late-once", one_wait, [0, 1, 0, 0]),
+        ] {
+            let (code, log, documents) = published(name, 2, TICK_US, shape);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            let counted: Vec<&Value> = (documents.iter())
+                .map(|document| &document["part"]["surveys_late"])
+                .collect();
+            assert_eq!(counted, late.map(Value::from).each_ref(), "{name}: {log}");
+            let overran: Vec<&Value> = documents.iter().map(|d| &d["overran"]).collect();
+            let expected = late.map(|count| json!(count > 0));
+            assert_eq!(overran, expected.each_ref(), "{name}: {log}");
         }
     }
 

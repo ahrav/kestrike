@@ -15,6 +15,8 @@ use super::extent::{ExtentLocator, HOLD_LIMIT};
 pub(crate) const FAILED_WRITE_LIMIT: usize = HOLD_LIMIT;
 
 const READ: u64 = 1 << 37;
+/// Marks an object whose last eviction met an upload that replaces its key.
+const RESTS: u64 = 1 << 38;
 const OBJECT: u64 = 1 << 39;
 const SLOT: u64 = (1 << 37) - 1;
 pub(crate) const INCARNATION: u32 = (1 << 23) - 1;
@@ -59,7 +61,8 @@ impl FailedWrites {
         let low = u64::from(object.incarnation() & INCARNATION);
         let named = OBJECT | (slot & SLOT) | (1 << 63) | (low << 40);
         let holds = |bits: u64| {
-            (self.ranges.iter()).any(|entry| entry.load(Ordering::Relaxed) == bits)
+            (self.ranges.iter())
+                .any(|entry| [bits, bits | rests(bits)].contains(&entry.load(Ordering::Relaxed)))
                 || self.record(ExtentLocator::from_bits(bits))
         };
         slot <= SLOT && holds(span.bits() | READ) && holds(named)
@@ -83,6 +86,19 @@ impl FailedWrites {
         }
     }
 
+    /// Whether an object waits whose last eviction met no replacing upload.
+    pub(crate) fn asks(&self) -> bool {
+        (self.ranges.iter()).any(|entry| entry.load(Ordering::Relaxed) & (OBJECT | RESTS) == OBJECT)
+    }
+
+    /// Records whether the last eviction of the object at `at` met an upload that replaces its key.
+    pub(crate) fn tried(&self, at: usize, bits: u64, replacing: bool) {
+        if self.ranges[at].load(Ordering::Relaxed) == bits {
+            let rested = if replacing { RESTS } else { 0 };
+            self.ranges[at].store(bits & !RESTS | rested, Ordering::Relaxed);
+        }
+    }
+
     fn take_where(&self, extent: ExtentLocator, tagged: u64) -> bool {
         let (start, end) = bounds(extent);
         let mut taken = false;
@@ -99,6 +115,11 @@ impl FailedWrites {
         }
         taken
     }
+}
+
+/// The mark that an entry of these bits can take: a range of units takes none.
+fn rests(bits: u64) -> u64 {
+    if bits & OBJECT != 0 { RESTS } else { 0 }
 }
 
 fn bounds(span: ExtentLocator) -> (u64, u64) {
