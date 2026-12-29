@@ -13,7 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Drained, Ended, LOOKING, Pipes, joined, milliseconds, nonblocking, output_within, read, within,
+    Drained, Ended, LOOKING, Pipes, Unstopped, milliseconds, nonblocking, output_within, read,
+    undrained, within,
 };
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -1406,24 +1407,79 @@ fn a_drain_whose_read_buffer_finds_no_room_is_the_marked_fault_behind_one_reques
     assert_eq!(refused, 1, "refused requests");
 }
 
-/// The fault of a failed drain joined with the fault of a failed stop is the marked fault where
-/// either is marked, and that join asks nothing of the allocator; two worded faults join into one
-/// sentence.
+/// Behind a drain that ended in the marked fault, a stop whose look fails kills and reaps the
+/// child and returns the marked fault with nothing asked of the allocator: an arm that words the
+/// stop ahead of its test of the mark asks for the stop's sentence. Behind a worded fault the same
+/// stop adds its sentence, with `; ` between the two.
 #[test]
-fn a_join_with_the_marked_fault_is_the_marked_fault_and_asks_nothing() {
-    let mark = Refusal::unfit();
-    let worded = Refusal::fault(Text::from("`prog`: it cannot be killed: boom"));
-    for (first, then) in [(&mark, &worded), (&worded, &mark), (&mark, &mark)] {
-        let (fault, bytes) = limited(0, || asked(|| joined(first, then)));
-        assert!(fault.is_unfit());
-        assert_eq!(bytes, 0, "bytes asked");
+fn a_failed_stop_behind_a_drain_s_fault_is_the_mark_unworded_or_both_sentences() {
+    let program = OsStr::new("prog");
+    let unread = "`prog`: its output cannot be read: boom";
+    let unlooked = "`prog`: it cannot be waited for: Operation not permitted (os error 1)";
+    for (drain, sentence) in [
+        (Refusal::unfit(), None),
+        (
+            Refusal::fault(Text::from(unread)),
+            Some(format!("{unread}; {unlooked}")),
+        ),
+    ] {
+        let sleep = Command::new("/usr/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .spawn();
+        let mut child = Held(sleep.expect("sleep starts"));
+        let id = child.0.id();
+        let (looking, seen) = Looking::failing(libc::EPERM);
+        let (fault, bytes) = asked(|| undrained(&mut child.0, program, drain));
+        drop(looking);
+        assert_eq!(seen.get(), Some(id), "the stop looked at the child");
+        assert_eq!(status_of(id), None, "the child is reaped");
+        let status = child.0.try_wait().expect("the status is held");
+        assert_eq!(
+            status.and_then(|status| status.signal()),
+            Some(libc::SIGKILL),
+            "the child is killed"
+        );
+        match sentence {
+            None => {
+                assert!(fault.is_unfit());
+                assert_eq!(bytes, 0, "bytes asked");
+            }
+            Some(sentence) => {
+                assert!(!fault.is_unfit());
+                assert_eq!(fault.sentence().to_string(), sentence);
+            }
+        }
     }
-    let both = joined(&worded, &worded);
-    assert!(!both.is_unfit());
-    assert_eq!(
-        both.sentence().to_string(),
-        "`prog`: it cannot be killed: boom; `prog`: it cannot be killed: boom"
-    );
+}
+
+/// The words of a failed stop, over values built by hand: the look's sentence, the kill's and the
+/// wait's in that order, with `; ` between two. No case makes a kill or a wait of a real child
+/// fail, since the look hook scripts the look alone.
+#[test]
+fn a_failed_stop_is_worded_look_then_kill_then_wait() {
+    let look = "`prog`: it cannot be waited for: Operation not permitted (os error 1)";
+    let kill = "`prog`: it cannot be killed: No such process (os error 3)";
+    let wait = "`prog`: it cannot be waited for: No child processes (os error 10)";
+    for (held, sentence) in [
+        ([true, false, false], look.to_owned()),
+        ([false, true, false], kill.to_owned()),
+        ([false, false, true], wait.to_owned()),
+        ([true, true, false], format!("{look}; {kill}")),
+        ([true, false, true], format!("{look}; {wait}")),
+        ([false, true, true], format!("{kill}; {wait}")),
+        ([true, true, true], format!("{look}; {kill}; {wait}")),
+    ] {
+        let error = |held: bool, number| held.then(|| io::Error::from_raw_os_error(number));
+        let stop = Unstopped {
+            look: error(held[0], libc::EPERM),
+            kill: error(held[1], libc::ESRCH),
+            wait: error(held[2], libc::ECHILD),
+        };
+        let fault = stop.worded(OsStr::new("prog"));
+        assert!(!fault.is_unfit(), "{held:?}");
+        assert_eq!(fault.sentence().to_string(), sentence, "{held:?}");
+    }
 }
 
 #[test]

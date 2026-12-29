@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crate::environ::{self, Environ};
 use crate::hit_gate::Refusal;
 use crate::process::{Overlong, refuse_ignored_sigchld};
-use crate::text::text;
+use crate::text::{Text, text};
 
 /// `Ended` is the outcome of one start under a limit.
 #[derive(Debug)]
@@ -82,7 +82,7 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 /// the child's status or a failed wait. A look that fails with `ECHILD` returns its fault
 /// immediately. Output that finds no room in memory returns [`Refusal::unfit`], which holds no
 /// sentence, behind the attempt to stop the child; a stop that fails behind such output is not
-/// reported.
+/// reported and builds no sentence.
 pub(crate) fn output_within<S: AsRef<OsStr>>(
     program: &OsStr,
     args: &[S],
@@ -196,13 +196,8 @@ fn run(
     };
     let (stdout, stderr) = match drained {
         Drained::Ended(stdout, stderr) => (stdout, stderr),
-        Drained::Passed => return stopped(&mut child, program).map(Ended::Passed),
-        Drained::Failed(fault) => {
-            return Err(match stopped(&mut child, program) {
-                Ok(_) => fault,
-                Err(stop) => joined(&fault, &stop),
-            });
-        }
+        Drained::Passed => return passed(&mut child, program),
+        Drained::Failed(fault) => return Err(undrained(&mut child, program, fault)),
     };
     let mut pause = FIRST_PAUSE;
     loop {
@@ -216,61 +211,116 @@ fn run(
                 }));
             }
             Ok(false) => {}
-            Err(error) => return Err(unlooked(&mut child, program, &error)),
+            Err(error) => return Err(unlooked(&mut child, error).worded(program)),
         }
         let left = deadline.map(|deadline| deadline.saturating_duration_since(now()));
         if left == Some(Duration::ZERO) {
-            return stopped(&mut child, program).map(Ended::Passed);
+            return passed(&mut child, program);
         }
         thread::sleep(left.map_or(pause, |left| pause.min(left)));
         pause = (pause * 2).min(LAST_PAUSE);
     }
 }
 
-fn stopped(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
+/// `passed` stops the child at its limit and returns [`Ended::Passed`] with its status, or the
+/// fault of a stop that failed.
+fn passed(child: &mut Child, program: &OsStr) -> Result<Ended, Refusal> {
+    stopped(child)
+        .map(Ended::Passed)
+        .map_err(|stop| stop.worded(program))
+}
+
+/// `undrained` stops the child behind a drain that ended in the fault `drain` and returns the
+/// fault of both. A stop that succeeds leaves `drain` as it came. So does a stop that fails behind
+/// the fault of [`Refusal::unfit`]: `undrained` tests the mark before it words the stop, because a
+/// sentence would ask the allocator that has just refused. Behind every other fault a failed stop
+/// adds its sentences, with `; ` ahead of them.
+fn undrained(child: &mut Child, program: &OsStr, drain: Refusal) -> Refusal {
+    match stopped(child) {
+        Ok(_) => drain,
+        Err(_) if drain.is_unfit() => drain,
+        Err(stop) => Refusal::fault(text!(
+            drain.sentence(),
+            "; ",
+            stop.worded(program).sentence()
+        )),
+    }
+}
+
+/// `Unstopped` holds the errors of a stop that failed, each in the field of the act that returned
+/// it and none of them worded, so the stop itself asks nothing of the allocator. Each value holds
+/// at least one error.
+#[derive(Debug)]
+struct Unstopped {
+    look: Option<io::Error>,
+    kill: Option<io::Error>,
+    wait: Option<io::Error>,
+}
+
+impl Unstopped {
+    /// `worded` is one fault of the errors held: the sentence of each, in the order look, kill,
+    /// wait, with `; ` between two.
+    fn worded(&self, program: &OsStr) -> Refusal {
+        let look = self.look.as_ref().map(|error| unwaited(program, error));
+        let kill = self
+            .kill
+            .as_ref()
+            .map(|error| fault(program, "it cannot be killed", error));
+        let wait = self.wait.as_ref().map(|error| unwaited(program, error));
+        let mut sentence = Text::new();
+        for part in [look, kill, wait].iter().flatten() {
+            if !sentence.is_empty() {
+                sentence.push_str("; ");
+            }
+            sentence.push_text(part.sentence());
+        }
+        Refusal::fault(sentence)
+    }
+}
+
+/// `stopped` returns the status of the child, reaped: of one that has ended, and else of one it
+/// kills. It returns the errors of the acts that failed, unworded.
+fn stopped(child: &mut Child) -> Result<ExitStatus, Unstopped> {
     match ended(child) {
-        Ok(true) => child.wait().map_err(|error| unwaited(program, &error)),
-        Ok(false) => killed(child, program),
-        Err(error) => Err(unlooked(child, program, &error)),
+        Ok(true) => child.wait().map_err(|wait| Unstopped {
+            look: None,
+            kill: None,
+            wait: Some(wait),
+        }),
+        Ok(false) => killed(child),
+        Err(look) => Err(unlooked(child, look)),
     }
 }
 
 /// `killed` sends SIGKILL, then waits with no timeout, whether or not the kill succeeded.
-fn killed(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
-    let killed = child
-        .kill()
-        .map_err(|error| fault(program, "it cannot be killed", &error));
-    let waited = child.wait().map_err(|error| unwaited(program, &error));
-    match (killed, waited) {
-        (Ok(()), waited) => waited,
-        (Err(kill), Ok(_)) => Err(kill),
-        (Err(kill), Err(wait)) => Err(joined(&kill, &wait)),
+fn killed(child: &mut Child) -> Result<ExitStatus, Unstopped> {
+    let kill = child.kill().err();
+    match (kill, child.wait()) {
+        (None, Ok(status)) => Ok(status),
+        (kill, waited) => Err(Unstopped {
+            look: None,
+            kill,
+            wait: waited.err(),
+        }),
     }
 }
 
-/// `unlooked` reports `error` as a child-status fault. On `ECHILD`, `unlooked` returns the status
-/// fault immediately because the process ID is outside the caller's set of waitable children. After
-/// any other error the child may still run, so `unlooked` calls `killed` and appends any fault it
-/// returns.
-fn unlooked(child: &mut Child, program: &OsStr, error: &io::Error) -> Refusal {
-    let look = unwaited(program, error);
-    if error.raw_os_error() == Some(libc::ECHILD) {
-        return look;
+/// `unlooked` holds `look`, the error of a failed look at the child's status. On `ECHILD`,
+/// `unlooked` returns it alone and sends no signal, because the process ID is outside the caller's
+/// set of waitable children. After any other error the child may still run, so `unlooked` calls
+/// `killed` and holds the errors it returns beside the look's. It builds no sentence between the
+/// failed look and the kill.
+fn unlooked(child: &mut Child, look: io::Error) -> Unstopped {
+    let stop = match look.raw_os_error() {
+        Some(libc::ECHILD) => None,
+        _ => killed(child).err(),
+    };
+    let (kill, wait) = stop.map_or((None, None), |stop| (stop.kill, stop.wait));
+    Unstopped {
+        look: Some(look),
+        kill,
+        wait,
     }
-    match killed(child, program) {
-        Ok(_) => look,
-        Err(stop) => joined(&look, &stop),
-    }
-}
-
-/// `joined` is one fault of two: both sentences with `; ` between them. Where either is the fault of
-/// [`Refusal::unfit`], `joined` returns that fault and builds no sentence, which would ask the
-/// allocator that has just refused.
-fn joined(first: &Refusal, then: &Refusal) -> Refusal {
-    if first.is_unfit() || then.is_unfit() {
-        return Refusal::unfit();
-    }
-    Refusal::fault(text!(first.sentence(), "; ", then.sentence()))
 }
 
 /// `ended` reports whether the child has exited or died by a signal and leaves it unreaped, so `Child`
