@@ -1717,7 +1717,6 @@ impl Plan {
         self.headroom
     }
 
-    /// The plan's pressed journal rate in blocks per second. `None` if the arithmetic overflows.
     pub fn pressed_blocks_a_second(&self) -> Option<u64> {
         let interval = (self.capture.paced_unit_ns, self.capture.fast_unit_ns);
         carried(&self.layout, interval)
