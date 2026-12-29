@@ -666,6 +666,9 @@ impl Start<'_> {
             Ok(plan) => plan,
             Err(refused) => return self.ended(End::Failed, refused),
         };
+        if let Some(line) = plan.body_check_shortfall() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
         let ahead = {
             let identity = (self.identity)();
             let shown = identity

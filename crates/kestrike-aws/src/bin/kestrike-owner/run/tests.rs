@@ -973,6 +973,13 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
         "the road of one owner says nothing of owners: {}",
         unstated.1
     );
+    assert!(
+        unstated
+            .1
+            .contains("kestrike-owner: run: body checks: 0 of 2 threads: "),
+        "a start on one recovery processor says which checking threads its plan lacks: {}",
+        unstated.1
+    );
     removed([files, state]);
 }
 
