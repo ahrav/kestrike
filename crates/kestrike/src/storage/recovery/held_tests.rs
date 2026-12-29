@@ -75,7 +75,7 @@ impl Writer {
             allocation: (slot as u64) << 32 | u64::from(self.serial),
             session,
             version: u64::from(self.serial),
-            deadline_ns: if paired { 9_000_000_000 } else { 0 },
+            deadline_ns: if paired { 9_000_000_001 } else { 0 },
             lifetime_ms: if paired { 9_000 } else { 0 },
             ..wide(slot, start, extents)
         }
