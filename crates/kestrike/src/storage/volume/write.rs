@@ -630,6 +630,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             id.slot().0 < self.storage.pool().records().len(),
             "a fill's slot outside the volume's storage"
         );
+        if let Some(touches) = self.touches.as_mut() {
+            touches.laid(id.slot().0);
+        }
         let record = WriteRecord {
             authority: self.serving_token(),
             start_unit: locator.start_unit(),

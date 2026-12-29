@@ -211,6 +211,7 @@ pub(crate) struct KindFacts {
     pub(crate) kept_tails: bool,
     /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
     pub(crate) bodies_out: Option<u64>,
+    pub(crate) read_count: bool,
 }
 
 /// Where a kind's shape follows its grants.
@@ -618,6 +619,7 @@ impl AttachShape {
                 one_copy: false,
                 kept_tails: false,
                 bodies_out: None,
+                read_count: false,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -634,6 +636,7 @@ impl AttachShape {
                 one_copy: true,
                 kept_tails: true,
                 bodies_out: Some(7_300_000),
+                read_count: true,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -650,6 +653,7 @@ impl AttachShape {
                 one_copy: true,
                 kept_tails: false,
                 bodies_out: None,
+                read_count: false,
             },
         }
     }

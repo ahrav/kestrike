@@ -1,0 +1,139 @@
+//! The read count of a volume on a local drive: the 64 KiB blocks its read commands crossed, by slot and by stretch of the device.
+//!
+//! Across five observations on two NVMe drive types, a sequentially written 16 GiB stretch first slowed after 107–130 million 64 KiB block touches (midpoint: 118 million), or 25.5–31 touches per 4,096-byte page. Rewriting the affected bytes restored read speed. The volume counts touches from its own read commands.
+//!
+//! - COUNT-AT-TERMINAL: When the owner thread applies an arrived, failed, or abandoned terminal for a command sent by a read record or a second read, it counts each 64 KiB device block the command crossed, including repeat touches. A failed command may have read its range. The owner credits the stretch containing the command's first byte and, for an object read, the object's slot. The slot count saturates at [`MOST`].
+//! - BAR: The base bar is [`PAGE_TOUCHES`] times the slot's extent in units, clamped to `1..=MOST`. START-DRAW reduces the first bar.
+//! - START-DRAW: After a fill or attach, the slot's first bar equals the base bar minus a draw in `0..bar`. The draw uses the slot number plus the tenure's session, as `drawn_slot` does for warm-load order, to stagger first bars across slots.
+//! - EARLIER-UNKNOWN: The table lives in memory and starts at zero at every attach. A tenure that loads its objects warm reports the touches before it as unknown ([`ReadCount::earlier`]), and a tenure that starts over an empty index reports zero.
+
+pub(super) const BLOCK: u64 = 65_536;
+
+pub(super) const STRETCH: u64 = 1 << 34;
+
+/// `PAGE_TOUCHES` uses half the slowdown threshold of 28 touches per page; three quarters corresponds to 21 touches per page.
+pub(super) const PAGE_TOUCHES: u32 = 14;
+
+pub(super) const MOST: u16 = (1 << 15) - 1;
+
+const FIRST: u16 = 1 << 15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadCount {
+    /// 64 KiB blocks the tenure's read commands crossed, repeats counted.
+    pub blocks: u64,
+    /// The maximum count across 16 GiB device-address stretches. Each read command contributes to the stretch containing its first byte.
+    pub stretch: u64,
+    /// `past_bar` counts a read command if its slot's count is at or above the bar when the command ends.
+    pub past_bar: u64,
+    /// Blocks touched before this tenure: `Some(0)` if the tenure started with an empty index; `None` if a warm load left the count unknown.
+    pub earlier: Option<u64>,
+}
+
+pub(super) struct Touches {
+    slots: Box<[u16]>,
+    stretches: Box<[u64]>,
+    blocks: u64,
+    past_bar: u64,
+    warm: bool,
+}
+
+impl Touches {
+    pub(super) fn bytes(slots: usize, volume_bytes: u64) -> usize {
+        slots
+            .saturating_mul(size_of::<u16>())
+            .saturating_add(stretches(volume_bytes).saturating_mul(size_of::<u64>()))
+    }
+
+    pub(super) fn new(slots: usize, volume_bytes: u64) -> Self {
+        Self {
+            slots: vec![FIRST; slots].into_boxed_slice(),
+            stretches: vec![0; stretches(volume_bytes)].into_boxed_slice(),
+            blocks: 0,
+            past_bar: 0,
+            warm: false,
+        }
+    }
+
+    pub(super) fn read(
+        &mut self,
+        object: Option<(usize, u32)>,
+        session: u64,
+        start: u64,
+        len: u32,
+    ) -> bool {
+        let crossed = crossed(start, len);
+        self.blocks = self.blocks.saturating_add(crossed);
+        if let Some(stretch) = self.stretches.get_mut((start / STRETCH) as usize) {
+            *stretch = stretch.saturating_add(crossed);
+        }
+        let Some((slot, units)) = object else {
+            return false;
+        };
+        let Some(word) = self.slots.get_mut(slot) else {
+            return false;
+        };
+        let count = u64::from(*word & MOST)
+            .saturating_add(crossed)
+            .min(u64::from(MOST)) as u16;
+        *word = (*word & FIRST) | count;
+        let bar = bar(units);
+        let draw = match *word & FIRST {
+            0 => 0,
+            _ => drawn(session, slot, bar),
+        };
+        let due = count >= bar - draw;
+        self.past_bar += u64::from(due);
+        due
+    }
+
+    pub(super) fn laid(&mut self, slot: usize) {
+        if let Some(word) = self.slots.get_mut(slot) {
+            *word = FIRST;
+        }
+    }
+
+    pub(super) fn loaded(&mut self) {
+        self.warm = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn count(&self, slot: usize) -> u16 {
+        self.slots[slot] & MOST
+    }
+
+    pub(super) fn report(&self) -> ReadCount {
+        ReadCount {
+            blocks: self.blocks,
+            stretch: self.stretches.iter().copied().max().unwrap_or(0),
+            past_bar: self.past_bar,
+            earlier: (!self.warm).then_some(0),
+        }
+    }
+}
+
+fn stretches(volume_bytes: u64) -> usize {
+    volume_bytes.div_ceil(STRETCH).max(1) as usize
+}
+
+pub(super) fn crossed(start: u64, len: u32) -> u64 {
+    match len {
+        0 => 0,
+        _ => (start.saturating_add(u64::from(len) - 1)) / BLOCK - start / BLOCK + 1,
+    }
+}
+
+pub(super) fn bar(units: u32) -> u16 {
+    units
+        .max(1)
+        .saturating_mul(PAGE_TOUCHES)
+        .min(u32::from(MOST)) as u16
+}
+
+fn drawn(session: u64, slot: usize, bar: u16) -> u16 {
+    let fraction = session
+        .wrapping_add(slot as u64)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        >> 32;
+    ((fraction * u64::from(bar)) >> 32) as u16
+}
