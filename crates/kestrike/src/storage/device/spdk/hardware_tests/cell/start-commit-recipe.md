@@ -229,9 +229,10 @@ The binding file also holds the macro `forward_reaping_pick!`, which `cell/cap.r
 impl. In `cell/binding.rs` it expands to one method, `pick_arrived`, which returns the inner driver's answer
 unchanged: the pick that reaps the device's completions and releases no submission. In `cell/binding_start.rs`
 it expands to an empty item list, since the `Disk` trait of the start commit holds no such method, so the
-capped driver's impl names no method that the start tree's trait lacks. The case
-`binding_tests::the_capped_driver_defines_each_method_of_the_tree_s_disk_trait` holds the methods that the impl
-names itself to the eleven of the start commit's trait. The head's command table calls `pick_arrived` in its
+forward adds no method to the capped driver's impl that the start tree's trait lacks. The case
+`binding_tests::the_capped_driver_defines_each_method_of_the_tree_s_disk_trait` holds that the impl does not
+name `pick_arrived` itself, and that its own methods with the methods of the two macros' arms are the methods of
+the tree's trait, each once. The head's command table calls `pick_arrived` in its
 reaping poll alone, `CommandTable::poll_arrived`, which `Volume::take_arrived` makes for the soak's deadline
 collection. No line of this directory makes that poll or calls `take_arrived`, so no step of the cell reaches
 the forward, inside a timed span or outside one.
