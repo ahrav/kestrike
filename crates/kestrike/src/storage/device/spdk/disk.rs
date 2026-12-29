@@ -149,8 +149,9 @@ pub struct SpdkConfig {
     /// Commands the driver may hold accepted; the effective depth may be lower.
     pub queue_depth: u32,
     pub queue_pairs: u32,
-    /// Report-only threshold for a slow I/O command, in microseconds; positive.
-    pub timeout_io_us: u64,
+    /// The age, in microseconds and positive, past which SPDK reports a command to the driver's count; `None` registers no report.
+    /// The report ends no command and stops no driver. A registration makes each poll of a queue pair that holds a command read the clock and that pair's oldest command.
+    pub timeout_io_us: Option<u64>,
     /// Threshold for a slow admin command, in microseconds; positive.
     pub timeout_admin_us: u64,
     /// The part of the namespace the driver serves; `None` is the whole namespace.
@@ -158,11 +159,11 @@ pub struct SpdkConfig {
 }
 
 impl SpdkConfig {
-    /// Whether every field is positive.
+    /// Whether every threshold and count given is positive.
     pub fn is_valid(&self) -> bool {
         self.queue_depth > 0
             && self.queue_pairs > 0
-            && self.timeout_io_us > 0
+            && self.timeout_io_us != Some(0)
             && self.timeout_admin_us > 0
     }
 }
@@ -1934,15 +1935,17 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             deadline,
             "the attach outlived its deadline ahead of its timeout registration",
         );
-        // SAFETY: the timeout argument stays allocated until detach, after which SPDK holds no pointer to it.
-        unsafe {
-            N::register_timeout(
-                ctrlr.as_ptr(),
-                config.timeout_io_us,
-                config.timeout_admin_us,
-                Some(staging::timed_out),
-                slots.timeout_arg(),
-            );
+        if let Some(io_us) = config.timeout_io_us {
+            // SAFETY: the timeout argument stays allocated until detach, after which SPDK holds no pointer to it.
+            unsafe {
+                N::register_timeout(
+                    ctrlr.as_ptr(),
+                    io_us,
+                    config.timeout_admin_us,
+                    Some(staging::timed_out),
+                    slots.timeout_arg(),
+                );
+            }
         }
         Ok(Configured {
             ns,
