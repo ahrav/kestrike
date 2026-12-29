@@ -411,10 +411,14 @@ fn all_forms_send_the_same_frames_for_the_same_requests() {
             });
             let mut frames: Vec<(Header, u32)> = Vec::new();
             for (header, crc) in scene.seen.borrow().iter() {
+                // A request states the time it has left, so its retry on a loaded host states less and is the same frame.
+                let timed = matches!(header.kind, Kind::PutBegin | Kind::Get);
+                assert!(!timed || (1..=10_000).contains(&header.remaining_ms));
                 let ack = header.kind == Kind::Ack;
                 let frame = (
                     Header {
                         grant: if ack { 0 } else { header.grant },
+                        remaining_ms: if timed { 0 } else { header.remaining_ms },
                         owner_nonce: [0; 16],
                         client_nonce: [0; 16],
                         sequence: 0,
@@ -547,25 +551,35 @@ fn a_body_laid_for_a_fill_that_stays_unsent_gives_its_buffers_to_the_fills_behin
     });
 }
 
-/// The owner gives each session one large PUT at a time. The first fill of each session finds its place free; the
-/// last ones fall due while the place is taken.
+/// The owner gives each session one large PUT at a time and stands still past the last fills' instant, so their places
+/// are taken then. A draw in which the peer's own thread stood still over that instant shows nothing, and the case draws
+/// again.
 #[test]
 fn a_send_due_while_its_place_is_taken_is_told_apart_from_one_the_peer_began_late() {
-    each(PLAIN, |mut scene| {
-        ready(&mut scene);
-        let sends: Vec<_> = (0..8)
-            .map(|at| Planned {
-                at: 1 + 10_000 * u64::from(at),
-                ..send(Op::Fill, 1 + at, 0)
+    const LAST: u64 = 20_000_000;
+    for form in [Form::Client, Form::Laid, Form::Unlaid] {
+        let told = (0..20).any(|_| {
+            scene(Asked { form, ..PLAIN }, |mut scene| {
+                ready(&mut scene);
+                let fill = |(at, key)| Planned {
+                    at,
+                    ..send(Op::Fill, key, 0)
+                };
+                let sends = [(1, 1), (1, 2), (LAST, 3), (LAST, 4)].map(fill);
+                let begin = scene.peer.offer(&sends).expect("the peer takes the phase");
+                while loads::clock().expect("the monotonic clock reads") < begin + LAST + 5_000_000
+                {
+                    std::thread::yield_now();
+                }
+                let mut answers = Vec::new();
+                scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+                let waited: Vec<_> = answers.iter().map(|answer| answer.waited).collect();
+                assert_eq!(waited[..2], [false; 2], "{form:?}: both places stood free");
+                waited[2..] == [true; 2]
             })
-            .collect();
-        let answers = scene.answered(&sends);
-        let waited: Vec<_> = answers.iter().map(|answer| answer.waited).collect();
-        assert_eq!(
-            (&waited[..2], &waited[6..]),
-            (&[false; 2][..], &[true; 2][..])
-        );
-    });
+        });
+        assert!(told, "{form:?}");
+    }
 }
 
 /// The peer divides the sends by turns, so the four gets of one key fall two to each session. A book by the key would
