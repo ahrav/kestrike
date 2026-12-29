@@ -7,6 +7,7 @@ use super::client_namespace::ClientRequests;
 use super::datagram::PeerId;
 use super::fetch::Releases;
 use super::frame::{Header, Kind, PUT_AHEAD, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::memory::sources;
 use super::owner_tests::{key, payload};
 use super::requests::{RequestId, RequestTable};
@@ -328,6 +329,37 @@ fn a_body_of_two_fragments_sends_its_prepare_with_its_begin_and_no_fragment_ahea
             bench.round(2 * RETRY_US + 10, 8),
             (vec![named], vec![]),
             "behind the AUTHORITY the PREPARE goes again under the serial"
+        );
+    });
+}
+
+#[test]
+fn a_ready_ahead_of_the_authority_names_the_serial_and_a_lent_cut_for_a_body_of_two_fragments() {
+    const CUT: u64 = 120;
+    bench(BOTH, |mut bench| {
+        let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+        assert_eq!(core.prepare(requests, id, 0, TWO, TTL_MS), Ok(()));
+        bench.round(0, 8);
+        let taken = bench.reply(Kind::PutReady, 10, |header| {
+            header.body_len = TWO;
+            header.total = u64::from(TWO);
+            header.count = 2;
+            header.grant = 2;
+            header.offset = CUT;
+        });
+        assert!(taken, "no fragment went ahead, so the READY's cut stands");
+        let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+        let first = FRAGMENT_LEN - CUT as u32;
+        assert_eq!(core.first(requests, id), Some(first));
+        let object = payload(TWO as usize, 73);
+        let (head, rest) = object.split_at(first as usize);
+        assert_eq!(core.supply(requests, id, 0, head), Ok(head.len()));
+        assert_eq!(core.supply(requests, id, 1, rest), Ok(rest.len()));
+        let cut = CUT << 48;
+        let data = |start: u64| (Kind::PutData, 0, SERIAL, 0, cut | start, 2);
+        assert_eq!(
+            bench.round(10, 8),
+            (vec![], vec![data(0), data(u64::from(first))])
         );
     });
 }

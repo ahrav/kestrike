@@ -240,7 +240,8 @@ impl Upload {
         shape.matches(header)
             && match header.kind {
                 Kind::PutReady => {
-                    (self.phase == Phase::Prepared && !self.ahead) || named == self.cut
+                    (matches!(self.phase, Phase::Ahead | Phase::Prepared) && !self.ahead)
+                        || named == self.cut
                 }
                 Kind::PutAck => header.count == shape.count(self.cut),
                 _ => true,
