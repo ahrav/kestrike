@@ -151,11 +151,18 @@ pub(crate) type Detached = BTreeMap<(VolumeId, InstanceId), Sent>;
 pub(crate) type DetachTurns = BTreeMap<(VolumeId, InstanceId), (Shard, u64, Sent)>;
 
 #[derive(Debug, Clone)]
+struct First {
+    at: u64,
+    dated: Option<u64>,
+    ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct Fencing {
     witness: Displacement,
     from_us: Option<u64>,
     last: Option<Sent>,
-    kept: Option<(u64, Vec<String>)>,
+    kept: Option<First>,
     sent: BTreeMap<InstanceId, u64>,
     evidence: Option<Target>,
     bar_due: bool,
@@ -246,6 +253,9 @@ impl Fencing {
     pub(super) fn stamp(&mut self, now_us: u64, tick_us: u64) {
         if std::mem::take(&mut self.pending) {
             self.origin = self.origin.max(now_us.saturating_add(tick_us));
+        }
+        if let Some(first) = &mut self.kept {
+            first.dated.get_or_insert(now_us);
         }
         if let Some(last) = &mut self.last {
             let returned = last.returned_at(now_us);
@@ -1774,13 +1784,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Fenced::Stop(settling);
         }
         let ids = surveyed.unwrap_or_default().to_vec();
-        let Some(first) = fencing.kept.clone() else {
-            fencing.kept = Some((at, ids));
+        let Some(first) = &fencing.kept else {
+            fencing.kept = Some(First {
+                at,
+                dated: None,
+                ids,
+            });
             return Fenced::Stop(settling);
         };
-        if at.saturating_sub(first.0) < settle_us {
+        let Some(dated) = (first.dated).filter(|dated| at.saturating_sub(*dated) >= settle_us)
+        else {
             return Fenced::Stop(settling);
-        }
+        };
+        let first = (dated, first.ids.clone());
         let timing = Settle {
             requested,
             settle: settle_us,
@@ -2139,7 +2155,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     pub(crate) fn fence_kept(&self, shard: Shard) -> Option<u64> {
         let fencing = self.fences.get(&shard)?;
-        fencing.kept.as_ref().map(|(at, _)| *at)
+        fencing.kept.as_ref().map(|first| first.at)
     }
 
     pub(crate) fn fence_origin(&self, shard: Shard) -> Option<u64> {
