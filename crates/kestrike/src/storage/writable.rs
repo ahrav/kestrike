@@ -104,6 +104,7 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::attempt::{AttemptRecord, CacheVersion, FillAttempt, FillHold, depart_word};
 use super::budget::{BudgetExhausted, BudgetShort, WorkBudget, WorkKind};
 use super::builder::{Builder, PromiseError};
+use super::completed::{CompleteError, Completed};
 use super::device::{Buffer, Disk, IO_UNIT, NicHold, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
 use super::fill::{self, FillSerial, Record};
@@ -111,7 +112,8 @@ use super::kept::KeptTail;
 use super::layout::{AllocationLayout, LayoutError, ObjectGeometry, object_geometry};
 use super::os::Platform;
 use super::owner::Storage;
-use super::place_claim::{self, return_fill_credits};
+use super::place_claim::{self, return_credits, return_fill_credits};
+use super::portable::PortableExpiry;
 use super::probe::{self, Primitive};
 use super::publish::{Refusal, Tables, take_gate};
 use super::record::{
@@ -120,6 +122,7 @@ use super::record::{
 };
 use super::reserve::ReserveError;
 use super::row::FillFailure;
+use super::tables::Naming;
 use super::volume::{Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
@@ -281,6 +284,8 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     admitted: bool,
     refuted: bool,
     kept: KeptTail,
+    /// `bound` is zero while the reservation owns a filling slot. After a bind, the slot is resident and `bound` counts the credits the fill must return.
+    pub(super) bound: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -650,6 +655,7 @@ fn revalidated<'s, 'a, P: Platform>(
                 admitted: false,
                 refuted: false,
                 kept,
+                bound: 0,
             })
         }
         Err(error) => {
@@ -1778,6 +1784,29 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.kept
     }
 
+    pub fn is_bound(&self) -> bool {
+        self.bound != 0
+    }
+
+    #[inline(always)]
+    pub(super) fn bind(
+        &self,
+        expires_at_ticks: u64,
+        expiry: PortableExpiry,
+        naming: Naming,
+        budget: &mut WorkBudget,
+    ) -> Result<(), CompleteError> {
+        let (key, fingerprint) = (self.record.key, self.record.fingerprint);
+        (self.reservation).bind(key, fingerprint, expires_at_ticks, expiry, naming, budget)
+    }
+
+    #[inline(always)]
+    pub(super) fn end_writes<D: Disk>(&mut self, volume: &mut Volume<'s, 'a, P, D>) {
+        if let Some(staging) = self.staging.take() {
+            volume.end_fill(staging.set);
+        }
+    }
+
     /// Ends the write set on `volume` and transfers the reservation, the undeparted record and the fill's two `Shared` credits without running `Drop`; the receiver owes the disposal and the departure in that order, and each credit's return or its transfer to a lease or the row. Staged buffers return to their pool.
     pub(super) fn into_parts<D: Disk>(
         self,
@@ -2116,6 +2145,9 @@ impl<P: Platform> WritableFill<'_, '_, P> {
     // Forced inline: out of line, the owner's fields are read back from the memory the caller's move just wrote them to.
     #[inline(always)]
     fn end(&mut self) {
+        if self.bound != 0 {
+            return self.end_bound();
+        }
         // The reservation is disposed of where it lies: a returned extent leaves it forgotten, and a retained one is abandoned in place, as its drop would.
         // An abandonment whose park found the slot word malformed or naming another incarnation left the slot to no one, so the record stays occupied.
         if self.reservation.rollback().is_ok() || self.reservation.abandon_in_place() {
@@ -2124,6 +2156,20 @@ impl<P: Platform> WritableFill<'_, '_, P> {
         drop(self.staging.take());
         return_fill_credits(self.storage);
     }
+
+    #[cold]
+    #[inline(never)]
+    fn end_bound(&mut self) {
+        let id = self.reservation.id();
+        #[cfg(not(test))]
+        let completed = Completed::new(self.storage, id);
+        #[cfg(test)]
+        let completed = Completed::new(self.storage, id, self.record.key);
+        if ManuallyDrop::new(completed).abandon_in_place() {
+            self.record.depart();
+        }
+        return_credits(self.storage, usize::from(self.bound));
+    }
 }
 
 impl<P: Platform> Drop for WritableFill<'_, '_, P> {
@@ -2131,6 +2177,9 @@ impl<P: Platform> Drop for WritableFill<'_, '_, P> {
     /// Only a panicking disposal differs: here the unwinding reservation parks its abandonment.
     #[inline(always)]
     fn drop(&mut self) {
+        if self.bound != 0 {
+            return self.end_bound();
+        }
         // SAFETY: the reservation is taken exactly once, here, and `self` is not used as a whole afterwards.
         let reservation = unsafe { ManuallyDrop::take(&mut self.reservation) };
         end_parts(self.record.state, self.record.serial, reservation);
