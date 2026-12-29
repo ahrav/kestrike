@@ -3011,10 +3011,13 @@ pub(crate) fn patched(
     ))
 }
 
-/// The attach budget of `kind`, or the engine bytes that the record of `shape` states where those are more.
+/// The attach budget of `kind`. A run of the product's owner, whose record states the engine bytes, attaches no volume of the
+/// cell's, and the owner's plan budgets its own attach.
 fn budget_of(shape: &Shape, kind: &str) -> usize {
-    let stated = shape.record.as_ref().and_then(Record::budget);
-    binding::attach_budget(kind).max(stated.unwrap_or(0))
+    match shape.record.as_ref().and_then(Record::budget) {
+        Some(_) => usize::MAX,
+        None => binding::attach_budget(kind),
+    }
 }
 
 pub(crate) fn checked_over(
