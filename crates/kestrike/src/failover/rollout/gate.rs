@@ -901,7 +901,7 @@ impl Bounds {
         let checks = [
             (window_us > 0, BoundsError::Window),
             (progress_us > window_us, BoundsError::Progress),
-            (hold_alarm_us > 0, BoundsError::HoldAlarm),
+            (hold_alarm_us > window_us, BoundsError::HoldAlarm),
             (retry_us > 0, BoundsError::Retry),
             (authorization_us > 0, BoundsError::Authorization),
         ];
@@ -1568,7 +1568,7 @@ fn repeats(known: &Admitted, logged: &Action, logged_us: u64) -> bool {
 }
 
 /// One tick's result: the command decisions in order, one detail for each decision, the actions admitted this
-/// tick, the zone's state and reason, whether a hold has stood past the hold-alarm bound, and the tick's time.
+/// tick, the zone's state and reason, and the tick's time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TickOutcome {
     pub decisions: Vec<Decision>,
@@ -1604,7 +1604,7 @@ pub struct Gate {
     decided: Option<Decided>,
     actions: Vec<Admitted>,
     halt: Option<Reason>,
-    held_us: Option<u64>,
+    still_us: Option<u64>,
     ticked_us: u64,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     kept: BTreeMap<Shard, Option<Host>>,
@@ -1657,6 +1657,7 @@ struct Began {
     taken: Option<BTreeSet<Shard>>,
     ended: BTreeSet<[u8; 16]>,
     against: bool,
+    stepped: bool,
     listed: OnceLock<Listed>,
 }
 
@@ -1811,7 +1812,7 @@ impl Handover {
     }
 
     pub(crate) fn owning(kept: impl IntoIterator<Item = Kept>) -> Self {
-        let bounds = Bounds::new(1, 1, 1, 2, 1, 1, 0, u64::MAX).expect("the bounds are valid");
+        let bounds = Bounds::new(1, 1, 1, 2, 2, 1, 0, u64::MAX).expect("the bounds are valid");
         let mut gate = Gate::new(bounds);
         gate.seeded = Some(0);
         for row in kept {
@@ -1837,7 +1838,7 @@ impl Gate {
             decided: None,
             actions: Vec::new(),
             halt: None,
-            held_us: None,
+            still_us: None,
             ticked_us: 0,
             owners: BTreeMap::new(),
             kept: BTreeMap::new(),
@@ -1877,7 +1878,7 @@ impl Gate {
         gate.bounds = bounds;
         gate.rebuilt = false;
         gate.unsupplied = true;
-        gate.held_us = None;
+        gate.still_us = None;
         gate.began = Began::default();
         gate.moves.values_mut().for_each(Move::lapse);
         gate
@@ -2021,7 +2022,7 @@ impl Gate {
             bounds: self.bounds,
             refused: self.refused,
             surveyed: self.surveyed,
-            held_us: self.held_us,
+            still_us: self.still_us,
             began: self.began.clone(),
             named: self.named.clone(),
             superseded: self.superseded.clone(),
@@ -2059,7 +2060,7 @@ impl Gate {
             seeded: Some(now_us),
             refused: false,
             surveyed: false,
-            held_us: None,
+            still_us: None,
             ticked_us: now_us,
             began: Began::default(),
             named: BTreeSet::new(),
@@ -2573,6 +2574,7 @@ impl Gate {
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
+        self.began.stepped |= admitted.iter().any(|action| action.release().is_some());
         if self.rebuilt && self.halt.is_none() && self.hold(observation).is_none() {
             let earlier = |row: &&mut Admitted| {
                 row.progress == Progress::Unverified
@@ -2636,18 +2638,21 @@ impl Gate {
         }
     }
 
-    /// Runs the hold-alarm timer over a tick's state: a hold starts it or keeps its start, any other state clears it.
     fn alarm(&mut self, state: State, now_us: u64) -> bool {
-        match state {
-            State::Held => {
-                let since = *self.held_us.get_or_insert(now_us);
-                now_us.saturating_sub(since) >= self.bounds.hold_alarm_us
-            }
-            _ => {
-                self.held_us = None;
-                false
-            }
+        let unfinished = (self.wave.as_ref()).is_some_and(|started| !started.settled());
+        let stands = match state {
+            State::Held => true,
+            State::Verifying | State::Admitting => unfinished,
+            State::Idle | State::Halted | State::Done => false,
+        };
+        if std::mem::take(&mut self.began.stepped) || !stands {
+            self.still_us = None;
         }
+        if !stands {
+            return false;
+        }
+        let since = *self.still_us.get_or_insert(now_us);
+        now_us.saturating_sub(since) >= self.bounds.hold_alarm_us
     }
 
     /// Lapses the move of each host that the view reads as a shard's owner or does not list, and leaves the move
@@ -3213,6 +3218,7 @@ impl Gate {
                 continue;
             }
             against |= owned && unverified && !ended && read.countered(admitted);
+            self.began.stepped |= !transfer && read.progress != admitted.progress;
             Debt::owe(&mut self.debts, admitted.latched, &read);
             *admitted = read;
         }
@@ -3482,6 +3488,7 @@ impl Gate {
             taken: None,
             ended,
             against: false,
+            stepped: false,
             listed: OnceLock::new(),
         };
     }
@@ -4324,6 +4331,7 @@ impl Gate {
             self.changed = false;
             self.began.against = false;
         }
+        self.began.stepped |= !renewed;
         for row in &mut self.actions {
             if row.ends_unsent(release.id) {
                 row.progress = Progress::Abandoned {
