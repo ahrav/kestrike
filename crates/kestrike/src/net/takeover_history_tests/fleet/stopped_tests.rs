@@ -420,7 +420,7 @@ fn a_loss_s_watch_leaves_out_the_shards_of_a_host_that_pauses_behind_it() {
     assert!(taken(&sound).contains(&(1, 1004)), "{:?}", taken(&sound));
     let report = ran(Some(Episode {
         scope: Vec::new(),
-        ..hit(208, 0, Action::DeviceError(0), Some(2))
+        ..hit(188, 0, Action::DeviceError(0), Some(2))
     }));
     let failed = report.verdicts.untouched.rule();
     assert_eq!(failed, Some(oracles::REFUSED), "{}", report.summary());
@@ -689,7 +689,7 @@ fn a_resumed_owner_whose_attach_the_loop_ended_answers_no_request_of_the_round_i
             hidden,
             ..Asks::default()
         };
-        let script = crash_then((3, 0), (57, Action::Pause, Some(50)));
+        let script = crash_then((3, 0), (58, Action::Pause, Some(50)));
         let ran = played(&Config::impaired_reread(1), script, |fleet| {
             fleet.asks = Some(asks)
         });

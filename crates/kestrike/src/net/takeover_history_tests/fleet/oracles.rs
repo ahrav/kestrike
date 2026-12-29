@@ -554,6 +554,7 @@ pub(crate) struct HostUse {
     /// of its storage's peak window bytes and the read bytes its device double accepted from the attach on, over
     /// every share window of the load.
     pub(crate) peak_bytes: u64,
+    pub(crate) pass_bytes: u64,
 }
 
 /// Judges each host's recovery share. `ROLES` fails a host whose load attached under fewer owners than the host's
@@ -562,13 +563,15 @@ pub(crate) struct HostUse {
 /// twice the bytes of one share interval, and judges no single window. A shard that loads twice on the host adds
 /// only its larger load. `READS` passes a limiter that admits every charge while that sum stays within twice the
 /// share, and it fails a correct run whose sum on one host is above twice `Shape::share_bytes`. The doc of `Shape`
-/// gives the sum under `Config::limited`.
+/// gives the sum under `Config::limited`. `READS` also fails a host whose [`HostUse::pass_bytes`] passed twice a
+/// share's `bytes`.
 pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
     for HostUse {
         host,
         roles,
         shares,
         peak_bytes,
+        pass_bytes,
     } in hosts
     {
         if let Some(share) = shares.iter().find(|share| share.owners < *roles) {
@@ -580,6 +583,17 @@ pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
             .find(|share| *peak_bytes > share.bytes.saturating_mul(2))
         {
             let at = format!("host {} read {peak_bytes} of {}", host.get(), share.bytes);
+            return fail(READS, at);
+        }
+        if let Some(share) = shares
+            .iter()
+            .find(|share| *pass_bytes > share.bytes.saturating_mul(2))
+        {
+            let at = format!(
+                "host {} pass read {pass_bytes} of {}",
+                host.get(),
+                share.bytes
+            );
             return fail(READS, at);
         }
     }

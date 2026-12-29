@@ -70,7 +70,7 @@ mod capture;
 pub(crate) use capture::NO_SIDE_CAP;
 pub use capture::{
     Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, CutIntact, SideCap,
-    SideList, SideMark, Unvisited,
+    SideMark, Unvisited,
 };
 mod capture_policy;
 pub use capture_policy::{CaptureConfig, CapturePolicy};
@@ -94,6 +94,7 @@ mod capture_unrecorded_leave_tests;
 #[cfg(test)]
 mod cause_tests;
 pub mod checkpoint;
+pub use checkpoint::SideList;
 #[cfg(test)]
 pub(crate) mod checkpoint_tests;
 #[cfg(test)]
@@ -184,13 +185,13 @@ pub(crate) use block::VERSION as BLOCK_VERSION;
 pub(crate) use block::WIDER_READ;
 pub(crate) use block::{Pattern, Roots, field, patterned, roots, zero};
 #[cfg(test)]
-pub(crate) use durable::LSN_SHIFT;
-#[cfg(test)]
 pub(crate) use durable::position;
-pub(crate) use durable::{LSN_LIMIT, LSN_READ_LIMIT, NO_RECORD, reusable};
+pub(crate) use durable::{LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, UNSTAGED, reusable};
 #[cfg(all(test, loom))]
 pub(crate) use durable::{advance, position as journal_position};
-pub(crate) use journal::{Attachment, JournalHold, JournalWords, PARKED_EPOCH, epoch_of};
+pub(crate) use journal::{
+    Attachment, JournalHold, JournalWords, PARKED_EPOCH, ReturnWords, epoch_of,
+};
 pub(crate) use layout::UNIT_BYTES;
 pub use layout::{Slot, TileRefusal};
 pub(crate) use look::{HeldBack, Looked, Unwritten};
