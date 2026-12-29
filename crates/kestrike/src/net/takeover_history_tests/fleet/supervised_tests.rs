@@ -1387,8 +1387,11 @@ fn a_final_status_a_run_published_itself_reaches_the_agent_behind_a_start_that_p
 /// held final status to the volume's cell through its own link and the process ends there
 /// ([`Fleet::note_waited`]), and the host holds the shard behind it. The agent's turn builds the hold's status:
 /// the process's next child takes its start for it and announces nothing, so the start leaves the final status
-/// in the cell, and the status the turn builds under that child's run stands for the run's first publication,
-/// behind which the product's cell holds no untaken status of an earlier incarnation ([`Fleet::announced`]).
+/// in the cell, and the status the turn builds under that child's run stands for the run's first publication
+/// as the cell the host's agent reads accepted it: the fleet has one cell a volume and assumes so
+/// ([`Fleet::announced`]). The supervised product's relay of the child's publication to the supervisor's cell,
+/// behind which the agent can take the predecessor's status until that cell accepts the publication, is an
+/// interval the fleet does not model.
 /// The agent's turn reads that status and none of the ended run's, and the take
 /// emptied the cell. The status it reads is the hold's own: its entry reads the shape of a restart held at its
 /// bump under an unknown reply, where the ended run's status carries no entry. A turn that handed on each

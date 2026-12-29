@@ -43,9 +43,11 @@
 //! status that its predecessor published itself there as well: the agent's turn receives it as that
 //! incarnation's ([`Fleet::announced`]), ahead of each status the fleet makes for the volume under its run, but
 //! in a turn where the fleet builds a status of the volume under a newer run, a deposed tenure's sample apart:
-//! that status stands for the newer run's first publication, behind which the product's cell holds no untaken
-//! status of an earlier incarnation,
-//! and it stands alone. The planted early start publishes the final status behind the successor's, in place of the
+//! the fleet has one cell a volume, and it assumes that such a status stands for the newer run's first
+//! publication as the cell the host's agent reads accepted it, so it stands alone. In the supervised product a
+//! relay carries the child's publication to the supervisor's cell, and until that cell accepts it the agent can
+//! take the predecessor's status; the fleet does not model that interval ([`Fleet::announced`]).
+//! The planted early start publishes the final status behind the successor's, in place of the
 //! status the fleet built for the successor in that turn. An agent that received the successor's `Starting`
 //! status ahead of it drops it as a predecessor's late one, by the incarnation order of `host::agent`; where
 //! the successor published none, the agent reads the predecessor's.
@@ -795,16 +797,21 @@ impl Fleet<'_> {
     /// ([`Fleet::serving_status`]), which is no publication of that run, so a sample drops no status that an
     /// incarnation published itself and that waits in its volume's cell; the hand-over's take in
     /// [`Fleet::statuses`] still reads a sample as a later publication. The fleet makes them outside the
-    /// volume's cell, where a run of the product
-    /// publishes to the cell, and its first publication is its `Starting` status, ahead of its role read
-    /// (`host::incarnation::begin`). That status goes to the cell's first slot, where it replaces an untaken
-    /// status and discards a final status of an earlier incarnation from the second (`StatusCell::publish`): a
-    /// run that has published leaves no untaken status of an earlier incarnation in the cell. A child that
-    /// announces nothing publishes no `Starting` status ([`Fleet::start_child`]), and a status the turn built
-    /// under its run stands for that publication. So where `built` holds a status of a cell's volume under a
-    /// greater incarnation, the take drops the one the cell holds. The ends of `begin` ahead of the
-    /// publication, a refused time namespace, an unwound reading of the start's clock and a `Starting` status
-    /// the cell took on no try, publish no status of their run, and the fleet runs none of them. A status the
+    /// volume's cell, where a run of the product publishes, and its first publication is its `Starting` status,
+    /// ahead of its role read (`host::incarnation::begin`). In the cell that accepts it, that status goes to the
+    /// first slot, where it replaces an untaken status and discards a final status of an earlier incarnation
+    /// from the second (`StatusCell::publish`). The drop is the fleet's assumption: the fleet has one cell a
+    /// volume, so a status the turn built under a newer run stands for that run's first publication as the cell
+    /// the host's agent reads accepted it, and where `built` holds a status of a cell's volume under a greater
+    /// incarnation, the take drops the one the cell holds. A child that announces nothing publishes no
+    /// `Starting` status ([`Fleet::start_child`]), and a status the turn built under its run stands for that
+    /// publication. In the supervised product the child publishes to the cell of its own link, a relay carries
+    /// the publication to the supervisor as a frame, and the supervisor publishes it to its own cell, which the
+    /// agent reads: until that cell accepts it, behind a late relay, a write the pipe refused or a publication
+    /// the supervisor's cell refused, the agent can take the predecessor's status. The fleet does not model
+    /// that interval. Nor does it run the ends of `begin` ahead of the publication, a refused time namespace, an
+    /// unwound reading of the start's clock and a `Starting` status the cell took on no try, which publish no
+    /// status of their run. A status the
     /// link side took ahead of the turn had left the cell, and the agent receives it. The drop is of the turn
     /// whose take succeeds. A take the cell refuses, held by its publishing side at that instant, leaves the
     /// status in the cell, and the turn that takes it hands it on where that turn built no status of the volume
