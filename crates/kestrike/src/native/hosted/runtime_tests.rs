@@ -5362,3 +5362,70 @@ fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_nam
         );
     });
 }
+
+/// THE FUNCTION IS STOPPED WHERE A START ENDS, for a start that its
+/// environment's stage refused, by what the release shows. A refusal ahead
+/// of the native initialization probed nothing, and the function is not
+/// asked. A refusal behind it whose release stopped nothing owes the ask,
+/// and the start is in reach exactly where that ask fails. An environment
+/// that a refused page hold left live and not ready is released as a start
+/// that attached no port: its release asked the claim's stop at the port's
+/// stop stage, so the function is not asked a second time, and a release
+/// held at that stage is in reach with no ask.
+///
+/// The case rejects a reading that asks the function again behind a
+/// release that asked it, and one that takes a pin refused ahead of the
+/// initialization as probed.
+#[test]
+fn an_environment_s_refusal_asks_the_function_s_stop_once_and_only_behind_its_probe() {
+    use super::super::env::EnvError;
+    use super::super::pin::{PinError, PinStep};
+    use super::runtime::in_reach;
+
+    type Refused = bringup::StartError<String>;
+    let at = |step, code| Refused::Environment(EnvError::Pin(PinError { step, code }));
+    let whole = |stages: &[ReleaseStage]| {
+        Ok(ReleaseReport {
+            stages: stages.to_vec(),
+        })
+    };
+    let (arena, finish) = (ReleaseStage::ArenaRelease, ReleaseStage::EnvironmentFinish);
+    let stopped = whole(&[ReleaseStage::PortStop, finish, arena]);
+    let held = Err(bringup::Held {
+        stage: ReleaseStage::PortStop,
+        cause: bringup::Cause::Unproven,
+        ran: Vec::new(),
+    });
+    let page = || at(PinStep::Page, libc::ENOMEM);
+    // Each row: the refusal, its release, the answer of a stop that fails, and whether the stop was asked.
+    let rows = [
+        (at(PinStep::Posture, 0), whole(&[arena]), false, false),
+        (
+            at(PinStep::Library, libc::ENOSYS),
+            whole(&[arena]),
+            false,
+            false,
+        ),
+        (
+            Refused::Environment(EnvError::Init(-1)),
+            whole(&[arena]),
+            true,
+            true,
+        ),
+        (page(), whole(&[arena]), true, true),
+        (page(), stopped, false, false),
+        (page(), held, true, false),
+    ];
+    for (refused, release, reach, asks) in rows {
+        let asked = std::cell::Cell::new(false);
+        let failing = || {
+            asked.set(true);
+            Err(std::io::Error::other("the function's stop is not shown"))
+        };
+        assert_eq!(
+            (in_reach(Some(&refused), &release, failing), asked.get()),
+            (reach, asks),
+            "{refused:?} behind {release:?}"
+        );
+    }
+}
