@@ -28,6 +28,9 @@
 //!   stop or an unwound pick it states none either.
 //! - FAILED-STAYS: the first check of a tenure that finds an extent unequal is its last. The disk notes that ahead of
 //!   the record's publication, so it takes no ask for another check either where that ask stood before the record did.
+//! - NAMED-OVERWRITE: a readback begins only where its ask names the overwrite whose blocks the disk holds, by the number
+//!   of that overwrite's ask, and its record states the number that the disk holds. A further overwrite replaces the
+//!   number with the blocks, and a stream drops both.
 //! - COUNTED: a stream that ended still counts each terminal of its writes, once, until the last one or the driver's
 //!   hand-back. A write that its record states as outstanding had no terminal that the disk counted. It may have
 //!   landed: neither an unwound pick nor a stop is a terminal.
@@ -148,6 +151,14 @@ struct Check {
     read_us: Option<u64>,
 }
 
+/// What the last overwrite left: the number of its ask, the reading behind its last read, and its blocks.
+#[derive(Clone, Copy)]
+struct Verified {
+    ask: u64,
+    at_us: u64,
+    blocks: [Block; EXTENTS],
+}
+
 /// The token of the disk's command on the extent `extent`.
 fn token(extent: usize) -> CommandToken {
     CommandToken::from_raw(u64::MAX - ((extent as u64 + 1) << 16))
@@ -160,8 +171,8 @@ fn extent_of(token: CommandToken) -> Option<usize> {
 }
 
 /// The driver of an armed tenure. It holds buffers of the arena while a stream or a check runs or a command of one
-/// is out. `admitted` is set at the first gate pass of the own pair. `verified` is what the last overwrite left where no stream began
-/// behind it: the reading behind its last read, and its blocks. `failed` is set once a check found an extent unequal.
+/// is out. `admitted` is set at the first gate pass of the own pair. `verified` is what the last overwrite left where no
+/// stream began behind it. `failed` is set once a check found an extent unequal.
 /// `deposed` is set at the first status that deposes the owner, `halted` at the first request for the driver's stop and
 /// behind a pick of it that unwound, and `stopped` behind a proven stop. `preempt` is the cache's own Preempt that is
 /// with the driver: its status is no verdict on the owner. `reserved` holds each reservation command of the open that is
@@ -180,7 +191,7 @@ pub(super) struct Recorder<'a, D> {
     sequence: u64,
     stream: Option<Stream>,
     check: Option<Check>,
-    verified: Option<(u64, [Block; EXTENTS])>,
+    verified: Option<Verified>,
     failed: bool,
     deposed: bool,
     preempt: Option<CommandToken>,
@@ -423,7 +434,8 @@ impl<'a, D: Disk> Recorder<'a, D> {
     }
 
     /// `asked` begins what the ask names. A further ask for the stream leaves one that runs as it is, and the
-    /// stream's record then answers that ask.
+    /// stream's record then answers that ask. An ask for a readback of another overwrite than the one whose blocks the disk
+    /// holds begins nothing (NAMED-OVERWRITE).
     fn asked(&mut self, Ask { of, act }: Ask) {
         let first = self.sequence + 1;
         match act {
@@ -456,8 +468,14 @@ impl<'a, D: Disk> Recorder<'a, D> {
                 let blocks = std::array::from_fn(block);
                 self.begun(of, act, (blocks, Due::Write));
             }
-            Act::Readback { .. } => match self.verified {
-                Some((_, blocks)) => self.begun(of, act, (blocks, Due::Read)),
+            Act::Readback { overwrite_ask, .. } => match self.verified {
+                Some(held) if held.ask == overwrite_ask => {
+                    self.begun(of, act, (held.blocks, Due::Read));
+                }
+                Some(held) => told(format_args!(
+                    "no readback: it is asked behind the overwrite of ask {overwrite_ask}, and the blocks of ask {} stand",
+                    held.ask
+                )),
                 None => told(format_args!(
                     "no readback: no overwrite of this tenure stands, or a stream began behind it"
                 )),
@@ -550,17 +568,25 @@ impl<'a, D: Disk> Recorder<'a, D> {
             read_us,
         } = check;
         self.failed |= steps.iter().any(|step| !step.read.equal);
-        if let Act::Readback { asked_wait_us } = act {
-            let begun = read_us.zip(self.verified);
+        if let Act::Readback { asked_wait_us, .. } = act {
+            // The disk takes no ask while a check is under way, so the blocks that the reads were held to still stand.
+            let Some(held) = self.verified else {
+                return;
+            };
             self.desk.borrow_mut().put(&Readback {
                 of,
                 asked_wait_us,
-                waited_us: begun.map_or(0, |(read, (at, _))| read.saturating_sub(at)),
+                waited_us: read_us.map_or(0, |read| read.saturating_sub(held.at_us)),
                 extents: steps.map(|step| step.read),
+                overwrite_ask: held.ask,
             });
             return;
         }
-        self.verified = Some((now, std::array::from_fn(|extent| steps[extent].block)));
+        self.verified = Some(Verified {
+            ask: of.ask,
+            at_us: now,
+            blocks: std::array::from_fn(|extent| steps[extent].block),
+        });
         let written = |step: Step| Written {
             sequence: step.block.sequence,
             sha256: sha256_of(&step.block.bytes()),

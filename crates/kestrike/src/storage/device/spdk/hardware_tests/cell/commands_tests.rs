@@ -10106,17 +10106,21 @@ impl Cell {
     }
 
     fn second_start(&self, open: &OpenRecord) {
+        self.start_at(2, open);
+    }
+
+    fn start_at(&self, ordinal: u64, open: &OpenRecord) {
         let (base, held) = (&self.exercise.base, self.held());
-        let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
-        state::publish(&held, &record_name("start", 2), start.as_bytes()).unwrap();
-        let open = open_record(base, 2, open);
-        state::publish(&held, &record_name("open", 2), open.as_bytes()).unwrap();
-        tenured(&held, base, 2);
+        let start = start_record(base, ordinal, "b1", (2_000_000, None, None), true);
+        state::publish(&held, &record_name("start", ordinal), start.as_bytes()).unwrap();
+        let open = open_record(base, ordinal, open);
+        state::publish(&held, &record_name("open", ordinal), open.as_bytes()).unwrap();
+        tenured(&held, base, ordinal);
         let ready = super::inputs::Base {
             state: held,
             ..base.clone()
         };
-        readied(&ready, 2, &loaded_digest()).unwrap();
+        readied(&ready, ordinal, &loaded_digest()).unwrap();
     }
 
     fn held_at(&self, path: &Path) -> std::path::PathBuf {
@@ -22628,6 +22632,114 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
             "{arm}: the report states the replacement member under a cut alone: {report}"
         );
     }
+}
+
+/// The name of an entry of the state directory, with what lays it there.
+type Laid = (&'static str, Effect);
+
+/// `misjudged` is what is wrong with two checks of a warm cycle whose last start is `last` and whose directory holds
+/// the entry that `laid` lays: one with a caller's publisher and one with none, each beside an earlier report under the
+/// final name. The caller holds the spawn guard, so a check that never ends keeps it from no other case.
+fn misjudged(last: u64, laid: Option<Laid>) -> Vec<String> {
+    let cell = Cell::beside(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    if last > 1 {
+        mem.session = OWN + 2;
+        cell.start_at(
+            last,
+            &OpenRecord {
+                generation: Some(mem.session >> 32),
+                session: Some(mem.session),
+                ..opened(Opened::Warm)
+            },
+        );
+    }
+    let name = record_name("check", last);
+    let entry = || state::read(cell.dir(), &name).unwrap().unwrap();
+    let earlier = "an earlier report\n";
+    state::publish(&cell.held(), &name, earlier.as_bytes()).unwrap();
+    if let Some((name, lay)) = laid {
+        lay(&cell.dir().join(name));
+    }
+    // The report of the printed result, or no byte where none was printed.
+    let built = |out: &str| {
+        let result = tagged(out, "RESULT");
+        let built = |result| super::commands::check_report(&cell.exercise, last, &result, 0);
+        result.map(built).unwrap_or_default()
+    };
+    let mut wrong = Vec::new();
+    let mut handed = Vec::new();
+    let mut hold = |_: &Path, name: &str, report: &[u8], _: Put| {
+        handed.push((name.to_owned(), String::from_utf8(report.to_vec()).unwrap()));
+        Ok(())
+    };
+    let (exit, out) = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut hold));
+    let through = (exit, handed, entry());
+    let expected = (0, vec![(name.clone(), built(&out))], earlier.to_owned());
+    if through != expected {
+        wrong.push(format!("with a publisher: {through:?}"));
+    }
+    cell.connects.set(0);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    let expected = match laid {
+        Some(_) => (2, 0, String::new(), earlier.to_owned()),
+        None => (0, 1, out.clone(), built(&out)),
+    };
+    let own = (exit, cell.connects.get(), out, entry());
+    if own != expected {
+        wrong.push(format!("with no publisher: {own:?}"));
+    }
+    wrong
+}
+
+/// With no publisher, `check` refuses a cycle in which a start left the record of a takeover's form: it exits 2
+/// ahead of its connection, prints nothing, and the report that stood under the final name keeps its bytes. The
+/// entry counts at the name of any start, one above the last among them, and by that name alone, whatever its type, and
+/// so does a name with no ordinal. A caller's publisher gets the name and the bytes over such a cycle as over any other,
+/// and with no such entry the check writes its own report. The refusal names the lowest such start, and a listing that
+/// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries: a
+/// walk over the ordinals up to `u64::MAX` gives no answer inside the ten seconds.
+#[test]
+fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_keeps_its_bytes() {
+    let file: Effect = |at| std::fs::write(at, b"{}\n").unwrap();
+    let directory: Effect = |at| std::fs::create_dir(at).unwrap();
+    let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
+    let (first, last) = ("cell-takeover.1", "cell-takeover.18446744073709551615");
+    let rows: [(&str, u64, Option<Laid>); 10] = [
+        ("one start and its entry", 1, Some((first, file))),
+        ("two starts and the first one's", 2, Some((first, file))),
+        ("one start and no entry", 1, None),
+        ("two starts and no entry", 2, None),
+        ("a directory at the name", 1, Some((first, directory))),
+        ("a dangling link at the name", 1, Some((first, dangling))),
+        ("above the last start", 1, Some(("cell-takeover.2", file))),
+        ("no ordinal", 1, Some(("cell-takeover.x", file))),
+        ("the greatest ordinal's entry", u64::MAX, Some((last, file))),
+        ("the greatest ordinal, no entry", u64::MAX, None),
+    ];
+    let mut failed = Vec::new();
+    // Another case can hold the guard for long, so the wait for it stands ahead of each row's ten seconds.
+    let _quiet = super::binding::spawn_quiet();
+    for (row, last, laid) in rows {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(misjudged(last, laid)));
+        match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(wrong) => failed.extend(wrong.into_iter().map(|wrong| format!("{row}, {wrong}"))),
+            Err(none) => failed.push(format!("{row}, no answer: {none}")),
+        }
+    }
+    assert_eq!(failed, Vec::<String>::new());
+    let scratch = Scratch::new();
+    let refused = |dir: &Path| super::commands::formless(dir).unwrap_err();
+    for start in [3, 2] {
+        file(&scratch.path().join(record_name("takeover", start)));
+    }
+    let stands =
+        "cell-takeover.2 stands: the crash exercise's check judges the cycle of a takeover";
+    assert_eq!(refused(scratch.path()), stands);
+    let unlisted = refused(&scratch.path().join(first));
+    assert!(unlisted.starts_with("the takeover records: "), "{unlisted}");
 }
 
 #[test]
