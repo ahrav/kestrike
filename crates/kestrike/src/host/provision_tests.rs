@@ -1775,13 +1775,16 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
 /// A path at or below that directory's store directory,
 /// under the store's name in either ASCII case, is refused the same way, since that configuration's reset
 /// removes the store's files, and the same path below a directory with no lock file is admitted. The
-/// configuration's own state directory is not taken for another's: a directory there under the store's name
-/// in another case is judged alike with and without the own lock's file. An
+/// configuration's own state directory is not taken for another's: a path through a directory there under
+/// the store's name in another case is refused as running through an entry of the own state directory,
+/// by the fixture's own path, with and without the own lock's file. An
 /// admission that held a name to the configuration's
 /// own state directory alone would admit each of them, and the other directory's supervisor would write
 /// over the key file; one that looked for the lock's file in the key file's own directory alone would admit
 /// a file below the store directory; one that read a path's entries against the own state directory alone
-/// would admit the path through the link, which the other supervisor's next install replaces.
+/// would admit the path through the link, which the other supervisor's next install replaces; and one that
+/// read no entry of the own state directory in that walk would admit the path through the cased directory,
+/// with the lock's file as without it.
 #[test]
 fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
     let rig = Rig::new();
@@ -1858,13 +1861,26 @@ fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
         }
     }
     // The configuration's own state directory is no other configuration's: a directory there under the
-    // store's name in another case is judged the same with the own lock's file beside it as without it.
+    // store's name in another case is no store directory where the scratch directory folds no case, which
+    // the absent lowercase name shows, and a path through it runs through an entry under an owner's name
+    // of the own state directory, with the own lock's file beside it as without it.
     let cased = rig.state.path("Soak-Store");
     fs::DirBuilder::new().mode(0o700).create(&cased).unwrap();
-    let without = with_keys(cased.join("principals.1"));
-    assert_ne!(without, Some(Unplaced::Elsewhere(Place::Keys)));
+    let folds = fs::exists(rig.state.path("soak-store")).unwrap();
+    assert!(!folds, "the scratch directory folds no case");
+    let own = fs::canonicalize(rig.state.path("")).unwrap();
+    let through = Some(Unplaced::Through(Place::Keys, own.join("Soak-Store")));
+    assert_eq!(
+        with_keys(cased.join("principals.1")),
+        through,
+        "no lock file"
+    );
     fs::write(rig.state.path("bind.lock"), b"").unwrap();
-    assert_eq!(with_keys(cased.join("principals.1")), without);
+    assert_eq!(
+        with_keys(cased.join("principals.1")),
+        through,
+        "a lock file"
+    );
 }
 
 /// PLACES-BEFORE-LOCK: another configuration's lock file is looked up through a descriptor of its directory,
