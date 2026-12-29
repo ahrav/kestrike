@@ -1042,7 +1042,7 @@ pub(super) fn run(
                     0 => drop(session.data()?),
                     1 => drop(session.receive()?),
                     _ if clear && form == Form::Laid => {
-                        drop(session.ahead(here, |send| send % count == at))
+                        let _ = session.ahead(here, |send| send % count == at);
                     }
                     _ => {}
                 }

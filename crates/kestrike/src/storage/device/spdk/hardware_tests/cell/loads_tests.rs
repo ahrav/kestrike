@@ -705,8 +705,12 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
     assert_eq!((many.copied, many.failed.clone()), (500, None));
     let said = many.json(told());
     assert_eq!(
-        (&said["copied"], &said["fills_offered"]),
-        (&json!(500), &json!(1_000))
+        (
+            &said["copied"],
+            &said["laid_ahead"]["fills"],
+            &said["fills_offered"]
+        ),
+        (&json!(500), &json!(500), &json!(1_000))
     );
 }
 

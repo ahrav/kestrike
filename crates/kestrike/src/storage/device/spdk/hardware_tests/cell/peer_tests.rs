@@ -173,8 +173,9 @@ fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     let bodies = bodies();
     let (storage, buffers) = (storage(8), arena(8));
-    let packets = packet_arena(64, 16384);
-    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 40).expect("a receive pool");
+    let packets = packet_arena(asked.rings.0 + 48, 16384);
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, asked.rings.0 + 24)
+        .expect("a receive pool");
     let Device { volume, control } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().expect("the storage's cache");
     let registration = cache.register().expect("a registration");
@@ -456,19 +457,29 @@ fn all_forms_send_the_same_frames_for_the_same_requests() {
     assert_eq!((&sent[1], &sent[2]), (&sent[0], &sent[0]));
 }
 
-/// The sends begin 5 ms behind the phase, which leaves the peer time to lay their bodies.
+/// The sends begin 5 ms behind the phase, which leaves the peer time to lay their bodies. The first fill of a class tells
+/// each session how the owner cuts such a body, so the case reads the second ones. The rings hold more buffers than the
+/// peer leaves to its other frames.
 #[test]
 fn a_body_lies_ahead_of_its_fill_under_the_laid_form_alone() {
     for form in [Form::Client, Form::Laid, Form::Unlaid] {
-        scene(Asked { form, ..PLAIN }, |mut scene| {
+        let asked = Asked {
+            rings: (160, 64),
+            form,
+            ..PLAIN
+        };
+        scene(asked, |mut scene| {
             ready(&mut scene);
-            let sends = [0, 1].map(|class| Planned {
-                at: 5_000_000,
-                ..send(Op::Fill, 1 + class, class)
-            });
-            for answer in scene.answered(&sends) {
-                assert_eq!(answer.end_kind, End::Stored);
-                assert_eq!(answer.copied, form != Form::Laid, "{form:?}");
+            for class in [0, 1] {
+                let sends = [1, 2].map(|key| Planned {
+                    at: 5_000_000,
+                    ..send(Op::Fill, key + 2 * class, class)
+                });
+                scene.answered(&sends);
+                for answer in scene.answered(&sends) {
+                    assert_eq!(answer.end_kind, End::Stored);
+                    assert_eq!(answer.copied, form != Form::Laid, "{form:?}");
+                }
             }
         });
     }
