@@ -456,9 +456,9 @@ const WRAP: &[&str] = &[EVICT_Y, "seal", COMPLETE, FILL_X, "seal", COMPLETE];
 const ASKED: &[&str] = &["turnOn", FILL_X, "seal", COMPLETE, "startPass", "sendPass"];
 const STRAYED: &[&str] = &["turnOn", FILL_X, "seal", ABANDON, COMPLETE, "publish"];
 const HIDDEN: &[&str] = &["turnOn", FILL_X, "seal", HIDE, COMPLETE, "publish"];
-/// A tenure whose ring turns publishes at cut 1 while block 0 is pending, which raises its start to 1 and its capacity
-/// to 5. The write of block 0 then ends with a made-up completion, blocks 0 to 3 complete, and the tenure publishes
-/// at cut 4.
+/// A tenure whose ring turns publishes at cut 1 while block 0 is pending, which raises its start to 1 and leaves its
+/// capacity at 4. The write of block 0 then ends with a made-up completion, blocks 0 to 3 complete, and the tenure
+/// publishes at cut 4.
 #[rustfmt::skip]
 const ENDED_BEHIND_A_RAISE: &[&str] = &["turnOn", FILL_X, "seal", "publish", ABANDON, COMPLETE, EVICT_X, "seal",
                                         COMPLETE, FILL_Y, "seal", COMPLETE, "extend", EVICT_Y, "seal", COMPLETE,
@@ -494,6 +494,13 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "recover" and cut == 0 and recovered.size() == 1 and not(damage) and session == 4"#),
     ("endedRingRaisesNothing", &[ENDED_BEHIND_A_RAISE],
      r#"ev == "publish" and ring == "ended" and stray.size() == 1 and cut == 4 and start == 1 and capacity == 4"#),
+    ("roomFollowsTheCompletion", &[&["turnOn", FILL_X, "seal", "publish", COMPLETE]],
+     r#"ev == "complete" and ring == "turns" and prior._4 == 1 and cut == 1 and start == 1 and capacity == 5"#),
+    ("roomAheadOfABadEndStays",
+     &[TURNED, &[EVICT_X, "seal", ABANDON, COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "extend", "extend"], WRAP,
+       &["nondet b = stray.oneOf() landStray(b)"]],
+     concat!(r#"ev == "landStray" and ring == "ended" and capacity == 5 and stray.size() == 0 and replaced == 0 "#,
+             "and blockAt(4).lsn == 4 and blockAt(1).lsn == 1")),
     ("lateWriteOverATurnedRegion",
      &[TURNED, NEAR_WRAP, &[EVICT_Y, "seal", COMPLETE, FILL_X, "seal", "lose", LOAD_LATE, LAND, "raiseEnd",
                             "openSuffix", "lose", "recover"]],
@@ -508,17 +515,19 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
              "and recovered.map(r => r.id) == Set(3, 4) and missed == Set(1, 2) and gone == Set()")),
 ];
 
-/// The first four mutants weaken the conditions for ring reuse, allowing a late landing to replace a block at or
+const ROOM_WHILE_TURNING: &str = "if (ring == \"turns\") done else origin";
+
+/// The first five mutants weaken the conditions for ring reuse, allowing a late landing to replace a block at or
 /// above the cut. Under `lap-block-is-damage`, a load treats the previous lap's same-session block at the hole as a
 /// checked block of the suffix and reports damage.
 #[rustfmt::skip]
 const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("stray-keeps-the-ring", "HistoryNotReused",
      &[STRAYED, NEAR_WRAP, WRAP, &["nondet b = stray.oneOf() landStray(b)"]],
-     &[("      origin' = origin, ring' = \"ended\",\n", "      origin' = origin, ring' = ring,\n")]),
+     &[("    origin' = origin, ring' = \"ended\",", "    origin' = origin, ring' = ring,")]),
     ("reuse-ahead-of-the-publication", "HistoryNotReused", &[ASKED, NEAR_WRAP, WRAP],
      &[("    start' = start, capacity' = capacity, askedCut' = passCut,\n",
-        "    start' = raisedStart(passCut, true), capacity' = settled(passCut + J), askedCut' = passCut,\n")]),
+        "    start' = raisedStart(passCut, true), capacity' = room(passCut, durable), askedCut' = passCut,\n")]),
     ("completed-lands-later", "HistoryNotReused",
      &[HIDDEN, NEAR_WRAP, WRAP, &["nondet b = hidden.oneOf() landHidden(b)"]],
      &[("    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden.filter(h => h.lsn != b.lsn),\n",
@@ -526,7 +535,11 @@ const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("ended-ring-raises-at-a-publication", "HistoryNotReused",
      &[ENDED_BEHIND_A_RAISE,
        &["certify", "extend", FILL_X, "seal", COMPLETE, "nondet b = stray.oneOf() landStray(b)"]],
-     &[("lsnHead + J else allowed(raised)) },\n", "lsnHead + J else raised) },\n")]),
+     &[(ROOM_WHILE_TURNING, "if (ring != \"once\") done else origin")]),
+    ("room-over-a-pending-block", "HistoryNotReused",
+     &[&["turnOn", FILL_X, "seal", "publish", ABANDON, COMPLETE], NEAR_WRAP, WRAP,
+       &["nondet b = stray.oneOf() landStray(b)"]],
+     &[(ROOM_WHILE_TURNING, "if (ring == \"turns\") f else origin")]),
     ("lap-block-is-damage", "DamageFromFault", &[SECOND_LAP, TORN_RUN, &["recover"]],
      &[("hole < sfx.certified or lsns(sfx).exists(",
         "hole < sfx.certified or blockAt(hole).session == sfx.session or lsns(sfx).exists(")]),

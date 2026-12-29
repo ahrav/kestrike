@@ -75,9 +75,13 @@ module suffix {
   /// "once": the tenure writes each unit of the region once. "turns": each of its writes ended in a completion
   /// that the device posted, so a block takes the unit of the
   /// block `J` below it once a landed publication's cut lies above that block. "ended": a write of the tenure
-  /// ended without a posted completion. The rule reads no reach of the shard: a second host that takes the shard
-  /// over is `lose` and `load`, with a block of the displaced owner's outstanding command late.
+  /// ended without a posted completion, and the tenure gets no more room. The rule reads no reach of the shard: a
+  /// second host that takes the shard over is `lose` and `load`, with a block of the displaced owner's outstanding
+  /// command late.
   var ring: str
+  /// The floor of the stored record as the tenure last saw it: the lower of the record's cut and the start of the
+  /// tenure's suffix. A Publish that the store left unanswered moves it at `settle`.
+  var seenFloor: int
   /// Attempts whose write ended without a posted completion; each may still land.
   var stray: Set[Block]
   /// Second attempts of a pending block's write that the tenure never sees.
@@ -165,7 +169,7 @@ module suffix {
     removedIds' = Set(), tombAt' = Map(), insAt' = Map(), damagedLsns' = Set(), drainPublished' = false,
     missed' = Set(), gone' = Set(),
     dropFloor' = 0, prior' = (Set(), Set(), [], 0, 0), turn' = 0,
-    origin' = 0, ring' = "once", stray' = Set(), hidden' = Set(),
+    origin' = 0, ring' = "once", seenFloor' = 0, stray' = Set(), hidden' = Set(),
     askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
     ev' = "init",
   }
@@ -179,7 +183,7 @@ module suffix {
   action sameAsked = all {
     askedCut' = askedCut, askedBase' = askedBase, askedRaises' = askedRaises, askedLanded' = askedLanded,
   }
-  action sameReach = all { origin' = origin, ring' = ring }
+  action sameReach = all { origin' = origin, ring' = ring, seenFloor' = seenFloor }
   action sameRing = all { sameAttempts, sameAsked, sameReach }
   action sameBlocks = all {
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
@@ -343,7 +347,8 @@ module suffix {
     durable' = durable, certified' = certified, liveAt' = liveAt, durableLive' = durableLive, before' = before,
   }
   action complete(b: Block): bool = all {
-    tenureOpen, pending.contains(b), b.lsn == durable, tick("complete"), phase' = phase, sameLog, sameRecord,
+    tenureOpen, pending.contains(b), b.lsn == durable, tick("complete"), phase' = phase, sameRecord,
+    lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = start, capacity' = room(seenFloor, durable + 1),
     sameAsked, sameReach, stray' = stray,
     hidden' = hidden.filter(h => h.lsn != b.lsn),
     region' = region.set(b.lsn % J, sent(b)), replaced' = displaced(b), pending' = pending.exclude(Set(b)),
@@ -364,30 +369,28 @@ module suffix {
   /// The start of the tenure's suffix in the record behind a publication at `c`: the cut, where the Publish raises
   /// the start and the cut lies above it.
   def raisedStart(c: int, raises: bool): int = if (raises and c > start) c else start
-  /// The bound a settled floor allows the capacity: `raised`, held to the tenure's first `J` blocks once a write of
-  /// the tenure ended without a posted completion.
-  def allowed(raised: int): int = if (ring == "ended" and raised > origin + J) origin + J else raised
-  def settled(bound: int): int = if (bound > capacity) bound else capacity
+  def lower(a: int, b: int): int = if (a < b) a else b
+  /// The capacity behind the floor `f`, with every block below `done` durable: one region past the floor and, while the
+  /// ring turns, past no block that lacks its posted completion. Any other tenure gets no room past its first region.
+  /// The room that a tenure got stays with it.
+  def room(f: int, done: int): int = {
+    val bound = if (ring == "turns") done else origin
+    val end = lower(f, bound) + J
+    if (end > capacity) end else capacity
+  }
   /// The tenure's ring turns: its second use of a unit rests on the posted completion of each of its own writes.
   action turnOn: bool = all {
     tenureOpen, ring == "once", tick("turnOn"), phase' = phase, sameLog, sameBlocks, sameRecord, sameLive,
-    sameAttempts, sameAsked, origin' = origin, ring' = "turns",
+    sameAttempts, sameAsked, origin' = origin, ring' = "turns", seenFloor' = seenFloor,
   }
   /// The write of the lowest pending block ends with a completion that the driver made up: the attempt may still
-  /// land, the block stays pending for its retry, and the tenure takes no unit again that it wrote. The blocks
-  /// already admitted, the open block's among them, keep their place.
-  action abandon(b: Block): bool = {
-    val admitted = lsnHead + (if (open.length() == 0) 0 else if (open[0].split) 2 else 1)
-    val once = if (origin + J > admitted) origin + J else admitted
-    all {
-      tenureOpen, pending.contains(b), b.lsn == durable, tick("abandon"), phase' = phase, sameBlocks, sameRecord,
-      sameLive, sameAsked,
-      lsnHead' = lsnHead, open' = open, start' = start,
-      reserved' = if (reserved > once) once else reserved,
-      capacity' = if (capacity > once) once else capacity,
-      stray' = stray.union(Set(sent(b))), hidden' = hidden.filter(h => h.lsn != b.lsn),
-      origin' = origin, ring' = "ended",
-    }
+  /// land and the block stays pending for its retry. The tenure keeps the room that it got ahead of this end, whose
+  /// units held blocks with a posted completion, and gets no more.
+  action abandon(b: Block): bool = all {
+    tenureOpen, pending.contains(b), b.lsn == durable, tick("abandon"), phase' = phase, sameLog, sameBlocks, sameRecord,
+    sameLive, sameAsked,
+    stray' = stray.union(Set(sent(b))), hidden' = hidden.filter(h => h.lsn != b.lsn),
+    origin' = origin, ring' = "ended", seenFloor' = seenFloor,
   }
   /// An attempt that ended without a posted completion lands on its unit.
   action landStray(b: Block): bool = all {
@@ -445,10 +448,18 @@ module suffix {
   /// what the record's floor allows, and one that did not can land no more.
   action settle: bool = all {
     tenureOpen, askedCut >= 0, tick("settle"), phase' = phase, sameLive, sameRecord, sameBlocks, sameAttempts,
-    sameReach,
+    origin' = origin, ring' = ring, seenFloor' = if (askedLanded) lower(cut, start) else seenFloor,
     lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = start,
-    capacity' = if (askedLanded) settled(allowed((if (cut < start) cut else start) + J)) else capacity,
+    capacity' = if (askedLanded) room(lower(cut, start), durable) else capacity,
     askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
+  }
+  /// An answered publication at `c` moves the start of the tenure's suffix, and the tenure gets the room of that floor.
+  action floorSettles(c: int): bool = {
+    val moved = raisedStart(c, ring == "turns")
+    all {
+      start' = moved, capacity' = room(lower(c, moved), durable), origin' = origin, ring' = ring,
+      seenFloor' = lower(c, moved),
+    }
   }
   /// A capture publishes: the cut is the head with the open block sealed, and the checkpoint is the live set, which
   /// is then durable evidence of the membership at the cut. It runs only with no pass in flight, so no pass
@@ -456,11 +467,9 @@ module suffix {
   /// acknowledged checkpoint (`published`).
   action publish: bool = all {
     Set("serving", "fillsStopped").contains(phase), open.length() == 0, passCut < 0, tick("publish"),
-    askedCut < 0, sameRing,
+    askedCut < 0, sameAttempts, sameAsked, floorSettles(lsnHead),
     phase' = if (phase == "fillsStopped") "published" else phase, closing(not(recorded)),
-    lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = raisedStart(lsnHead, ring == "turns"),
-    capacity' = { val raised = (if (lsnHead < start) lsnHead else start) + J
-      settled(if (ring == "turns" and lsnHead > start) lsnHead + J else allowed(raised)) },
+    lsnHead' = lsnHead, open' = open, reserved' = reserved,
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt.keys().filter(l => l >= lsnHead).mapBy(l => liveAt.get(l)), durableLive' = live, before' = before,
     cut' = lsnHead, base' = live, named' = true, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage,
@@ -485,10 +494,8 @@ module suffix {
   /// planned exit stops fills publishes that exit's checkpoint, whose cut lies ahead of the stop.
   action publishPass: bool = all {
     Set("serving", "fillsStopped").contains(phase), passCut >= 0, tick("publishPass"), phase' = phase,
-    closing(not(recorded)), askedCut < 0, sameRing,
-    lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = raisedStart(passCut, ring == "turns"),
-    capacity' = { val raised = (if (passCut < start) passCut else start) + J
-      settled(if (ring == "turns" and passCut > start) passCut + J else allowed(raised)) },
+    closing(not(recorded)), askedCut < 0, sameAttempts, sameAsked, floorSettles(passCut),
+    lsnHead' = lsnHead, open' = open, reserved' = reserved,
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt.keys().filter(l => l >= passCut).mapBy(l => liveAt.get(l)),
     durableLive' = if (durable > passCut) durableLive else passBase, before' = before,
@@ -560,7 +567,7 @@ module suffix {
     certified' = reserved, liveAt' = Map(), durableLive' = Set(), before' = before, passCut' = -1,
     passBase' = Set(), recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
     supersededIds' = supersededIds, droppedIds' = droppedIds, drainPublished' = false,
-    origin' = reserved, ring' = "once", stray' = Set(), hidden' = Set(),
+    origin' = reserved, ring' = "once", seenFloor' = reserved, stray' = Set(), hidden' = Set(),
     askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
     live' = Set(), ever' = ever, nextId' = nextId, held' = Set(), payload' = payload, sameGhost,
   }
@@ -629,7 +636,7 @@ module suffix {
       tombAt' = if (opens and reserved < capacityNext and not(bare))
         openTombs(if (end > 0) end else last(suffixes).certified) else tombAt,
       lsnHead' = reserved, open' = [], capacity' = capacityNext, start' = reserved,
-      origin' = reserved, ring' = "once", stray' = Set(), hidden' = Set(),
+      origin' = reserved, ring' = "once", seenFloor' = lower(floor, reserved), stray' = Set(), hidden' = Set(),
       askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
       reserved' = if (not(opens)) reserved else if (reserved + RESERVE < capacityNext) reserved + RESERVE else capacityNext,
     }
@@ -952,7 +959,7 @@ module suffixClosed {
     S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
     S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced,
     S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied, S::departed' = S::departed,
-    S::origin' = S::origin, S::ring' = S::ring, S::stray' = S::stray, S::hidden' = S::hidden, S::askedCut' = S::askedCut,
+    S::origin' = S::origin, S::ring' = S::ring, S::seenFloor' = S::seenFloor, S::stray' = S::stray, S::hidden' = S::hidden, S::askedCut' = S::askedCut,
     S::askedBase' = S::askedBase, S::askedRaises' = S::askedRaises, S::askedLanded' = S::askedLanded,
     S::damagedRead' = S::damagedRead, S::cut' = S::cut, S::base' = S::base, S::named' = S::named,
     S::passCut' = S::passCut, S::passBase' = S::passBase, S::liveAt' = S::liveAt,
