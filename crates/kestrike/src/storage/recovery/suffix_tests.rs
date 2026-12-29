@@ -3069,6 +3069,60 @@ fn a_command_carries_the_sealed_blocks_from_the_durable_end_and_its_completion_a
     assert_eq!((log.durable(), log.idle()), (6, true));
 }
 
+#[test]
+fn a_thread_held_to_one_block_a_command_sends_each_sealed_block_alone_and_takes_its_volume_s_run_once_the_hold_is_lifted()
+ {
+    let roomy = SuffixLimits {
+        queue_blocks: 16,
+        ..LIMITS
+    };
+    let mut log = opened((roomy, 40), (0, 40), 0);
+    SuffixLog::hold_runs(1);
+    log.runs(16, 0);
+    sealed_blocks(&mut log, 3);
+    for lsn in 0..3 {
+        let (first, units) = take_run(&mut log, 16).expect("a command of one block");
+        assert_eq!((first, units.len()), (lsn, 1));
+        assert_eq!(command(lsn, &units[0][..]), lsn, "the block names itself");
+        log.written(lsn);
+    }
+    let unheld = std::thread::spawn(move || {
+        let mut log = opened((roomy, 40), (0, 40), 0);
+        log.runs(16, 0);
+        sealed_blocks(&mut log, 3);
+        take_run(&mut log, 16).map(|(first, units)| (first, units.len()))
+    });
+    let unheld = unheld.join().expect("the thread ends");
+    assert_eq!(
+        unheld,
+        Some((0, 3)),
+        "a log on another thread takes its run"
+    );
+    sealed_blocks(&mut log, 3);
+    SuffixLog::hold_runs(2);
+    log.runs(16, 0);
+    let (first, units) = take_run(&mut log, 16).expect("a command of two blocks");
+    assert_eq!((first, units.len()), (3, 2));
+    log.written(3);
+    sealed_blocks(&mut log, 2);
+    SuffixLog::hold_runs(64);
+    log.runs(2, 0);
+    let (first, units) = take_run(&mut log, 16).expect("the volume's run of two");
+    assert_eq!(
+        (first, units.len()),
+        (5, 2),
+        "a hold above the volume's run leaves that run"
+    );
+    log.written(5);
+    sealed_blocks(&mut log, 3);
+    SuffixLog::hold_runs(0);
+    log.runs(16, 0);
+    let (first, units) = take_run(&mut log, 16).expect("the four sealed blocks");
+    assert_eq!((first, units.len()), (7, 4), "the hold is lifted");
+    log.written(7);
+    assert_eq!((log.durable(), log.idle()), (11, true));
+}
+
 /// After a posted error, `take_within` returns the failed command at its original LSN with byte-identical blocks.
 /// `take_within` returns `None` if the share or buffer cannot fit the whole command.
 #[test]

@@ -164,6 +164,12 @@ thread_local! {
     static SEALED_CUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(any(test, feature = "measure"))]
+thread_local! {
+    /// `HELD_RUN` caps blocks per write command on this thread; zero disables the cap.
+    static HELD_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `sealed_cut` returns the cut that the last [`SuffixLog::seal_cut`] on this thread returned.
 #[cfg(test)]
 pub(crate) fn sealed_cut() -> u64 {
@@ -509,7 +515,19 @@ impl SuffixLog {
     }
 
     pub fn runs(&mut self, most: usize, wait_ns: u64) {
+        #[cfg(any(test, feature = "measure"))]
+        let most = match HELD_RUN.get() {
+            0 => most,
+            held => most.min(held),
+        };
         self.run = (most, wait_ns);
+    }
+
+    /// [`runs`](Self::runs) uses the calling thread's latest `hold_runs` value as its per-command block cap; zero
+    /// disables the cap.
+    #[cfg(any(test, feature = "measure"))]
+    pub fn hold_runs(most: usize) {
+        HELD_RUN.set(most);
     }
 
     pub fn ask(&mut self) {
