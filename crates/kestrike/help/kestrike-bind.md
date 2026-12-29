@@ -403,14 +403,16 @@ three arrays share the 1 MiB a tool may print: a device's object takes
 about 500 bytes of it and an IPv6 route's about 125, so about 8,000
 IPv6 routes fit beside a few devices, and a host whose links, IPv6
 routes and IPv6 rules print more refuses each bind with `ip`. A
-bind reads the ENI's neighbor entries as JSON as well: one
-`ip -4 -json -N` process prints the array of `neigh show proxy`, the
-proxy entries of every device and of none, and the array of
-`neigh show dev <name> nud all`. The two arrays share the 1 MiB a tool
-may print, with the entries of addresses no peer routes through and the
-proxy entries of other devices among them: about 13,600 to 15,000
-reachable entries fit, and a host whose two listings print more refuses
-each bind with `neighbors`. A
+bind reads the ENI's neighbor entries as JSON as well: it starts
+`ip -4 -json -N` for each of two listings with that listing's one
+command, for `neigh show proxy`, the proxy entries of every device and
+of none, in two to six runs where the read succeeds, and for
+`neigh show dev <name> nud all` in one run behind them. Each run may
+print 1 MiB, the proxy listing with the proxy entries of other devices
+among them and the ordinary listing with the entries of addresses no
+peer routes through: about 13,600 to 15,000 reachable entries fit the
+ordinary listing, fewer where entries hold more members, and a host
+where either listing prints more refuses each bind with `neighbors`. A
 release's route read asks its `ip` program for the two route listings
 alone and reads the links from a listing of their own. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
