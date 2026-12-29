@@ -1133,6 +1133,21 @@ impl Environment {
     /// [`initialize`](Self::initialize) with a valid configuration returns
     /// `AlreadyInitialized`.
     ///
+    /// THE STOP OF A FUNCTION THAT LEASED NO REGISTRATION IS THE CALLER'S TO
+    /// PROVE: this call reads the count of live registrations and nothing of
+    /// a device. A registration's undo proves the stop of each device that
+    /// leased it. A function the environment was allowed that leased none,
+    /// as each allowed function of a caller that registered nothing, can
+    /// stand enabled by the initialization's probe, and the finalizers give
+    /// back the libraries' memory and end the pins of a ring this
+    /// environment made. So the caller shows each such function stopped
+    /// ahead of this call. The bring-up does at
+    /// [`ReleaseStage::PortStop`](super::bringup::ReleaseStage::PortStop),
+    /// by its stop of the functions the environment was allowed. The
+    /// acceptance mode of `kestrike-soak` states at its step
+    /// (`soak::acceptance::opened`) why its one allowed function stands
+    /// unopened wherever it finishes with nothing registered.
+    ///
     /// # Errors
     ///
     /// - [`Unfinished::Registered`] while a registration made through the
