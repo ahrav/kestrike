@@ -1017,8 +1017,6 @@ fn a_replacement_that_aborts_leaves_the_unreadable_object_to_the_next_tries() {
     settle(&mut dev.volume, &dev.control);
 }
 
-/// A read that fails twice leaves its object's eviction to the maintenance calls, so the storage answers `Now`
-/// while that eviction waits: behind a call that settled, and behind each call whose try a held shard gate refused.
 #[test]
 fn a_maintenance_call_is_due_while_an_eviction_behind_a_failed_read_waits() {
     let storage = storage();
