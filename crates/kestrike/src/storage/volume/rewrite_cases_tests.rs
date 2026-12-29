@@ -22,7 +22,7 @@ use super::ReadStatus;
 use super::authority_tests::Clock;
 use super::read_count_tests::{THREE_UNITS, first_byte, publish, storage};
 use super::rewrite_tests::{
-    Ends, faulted, media, missing, primed, ranges, read_times, report, steps, tokens,
+    Ends, faulted, media, missing, poll, primed, ranges, read_times, report, steps, tokens,
     until_rewrite_out, writes,
 };
 use super::touches::PAGE_TOUCHES;
@@ -427,4 +427,50 @@ fn cold_over<'s, 'a>(
     let (mut volume, control) = attach_under(storage, buffers, media, authority).expect("attach");
     bootstrap(&mut volume, &control);
     Device { volume, control }
+}
+
+#[test]
+fn a_hit_that_times_out_under_its_rewrite_leaves_the_place_held_until_the_terminal() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.rewrite_in_place(true);
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let extent = held_units(&storage, lease.id());
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    let hit = dev.volume.read(lease.duplicate(), 50).unwrap();
+    let mut ends = Ends::default();
+    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+    dev.control.hold(rewrite);
+    poll(&mut dev, 50, &mut ends);
+    assert_eq!(
+        ends.status(hit),
+        Some(ReadStatus::TimedOut),
+        "{:?}",
+        ends.done
+    );
+    drop(lease);
+    storage
+        .invalidate(&key(1), TRIES, &mut budget())
+        .expect("an acknowledged invalidation");
+    for _ in 0..8 {
+        let _ = storage.maintain(&mut generous());
+        poll(&mut dev, 50, &mut ends);
+    }
+    assert!(
+        !units_free(&storage, extent),
+        "the place stays held behind a hit that ended, while its rewrite is out"
+    );
+    dev.control.release(rewrite);
+    for _ in 0..8 {
+        poll(&mut dev, 50, &mut ends);
+        let _ = storage.maintain(&mut generous());
+    }
+    assert!(
+        units_free(&storage, extent),
+        "behind the terminal the place returns"
+    );
+    assert_eq!(report(&dev).rewrites, 2, "the write landed whole");
 }
