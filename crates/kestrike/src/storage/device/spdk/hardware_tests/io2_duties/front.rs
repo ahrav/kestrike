@@ -63,9 +63,10 @@ pub(super) struct Front<'r> {
 
 impl<'r> Front<'r> {
     /// A load: `rows` are the tape's load rows, each a fill, in a closed loop of `flights` flights. A fill that the owner
-    /// refused is sent again, ahead of the next row, until the owner acknowledges it: the owner's log refuses a fill past
-    /// the blocks that its last step made room for, and a pass that a fill meets ahead of the log's opening can refuse it
-    /// as well. A load of more than the owner can hold therefore does not end, and its caller bounds it.
+    /// refused is sent again, ahead of the next row, until the owner acknowledges it. The owner refuses each fill that
+    /// ends between a cold tenure's first Publish and the opening of its log, a stretch that a load meets, and it refuses
+    /// a fill past the blocks that the log's last step made room for. A load of more than the owner can hold therefore
+    /// does not end, and its caller bounds it.
     pub(super) fn load(rows: &'r [Row], objects: Objects<'r>, flights: usize) -> Self {
         Self {
             rows,
