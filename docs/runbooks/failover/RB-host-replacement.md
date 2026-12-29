@@ -763,9 +763,12 @@ For the shard of each role, the named host:
    debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event
    alone. It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
    of two reports of the host from one boot, the second of a later sequence, each with a known
-   `headroom.attachments` gauge and an entry of the volume; the second of two volume listings
-   `detach_settle_us` or more apart that both omit the host's instance on the volume; a survey that reads the
-   shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. A
+   `headroom.attachments` gauge and an entry of the volume; the second of two volume listings that both omit the
+   host's instance on the volume, read by two surveys of the loop whose times stand `detach_settle_us` or more
+   apart; a survey that reads the
+   shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. The
+   loop takes a survey's time once, ahead of the survey's reads, so the two listings themselves can stand closer
+   than `detach_settle_us` where the first survey ran long before it listed the volumes. A
    sighting of the instance on the volume between the two listings, in a whole listing or in the rows that a
    failed listing read, starts that pair again. The replacement step starts it again for the volume, whichever
    host the debt charges: where the step's own read of the volume's attachments shows the instance of the host
