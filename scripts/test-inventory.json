@@ -3165,6 +3165,8 @@
             "failover::zone_loop::tests::unfenced_exit::a_released_created_exit_whose_owner_fences_page_0_behind_the_survey_is_abandoned_as_a_held_loss",
             "failover::zone_loop::tests::unfenced_exit::a_hold_written_while_an_exit_ran_is_released_once_the_exit_is_over_and_the_shard_enrolls_its_standby",
             "failover::zone_loop::tests::unfenced_exit::a_latch_over_an_outlived_receipt_holds_it_only_for_a_caller_that_read_the_volume_lost",
+            "failover::zone_loop::tests::unfenced_exit::no_exit_starts_beside_a_named_standby_and_its_takeover_serves_the_shard",
+            "failover::zone_loop::tests::unfenced_exit::a_standby_named_behind_the_exit_s_start_ends_the_exit_unsealed_and_takes_the_shard_over",
             "failover::zone_loop::tests::replace::a_named_spare_of_a_refused_layout_is_not_flipped_and_is_retired_on_a_foreign_attachment",
             "failover::zone_loop::tests::replace::a_named_spare_that_reads_lost_is_retired_and_replaced",
             "failover::zone_loop::tests::replace::a_named_spare_without_its_own_attachment_alarms_and_takes_no_attach",
