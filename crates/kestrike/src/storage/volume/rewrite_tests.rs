@@ -463,7 +463,7 @@ fn a_one_page_record_a_two_command_record_and_the_kinds_ebs_and_hdd_are_never_re
 }
 
 #[test]
-fn a_slot_invalidated_while_its_rewrite_waits_is_not_written_and_its_hit_completes() {
+fn a_slot_invalidated_while_its_rewrite_waits_is_not_written_and_its_held_hit_ends_with_no_byte() {
     let storage = storage();
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
@@ -485,7 +485,18 @@ fn a_slot_invalidated_while_its_rewrite_waits_is_not_written_and_its_hit_complet
         .expect("an acknowledged invalidation");
     dev.control.release(sent[1]);
     steps(&mut dev, 4, &mut ends);
-    assert!(ends.complete(first, &payload) && ends.complete(open, &payload));
+    assert!(
+        ends.complete(open, &payload),
+        "the read that was out when the key left ends as any read does: {:?}",
+        ends.done
+    );
+    assert_eq!(
+        ends.status(first),
+        Some(ReadStatus::Quiesced),
+        "the hit that was held is not released: {:?}",
+        ends.done
+    );
+    assert!(!ends.bytes.contains_key(&first), "and no byte of it leaves");
     let after = report(&dev);
     assert_eq!(
         after.rewrites, 1,

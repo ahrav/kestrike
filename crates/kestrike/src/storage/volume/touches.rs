@@ -14,7 +14,12 @@ pub(super) const STRETCH: u64 = 1 << 34;
 /// `PAGE_TOUCHES` uses half the slowdown threshold of 28 touches per page; three quarters corresponds to 21 touches per page.
 pub(super) const PAGE_TOUCHES: u32 = 14;
 
-pub(super) const MOST: u16 = (1 << 15) - 1;
+pub(super) const MOST: u16 = (1 << 15) - 2;
+
+const COUNT: u16 = (1 << 15) - 1;
+
+/// After a failed or quarantined rewrite, the slot holds `SPENT` until a fill lays it again.
+const SPENT: u16 = COUNT;
 
 /// Rewrite eligibility requires a volume's reads to average at least `HIT_BYTES` per block touch. Each read counts every block it crosses, including blocks touched by earlier reads.
 pub(super) const HIT_BYTES: u64 = 7_500;
@@ -40,6 +45,7 @@ pub struct ReadCount {
     pub rewritten_bytes: u64,
     pub given_up: u64,
     pub failed: u64,
+    pub rewrites_abandoned: u64,
     /// Blocks touched before this tenure: `Some(0)` if the tenure started with an empty index; `None` if a warm load left the count unknown.
     pub earlier: Option<u64>,
 }
@@ -55,6 +61,7 @@ pub(super) struct Touches {
     rewritten_bytes: u64,
     given_up: u64,
     failed: u64,
+    abandoned: u64,
     warm: bool,
 }
 
@@ -77,6 +84,7 @@ impl Touches {
             rewritten_bytes: 0,
             given_up: 0,
             failed: 0,
+            abandoned: 0,
             warm: false,
         }
     }
@@ -100,7 +108,11 @@ impl Touches {
         let Some(word) = self.slots.get_mut(slot) else {
             return false;
         };
-        let count = u64::from(*word & MOST)
+        if *word & COUNT == SPENT {
+            self.past_bar += 1;
+            return false;
+        }
+        let count = u64::from(*word & COUNT)
             .saturating_add(crossed)
             .min(u64::from(MOST)) as u16;
         *word = (*word & FIRST) | count;
@@ -116,8 +128,10 @@ impl Touches {
         whole: bool,
         len: u32,
     ) -> bool {
-        let at_bar = (self.slots.get(slot))
-            .is_some_and(|word| (word & MOST) >= first_bar(*word, slot, units, session));
+        let at_bar = (self.slots.get(slot)).is_some_and(|word| {
+            let count = word & COUNT;
+            count != SPENT && count >= first_bar(*word, slot, units, session)
+        });
         at_bar && whole && len > UNIT && self.eligible()
     }
 
@@ -138,7 +152,11 @@ impl Touches {
     }
 
     pub(super) fn rewritten(&mut self, slot: usize, len: u32) {
-        if let Some(word) = self.slots.get_mut(slot) {
+        if let Some(word) = self
+            .slots
+            .get_mut(slot)
+            .filter(|word| **word & COUNT != SPENT)
+        {
             *word = 0;
         }
         self.rewrites += 1;
@@ -149,16 +167,32 @@ impl Touches {
         self.given_up += 1;
     }
 
-    pub(super) fn failed(&mut self) {
+    pub(super) fn failed(&mut self, slot: usize) {
         self.failed += 1;
+        self.spend(slot);
+    }
+
+    pub(super) fn abandoned(&mut self, slot: usize) {
+        self.abandoned += 1;
+        self.spend(slot);
+    }
+
+    fn spend(&mut self, slot: usize) {
+        if let Some(word) = self.slots.get_mut(slot) {
+            *word = (*word & FIRST) | SPENT;
+        }
     }
 
     pub(super) fn set_back(&mut self, slot: usize, units: u32, session: u64) {
-        let Some(word) = self.slots.get_mut(slot) else {
+        let Some(word) = self
+            .slots
+            .get_mut(slot)
+            .filter(|word| **word & COUNT != SPENT)
+        else {
             return;
         };
         let back = first_bar(*word, slot, units, session).saturating_sub((bar(units) / 8).max(1));
-        *word = (*word & FIRST) | (*word & MOST).min(back);
+        *word = (*word & FIRST) | (*word & COUNT).min(back);
     }
 
     pub(super) fn loaded(&mut self) {
@@ -167,7 +201,7 @@ impl Touches {
 
     #[cfg(test)]
     pub(super) fn count(&self, slot: usize) -> u16 {
-        self.slots[slot] & MOST
+        self.slots[slot] & COUNT
     }
 
     pub(super) fn report(&self) -> ReadCount {
@@ -182,6 +216,7 @@ impl Touches {
             rewritten_bytes: self.rewritten_bytes,
             given_up: self.given_up,
             failed: self.failed,
+            rewrites_abandoned: self.abandoned,
             earlier: (!self.warm).then_some(0),
         }
     }
