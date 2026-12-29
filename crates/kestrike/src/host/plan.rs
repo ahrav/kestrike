@@ -891,7 +891,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             copy_bytes: ((batch + 1) * FRAGMENT_LEN) as usize,
             publish_tries: 4,
             publish_work: 1 << 12,
-            ahead: 0,
+            ahead: 1,
         },
         follow: FollowConfig {
             followers: 0,
