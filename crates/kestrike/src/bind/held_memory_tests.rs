@@ -695,6 +695,17 @@ fn a_range_s_files_go_back_behind_the_drive_s_close_alone_and_then_with_every_ra
     );
 }
 
+/// An owner of a range ends and starts again inside one process, whose drive stays open.
+#[test]
+fn a_range_s_next_tenure_maps_its_arena_while_the_earlier_tenure_s_file_stands() {
+    let place = Place::new();
+    let held = ranges(&place, 2);
+    let range = held.range(0).unwrap();
+    assert_eq!(range.clear_behind(true).unwrap(), None, "it ended well");
+    let again = range.directory().unwrap().mapped("arena", 4096, |_| Ok(()));
+    assert_eq!(again, Ok(()), "the next tenure of the range maps an arena");
+}
+
 #[test]
 fn a_drive_whose_close_was_kept_leaves_every_range_s_files_under_their_locks() {
     let place = Place::new();

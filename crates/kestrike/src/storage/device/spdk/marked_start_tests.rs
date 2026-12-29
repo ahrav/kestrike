@@ -978,6 +978,36 @@ fn wired(place: &Place) {
     stated(place, Place::bound());
 }
 
+/// The record of `owner.<k>` names the owner's network function alone, and the drive's record names none. The
+/// controller's certificate shows nothing of a function that can still write an owner's arena.
+#[test]
+fn a_lift_keeps_the_ranges_files_while_an_owner_s_network_function_has_no_certificate() {
+    let place = Place::new("0000:c9:15.0");
+    place.killed();
+    for (k, bdf) in [ENI, "0000:00:07.0"].into_iter().enumerate() {
+        let state = place.rig.setup.state.join(format!("owner.{k}"));
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut record = place.rig.setup.lock.mappings().unwrap();
+        let mut function = crate::bind::mappings_tests::eni(1);
+        function.eni.bdf = bdf.to_owned();
+        (record.nvme, record.eni) = (None, Some(function));
+        (record.marks.nvme, record.marks.eni) = (None, Place::bound());
+        record.write(&state.join("mappings")).unwrap();
+        fs::write(state.join(NAME), &place.boot).unwrap();
+    }
+    let start = place.held_by_range(2);
+    let double = Double::over(Scene::killed());
+    let left = read(&place, &double, place.shown(), Place::bound());
+    for range in ["owner.0", "owner.1"] {
+        assert_eq!(
+            names(&start.join(range)),
+            ["arena"],
+            "{range}: no certificate names its owner's network function: {left:?}"
+        );
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Pair {
     refused: Refused,
