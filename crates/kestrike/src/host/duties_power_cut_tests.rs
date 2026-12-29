@@ -4696,6 +4696,48 @@ fn a_takeover_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
     });
 }
 
+#[test]
+fn a_slot_of_a_later_version_keeps_its_checkpoint_beside_a_journal_whose_damage_drops_one_of_this_version()
+ {
+    use crate::storage::warm_sim::SuffixRecord;
+    crate::storage::warm_sim::STATES_PAIR.set(true);
+    for ahead in [false, true] {
+        crate::host::serve::tests::inline(|| {
+            let malformed = |replace, _: &[_]| {
+                let SuffixRecord::Replace {
+                    old,
+                    cause,
+                    mut new,
+                } = replace
+                else {
+                    panic!("{replace:?}");
+                };
+                (new.deadline_ns, new.lifetime_ms) = (1, 0);
+                vec![SuffixRecord::Replace { old, cause, new }]
+            };
+            let (store, media, _) =
+                crate::host::serve::tests::warm_volume_holding((1, 1), false, malformed);
+            if ahead {
+                later(&store, &media);
+            }
+            let before = media.borrow().clone();
+            let again = reopened(&store, &media, (false, &Start::Owner));
+            let cause = if ahead { "Later" } else { "Saved" };
+            let named = format!("LoadRefusal::StaleWrite cause={cause};");
+            assert!(
+                again.refused && again.text.contains(&named),
+                "{}",
+                again.text
+            );
+            assert_eq!(again.dropped, !ahead, "{}", again.text);
+            if ahead {
+                assert!(stored_record(&store).checkpoint.is_some());
+                assert!(*media.borrow() == before, "a held start wrote the volume");
+            }
+        });
+    }
+}
+
 #[path = "duties_replacement_tests.rs"]
 mod replacement_tests;
 
