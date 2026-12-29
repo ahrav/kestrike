@@ -1287,10 +1287,20 @@ fn said_with_kind<T>(answer: Result<T, BootMarkRefusal>) -> String {
 /// directory's read first. A look by device and inode alone fails both rows: it reads no mount, answers that
 /// the mark stands and leaves the scripted failure unspent. A look that takes two missing mount IDs for one
 /// mount fails the second. A lay that hands the refusal on under another kind of error fails both, and so
-/// does a lay that refuses and leaves its mark.
+/// does a lay that refuses and leaves its mark. Where the comparison is scripted to answer two different
+/// mount IDs, the lay refuses at its look as an entry on another mount, with those IDs, reaches no step of a
+/// removal, and the laid entry stands at the name. That row rests on a scripted answer of the comparison and
+/// binds no file. A lay that runs its cleanup there fails it: the cleanup looks by device and inode, finds
+/// the laid file and removes it. Two rows act behind the look's pin of the name. Where the look pins another
+/// writer's file and the laid file is back at the name behind that pin, the lay refuses as `Displaced`,
+/// removes the mark it laid by a removal's own steps, and the boot's next start is admitted: a lay that makes
+/// no cleanup behind `Displaced` leaves its mark and fails the row. Where the mark is unlinked behind the
+/// pin, the laid file has no link left at the comparison, the lay refuses as `Displaced`, and its cleanup
+/// finds a name that links nothing: a look that holds no link count answers that the mark stands and fails
+/// the row.
 #[test]
 fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync() {
-    use super::held_directory::{UNREAD, UNREPORTED};
+    use super::held_directory::{MOUNTED, PINNED, UNREAD, UNREPORTED};
     let state = State::new();
     let mark = state.mark();
     let taken = at_step(RecordStep::DirectorySync, 1, move || {
@@ -1347,6 +1357,62 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
         assert_eq!(steps(&reached), [&LAY[..], &REMOVAL[..]].concat(), "{why}");
         assert_eq!(state.entries(), [], "{why}");
     }
+
+    let state = State::new();
+    let elsewhere = at_step(RecordStep::DirectorySync, 1, || MOUNTED.set(Some((7, 3))));
+    let (laid, reached) = scripted_run(&[], elsewhere, || state.lock.lay_boot_mark(BOOT));
+    let left = MOUNTED.take().is_some();
+    let on_another = format!(
+        "InvalidData: {MARK}: look: the file {MARK} stands on another mount (mount ID 7) than its directory \
+         (mount ID 3)"
+    );
+    assert_eq!(
+        (said_with_kind(laid), left),
+        (on_another, false),
+        "the answer, and whether the scripted answer of the comparison was left"
+    );
+    assert_eq!(steps(&reached), LAY, "no step of a removal");
+    let laid = inode(&state.mark());
+    assert_eq!(
+        state.entries(),
+        [(MARK.to_owned(), laid, Some(BOOT.as_bytes().to_vec()))],
+        "the laid entry stands at the name"
+    );
+
+    let state = State::new();
+    let (mark, saved) = (state.mark(), state.dir.join("saved"));
+    let returned = at_step(RecordStep::DirectorySync, 1, move || {
+        fs::rename(&mark, &saved).unwrap();
+        fs::write(&mark, BOOT).unwrap();
+        let (saved, mark) = (saved.clone(), mark.clone());
+        PINNED.set(Some(Box::new(move || fs::rename(&saved, &mark).unwrap())));
+    });
+    let (laid, reached) = scripted_run(&[], returned, || state.lock.lay_boot_mark(BOOT));
+    let left = PINNED.take().is_some();
+    assert_eq!(
+        (told(laid).as_str(), left),
+        ("Displaced", false),
+        "the answer, and whether the action behind the pin was left"
+    );
+    assert_eq!(steps(&reached), [&LAY[..], &REMOVAL[..]].concat());
+    assert_eq!(state.entries(), [], "the laid mark is removed");
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok");
+
+    let state = State::new();
+    let mark = state.mark();
+    let unlinked = at_step(RecordStep::DirectorySync, 1, move || {
+        let mark = mark.clone();
+        PINNED.set(Some(Box::new(move || fs::remove_file(&mark).unwrap())));
+    });
+    let (laid, reached) = scripted_run(&[], unlinked, || state.lock.lay_boot_mark(BOOT));
+    let left = PINNED.take().is_some();
+    assert_eq!(
+        (told(laid).as_str(), left),
+        ("Displaced", false),
+        "the answer, and whether the action behind the pin was left"
+    );
+    assert_eq!(steps(&reached), [&LAY[..], &unlaid[..]].concat());
+    assert_eq!(state.entries(), [], "no entry is left");
 }
 
 /// The name the case of a covered lay moves the laid entry to: no name of the form a removal sets the mark
