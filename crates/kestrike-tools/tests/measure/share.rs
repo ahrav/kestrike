@@ -956,27 +956,55 @@ fn a_pair_whose_clock_alone_reads_untrusted_does_not_refuse_the_series() {
     }));
 }
 
+fn cut_early(text: String) -> String {
+    let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
+    let own = "\"refusal\": {\"word\": \"apart\", \"reason\": \"made\"}";
+    let text = swapped(text, "\"refusal\": null", own);
+    swapped(text, "\"clock\": \"trusted\"", "\"clock\": null")
+}
+
 #[test]
 fn a_run_cut_early_with_no_clock_leaves_the_untrusted_sides_builds_compared() {
     let clocks: Edit = |name, text| match name.split_once('-') {
-        Some(("cache", "3")) => {
-            let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
-            let own = "\"refusal\": {\"word\": \"apart\", \"reason\": \"made\"}";
-            let text = swapped(text, "\"refusal\": null", own);
-            swapped(text, "\"clock\": \"trusted\"", "\"clock\": null")
-        }
+        Some(("cache", "3")) => cut_early(text),
         Some(("cache", at)) if !at.starts_with("state") => {
             let own = "\"clock\": \"segment-untrusted\"";
             let text = swapped(text, "\"clock\": \"trusted\"", own);
             match at {
-                "5" => swapped(text, "\"pairs\": 2", "\"pairs\": 1"),
+                "5" => swapped(
+                    text,
+                    "\"pairs_requested\": 2, \"pairs\": 2",
+                    "\"pairs_requested\": 1, \"pairs\": 1",
+                ),
                 _ => text,
             }
         }
         _ => text,
     };
-    let reasons = ["the settings differ in queue pairs: "];
+    let reasons = ["the settings differ in queue pairs asked: "];
     refused("unlike", &reasons, &edited("hit", "half", clocks));
+}
+
+#[test]
+fn a_refusal_that_holds_a_record_s_line_feed_and_control_character_is_one_escaped_line() {
+    let word: Edit = |name, text| match name {
+        "raw-state-3" => swapped(
+            text,
+            "\"word\": \"condition\"",
+            "\"word\": \"con\\ndition\\u0007\"",
+        ),
+        _ => text,
+    };
+    let (code, out, err, record) = Case::new(&edited("hit", "half", word)).run();
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    let line = "raw-state-3 is of the word con\\ndition\\x07 and not condition\n";
+    assert!(err.starts_with("measure-host: unread: "), "{err:?}");
+    assert!(err.ends_with(line), "{err:?}");
+    let controls = err.chars().filter(|code| code.is_control()).count();
+    assert_eq!(controls, 1, "{err:?}");
+    let reason = said(&record, "refusal.reason");
+    let read = "raw-state-3 is of the word con\ndition\u{7} and not condition";
+    assert!(reason.ends_with(read), "{reason:?}");
 }
 
 #[test]
@@ -1289,36 +1317,129 @@ fn a_length_or_a_cutoff_of_two_forms_and_rungs_that_count_other_seconds_are_unre
 
 #[test]
 fn a_ceiling_point_s_payload_rate_that_its_rungs_do_not_sum_to_is_unread() {
+    fn apart(text: String) -> String {
+        let rung = "\"bytes_per_s\": 6553600000, \"payload_bytes_per_s\": 6553600000";
+        let device = "\"bytes_per_s\": 7000000000, \"payload_bytes_per_s\": 6553600000";
+        swapped(
+            swapped(text, rung, device),
+            "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\": 13107200000",
+            "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\": 14000000000",
+        )
+    }
+    let whole: Edit = |name, text| match name {
+        "ceiling-point" => apart(text),
+        _ => text,
+    };
+    let record = judged(&two("hit", "saturation", whole));
+    stated(&record, &[("series.0.ceiling_bytes_per_s", "13107200000")]);
     let point: Edit = |name, text| match name {
         "ceiling-point" => swapped(
-            text,
+            apart(text),
             "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\"",
-            "\"payload_bytes_per_s\": 26214400000, \"bytes_per_s\"",
+            "\"payload_bytes_per_s\": 14000000000, \"bytes_per_s\"",
         ),
         _ => text,
     };
     let reasons = [
         "ceiling-point gives 13107200000 payload bytes a second over its rungs",
-        "26214400000 settled",
+        "14000000000 settled",
     ];
     refused("unread", &reasons, &two("hit", "saturation", point));
 }
 
 #[test]
 fn a_sweep_s_ceiling_that_its_held_rung_did_not_give_is_unread() {
+    fn longer(text: String) -> String {
+        swapped(
+            text,
+            "\"payload_bytes_per_s\": 6553600000}]}]",
+            "\"payload_bytes_per_s\": 6553600000}, {\"road\": \"kernel\", \
+             \"serial\": \"DRIVE0\", \"load_ahead_s\": 40, \"depth\": 64, \"queues\": 2, \
+             \"payload_bytes_per_s\": 7000000000}]}]",
+        )
+    }
+    let held: Edit = |name, text| match name {
+        "sweep-0" => longer(text),
+        _ => text,
+    };
+    let record = judged(&edited("hit", "saturation", held));
+    stated(&record, &[("series.0.ceiling_bytes_per_s", "6553600000")]);
     let sweep: Edit = |name, text| match name {
         "sweep-0" => swapped(
-            text,
+            longer(text),
             "\"ceiling\": {\"payload_bytes_per_s\": 6553600000}",
-            "\"ceiling\": {\"payload_bytes_per_s\": 13107200000}",
+            "\"ceiling\": {\"payload_bytes_per_s\": 7000000000}",
         ),
         _ => text,
     };
     let reasons = [
-        "sweep-0: its random-read climb states a ceiling of 13107200000",
+        "sweep-0: its random-read climb states a ceiling of 7000000000",
         "its held rung gave 6553600000",
     ];
     refused("unread", &reasons, &edited("hit", "saturation", sweep));
+}
+
+#[test]
+fn a_ceiling_of_other_sizes_than_the_series_workload_is_unlike_though_each_cache_side_was_cut() {
+    let other: Edit = |name, text| match name.split_once('-') {
+        None if name == "sizes" => {
+            let text = swapped(
+                text,
+                "\"object_bytes\": [65536]",
+                "\"object_bytes\": [4096]",
+            );
+            swapped(
+                text,
+                "\"large_object_bytes\": 65536",
+                "\"large_object_bytes\": 4096",
+            )
+        }
+        Some(("cache", at)) if !at.starts_with("state") => cut_early(text),
+        _ => text,
+    };
+    let reasons = [
+        "the settings differ in sizes: the series has",
+        "sizes: objects of [65536] bytes at weights [1], the large of 65536",
+        "sizes: objects of [4096] bytes at weights [1], the large of 4096",
+    ];
+    refused("unlike", &reasons, &edited("hit", "saturation", other));
+}
+
+#[test]
+fn a_sweep_of_another_workload_s_sizes_is_unlike_its_series_though_every_side_was_cut() {
+    fn cut(name: &str, text: String) -> String {
+        match name.split_once('-') {
+            Some((_, at)) if at.starts_with("state") => text,
+            Some(("cache", _)) => cut_early(text),
+            Some(("raw", _)) => {
+                let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
+                swapped(text, "\"refusal\": null", "\"refusal\": \"made\"")
+            }
+            _ => text,
+        }
+    }
+    let record = judged(&edited("hit", "saturation", cut));
+    stated(&record, &[("series.0.ceiling_bytes_per_s", "6553600000")]);
+    let other: Edit = |name, text| match name {
+        "sweep-0" => {
+            let own = "\"workload_sha256\": \"";
+            let (ahead, behind) = text.split_once(own).expect("the split");
+            let (_, behind) = behind.split_once('"').expect("the digest's end");
+            let digest = sha256::hex(b"a workload of other sizes");
+            format!("{ahead}{own}{digest}\"{behind}")
+        }
+        _ => cut(name, text),
+    };
+    let climbed = format!(
+        "sizes: the sizes of the workload {}",
+        sha256::hex(b"a workload of other sizes")
+    );
+    let reasons = [
+        "the settings differ in sizes: the series has",
+        "sizes: objects of [65536] bytes at weights [1], the large of 65536",
+        &climbed,
+    ];
+    refused("unlike", &reasons, &edited("hit", "saturation", other));
 }
 
 #[test]
