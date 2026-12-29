@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::inputs::Reader;
 use super::ops::{BLOCK, Class, Compare, Op, Pool, VERSIONS, key_bytes};
+use super::phases::{Step, released};
 use super::timed::Row;
 use crate::net::Status;
 
@@ -297,6 +298,20 @@ impl Load {
         })
     }
 
+    pub(super) fn youngest(mut self, keys: u64) -> Result<Self, String> {
+        let from = usize::try_from(keys).ok().filter(|&keys| keys > 0);
+        let from = from.and_then(|keys| self.standing.len().checked_sub(keys));
+        let from = from.ok_or("the load: the youngest keys count none or more than are laid")?;
+        let mut young: Vec<u64> = self.standing[from..].iter().map(|row| row.key).collect();
+        young.sort_unstable();
+        self.asked
+            .retain(|row| young.binary_search(&row.key).is_ok());
+        if self.asked.is_empty() {
+            return Err("the load: no get asks one of the youngest keys".to_owned());
+        }
+        Ok(self)
+    }
+
     pub(super) fn classes(&self) -> &[Class] {
         &self.classes
     }
@@ -381,6 +396,12 @@ impl Load {
             Ask::Mix { pace, sends, lead } => ("mix", pace, Some(lead), sends),
             Ask::Given { name, sends } => (name, Pace::Given, Some(0), sends.len() as u64),
         };
+        let worded = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
+        if !(1..=32).contains(&name.len()) || !name.bytes().all(worded) {
+            return Err(
+                "the load: a phase's name holds 1 to 32 of a to z, 0 to 9 and -".to_owned(),
+            );
+        }
         let total = lead.and_then(|lead| lead.checked_add(counted));
         let total = total.filter(|&total| counted > 0 && total <= SENDS_MOST);
         let (Some(lead), Some(total)) = (lead, total) else {
@@ -565,12 +586,44 @@ pub(super) struct Stated {
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
     pub(super) fills_offered: u64,
+    pub(super) hits_asked: u64,
     pub(super) gets: Vec<Times>,
     pub(super) fills: Vec<Times>,
     pub(super) fills_from_data: Vec<Times>,
     pub(super) fills_own: Vec<Times>,
     pub(super) most: (u32, u32, u32),
     pub(super) failed: Option<String>,
+    keeps: bool,
+    rows: Vec<u8>,
+    pub(super) begin: Option<u64>,
+    pub(super) end: Option<u64>,
+    pub(super) answers: Option<(String, u64)>,
+}
+
+pub(super) const ROW: usize = 48;
+
+fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
+    let (kind, code) = match answer.end_kind {
+        End::Hit => (0, 0),
+        End::Miss => (1, 0),
+        End::Stored => (2, 0),
+        End::Refused(code) => (3, code),
+        End::Unanswered => (4, 0),
+        End::Unlike => (5, 0),
+    };
+    let key = send.key.last_chunk::<8>();
+    let key = key.map_or(0, |bytes| u64::from_be_bytes(*bytes));
+    let due = begin.saturating_add(send.at);
+    let words = [due, answer.sent, answer.first_data, answer.end, key];
+    let mut row = [0; ROW];
+    for (at, word) in words.into_iter().enumerate() {
+        row[at * 8..][..8].copy_from_slice(&word.to_le_bytes());
+    }
+    let own = u32::try_from(answer.own).unwrap_or(u32::MAX);
+    row[40..44].copy_from_slice(&own.to_le_bytes());
+    let fill = u8::from(send.op == Op::Fill);
+    row[44..].copy_from_slice(&[send.class, fill, kind, code]);
+    row
 }
 
 impl Stated {
@@ -589,13 +642,35 @@ impl Stated {
             unanswered: 0,
             unlike: 0,
             fills_offered: 0,
+            hits_asked: 0,
             gets: vec![Times::default(); classes],
             fills: vec![Times::default(); classes],
             fills_from_data: vec![Times::default(); classes],
             fills_own: vec![Times::default(); classes],
             most: (0, 0, 0),
             failed: None,
+            keeps: false,
+            rows: Vec::new(),
+            begin: None,
+            end: None,
+            answers: None,
         }
+    }
+
+    pub(super) fn keeping(self) -> Self {
+        Self {
+            keeps: true,
+            ..self
+        }
+    }
+
+    pub(super) fn publish(&mut self, dir: &std::path::Path, index: u32) -> Result<(), String> {
+        let file = format!("cell-answers-{index}-{}", self.name);
+        let rows = std::mem::take(&mut self.rows);
+        let written = super::state::publish(dir, &file, &rows);
+        written.map_err(|error| format!("{file}: {:?}", error.kind()))?;
+        self.answers = Some((file, (rows.len() / ROW) as u64));
+        Ok(())
     }
 
     fn fail(&mut self, why: impl FnOnce() -> String) {
@@ -604,7 +679,14 @@ impl Stated {
         }
     }
 
-    pub(super) fn count(&mut self, sends: &[Planned], lead: usize, begin: u64, answers: &[Answer]) {
+    pub(super) fn count(
+        &mut self,
+        sends: &[Planned],
+        lead: usize,
+        begin: u64,
+        answers: &[Answer],
+        again: bool,
+    ) {
         if answers.len() != sends.len() {
             let (answered, sent) = (answers.len(), sends.len());
             self.fail(|| format!("the peer answered {answered} of {sent} sends"));
@@ -612,6 +694,17 @@ impl Stated {
         }
         let paced = self.pace != Pace::Closed;
         self.lead = (self.lead).saturating_add(lead.min(sends.len()) as u64);
+        self.begin.get_or_insert(begin);
+        self.end = self.end.max(answers.iter().map(|answer| answer.end).max());
+        if self.keeps {
+            if self.rows.try_reserve(ROW * sends.len()).is_err() {
+                self.fail(|| "no memory for the answers' rows".to_owned());
+                return;
+            }
+            for (send, answer) in sends.iter().zip(answers) {
+                self.rows.extend_from_slice(&row(begin, send, answer));
+            }
+        }
         for (index, (send, answer)) in sends.iter().zip(answers).enumerate() {
             let class = usize::from(send.class);
             let (fill, began) = (send.op == Op::Fill, answer.sent != 0);
@@ -627,6 +720,9 @@ impl Stated {
             if !said || !timely || ahead || !known {
                 self.fail(|| format!("the peer's answer to send {index} contradicts the send"));
                 continue;
+            }
+            if answer.end_kind == End::Hit {
+                self.hits_asked = (self.hits_asked).saturating_add(u64::from(send.body.1));
             }
             let failing = match answer.end_kind {
                 End::Unanswered => Some("had no answer".to_owned()),
@@ -667,7 +763,14 @@ impl Stated {
                 {
                     self.missed += 1;
                 }
-                End::Refused(code) => *self.refused.entry(code).or_default() += 1,
+                End::Refused(code) => {
+                    *self.refused.entry(code).or_default() += 1;
+                    if fill && !again {
+                        self.fail(|| {
+                            format!("send {index}, a counted fill, was refused {}", reason(code))
+                        });
+                    }
+                }
                 End::Unanswered => self.unanswered += 1,
                 End::Unlike => self.unlike += 1,
             }
@@ -686,12 +789,20 @@ impl Stated {
         }
     }
 
-    pub(super) fn json(&mut self, drive_seconds: Value, owner_refused: Value) -> Value {
+    pub(super) fn json(&mut self, told: Told) -> Value {
+        let Told {
+            owner_refused,
+            hashed: (tag, crc),
+            work: (busy, own),
+            index,
+        } = told;
+        let asked = self.hits_asked;
         let refused: Map<String, Value> = (self.refused.iter())
             .map(|(&code, &count)| (reason(code), json!(count)))
             .collect();
         let mut stated = json!({
             "phase": self.name,
+            "index": index,
             "pace": self.pace.word(),
             "lead": self.lead,
             "offered": self.offered,
@@ -700,6 +811,7 @@ impl Stated {
             "missed": self.missed,
             "refused": refused,
             "owner_refused": owner_refused,
+            "hashed": {"owner": {"tag": tag, "crc": crc}, "asked": {"tag": asked, "crc": asked}},
             "late": self.late,
             "copied": self.copied,
             "fills_offered": self.fills_offered,
@@ -710,14 +822,27 @@ impl Stated {
             "fills_from_data": quantiles(&mut self.fills_from_data),
             "fills_own": quantiles(&mut self.fills_own),
             "in_flight_most": {"gets": self.most.0, "puts": self.most.1, "small_puts": self.most.2},
-            "drive_seconds": drive_seconds,
             "failed": self.failed,
         });
         if let Some((rate, _)) = self.pace.even() {
             stated["stated_rate"] = json!(rate);
         }
+        stated["thread"] = json!({"busy_ns": busy, "own_ns": own});
+        if let Some((begin, end)) = self.begin.zip(self.end) {
+            (stated["begin_ns"], stated["end_ns"]) = (json!(begin), json!(end));
+        }
+        if let Some((file, rows)) = &self.answers {
+            stated["answers"] = json!({"file": file, "rows": rows, "begin_ns": self.begin});
+        }
         stated
     }
+}
+
+pub(super) struct Told {
+    pub(super) owner_refused: Value,
+    pub(super) hashed: (u64, u64),
+    pub(super) work: (u64, u64),
+    pub(super) index: usize,
 }
 
 const OWNER_SAYS: [(&str, &str); 3] = [
@@ -768,6 +893,21 @@ impl Said {
     }
 }
 
+/// `listed` accepts a list whose entries each hold three values, a number or null, and a byte count.
+fn listed(seconds: &Value) -> bool {
+    let read = |second: &Value| {
+        let members = second.as_array().map(Vec::as_slice);
+        let Some([least, at_drive, gaps, bytes]) = members else {
+            return false;
+        };
+        let stated = |value: &Value| value.is_null() || value.is_u64();
+        [least, at_drive, gaps].into_iter().all(stated) && bytes.is_u64()
+    };
+    seconds
+        .as_array()
+        .is_some_and(|seconds| seconds.iter().all(read))
+}
+
 pub(super) fn record(
     base: Map<String, Value>,
     said: &Said,
@@ -797,10 +937,20 @@ pub(super) fn record(
         entries.ok_or_else(|| format!("the owner's report states no {name} for each phase"))
     };
     let (seconds, refused) = (phased("drive_seconds")?, phased("owner_refused")?);
-    if !seconds.iter().all(Value::is_array) || !stated.get("store_ms").is_some_and(Value::is_u64) {
+    let count = |entry: &Value, name: &str| entry.get(name).and_then(Value::as_u64);
+    let hashed = phased("hits_hashed")?.iter();
+    let hashed: Option<Vec<(u64, u64)>> = hashed
+        .map(|entry| count(entry, "tag").zip(count(entry, "crc")))
+        .collect();
+    let hashed = hashed.ok_or("the owner's report states no tag and crc in hits_hashed")?;
+    let work = phased("phase_work")?.iter();
+    let work: Option<Vec<(u64, u64)>> = work
+        .map(|entry| count(entry, "busy_ns").zip(count(entry, "own_ns")))
+        .collect();
+    let work = work.ok_or("the owner's report states no busy_ns and own_ns in phase_work")?;
+    if !seconds.iter().all(listed) || !stated.get("store_ms").is_some_and(Value::is_u64) {
         return Err(
-            "the owner's report states no number at store_ms or no list in drive_seconds"
-                .to_owned(),
+            "the owner's report states no number at store_ms, or no list of seconds in drive_seconds".to_owned(),
         );
     }
     if !refused.iter().all(Value::is_object) {
@@ -821,15 +971,35 @@ pub(super) fn record(
     {
         return Err("the owner's report states a selected that its counts contradict".to_owned());
     }
+    for (phase, &(tag, crc)) in phases.iter_mut().zip(&hashed) {
+        let asked = phase.hits_asked;
+        if tag < asked || crc < asked {
+            phase.fail(|| {
+                format!("the owner hashed {tag} bytes and summed {crc} of the {asked} that the phase's hits ask")
+            });
+        }
+    }
     let failed = phases.iter().any(|phase| phase.failed.is_some());
-    let phases: Vec<Value> = (phases.iter_mut().zip(seconds).zip(refused))
-        .map(|((phase, seconds), refused)| phase.json(seconds.clone(), refused.clone()))
+    let named = (phases.iter().zip(seconds).enumerate())
+        .map(|(at, (phase, seconds))| (format!("{}-{}", at + 1, phase.name), seconds.clone()));
+    let drive_seconds: Map<String, Value> = named.collect();
+    let told = (refused.iter().zip(hashed).zip(work).enumerate()).map(
+        |(at, ((refused, hashed), work))| Told {
+            owner_refused: refused.clone(),
+            hashed,
+            work,
+            index: at + 1,
+        },
+    );
+    let phases: Vec<Value> = (phases.iter_mut().zip(told))
+        .map(|(phase, told)| phase.json(told))
         .collect();
     let mut record = base;
     let beside = said.beside_release.clone();
     let own = [
         ("selected", json!(selected)),
         ("phases", json!(phases)),
+        ("drive_seconds", json!(drive_seconds)),
         (
             "generator",
             json!({"share_ppm": 0, "threads": "the peer's"}),
@@ -847,7 +1017,7 @@ pub(super) fn record(
         .filter(|(name, _)| {
             !matches!(
                 name.as_str(),
-                "selected" | "drive_seconds" | "owner_refused"
+                "selected" | "drive_seconds" | "owner_refused" | "hits_hashed" | "phase_work"
             )
         })
         .map(|(name, member)| (name.as_str(), member.clone()));
@@ -909,14 +1079,56 @@ impl Waits<'_> {
     }
 }
 
-fn again(sends: &[Planned], answers: &[Answer]) -> Vec<Planned> {
-    let refused = |(_, answer): &(&Planned, &Answer)| matches!(answer.end_kind, End::Refused(_));
+fn refused_of(sends: &[Planned], answers: &[Answer]) -> Vec<Planned> {
+    let refused = |(send, answer): &(&Planned, &Answer)| {
+        send.op == Op::Fill && matches!(answer.end_kind, End::Refused(_))
+    };
     (sends.iter().zip(answers).filter(refused))
         .map(|(send, _)| Planned { at: 0, ..*send })
         .collect()
 }
 
-type Ended<'e> = &'e dyn Fn() -> Result<(), String>;
+pub(super) type Ended<'e> = &'e dyn Fn() -> Result<(), String>;
+
+fn rounds(
+    (peer, ended, waits): (&mut impl Peer, Ended<'_>, &Waits<'_>),
+    stated: &mut Stated,
+    (mut sends, mut lead): (Vec<Planned>, usize),
+    again: bool,
+) -> Result<(), String> {
+    let uncounted = lead >= sends.len();
+    let mut answers = Vec::new();
+    for round in 1..=LAY_ROUNDS {
+        let begin = peer.offer(&sends)?;
+        let last = sends.last().map_or(0, |send| send.at);
+        let until = begin.saturating_add(last).saturating_add(waits.wait_ns);
+        answers.clear();
+        let late = "the peer answered a part of the sends within the wait";
+        waits.until(until, late, || {
+            ended().and_then(|()| peer.take(&mut answers))
+        })?;
+        stated.count(&sends, lead, begin, &answers, again);
+        if !again || stated.failed.is_some() {
+            break;
+        }
+        sends = refused_of(&sends, &answers);
+        lead = if uncounted { usize::MAX } else { 0 };
+        if sends.is_empty() {
+            break;
+        }
+        if round == LAY_ROUNDS {
+            let left = sends.len();
+            stated.fail(|| format!("{left} fills stayed refused through {LAY_ROUNDS} rounds"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct Beside<'b> {
+    pub(super) step: Option<&'b mut Step>,
+    pub(super) limit_ns: u64,
+    pub(super) answers: Option<&'b std::path::Path>,
+}
 
 fn one(
     (flags, ended): (&impl Flags, Ended<'_>),
@@ -924,71 +1136,71 @@ fn one(
     load: &mut Load,
     ask: Ask<'_>,
     waits: &Waits<'_>,
+    beside: &mut Beside<'_>,
     phases: &mut Vec<Stated>,
 ) -> Result<(), String> {
     let Phase {
         name,
         pace,
         mut sends,
-        mut lead,
+        lead,
     } = load.phase(ask)?;
+    if let Some(step) = beside.step.as_deref_mut() {
+        let mut clock = || (waits.clock)().map(|ns| ns / 1_000);
+        let limit_us = beside.limit_ns / 1_000;
+        let gate = released(step, name, (&mut clock, limit_us), &mut || {});
+        gate.map_err(|cut| format!("{name}: the gate: {}", cut.what))?;
+    }
     let index = u32::try_from(phases.len() + 1).map_err(|_| "the load: phases past u32")?;
     let mut stated = Stated::new(name, pace, load.classes().len());
+    if beside.answers.is_some() {
+        stated = stated.keeping();
+    }
     flags.phase(index);
     let ran = (|| {
-        let mut answers = Vec::new();
-        for round in 1..=LAY_ROUNDS {
-            let begin = peer.offer(&sends)?;
-            let last = sends.last().map_or(0, |send| send.at);
-            let until = begin.saturating_add(last).saturating_add(waits.wait_ns);
-            answers.clear();
-            let late = "the peer answered a part of the sends within the wait";
-            waits.until(until, late, || {
-                ended().and_then(|()| peer.take(&mut answers))
-            })?;
-            stated.count(&sends, lead, begin, &answers);
-            if ask != Ask::Standing || stated.failed.is_some() {
-                break;
-            }
-            (sends, lead) = (again(&sends, &answers), 0);
-            if sends.is_empty() {
-                break;
-            }
-            if round == LAY_ROUNDS {
-                let left = sends.len();
-                stated.fail(|| format!("{left} fills stayed refused through {LAY_ROUNDS} rounds"));
-            }
+        let mut counted = (Vec::new(), 0);
+        if pace == Pace::Closed && lead > 0 {
+            counted.0 = sends.split_off(lead);
+            rounds((&mut *peer, ended, waits), &mut stated, (sends, lead), true)?;
+        } else {
+            counted = (sends, lead);
         }
-        Ok::<(), String>(())
+        if stated.failed.is_some() {
+            return Ok(());
+        }
+        let again = ask == Ask::Standing;
+        rounds((&mut *peer, ended, waits), &mut stated, counted, again)
     })();
     flags.phase(0);
     stated.most = peer.most();
     stated.judge();
+    let kept = beside.answers.map(|dir| stated.publish(dir, index));
     let failed = stated.failed.clone();
     phases.push(stated);
-    ran?;
+    ran.and(kept.unwrap_or(Ok(())))?;
     failed.map_or(Ok(()), |why| Err(format!("{name}: {why}")))
 }
 
-fn phased(
+pub(super) fn phased(
     (flags, ended): (&impl Flags, Ended<'_>),
     peer: &mut impl Peer,
     load: &mut Load,
     asks: &[Ask<'_>],
     waits: &Waits<'_>,
+    beside: &mut Beside<'_>,
     phases: &mut Vec<Stated>,
 ) -> Result<(), String> {
     let until = waits.now()?.saturating_add(waits.wait_ns);
     let unserved = "the owner reached no serving turn within the wait";
     waits.until(until, unserved, || ended().map(|()| flags.live()))?;
-    let unready =
-        "the peer reached no READY, or the owner's journal stayed closed, within the wait";
+    let unready = "the peer reached no READY within the wait";
     waits.until(until, unready, || ended().and_then(|()| peer.ready()))?;
     for &ask in asks {
         if ask.gets() && load.evicting() {
-            one((flags, ended), peer, load, Ask::Standing, waits, phases)?;
+            let refill = Ask::Standing;
+            one((flags, ended), peer, load, refill, waits, beside, phases)?;
         }
-        one((flags, ended), peer, load, ask, waits, phases)?;
+        one((flags, ended), peer, load, ask, waits, beside, phases)?;
     }
     Ok(())
 }
@@ -1000,6 +1212,7 @@ pub(super) fn tenure<R: Send>(
     load: &mut Load,
     asks: &[Ask<'_>],
     waits: &Waits<'_>,
+    mut beside: Beside<'_>,
 ) -> Tenure<R> {
     std::thread::scope(|scope| {
         let owner = scope.spawn(life);
@@ -1008,7 +1221,8 @@ pub(super) fn tenure<R: Send>(
             false => Ok(()),
         };
         let mut phases = Vec::new();
-        let cut = phased((flags, &ended), peer, load, asks, waits, &mut phases).err();
+        let on = (flags, &ended as Ended<'_>);
+        let cut = phased(on, peer, load, asks, waits, &mut beside, &mut phases).err();
         flags.stop();
         let report = owner.join();
         let report = report.unwrap_or_else(|_| Err("the owner's thread panicked".to_owned()));

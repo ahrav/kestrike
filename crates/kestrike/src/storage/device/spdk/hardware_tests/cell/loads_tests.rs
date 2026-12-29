@@ -1,13 +1,15 @@
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
 use super::loads::{
-    Answer, Ask, End, Flags, LAY_ROUNDS, Load, Pace, Peer, Planned, Said, Stated, Tenure, Times,
-    Waits, alike, clock, record, tenure,
+    Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Load, Pace, Peer, Planned, ROW, Said, Stated,
+    Tenure, Times, Told, Waits, alike, clock, record, tenure,
 };
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
+use super::owner_tests::Scratch;
+use super::phases::{self, Step};
 use super::timed::Row;
 
 const CLASSES: [Class; 2] = [
@@ -130,10 +132,27 @@ impl Flags for Flagged {
     }
 }
 
+fn beside() -> Beside<'static> {
+    Beside {
+        step: None,
+        limit_ns: u64::MAX,
+        answers: None,
+    }
+}
+
 fn ran(
     load: &mut Load,
     asks: &[Ask<'_>],
     peer: &mut impl Peer,
+) -> (Tenure<&'static str>, Vec<u32>, bool) {
+    ran_beside(load, asks, peer, beside())
+}
+
+fn ran_beside(
+    load: &mut Load,
+    asks: &[Ask<'_>],
+    peer: &mut impl Peer,
+    beside: Beside<'_>,
 ) -> (Tenure<&'static str>, Vec<u32>, bool) {
     let flags = Flagged::default();
     let life = || {
@@ -147,14 +166,14 @@ fn ran(
         clock: &clock,
         wait_ns: 10_000_000_000,
     };
-    let tenure = tenure(&flags, life, peer, load, asks, &waits);
+    let tenure = tenure(&flags, life, peer, load, asks, &waits, beside);
     let phases = flags.phases.lock().expect("the phases").clone();
     (tenure, phases, flags.stop.load(Ordering::SeqCst))
 }
 
 fn counted(pace: Pace, sends: &[Planned], answers: &[Answer]) -> Stated {
     let mut stated = Stated::new("hits", pace, CLASSES.len());
-    stated.count(sends, 0, BEGIN, answers);
+    stated.count(sends, 0, BEGIN, answers, false);
     stated.judge();
     stated
 }
@@ -254,9 +273,12 @@ fn a_refused_fill_counts_under_its_reason_and_is_no_end() {
     let mut stated = counted(Pace::Closed, &sends, &answers);
     let counts = (stated.offered, stated.begun, stated.ended, stated.missed);
     assert_eq!(counts, (3, 3, 1, 0));
-    assert_eq!(stated.failed, None);
+    assert_eq!(
+        stated.failed.as_deref(),
+        Some("send 1, a counted fill, was refused StoragePressure")
+    );
     assert_eq!(stated.fills.iter().map(Times::count).sum::<usize>(), 1);
-    let said = stated.json(json!(1.5), json!({}));
+    let said = stated.json(told());
     assert_eq!(
         said["refused"],
         json!({"StoragePressure": 1, "InProgress": 1})
@@ -376,10 +398,11 @@ fn a_mix_sends_nineteen_gets_to_a_fill_and_a_refill_stands_ahead_of_the_next_get
     let names: Vec<_> = tenure.phases.iter().map(|phase| phase.name).collect();
     assert_eq!(names, ["lay", "mix", "refill", "hits"]);
     assert_eq!(phases, [1, 0, 2, 0, 3, 0, 4, 0]);
-    let [lay, mix, refill, hits] = peer.offered.as_slice() else {
-        panic!("four phases, one round each");
+    let [lay, lead, counted, refill, hits] = peer.offered.as_slice() else {
+        panic!("four phases, the mix in its lead and its counted sends");
     };
-    assert_eq!(mix.len(), 60);
+    assert_eq!((lead.len(), counted.len()), (20, 40));
+    let mix = [lead.as_slice(), counted.as_slice()].concat();
     let fill = |(index, send): (usize, &Planned)| (send.op == Op::Fill).then_some(index);
     let fills: Vec<usize> = mix.iter().enumerate().filter_map(fill).collect();
     assert_eq!(fills, [19, 39, 59]);
@@ -464,8 +487,10 @@ fn report() -> Value {
         "start": "cold",
         "plan": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
         "ran": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
-        "drive_seconds": [[[8, 9984, 0, 3244032]], []],
+        "drive_seconds": [[[null, null, null, 0]], [[4, 900, 70, 1_024], [5, 800, 60, 2_048]]],
         "owner_refused": [{"journal": 2}, {}],
+        "hits_hashed": [{"tag": 0, "crc": 0}, {"tag": 9_448, "crc": 9_448}],
+        "phase_work": [{"busy_ns": 700, "own_ns": 200}, {"busy_ns": 900, "own_ns": 100}],
     })
 }
 
@@ -492,14 +517,14 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         (&made["generator"]["share_ppm"], &made["exit"]),
         (&json!(0), &json!(0))
     );
-    assert_eq!(
-        made["phases"][0]["drive_seconds"],
-        json!([[8, 9984, 0, 3244032]])
-    );
-    assert_eq!(made["phases"][1]["drive_seconds"], json!([]));
+    let seconds = json!({
+        "1-lay": [[null, null, null, 0]],
+        "2-hits": [[4, 900, 70, 1_024], [5, 800, 60, 2_048]],
+    });
+    assert_eq!(made["drive_seconds"], seconds);
+    assert_eq!(made["phases"][1]["index"], 2);
     assert_eq!(made["phases"][1]["stated_rate"], 1_000);
     assert_eq!(made["phases"][1]["pace"], "half");
-    assert_eq!(made.get("drive_seconds"), None);
     assert_eq!(made["phases"][0]["owner_refused"], json!({"journal": 2}));
     assert_eq!(made["phases"][1]["owner_refused"], json!({}));
     assert_eq!(made.get("owner_refused"), None);
@@ -536,7 +561,7 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         &|report| report["owner_refused"] = json!([{}, 3]),
         &|report| report["owner_refused"] = json!([{"journal": null}, {}]),
         &|report| report["drive_seconds"] = json!([[]]),
-        &|report| report["drive_seconds"] = json!([[], 1.5]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, null]]]),
         &|report| report["store_ms"] = Value::Null,
         &|report| report["owner_code"] = json!("of the cell"),
         &|report| report["card"] = Value::Null,
@@ -574,7 +599,8 @@ fn an_owner_whose_life_ends_ahead_of_the_stop_cuts_the_run() {
         wait_ns: 10_000_000_000,
     };
     let life = || Err::<(), _>("the start refused the drive".to_owned());
-    let ended = tenure(&flags, life, &mut peer, &mut load, &[Ask::Standing], &waits);
+    let asks = [Ask::Standing];
+    let ended = tenure(&flags, life, &mut peer, &mut load, &asks, &waits, beside());
     assert_eq!(ended.report, Err("the start refused the drive".to_owned()));
     assert_eq!(
         ended.cut.as_deref(),
@@ -599,6 +625,7 @@ fn an_owner_whose_life_ends_ahead_of_the_stop_cuts_the_run() {
         &mut load,
         &[Ask::Standing],
         &waits,
+        beside(),
     );
     assert_eq!(
         ended.cut.as_deref(),
@@ -627,14 +654,14 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
             })
             .collect();
         let mut stated = Stated::new("fills", Pace::Closed, CLASSES.len());
-        stated.count(&phase.sends, phase.lead, BEGIN, &answers);
+        stated.count(&phase.sends, phase.lead, BEGIN, &answers, false);
         stated.judge();
         stated
     };
     let mut one = state(1);
     assert_eq!((one.lead, one.offered, one.copied), (4, 1_000, 1));
     assert_eq!(one.failed, None);
-    let said = one.json(json!(3), json!({}));
+    let said = one.json(told());
     let own = &said["fills_own"];
     assert_eq!(
         (&own[0]["count"], &own[1]["count"]),
@@ -647,7 +674,7 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
     assert_eq!(said["fills_from_data"][0]["p99_ns"], 89_990);
     let mut many = state(500);
     assert_eq!((many.copied, many.failed.clone()), (500, None));
-    let said = many.json(json!(3), json!({}));
+    let said = many.json(told());
     assert_eq!(
         (&said["copied"], &said["fills_offered"]),
         (&json!(500), &json!(1_000))
@@ -815,4 +842,249 @@ fn the_phases_variable_reads_each_phase_strictly() {
     for text in refused {
         assert!(named(text).is_err(), "{text}");
     }
+}
+
+fn told() -> Told {
+    Told {
+        owner_refused: json!({}),
+        hashed: (0, 0),
+        work: (0, 0),
+        index: 1,
+    }
+}
+
+#[test]
+fn a_phase_whose_owner_hashed_fewer_bytes_than_its_hits_ask_fails_in_the_record() {
+    let mut load = load(4, Compare::Whole);
+    load.phase(Ask::Standing).unwrap();
+    let pace = Pace::Closed;
+    let sends = load.phase(Ask::Hits { pace, sends: 3 }).unwrap().sends;
+    let answers = [
+        answered(&sends[0], 0, 30_000),
+        answered(&sends[1], 0, 30_000),
+        ended(&sends[2], End::Miss),
+    ];
+    let phases = || {
+        let mut hits = Stated::new("hits", pace, CLASSES.len());
+        hits.count(&sends, 1, BEGIN, &answers, false);
+        hits.judge();
+        vec![Stated::new("lay", pace, CLASSES.len()), hits]
+    };
+    assert_eq!(phases()[1].hits_asked, 1_000 + 8_448);
+    let made = record(Map::new(), &said(), &report(), &mut phases(), None).unwrap();
+    let hashed = &made["phases"][1]["hashed"];
+    assert_eq!(hashed["owner"], json!({"tag": 9_448, "crc": 9_448}));
+    assert_eq!(hashed["asked"], json!({"tag": 9_448, "crc": 9_448}));
+    assert_eq!(
+        (&made["phases"][1]["failed"], &made["exit"]),
+        (&Value::Null, &json!(0))
+    );
+    assert_eq!(made.get("hits_hashed"), None);
+    let short = |tag: u64, crc: u64| {
+        let mut report = report();
+        report["hits_hashed"][1] = json!({"tag": tag, "crc": crc});
+        let made = record(Map::new(), &said(), &report, &mut phases(), None).unwrap();
+        (made["phases"][1]["failed"].clone(), made["exit"].clone())
+    };
+    let unhashed = "the owner hashed 0 bytes and summed 9448 of the 9448 that the phase's hits ask";
+    assert_eq!(short(0, 9_448), (json!(unhashed), json!(1)));
+    assert!(short(9_448, 9_447).0.is_string());
+    assert_eq!(short(20_000, 9_448), (Value::Null, json!(0)));
+    let unread: [&dyn Fn(&mut Value); 3] = [
+        &|report| report["hits_hashed"] = json!([{"tag": 0, "crc": 0}]),
+        &|report| report["hits_hashed"][1] = json!({"tag": 9_448}),
+        &|report| report["hits_hashed"][1]["crc"] = Value::Null,
+    ];
+    for (at, edit) in unread.into_iter().enumerate() {
+        let mut report = report();
+        edit(&mut report);
+        let made = record(Map::new(), &said(), &report, &mut phases(), None);
+        assert!(made.is_err(), "{at}");
+    }
+}
+
+#[test]
+fn a_closed_lead_offers_its_refused_fills_again_ahead_of_the_counted_sends() {
+    let mut load = load(4, Compare::Whole);
+    let mut peer = Scripted::new(|round, index, send: &Planned| match (round, index) {
+        (0, 2) => ended(send, End::Refused(STORAGE_PRESSURE)),
+        _ => answered(send, 0, 90_000),
+    });
+    let fills = Ask::Fills {
+        pace: Pace::Closed,
+        sends: 2,
+        passes: 1,
+    };
+    let (tenure, ..) = ran(&mut load, &[fills], &mut peer);
+    assert_eq!(tenure.cut, None);
+    let keys = |round: usize| -> Vec<[u8; 32]> {
+        let sends = peer.offered[round].iter();
+        sends.map(|send| send.key).collect()
+    };
+    assert_eq!(peer.offered.len(), 3);
+    assert_eq!(keys(0), [4, 5, 6, 7].map(key_bytes));
+    assert_eq!(keys(1), [6].map(key_bytes));
+    assert_eq!(keys(2), [8, 9].map(key_bytes));
+    let stated = &tenure.phases[0];
+    assert_eq!((stated.lead, stated.offered, stated.ended), (5, 2, 2));
+    assert!(stated.refused.is_empty());
+    let mut refusing = Scripted::new(|round, _, send: &Planned| match round {
+        0 => answered(send, 0, 90_000),
+        _ => ended(send, End::Refused(STORAGE_PRESSURE)),
+    });
+    let (tenure, ..) = ran(&mut load, &[fills], &mut refusing);
+    assert_eq!(
+        tenure.cut.as_deref(),
+        Some("fills: send 0, a counted fill, was refused StoragePressure")
+    );
+    assert_eq!(refusing.offered.len(), 2);
+}
+
+struct Gate {
+    said: Arc<Mutex<Vec<String>>>,
+    line: usize,
+    open: usize,
+}
+
+impl phases::Peer for Gate {
+    fn say(&mut self, line: Vec<u8>) {
+        self.line = line.len();
+        let line = String::from_utf8(line).expect("a word");
+        self.said.lock().expect("the words").push(line);
+    }
+
+    fn look(&mut self, heard: usize) -> Option<usize> {
+        let said = self.said.lock().expect("the words").len();
+        (said <= self.open).then(|| self.line.checked_sub(heard))?
+    }
+}
+
+#[test]
+fn each_phase_waits_at_the_gate_under_its_own_name_and_an_ended_gate_cuts_the_run() {
+    let pace = Pace::Closed;
+    let mix = Ask::Mix {
+        pace,
+        sends: 20,
+        lead: 0,
+    };
+    let asks = [Ask::Standing, mix, Ask::Hits { pace, sends: 4 }];
+    let gated = |open: usize| {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let gate = Gate {
+            said: Arc::clone(&said),
+            line: 0,
+            open,
+        };
+        let mut step = Step::apart(gate).expect("a gate");
+        let mut load = load(4, Compare::Whole);
+        let mut peer = Scripted::new(|_, _, send: &Planned| answered(send, 0, 40_000));
+        let beside = Beside {
+            step: Some(&mut step),
+            ..beside()
+        };
+        let (tenure, _, stopped) = ran_beside(&mut load, &asks, &mut peer, beside);
+        let said = said.lock().expect("the words").clone();
+        (tenure.cut, said, peer.offered.len(), stopped)
+    };
+    let (cut, said, offered, _) = gated(usize::MAX);
+    assert_eq!(cut, None);
+    assert_eq!(said, ["lay\n", "mix\n", "refill\n", "hits\n"]);
+    assert_eq!(offered, 4);
+    let (cut, said, offered, stopped) = gated(1);
+    assert_eq!(cut.as_deref(), Some("mix: the gate: step"));
+    assert_eq!(said, ["lay\n", "mix\n"]);
+    assert_eq!(offered, 1);
+    assert!(stopped);
+}
+
+fn row_of(words: [u64; 5], own: u32, tail: [u8; 4]) -> Vec<u8> {
+    let words = words.into_iter().flat_map(u64::to_le_bytes);
+    words.chain(own.to_le_bytes()).chain(tail).collect()
+}
+
+#[test]
+fn each_phase_s_answers_stand_in_a_file_of_48_byte_rows_that_the_record_names() {
+    let scratch = Scratch::new();
+    let mut load = load(4, Compare::Whole);
+    let mut peer = Scripted::new(|round, index, send: &Planned| match (round, index) {
+        (0, 1) => Answer {
+            own: u64::MAX,
+            ..ended(send, End::Refused(STORAGE_PRESSURE))
+        },
+        _ => answered(send, 0, 90_000),
+    });
+    let hits = Ask::Hits {
+        pace: Pace::Half(2_000),
+        sends: 2,
+    };
+    let beside = Beside {
+        answers: Some(scratch.path()),
+        ..beside()
+    };
+    let (mut tenure, ..) = ran_beside(&mut load, &[Ask::Standing, hits], &mut peer, beside);
+    assert_eq!(tenure.cut, None);
+    let lay = std::fs::read(scratch.path().join("cell-answers-1-lay")).expect("the lay's file");
+    assert_eq!((ROW, lay.len()), (48, 5 * 48));
+    let stored = |key: u64, class: u8| {
+        let instants = [BEGIN, BEGIN, BEGIN + 10, BEGIN + 90_000, key];
+        row_of(instants, 0, [class, 1, 2, 0])
+    };
+    assert_eq!(lay[..48], stored(0, 0));
+    let refused = [BEGIN, BEGIN, 0, BEGIN + 50, 1];
+    assert_eq!(lay[48..96], row_of(refused, u32::MAX, [1, 1, 3, 9]));
+    assert_eq!(lay[192..], stored(1, 1));
+    let got = std::fs::read(scratch.path().join("cell-answers-2-hits")).expect("the hits' file");
+    assert_eq!(got.len(), 2 * 48);
+    let due = BEGIN + 1_000_000;
+    let second = [due, due, 0, due + 90_000, 1];
+    assert_eq!(got[48..], row_of(second, 0, [1, 0, 0, 0]));
+    let made = record(Map::new(), &said(), &report(), &mut tenure.phases, None).unwrap();
+    assert_eq!(
+        made["phases"][0]["answers"],
+        json!({"file": "cell-answers-1-lay", "rows": 5, "begin_ns": BEGIN})
+    );
+    assert_eq!(made["phases"][1]["answers"]["rows"], 2);
+    assert_eq!(
+        made["phases"][1]["thread"],
+        json!({"busy_ns": 900, "own_ns": 100})
+    );
+    assert_eq!(
+        (&made["phases"][1]["begin_ns"], &made["phases"][1]["end_ns"]),
+        (&json!(BEGIN), &json!(due + 90_000))
+    );
+}
+
+#[test]
+fn the_gets_ask_the_youngest_keys_alone_and_a_phase_s_name_holds_its_letters() {
+    let mut young = load(16, Compare::Whole)
+        .youngest(4)
+        .expect("four young keys");
+    young.phase(Ask::Standing).unwrap();
+    let pace = Pace::Closed;
+    let hits = young.phase(Ask::Hits { pace, sends: 6 }).unwrap().sends;
+    let asked: Vec<[u8; 32]> = hits.iter().map(|send| send.key).collect();
+    assert_eq!(asked, [12, 13, 14, 15, 12, 13].map(key_bytes));
+    for keys in [0, 17] {
+        assert!(load(16, Compare::Whole).youngest(keys).is_err(), "{keys}");
+    }
+    let mut load = load(4, Compare::Whole);
+    load.phase(Ask::Standing).unwrap();
+    let sends = [given(0, Op::Get, 1, 1)];
+    for name in [
+        "",
+        "../steady",
+        "Steady",
+        "a-name-of-more-than-thirty-two-letters",
+    ] {
+        let sends = &sends;
+        assert!(load.phase(Ask::Given { name, sends }).is_err(), "{name}");
+    }
+    let name = "steady-2";
+    assert!(
+        load.phase(Ask::Given {
+            name,
+            sends: &sends
+        })
+        .is_ok()
+    );
 }
