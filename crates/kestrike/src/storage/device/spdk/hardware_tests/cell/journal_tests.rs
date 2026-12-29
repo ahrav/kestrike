@@ -1996,4 +1996,32 @@ fn a_step_s_answer_hands_the_volume_its_certified_end_and_a_fill_behind_removals
     assert_eq!(volume.report().lends_checked, 0);
     stop(&mut rig, tenure).unwrap();
 }
+
+#[test]
+fn the_steps_that_adopt_an_encode_and_publish_free_less_than_an_eighth_of_the_stage() {
+    const FILLS: u64 = 80_000;
+    let _ = Journal::step_freed();
+    let whole = loaded_beside(Load {
+        keys: 30_000,
+        fills: FILLS,
+        ..LOAD
+    });
+    let counts = whole.counts;
+    assert!(
+        counts.publications >= 2,
+        "premise: a pass beside the load published: {counts:?}"
+    );
+    // The opening's pass stages one unit, so a pass beside the load staged more than this mean.
+    let stage = counts.pass_written_bytes as usize / counts.passes as usize;
+    assert!(
+        stage >= 512 * IO_UNIT,
+        "premise: the pass beside the load staged 512 units or more: {stage}"
+    );
+    let freed = Journal::step_freed();
+    let (adopted, published) = (freed[1], freed[3]);
+    assert!(
+        adopted < stage / 8 && published < stage / 8,
+        "one step freed {adopted} bytes behind the encode and {published} at the proof, beside a stage of {stage}"
+    );
+}
 }

@@ -11,6 +11,19 @@ use crate::storage::{CaptureError, Disk, Platform, Storage};
 
 const VIEW_US: u64 = 50_000;
 
+#[cfg(test)]
+thread_local! {
+    static STEP_FREED: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
+}
+
+impl Journal {
+    /// Returns and resets this thread's per-place maxima. Each entry records the most bytes freed in one `beside` pass step that started at that `place`.
+    #[cfg(test)]
+    pub(crate) fn step_freed() -> [usize; 6] {
+        STEP_FREED.take()
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Pace {
     pub(super) due: bool,
@@ -100,7 +113,19 @@ impl Journal {
             self.policy.press(now);
         }
         volume.price_units(self.policy.unit_price());
+        #[cfg(test)]
+        let (place, freed) = (
+            pass.place().0 as usize,
+            crate::instrument::deallocated_bytes(),
+        );
         let pass = pass.step(volume, &mut self.store, &mut self.policy, now);
+        #[cfg(test)]
+        STEP_FREED.with(|most| {
+            let mut by_place = most.get();
+            let step = crate::instrument::deallocated_bytes().wrapping_sub(freed);
+            by_place[place] = by_place[place].max(step);
+            most.set(by_place);
+        });
         self.spent(stepped.zip(clock()));
         match pass {
             Pass::Done(ended) => {
@@ -165,7 +190,7 @@ impl Journal {
             return Ok(None);
         }
         self.policy.changed_bytes(u64::MAX);
-        match Pass::start(storage, &self.store, &mut self.policy, (now, false)) {
+        match Pass::start(storage, &mut self.store, &mut self.policy, (now, false)) {
             Ok(Some(pass)) => {
                 self.counts.passes += 1;
                 self.pace.begins(now);

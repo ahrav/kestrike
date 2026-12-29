@@ -11,7 +11,8 @@ use std::time::Instant;
 use super::super::super::journal::{Admit, Clock, Ended};
 use super::super::super::owner::{CellRig, Cut, EVENTS, idle};
 use super::Store;
-use crate::storage::checkpoint::{self, Checkpoint, StagedCheckpoint, publish};
+use crate::failover::records::UNIT_ENTRIES;
+use crate::storage::checkpoint::{self, Checkpoint, StagedCheckpoint, Units, publish};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
 use crate::storage::{
@@ -67,12 +68,18 @@ fn unwritten(counter: u32, step: impl Into<String>) -> Pass {
     }
 }
 
+fn keep(store: &mut Store, mut units: Units) {
+    units.append(&mut store.kept);
+    store.kept = units;
+}
+
 fn abandoned(
     counter: u32,
-    staged: StagedCheckpoint,
+    mut staged: StagedCheckpoint,
     store: &mut Store,
     (exposed, step): (bool, String),
 ) -> Pass {
+    keep(store, staged.take_units());
     staged.abandon(&mut store.possible);
     let ended = match exposed {
         true => Ended::Quarantined(step),
@@ -84,7 +91,7 @@ fn abandoned(
 impl Pass {
     pub(crate) fn start(
         storage: &Storage<TestPlatform>,
-        store: &Store,
+        store: &mut Store,
         policy: &mut CapturePolicy,
         (now, planned): (u64, bool),
     ) -> Result<Option<Self>, CaptureError> {
@@ -92,7 +99,7 @@ impl Pass {
         let started = storage.try_start_capture(policy, now, planned, planned, free)?;
         Ok(started.map(|started| Self::Walking {
             counter: started.counter,
-            cut: checkpoint::Cut::new(),
+            cut: std::mem::take(&mut store.spare),
             visited: 0,
         }))
     }
@@ -193,12 +200,16 @@ fn walked<D: Disk>(
         input: cut.bytes(),
         cut,
         budget,
-        kept: Vec::new(),
+        kept: std::mem::take(&mut store.kept),
     };
     match volume.encode(encode) {
         Ok(()) => Pass::Encoding { counter, members },
         Err(encode) => {
-            store.possible.release(encode.reservation);
+            let Encode {
+                reservation, kept, ..
+            } = *encode;
+            store.kept = kept;
+            store.possible.release(reservation);
             unwritten(counter, "encode: the volume takes no job")
         }
     }
@@ -212,18 +223,21 @@ fn encoded<D: Disk>(
     match volume.take_encoded() {
         None => Pass::Encoding { counter, members },
         Some(Err(_)) => unwritten(counter, "encode: the helper panicked"),
-        Some(Ok(encoded)) => match encoded.staged {
-            Ok(staged) => Pass::Writing {
-                counter,
-                members,
-                staged,
-                unit: Unit::Write(0),
-            },
-            Err((refusal, reservation)) => {
-                store.possible.release(reservation);
-                unwritten(counter, format!("stage {refusal:?}"))
+        Some(Ok(encoded)) => {
+            (store.spare, store.kept) = (encoded.cut, encoded.kept);
+            match encoded.staged {
+                Ok(staged) => Pass::Writing {
+                    counter,
+                    members,
+                    staged,
+                    unit: Unit::Write(0),
+                },
+                Err((refusal, reservation)) => {
+                    store.possible.release(reservation);
+                    unwritten(counter, format!("stage {refusal:?}"))
+                }
             }
-        },
+        }
     }
 }
 
@@ -250,20 +264,21 @@ fn proved<D: Disk>(
     };
     let pass = (&proof, storage.capture_epoch());
     let held = (store.own, store.read.value().checkpoint);
-    let Store {
-        client,
-        possible,
-        read,
-        ..
-    } = store;
-    match publish(client, possible, read, held, pass, &mut staged) {
-        Ok(committed) => {
-            *read = committed;
-            Pass::Ending {
-                counter,
-                ended: Ended::Published { members },
-            }
-        }
+    keep(store, staged.take_units());
+    let published = {
+        let Store {
+            client,
+            possible,
+            read,
+            ..
+        } = &mut *store;
+        publish(client, possible, read, held, pass, &mut staged).map(|committed| *read = committed)
+    };
+    match published {
+        Ok(()) => Pass::Ending {
+            counter,
+            ended: Ended::Published { members },
+        },
         Err(refused) => abandoned(
             counter,
             staged,
@@ -389,7 +404,7 @@ fn written<D: Disk>(
 }
 
 impl Pass {
-    fn place(&self) -> (u8, usize) {
+    pub(super) fn place(&self) -> (u8, usize) {
         match self {
             Self::Walking { visited, .. } => (0, *visited),
             Self::Encoding { .. } => (1, 0),

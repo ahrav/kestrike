@@ -15,7 +15,8 @@ use crate::failover::retire::Target;
 use crate::host::plan::{INTERVALS, SLOTS};
 use crate::storage::cache::coverage::{Fencing, Interval, Progress};
 use crate::storage::checkpoint::{
-    LostTries, PossiblyNamed, SuffixBounds, certain_end, inherited, open_suffix, suffix_step,
+    Cut as CutCopy, LostTries, PossiblyNamed, SuffixBounds, Units, certain_end, inherited,
+    open_suffix, suffix_step,
 };
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key, Read};
@@ -30,6 +31,8 @@ pub(crate) struct Store {
     own: Target,
     fencing: Fencing,
     moved: (u64, u64),
+    spare: CutCopy,
+    kept: Units,
     #[cfg(test)]
     shared: Shared,
 }
@@ -85,6 +88,8 @@ impl Store {
             own,
             fencing: fencing.map_err(|refused| Cut::new(format!("coverage {refused:?}")))?,
             moved: (0, 0),
+            spare: CutCopy::new(),
+            kept: Units::new(),
             #[cfg(test)]
             shared,
         })
@@ -207,7 +212,7 @@ impl Journal {
         let at = now().ok_or_else(|| Cut::new("clock"))?;
         let started = Pass::start(
             volume.storage(),
-            &self.store,
+            &mut self.store,
             &mut self.policy,
             (at, planned),
         );
