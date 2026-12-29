@@ -6,9 +6,11 @@
 //! prints, and resolves one next hop through `Host::next_hops`. Where a
 //! case scripts both listings the fixture's own neighbor table is empty,
 //! so a hop's MAC comes from the scripted listings alone. The case of the
-//! two builds holds the read to the command lines of `READ`, which the
-//! scripts answer, and to its two processes: the proxy listing is a
-//! settled listing run of its own, which the fake kernel answers once.
+//! two builds holds the listings to the command lines of `READ`, which the
+//! scripts answer, and to their two processes: the proxy listing is a
+//! settled listing run of its own, which the fake kernel answers once. The
+//! fake kernel holds no proxy entry in any case here, so the read's lookup
+//! shows every hop absent and each refusal is a listing's.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -85,11 +87,11 @@ fn a_drained_reply_queue_hands_a_listing_back_to_the_fixture_s_table() {
     assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
 }
 
-/// One read is two listings, each fed to a start of `ip` of its own: the
+/// One read has two listings, each fed to a start of `ip` of its own: the
 /// first is fed the proxy listing of
 /// every device, as a settled listing run, and the second the ordinary
 /// listing of the ENI's, as a plain one. The fake kernel answers a settled
-/// listing run in one process, so the read is two processes here; the
+/// listing run in one process, so the listings are two processes here; the
 /// tool runner starts `ip` two to six times for the proxy listing. Each prints one JSON array on a
 /// line of its own, and the hop's MAC is
 /// the `lladdr` member of its entry. The listings are those a build of

@@ -17,8 +17,9 @@ use std::fmt::Write as _;
 
 use super::fake_links::quoted;
 
-/// The command lines of one neighbor read of the device `ens6`: the proxy
-/// listing of every device, then every ordinary entry of the device.
+/// The command lines of the two listings of one neighbor read of the
+/// device `ens6`: the proxy listing of every device, then every ordinary
+/// entry of the device. The fake kernel notes the read's lookup apart.
 pub(super) const READ: [&str; 2] = [
     "ip -4 -json -N neigh show proxy",
     "ip -4 -json -N neigh show dev ens6 nud all",

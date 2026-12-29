@@ -2340,7 +2340,9 @@ const NONE_LISTED: &str = "[]";
 /// A bind refuses a peer whose next hop the host answers by proxy, and a
 /// proxy listing the kernel answered in several replies can lack an entry
 /// that stood throughout. The host holds a proxy entry of the first
-/// peer's next hop from the start, beside that hop's reachable entry.
+/// peer's next hop from the start, beside that hop's reachable entry. The
+/// lookup of the two hops shows each absent, as where the entry left
+/// ahead of it, so the listing alone can refuse the bind here.
 ///
 /// In the first row the first run of the proxy listing prints the entry
 /// of another address, which then left, and lacks the hop's: what `ip`
@@ -2425,7 +2427,8 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
         let mut ended = Vec::new();
         let (mut shown, mut expected) = (Vec::new(), Vec::new());
         for (runs, other, answer, ran, ends) in rows {
-            let (seen, taken) = bound_beside(Vec::new(), |fixture, _| {
+            let (seen, taken) = bound_beside(Vec::new(), |fixture, kernel| {
+                kernel.show_absent(2, 1);
                 fs::create_dir_all(fixture.root.join("proxy"))
                     .expect("premise: the directory of the proxy entries is made");
                 let proxied = Entry::at("10.0.1.9").flag("proxy").line();

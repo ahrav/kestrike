@@ -2138,8 +2138,9 @@ fn the_rounds_wait_by_elapsed_time() {
 
 /// A read lists the proxy entries no earlier than its instant, as it lists the ordinary entries: a proxy entry
 /// of a hop that arrives during a read's wait, beside the hop's reachable entry, refuses the hop as `Neighbor`
-/// at that read. A read that listed the proxy entries ahead of its wait would take the hop's MAC from the
-/// reachable entry. Without the proxy entry the same read resolves the hop.
+/// at that read. The entry leaves again ahead of the read's lookup, so the listing alone shows it, and a read that
+/// listed the proxy entries ahead of its wait would take the hop's MAC from the reachable entry. Without the proxy
+/// entry the same read resolves the hop.
 #[test]
 fn a_proxy_entry_that_arrives_during_a_read_s_wait_refuses_its_hop() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
@@ -2148,6 +2149,7 @@ fn a_proxy_entry_that_arrives_during_a_read_s_wait_refuses_its_hop() {
         (false, Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])),
     ] {
         let (fixture, kernel, eni) = resolving("");
+        kernel.show_absent(1, 4);
         let root = fixture.root.clone();
         let arrive: Box<dyn FnOnce()> = Box::new(move || {
             let reachable = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
@@ -2348,8 +2350,9 @@ fn a_read_s_wait_ends_ahead_of_its_proxy_listing_s_start_so_its_runs_keep_their_
 
 /// A wait that ends ahead of a read's instant refuses the read with `neighbors` ahead of its proxy listing's
 /// start: the read starts no program and so feeds no listing. The read ahead of the solicitation, whose instant
-/// has come when it is asked, starts its two programs, and the round's first read, whose wait ends early, starts
-/// none. That wait asks for 1 ms. In the first row it ends with the clock where it stood, and in the second with
+/// has come when it is asked, starts the programs of its two listings and makes its lookup, and the round's first
+/// read, whose wait ends early, does none of it. That wait asks for 1 ms. In the first row it ends with the clock
+/// where it stood, and in the second with
 /// the clock 999 microseconds on, one microsecond ahead of the instant: a read that asked only whether its wait
 /// moved the clock, or that counted what the wait left of its interval in whole milliseconds, would take the
 /// second wait as run out. The hop's entry stands reachable from its solicitation on, so a read that went on
@@ -2390,6 +2393,7 @@ fn a_wait_that_ends_ahead_of_a_read_s_instant_refuses_the_read_with_no_listing_s
             ["ip -4 -json -N -batch -"; 2],
             "the programs the resolution started beside a wait that ends {progress:?} on"
         );
+        assert_eq!(kernel.lookups.borrow().len(), 1, "{progress:?}");
     }
 }
 
@@ -2398,8 +2402,9 @@ fn a_wait_that_ends_ahead_of_a_read_s_instant_refuses_the_read_with_no_listing_s
 /// flushed or solicited. The kernel keeps proxy entries apart from the
 /// neighbor table, and `ip` lists them only for `neigh show proxy`, so a read
 /// of the `nud all` listing alone would resolve the hop from its `REACHABLE`
-/// entry, or solicit it as absent. A proxy entry inside its row for an
-/// address no peer routes through refuses nothing.
+/// entry, or solicit it as absent: the lookup of the read shows the hop absent
+/// in each row and takes no listed entry back. A proxy entry inside its row for
+/// an address no peer routes through refuses nothing.
 #[test]
 fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
@@ -2415,6 +2420,7 @@ fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
         neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "STALE"),
     ] {
         let (fixture, kernel, eni) = resolving(&beside);
+        kernel.show_absent(1, 21);
         proxy(&fixture, &listed("10.0.1.9"));
         assert_eq!(
             fixture.host.next_hops(&kernel, &eni, &[hop]),
@@ -2446,7 +2452,8 @@ fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
 /// the listing by no device: a proxy entry of no device refuses its hop
 /// beside the hop's reachable entry, with nothing flushed or solicited,
 /// as an entry of the ENI's device does, and an entry of another device
-/// leaves the hop its MAC.
+/// leaves the hop its MAC. The lookup shows the hop absent beside each
+/// listed entry, so the listing alone can refuse it.
 #[test]
 fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
@@ -2457,6 +2464,7 @@ fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not
         fs::create_dir_all(fixture.root.join("proxy")).unwrap();
         fs::write(fixture.root.join("proxy/ens7"), &proxied).unwrap();
         fs::write(fixture.root.join(table), &proxied).unwrap();
+        kernel.show_absent(1, 1);
         let runs = kernel.runs.borrow().len();
         assert_eq!(
             fixture.host.next_hops(&kernel, &eni, &[hop]),

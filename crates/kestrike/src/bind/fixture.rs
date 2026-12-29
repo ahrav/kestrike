@@ -2058,6 +2058,16 @@ impl FakeKernel {
         Err(io::Error::other(said))
     }
 
+    /// Has each of the next `runs` runs of keyed lookups, of `hops` hops
+    /// each, show every hop absent, whatever entries the host holds: a proxy
+    /// entry that a read lists is then one that left ahead of its lookup, and
+    /// the listing alone can refuse its hop.
+    pub(super) fn show_absent(&self, hops: usize, runs: usize) {
+        let said: String = (1..=hops).map(fake_neighbors::not_found).collect();
+        let ends = std::iter::repeat_n(said, runs).map(|said| Err(io::Error::other(said)));
+        self.lookup_ends.borrow_mut().extend(ends);
+    }
+
     /// Removes `hop`'s entry from `netdev`'s neighbor file, reporting whether it had one.
     fn remove_neighbor(&self, netdev: &str, hop: Ipv4Addr) -> bool {
         let path = self.host.root.join("neigh").join(netdev);
