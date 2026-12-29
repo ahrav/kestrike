@@ -55,7 +55,7 @@ pub const MAX_SLOT_CAP: u32 = 1 << 16;
 
 const VERSION_AT: usize = 8;
 pub(crate) const KIND_AT: usize = 10;
-const FLAGS_AT: usize = 11;
+pub(crate) const FLAGS_AT: usize = 11;
 const HEADER_LEN_AT: usize = 12;
 const RESERVED_AT: usize = 14;
 const PRINCIPAL_AT: usize = 16;
