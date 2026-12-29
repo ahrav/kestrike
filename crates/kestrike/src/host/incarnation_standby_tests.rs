@@ -1846,6 +1846,12 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
         if kept {
             world.registry.borrow_mut().budget = Some(0);
         }
+        let role = match unnamed {
+            true => Role::Unnamed,
+            false => Role::Standby {
+                target: Target::of(&shard_now(&world.store)),
+            },
+        };
         let drive = Drive {
             refused,
             ..nominated(&mut deliver)
@@ -1858,8 +1864,8 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
             "{row}"
         );
         assert_eq!(
-            ending.role == Some(Role::Unnamed),
-            unnamed,
+            ending.role,
+            Some(role),
             "{row}: the role the incarnation read"
         );
         assert_eq!(
