@@ -702,6 +702,45 @@ fn the_queue_map_of_the_record_is_the_one_that_the_returned_drive_has() {
 }
 
 #[test]
+fn each_drive_that_came_back_has_its_new_queue_map_and_each_other_has_none() {
+    let swapped = "returning='map=$dir/bound$minor/mq; mv \"$map/0/cpu0\" \"$map/1/\"; \
+                   mv \"$map/1/cpu1\" \"$map/0/\"'\n";
+    let unlisted = "returning='[ $minor = 0 ] || rm -r \"$dir/bound$minor/mq\"'\n";
+    let kept = format!(
+        "{swapped}[[ \"$*\" != *{}* ]] || lost=refused\n",
+        volume("SERIAL1")
+    );
+    let first = |pairs: [[u64; 2]; 1]| {
+        let pairs = pairs.map(|pair| Value::Array(pair.map(Value::Integer).to_vec()));
+        Value::Array(pairs.to_vec())
+    };
+    for (behavior, map, stands, cause) in [
+        (kept.as_str(), first([[0, 1]]), "bound", "VfioInUse"),
+        (
+            unlisted,
+            first([[0, 0]]),
+            "kernel",
+            "its queues do not read",
+        ),
+    ] {
+        let cell = seated("measure-raw-each-map");
+        cell.write("binder-behavior", behavior);
+        let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
+        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(cause);
+        assert!(refusal.contains(cause), "{refusal}");
+        let record = cell.record();
+        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
+        assert_eq!(*of(&record, "drives.1.spdk.stands"), text(stands));
+        assert_eq!(*of(&record, "drives.0.processor_queues"), map, "{cause}");
+        assert_eq!(
+            *of(&record, "drives.1.processor_queues"),
+            Value::Null,
+            "{cause}"
+        );
+    }
+}
+
+#[test]
 fn a_returned_drive_that_does_not_read_or_stays_locked_is_refused_by_that_cause() {
     let silent = "returning='echo > \"$dir/bound$minor/device/serial\"'\n";
     let locked = "returning='touch \"$dir/held\"\n\
@@ -722,6 +761,34 @@ fn a_returned_drive_that_does_not_read_or_stays_locked_is_refused_by_that_cause(
         assert!(refusal.contains(cause), "{refusal}");
         assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("unheld"));
     }
+}
+
+#[test]
+fn a_drive_that_was_let_go_gives_no_name_until_it_is_held_again() {
+    let cell = seated("measure-raw-let-go");
+    let link = cell.at("sys/block/drive0");
+    let foreign = |from: u32| {
+        for minor in from..from + 8 {
+            let device = cell.at(&format!("sys/block/loop{minor}/device"));
+            fs::create_dir_all(device).expect("a device of another kind");
+        }
+    };
+    fs::remove_file(&link).expect("the link goes");
+    foreign(0);
+    std::os::unix::fs::symlink("../dev/block/259:0", &link).expect("the link");
+    foreign(8);
+    let (path, end) = (cell.at("drive0"), Instant::now() + Duration::from_secs(60));
+    let path = path.display().to_string();
+    let end = (end, "the limit");
+    let mut drive = Drive::marked(&cell.host, &path, "SERIAL0", end).expect("the drive");
+    let names = |drive: &Drive| fs::canonicalize(drive.word()?).map_err(|error| error.to_string());
+    assert_eq!(names(&drive), Ok(cell.at("drive0")));
+    drive.let_go();
+    let let_go = format!("the command let go of {path:?}");
+    assert_eq!(drive.word(), Err(let_go));
+    let back = drive.retake(&cell.host, "0000:31:00.0", end.0);
+    back.expect("the drive stands among devices with no address");
+    assert_eq!(names(&drive), Ok(cell.at("dev/drive0")));
 }
 
 #[test]

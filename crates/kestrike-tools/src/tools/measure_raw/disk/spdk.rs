@@ -706,11 +706,11 @@ impl<'c> Seats<'c> {
         ))
     }
 
-    pub(super) fn release(&mut self, drives: &mut [Drive]) -> Result<bool, String> {
+    pub(super) fn release(&mut self, drives: &mut [Drive]) -> Result<(), String> {
         if self.unproven() {
-            return Ok(false);
+            return Ok(());
         }
-        let (mut returned, mut left) = (false, Vec::new());
+        let mut left = Vec::new();
         for (seat, drive) in self.seats.iter_mut().zip(drives) {
             if seat.stands != Stands::Bound {
                 continue;
@@ -740,10 +740,7 @@ impl<'c> Seats<'c> {
             });
             let (serial, state) = (&drive.facts.serial, &seat.state);
             seat.stands = match (back, seat.recorded()) {
-                (Ok(Some(())), _) => {
-                    returned = true;
-                    Stands::Kernel
-                }
+                (Ok(Some(())), _) => Stands::Kernel,
                 (_, Ok(false)) => {
                     left.push(format!(
                         "no bind of the drive of serial {serial:?} is on record, and the command \
@@ -761,7 +758,7 @@ impl<'c> Seats<'c> {
             };
         }
         match left.is_empty() {
-            true => Ok(returned && self.seats.iter().all(|seat| seat.stands == Stands::Kernel)),
+            true => Ok(()),
             false => Err(left.join("; ")),
         }
     }

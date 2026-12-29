@@ -274,8 +274,14 @@ pub(super) struct Drive {
     pub(super) path: String,
     pub(super) facts: Facts,
     pub(super) bytes: u64,
-    pinned: String,
-    hold: Option<(DeviceHold, File, File)>,
+    hold: Option<Hold>,
+}
+
+struct Hold {
+    device: DeviceHold,
+    _lock: File,
+    _pin: File,
+    name: String,
 }
 
 /// The kernel's `queue_count` counts one admin queue plus `io_queues` I/O queues.
@@ -317,14 +323,27 @@ impl Drive {
             path: path.to_owned(),
             facts,
             bytes,
-            pinned: name.display().to_string(),
-            hold: Some((hold, file, pin)),
+            hold: Some(Hold {
+                device: hold,
+                _lock: file,
+                _pin: pin,
+                name: name.display().to_string(),
+            }),
         };
         drive.unchanged(host).map(|()| drive)
     }
 
-    pub(super) fn word(&self) -> &str {
-        &self.pinned
+    fn hold(&self) -> Result<&Hold, String> {
+        let let_go = || format!("the command let go of {:?}", self.path);
+        self.hold.as_ref().ok_or_else(let_go)
+    }
+
+    pub(super) fn held(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    pub(super) fn word(&self) -> Result<&str, String> {
+        Ok(&self.hold()?.name)
     }
 
     pub(super) fn controller(&self) -> Result<Controller, String> {
@@ -429,10 +448,9 @@ impl Drive {
 
     pub(super) fn unchanged(&self, host: &Host) -> Result<(), String> {
         let texts = ["at the hold", "at this read"];
-        let let_go = || format!("the command let go of {:?}", self.path);
-        let (hold, ..) = self.hold.as_ref().ok_or_else(let_go)?;
-        let bytes = hold.read_again("behind the command's hold", texts)?;
-        for name in [&self.path, &self.pinned] {
+        let hold = self.hold()?;
+        let bytes = hold.device.read_again("behind the command's hold", texts)?;
+        for name in [&self.path, &hold.name] {
             let now = Facts::of(host, &self.path, Path::new(name))?;
             if (&now, bytes) != (&self.facts, self.bytes) {
                 return Err(format!(
