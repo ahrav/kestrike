@@ -25,7 +25,7 @@ pub(crate) mod test_support;
 pub use command::{command, run};
 pub use judge::{Census, Judgment, SURFACES, UNREAD_JOBS, Witness};
 pub use serialized::Refusals;
-pub use sites::{Caller, Site};
+pub use sites::{Caller, PRODUCTION, Site};
 pub use spans::{Span, enclosing_fns, innermost};
 pub use store::{End, Source, Store, View, flat};
 pub use words::Fields;

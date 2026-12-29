@@ -32,6 +32,7 @@ mod replace;
 mod replace_displaced;
 mod replaced_host;
 mod retention;
+mod retired_reads;
 mod returned_owner;
 mod rising_counts;
 #[cfg(test)]

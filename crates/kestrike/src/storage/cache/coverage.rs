@@ -95,9 +95,13 @@ pub const FENCE_SPAN_US: u64 = 30_000_000;
 
 pub const FENCE_LIMIT_US: u64 = 600_000_000;
 
-/// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a throttled
-/// write.
+/// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a read that
+/// returned no value.
 pub const FENCE_WAIT_US: u64 = FENCE_CALL_US;
+
+/// [`Fencing::fenced`] passes `FENCE_PACE_US` microseconds to [`Client::pause`] after a fence pass in which every
+/// read returned a value.
+pub const FENCE_PACE_US: u64 = 1_000;
 
 /// `fence_calls` returns two store calls for each [`AT_ONCE`] pages, a partial group included.
 pub const fn fence_calls(pages: NonZeroU16) -> u64 {
@@ -2246,7 +2250,11 @@ impl Fencing {
             if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
-            let within = match (started, gained, client.pause(FENCE_WAIT_US)) {
+            let wait = match passed.unread {
+                0 => FENCE_PACE_US,
+                _ => FENCE_WAIT_US,
+            };
+            let within = match (started, gained, client.pause(wait)) {
                 (Some(started), Some(gained), Some(now)) => {
                     now.saturating_sub(gained) < FENCE_SPAN_US
                         && now.saturating_sub(started) < FENCE_LIMIT_US

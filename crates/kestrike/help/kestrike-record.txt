@@ -1,6 +1,7 @@
 kestrike-record <key> < value
 kestrike-record --help
 kestrike-record --version
+kestrike-record format-set
 
 Decodes one record of the off-volume store and prints labeled lines for
 its fields. <key> is the pk of the record's item in the store table, spelled as
@@ -17,23 +18,34 @@ most 409600 bytes, the store's item limit. The command reads no store, no
 file and no credential. In bash, a strongly consistent read of the store,
 under the operator file's store-read profile, Region and table, gives the
 table's name, in the reply's consumed capacity, and the item's pk, ver, val
-and wid from one reply, as in the commands below. Enter the
+and wid from one reply, as in the commands below. The commands hold each
+value of the operator file once: replace <profile> in the request, and
+<region> and <table> on the line of their own above it, between the quotes.
+The request and the check of the reply's first field both read the table's
+name from that line. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
-they wait. The commands read the key in their own subshell, into a name they
+they wait. The commands name themselves store_read in the shell they are
+entered in and read one key: for each further key enter store_read there,
+then the key. It reads under the values that the commands were entered with.
+For another value enter the commands whole again. The commands read the key in their own subshell, into a name they
 unset there first, as a name reference and then as a variable, so no value,
 no attribute and no reference to another name that the shell holds under
 one of their names reaches the read: the key enters as data, and the
 command's key check reads it as written. Behind the key check the commands
 print `pk:` and the key they read, and the decoded record opens with the
-command's `key:` line: compare both with the key you entered. A key that the
+command's `key:` line: compare both with the key you entered. Behind the
+`pk:` line they print `table:` and `region:`, the table's name and the
+Region that the request names. A line of the two that names nothing ends
+the commands there with `read failed` and no request: an AWS CLI that is
+given an empty Region can ask its profile's own. A key that the
 store client writes holds no newline, so a listed key that spans lines, like
 any key the command refuses, is no record the reconciler reads: record it as
 listed and escalate it.
 
-  (
+  store_read() (
     shopt -u nocasematch
-    unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
-    unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
+    unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table &&
+    unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table &&
       export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
@@ -44,13 +56,16 @@ listed and escalate it.
     [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
       printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
     echo "pk: $pk"
+    region='<region>' table='<table>'
+    echo "table: $table"; echo "region: $region"
+    [ -n "$region" ] && [ -n "$table" ] || { echo 'read failed'; exit 2; }
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-        get-item --profile <profile> --region <region> --table-name <table> \
+        get-item --profile <profile> --region "$region" --table-name "$table" \
         --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
         --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
         --output text && echo .) ||
       { echo 'read failed'; exit 2; }
-    [ "${reply%%$'\t'*}" = '<table>' ] || { echo 'item unreadable'; exit 2; }
+    [ "${reply%%$'\t'*}" = "$table" ] || { echo 'item unreadable'; exit 2; }
     reply=${reply#*$'\t'}
     [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
     [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }
@@ -69,6 +84,7 @@ listed and escalate it.
       { s=$?; echo "val: $val"; exit "$s"; }
     printf '%s\n' "$fields"
   )
+  store_read
 
 `key refused` leaves the record unread, and no read is made: the commands
 read no whole key, or the command's key check ended with status 0 or 2. They
@@ -182,7 +198,13 @@ Compound values can share a line. Collections print a count and item lines:
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,
 and so does a volume's nonzero fence; a volume's fence of 0 is no fence yet.
-A page's fence prints as the page stores it.
+A page's fence prints as the page stores it. Behind each of these numbers
+but 0 the command prints the words generation and epoch with the two parts,
+the quotient and the remainder of the number by 4294967296, as
+12884901898 generation 3 epoch 10: the split is of the number alone and
+judges nothing, so a page's fence that is no session prints its two parts
+as well. A shard record's own session is its generation with an epoch of
+twice its attempts.
 
 A coverage page holds no shard and no page number of its own, so a page's
 value read under another page's key decodes and prints as that key's page.
@@ -240,3 +262,16 @@ format lines, names the variable on standard error and exits 1. Where
 standard output refuses the text, every build names that error alone on
 standard error and exits 1. The help of `kestrike-bind` gives
 the build command that records the revision.
+
+`format-set` as the one argument prints the format set this build declares,
+under the SHA-256 of the regular file at /proc/self/exe, which on the
+kernel's own /proc is the file the kernel started, the decoder's own
+executable where it is started by its path, in the form `kestrike-inspect
+format-set` prints its own, and exits 0. It reads no key and no standard
+input. It exits 2 where the executable could not be read or the set could
+not be written, with one line on standard error, `kestrike-record:
+format-set: ` and the cause, where that line can be written. A word behind
+`format-set` is a usage fault and exits 2, unless `--version` or `-V`
+stands anywhere on the command line: that word takes precedence, as the
+paragraph on the version states, and the decoder answers the version and
+prints no set.

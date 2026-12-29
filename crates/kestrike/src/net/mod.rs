@@ -309,7 +309,7 @@ test_module! { mod owner_grant_bound_tests; }
 #[cfg(test)]
 mod owner_hit_checks_tests;
 #[cfg(test)]
-test_module! { mod owner_maintain_rest_tests; }
+mod owner_maintain_rest_tests;
 #[cfg(test)]
 test_module! { mod owner_peer_queue_pressure_tests; }
 #[cfg(test)]
@@ -365,23 +365,31 @@ test_module! { mod poll_time_tests; }
 test_module! { mod prepare_ttl_tests; }
 mod put;
 #[cfg(test)]
+mod put_ahead_tests;
+#[cfg(test)]
 test_module! { mod put_at_get_row_tests; }
 #[cfg(test)]
 test_module! { mod put_attempt_serials_tests; }
 #[cfg(test)]
 mod put_buffer_wait_tests;
 #[cfg(test)]
-test_module! { mod put_claim_wait_tests; }
+mod put_busy_lock_tests;
+#[cfg(test)]
+mod put_claim_wait_tests;
 #[cfg(test)]
 test_module! { mod put_command_quota_tests; }
 #[cfg(test)]
 mod put_conflict_tests;
+#[cfg(test)]
+mod put_ebs_checks_tests;
 #[cfg(test)]
 test_module! { mod put_expired_clock_tests; }
 #[cfg(test)]
 test_module! { mod put_fragment_length_tests; }
 #[cfg(test)]
 mod put_header_tag_tests;
+#[cfg(test)]
+mod put_held_answer_tests;
 #[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
@@ -409,7 +417,7 @@ pub(crate) mod put_tests;
 #[cfg(test)]
 mod put_turn_tests;
 #[cfg(test)]
-test_module! { mod put_waiter_bound_tests; }
+mod put_waiter_bound_tests;
 #[cfg(test)]
 mod read_answer_tests;
 #[cfg(test)]
@@ -521,6 +529,8 @@ mod unknown_version_tests;
 test_module! { mod unpublished_upload_tests; }
 mod upload;
 #[cfg(test)]
+mod upload_ahead_tests;
+#[cfg(test)]
 test_module! { mod upload_close_abandon_tests; }
 #[cfg(test)]
 test_module! { mod upload_early_supply_tests; }
@@ -623,6 +633,8 @@ pub use packet::{
 };
 pub use parked::{FollowConfig, ParkedReport};
 pub(crate) use permit::PutPermits;
+#[cfg(test)]
+pub(crate) use put::{OFFERS, Offers};
 pub use put::{PutConfig, PutReport, SMALL_FRAGMENTS};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
