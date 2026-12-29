@@ -61,3 +61,21 @@ fn negative_control_a_forgotten_holder_that_no_record_counts_lets_the_release_un
         "the release unmapped the buffer of a forgotten holder"
     );
 }
+
+/// A buffer returns to its pool while its handle lives, so the next acquire hands the same bytes to a second writer.
+#[test]
+fn negative_control_a_buffer_freed_under_its_handle_reads_back_another_writer_s_bytes() {
+    let arena = arena();
+    let mut first = arena.acquire(KIND).unwrap();
+    arena.pools().release_index(KIND, first.index());
+    let mut second = arena.acquire(KIND).unwrap();
+    first.bytes_mut().fill(1);
+    second.bytes_mut().fill(2);
+    let kept = first.bytes().iter().all(|byte| *byte == 1);
+    // The two handles share one hold, so one of them alone may end it.
+    std::mem::forget(first);
+    assert!(
+        !kept,
+        "a live writable buffer reads back another buffer's bytes"
+    );
+}

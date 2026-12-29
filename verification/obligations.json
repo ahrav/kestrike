@@ -19346,7 +19346,12 @@
       "tests": [
         "storage::device::pool_tests::bytes_written_through_one_buffer_never_appear_in_another"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "arena_control_tests::negative_control_a_buffer_freed_under_its_handle_reads_back_another_writer_s_bytes",
+          "violation": "a live writable buffer reads back another buffer's bytes"
+        }
+      ],
       "reference": "each buffer's distinct paint"
     },
     {

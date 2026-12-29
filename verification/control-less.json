@@ -108,7 +108,6 @@
   "miri-arena-rollback-releases-once",
   "miri-final-drop-releases-right-before-credit",
   "miri-lease-survives-facade-and-interval",
-  "miri-live-writable-buffers-disjoint",
   "miri-publication-unwind-fixed-custody",
   "no-enabled-shard-refuses-every-keyed-operation-and-changes-nothing",
   "no-more-work-means-clean-coverage",
