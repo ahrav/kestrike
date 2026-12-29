@@ -274,12 +274,11 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     let members = ["withheld", "why", "judge_output_sha256", "judge_measure"];
     let told = json!(["judge", "measure-judge exited 1", null, null]);
     assert_eq!(json!(members.map(|member| &refused[member])), told);
-    let policy = plan.policy(0).unwrap();
-    assert_eq!(
-        policy.paced_unit_ns(),
-        2_000_000,
-        "the pace of the plan's passes"
-    );
+    let mut policy = plan.policy(0).unwrap();
+    policy.started(0).unwrap();
+    policy.submitted(0).unwrap();
+    let due = [1_999_999, 2_000_000].map(|now_ns| policy.unit_due(now_ns, 0));
+    assert_eq!(due, [false, true], "the pace of the plan's passes");
     assert_eq!(policy.side_cap().entries, plan.layout.entries as usize);
 }
 
