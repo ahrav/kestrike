@@ -7178,7 +7178,12 @@ fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
         ("staging_tests", "spdk"),
         ("statistics_model", "spdk"),
     ];
-    let below_volume = ["helpers_model", "lifecycle_tests", "warm_model"];
+    let below_volume = [
+        "helpers_model",
+        "hit_checks_model",
+        "lifecycle_tests",
+        "warm_model",
+    ];
     const VOLUME: &str =
         "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\nmod volume;\n";
     const FOR_ORDINARY: &str =
@@ -7216,6 +7221,7 @@ fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
             "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\nmod volume;\n".to_owned(),
             vec![
                 under_volume("helpers_model", FOR_ORDINARY),
+                under_volume("hit_checks_model", FOR_ORDINARY),
                 under_volume("warm_model", FOR_ORDINARY),
             ],
         ),
@@ -9698,9 +9704,23 @@ fn a_plural_target_selector_selects_every_test_target_beside_the_library_s() {
 /// a test target selects no unit-test executable, and a test of a keeper that the Loom build
 /// alone compiles builds in no target of a lane outside Loom: each is refused with what the
 /// command selects and what builds the name.
+///
+/// A name that its command runs no test of by the tests' `#[ignore]` attributes is refused
+/// ahead of its placement: an ignored test's whole name, with and without `--exact`, on a command
+/// that holds neither `--ignored` nor `--include-ignored`, and under `--ignored` a name that no
+/// ignored test has or holds. Either option runs the ignored test, a module's filter under
+/// `--ignored` runs the ignored tests of the module, and a command with both options, which the
+/// test executable refuses, is no command the reader takes.
 #[test]
 fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
     const LOOM_CASE: &str = "storage::credit_model::two_returns_are_conserved_and_never_hidden";
+    const IGNORED: &str = "storage::churn_tests::churn_replay";
+    let unrun = |name: &str, runs: &str, stands: &str| {
+        vec![format!(
+            "scripts/rust-lane.sh names {name} on a command that runs {runs}, and {stands}: the command runs no test of it"
+        )]
+    };
+    let skipped = || unrun(IGNORED, "no ignored test", "the name is an ignored test's");
     let in_library = |name: &str, target: &str| {
         let tree = name.split("::").next().unwrap_or(name);
         vec![format!(
@@ -9781,12 +9801,41 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
                 "the test {LOOM_CASE} of storage that a lane runs in storage_unit by name builds in the Loom build alone"
             )],
         ),
+        (format!("-p kestrike --lib -- --exact {IGNORED}"), skipped()),
+        (format!("-p kestrike --lib -- {IGNORED}"), skipped()),
+        (
+            format!("-p kestrike --lib -- --ignored --exact {IGNORED}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {IGNORED} --include-ignored"),
+            vec![],
+        ),
+        (
+            "-p kestrike --lib -- --ignored storage::churn_tests::".to_owned(),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --ignored --exact {CHURN_CASE}"),
+            unrun(
+                CHURN_CASE,
+                "the ignored tests alone",
+                "no ignored test has that name",
+            ),
+        ),
+        (
+            format!("-p kestrike --lib -- --ignored --include-ignored --exact {IGNORED}"),
+            vec![format!(
+                "scripts/rust-lane.sh names {IGNORED} outside a Cargo test command and a declaration that this check reads"
+            )],
+        ),
     ];
     let found: Vec<_> = rows
         .iter()
         .map(|(words, _)| (words.clone(), commanded(words)))
         .collect();
     assert_eq!(found, rows);
+    defined("kestrike/src/storage/churn_tests.rs", IGNORED);
     for line in [
         format!("cargo test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n"),
         format!("cargo +nightly test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n"),

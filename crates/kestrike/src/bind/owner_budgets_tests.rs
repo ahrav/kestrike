@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::fixture::Fixture;
 use super::host::Host;
-use super::owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seating, TABLE_LOCK};
+use super::owner_budgets::{BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seating, TABLE_LOCK};
 use super::replay_control;
 
 const A: &str = "/etc/kestrike-owner/a.conf";
@@ -875,18 +875,19 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_it
         )],
         "a start that refuses an entry with no processor, or that passes it over, says nothing of it"
     );
-    let running = OwnerBudgets::running(&locks).expect("the table reads");
-    let listed = |name: &str, bytes, processor| Running {
+    let running = OwnerBudgets::counted(&locks).expect("the table reads");
+    let listed = |name: &str, bytes, processor| Counted {
         name: name.to_owned(),
         bytes,
         processor,
+        ended: false,
     };
     assert_eq!(running, [listed(A, 5_000, None), listed(B, 1, Some(2))]);
     let refused = seated(host, &locks, C, &[2], None).expect_err("no free processor");
     let held = format!(" {A} holds a processor its entry does not name, {B} holds processor 2,");
     assert_eq!(refused.to_string(), unseated(1, 0, &held, C));
     drop(earlier);
-    let absent = OwnerBudgets::running(&locks.join("absent")).expect("no directory");
+    let absent = OwnerBudgets::counted(&locks.join("absent")).expect("no directory");
     assert_eq!(absent, []);
     assert!(!locks.join("absent").exists());
 }
@@ -1011,13 +1012,25 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
     assert_eq!(a.seat().processor(), 3);
     let start = scratch.lock.held_start(scratch.pool()).unwrap();
     let dir = start.directory().unwrap();
-    let owner = dir.path().parent().unwrap().display().to_string();
+    let owner = dir.path().display().to_string();
     let entry = || fs::read_to_string(locks.join("budgets.0")).unwrap();
     let beside = || fs::read_to_string(locks.join("budgets.0.held")).unwrap();
     assert_eq!(entry(), format!("1000 \"3\" {A}\n"), "an entry is one line");
-    assert_eq!(beside(), format!("{owner}\n"));
+    assert_eq!(beside(), format!("{owner}\n"), "the start's own directory");
     let again = scratch.lock.held_start(scratch.pool()).unwrap();
-    again.directory().unwrap();
+    let second = again.directory().map(|dir| dir.path().to_owned());
+    let refused = second.expect_err("an entry names one start's directory");
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput, "{refused}");
+    let mut stood: Vec<PathBuf> = fs::read_dir(dir.path().parent().unwrap())
+        .unwrap()
+        .map(|start| start.unwrap().path())
+        .collect();
+    stood.sort();
+    assert_eq!(
+        stood,
+        [scratch.held.path(), dir.path()],
+        "the directory of the refused start is removed"
+    );
     assert_eq!(beside(), format!("{owner}\n"), "one directory an entry");
     assert_eq!(
         names(&locks),
@@ -1044,12 +1057,17 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
         matches!(over, BudgetsRefusal::Over { .. }) && said.contains(&counted),
         "{said}"
     );
-    let running = OwnerBudgets::running(&locks).unwrap();
-    let listed: Vec<&str> = running
+    let running = OwnerBudgets::counted(&locks).unwrap();
+    let listed: Vec<(&str, bool)> = running
         .iter()
-        .map(|running| running.name.as_str())
+        .map(|counted| (counted.name.as_str(), counted.ended))
         .collect();
-    assert_eq!(listed, [B, C, D], "an ended owner is no running one");
+    let ended = format!("{A} (ended, its files stand under {owner})");
+    let all = [(ended.as_str(), true), (B, false), (C, false), (D, false)];
+    assert_eq!(
+        listed, all,
+        "an ended owner whose files stand is listed as ended"
+    );
 
     let restart = Seating {
         permitted: &[0, 1, 2, 3],
@@ -1154,11 +1172,12 @@ fn a_running_owner_s_entry_reads_as_one_line_to_a_build_whose_entries_stand_alon
         "beside a running owner of each build, the second with one line and no file beside it",
     );
     assert_eq!(c.seat().processor(), 1, "processors 3 and 2 are taken");
-    let running = OwnerBudgets::running(&locks).unwrap();
-    let stated = |name: &str, bytes: u64, processor: u32| Running {
+    let running = OwnerBudgets::counted(&locks).unwrap();
+    let stated = |name: &str, bytes: u64, processor: u32| Counted {
         name: name.to_owned(),
         bytes,
         processor: Some(processor),
+        ended: false,
     };
     assert_eq!(
         running,
@@ -1185,7 +1204,7 @@ fn a_running_owner_s_entry_reads_as_one_line_to_a_build_whose_entries_stand_alon
 
 #[test]
 fn a_locked_file_beside_a_locked_entry_of_another_text_than_one_held_directory_refuses_the_start() {
-    let long = format!("/{}\n", "h".repeat(4_096));
+    let long = format!("/{}\n", "h".repeat(4 * 4_096));
     let rows: [(&str, &[u8]); 9] = [
         ("an empty file", b""),
         ("no line feed", b"/h"),
@@ -1198,7 +1217,7 @@ fn a_locked_file_beside_a_locked_entry_of_another_text_than_one_held_directory_r
         ),
         ("a control byte", b"/h\t\n"),
         ("a byte outside UTF-8", b"/h\xff\n"),
-        ("a line above the entry's bound", long.as_bytes()),
+        ("a line above the file's bound", long.as_bytes()),
     ];
     for (row, text) in rows {
         let (fixture, locks) = host("MemTotal: 8 kB\n");
@@ -1235,4 +1254,210 @@ fn an_ended_owner_s_file_is_removed_beside_a_later_owner_s_locked_entry_and_wher
     let over = enter(&fixture.host, &locks, C, 193).expect_err("the two running owners count");
     assert!(matches!(over, BudgetsRefusal::Over { .. }), "{over}");
     drop((a, b));
+}
+
+/// Rejects a table that judges an ended entry by its owner's whole directory, where one end that left files
+/// makes every later end of that owner count, and a start that takes the number of a removed directory
+/// while an entry of the table still names it.
+#[test]
+fn an_ended_entry_counts_for_its_own_start_s_files_and_a_later_start_takes_no_directory_an_entry_names()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-start");
+    let started = || {
+        let start = scratch.lock.held_start(scratch.pool()).unwrap();
+        let dir = start.directory().unwrap().clone();
+        dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+        dir
+    };
+    let killed = enter(&fixture.host, &locks, A, 1_000).expect("the start that is killed");
+    let left = started();
+    drop(killed);
+    for restart in 0..8 {
+        let entry = enter(&fixture.host, &locks, A, 1_000);
+        let entry = entry.unwrap_or_else(|refused| panic!("restart {restart}: {refused}"));
+        started().clear_released().unwrap();
+        drop(entry);
+    }
+    let held = ["budgets.0", "budgets.0.held", "budgets.1", "budgets.1.held"];
+    let predecessor = enter(&fixture.host, &locks, A, 1_000).expect("the predecessor");
+    let first = started();
+    let successor = enter(&fixture.host, &locks, A, 1_000).expect("the successor enters beside it");
+    assert_eq!(
+        names(&locks),
+        [&held[..], &["budgets.2", TABLE_LOCK]].concat()
+    );
+    first.clear_released().unwrap();
+    drop(predecessor);
+    let second = started();
+    assert_ne!(
+        second.path(),
+        first.path(),
+        "the entry that ended still names it"
+    );
+    let _b =
+        enter(&fixture.host, &locks, B, 6_192).expect("the killed start and the successor count");
+    assert_eq!(
+        names(&locks),
+        [
+            "budgets.0",
+            "budgets.0.held",
+            "budgets.1",
+            "budgets.2",
+            "budgets.2.held",
+            TABLE_LOCK
+        ]
+    );
+    drop((successor, left));
+}
+
+/// Rejects a file beside an entry that is held to an entry's bound of 4,096 bytes: the escaped line of a
+/// directory the native library takes is up to four times as long as the directory's path.
+#[test]
+fn the_file_beside_an_entry_holds_the_longest_directory_the_native_library_takes_with_every_byte_escaped()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-long");
+    let owner = scratch.held.path().parent().unwrap().file_name().unwrap();
+    let mut pool = scratch.pool().to_owned();
+    let room = super::held_memory::LIBRARY_PATH - pool.as_os_str().len() - owner.len() - 3;
+    let mut lengths = vec![255; room / 256];
+    match room % 256 {
+        0 => {}
+        1 => lengths.splice(..1, [254, 1]).for_each(drop),
+        rest => lengths.push(rest - 1),
+    }
+    for length in lengths {
+        pool.push(OsStr::from_bytes(&vec![0xff; length]));
+    }
+    fs::create_dir_all(&pool).unwrap();
+    let a = enter(&fixture.host, &locks, A, 1_000).expect("the first owner");
+    let start = scratch.lock.held_start(&pool).unwrap();
+    let dir = start.directory().expect("the longest directory");
+    assert_eq!(
+        dir.path().as_os_str().len(),
+        super::held_memory::LIBRARY_PATH
+    );
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let line = fs::read(locks.join("budgets.0.held")).unwrap().len();
+    assert!(line > 3 * 4096, "the line is {line} bytes long");
+    let b = enter(&fixture.host, &locks, B, 1_000).expect("the locked file reads as one directory");
+    drop(a);
+    let over = enter(&fixture.host, &locks, C, 7_000).expect_err("the ended owner's bytes count");
+    let said = over.to_string();
+    assert!(
+        said.contains(&format!("{A} (ended, its files stand under ")),
+        "{said}"
+    );
+    drop(b);
+}
+
+/// Rejects a scan that unlinks the file beside an entry whose owner ended between the scan's try of the
+/// entry's lock and its try of the file's lock: the next scan then drops the entry while its files stand.
+#[test]
+fn an_owner_that_ends_between_a_scan_s_two_tries_keeps_the_file_beside_its_entry_and_counts_as_ended()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-ends");
+    let a = enter(&fixture.host, &locks, A, 5_000).expect("the owner");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let dir = start.directory().unwrap();
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let act = replay_control::ahead_of("heldBeside", move || drop(a));
+    let counted = format!(
+        "{A} (ended, its files stand under {}) 5000 bytes",
+        dir.path().display()
+    );
+    for scan in ["the scan the owner ended in", "the next scan"] {
+        let refused = enter(&fixture.host, &locks, B, 5_000).expect_err(scan);
+        assert!(refused.to_string().contains(&counted), "{scan}: {refused}");
+        assert_eq!(
+            names(&locks),
+            ["budgets.0", "budgets.0.held", TABLE_LOCK],
+            "{scan}"
+        );
+    }
+    drop(act);
+}
+
+/// Rejects a table that counts a killed owner against its own next start. On a host short by one budget that
+/// start would end at the table with the sum's line, ahead of the boot's mark, whose line names the reboot.
+#[test]
+fn an_ended_owner_s_entry_counts_against_another_owner_s_start_and_not_against_its_own_next_one() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-own");
+    let gone = enter(&fixture.host, &locks, C, 1).expect("an owner that ends clean");
+    let killed = enter(&fixture.host, &locks, A, 5_000).expect("the owner that is killed");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let dir = start.directory().unwrap();
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    drop((gone, killed));
+    let counted = format!(
+        "{A} (ended, its files stand under {}) 5000 bytes",
+        dir.path().display()
+    );
+    let other = enter(&fixture.host, &locks, B, 5_000).expect_err("another owner's start");
+    assert!(other.to_string().contains(&counted), "{other}");
+    let next = enter(&fixture.host, &locks, A, 5_000).expect("the killed owner's own next start");
+    assert_eq!(
+        names(&locks),
+        ["budgets.0", "budgets.1", "budgets.1.held", TABLE_LOCK]
+    );
+    let beside = enter(&fixture.host, &locks, B, 1).expect_err("both count against another owner");
+    assert!(beside.to_string().contains(&counted), "{beside}");
+    drop(next);
+}
+
+/// Rejects a start that fails on a file beside another owner's entry whose bytes are no UTF-8: the scan
+/// counts that entry as one that names no held directory, so the file names no start's number either.
+#[test]
+fn a_file_beside_an_ended_owner_s_entry_that_is_no_utf_8_names_no_number_and_refuses_no_start() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-bytes");
+    drop(enter(&fixture.host, &locks, B, 1_000).expect("the owner that ends"));
+    fs::write(locks.join("budgets.0.held"), b"/pool/\xff/0\n").unwrap();
+    let _a = enter(&fixture.host, &locks, A, 1_000).expect("the ended owner's bytes fit");
+    assert_eq!(
+        names(&locks),
+        ["budgets.0", "budgets.0.held", "budgets.1", TABLE_LOCK],
+        "the ended owner's entry stands and counts"
+    );
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let made = start
+        .directory()
+        .expect("another owner's file names no number of this start's");
+    assert_eq!(
+        fs::read_to_string(locks.join("budgets.1.held")).unwrap(),
+        format!("{}\n", made.path().display()),
+        "the start makes its directory and names it"
+    );
+}
+
+/// Rejects a scan that reads the line of a build that named the owner's directory as a start's directory:
+/// that build's empty start directory then counts as a file, and its owner's bytes stay taken with no page
+/// held.
+#[test]
+fn a_line_that_names_an_owner_s_directory_counts_while_a_start_directory_below_it_holds_an_entry() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-owner-line");
+    let owner = scratch.held.path().parent().unwrap().to_owned();
+    let ended = || {
+        drop(enter(&fixture.host, &locks, B, 5_000).expect("the owner that ends"));
+        fs::write(
+            locks.join("budgets.0.held"),
+            format!("{}\n", owner.display()),
+        )
+        .unwrap();
+    };
+    ended();
+    drop(enter(&fixture.host, &locks, A, 5_000).expect("an empty start directory holds no page"));
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+    scratch.held.mapped("arena", 4096, |_| Ok(())).unwrap();
+    ended();
+    let refused = enter(&fixture.host, &locks, A, 5_000).expect_err("the file below counts");
+    let counted = format!(
+        "{B} (ended, its files stand under {}) 5000 bytes",
+        owner.display()
+    );
+    assert!(refused.to_string().contains(&counted), "{refused}");
 }
