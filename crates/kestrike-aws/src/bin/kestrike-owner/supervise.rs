@@ -202,18 +202,12 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         "supervise" => Some(own(rest, &mut err)),
         "launch" => {
             let out = out.as_fd().try_clone_to_owned().map(File::from);
-            Some(launch(rest, program(), out, &mut err))
+            // The kernel's name of this process's executable, the text that `supervise` starts as each child.
+            // Where the executable's file was replaced or removed it ends ` (deleted)`, which stays on it.
+            Some(launch(rest, std::env::current_exe(), out, &mut err))
         }
         _ => None,
     }
-}
-
-/// The path of the program a supervisor of this process's executable starts as each child: the text the
-/// kernel names this process's executable by at the call, taken as it stands, which `supervise` reads
-/// once and keeps, and `launch` reads to name the file it hashes. Where the executable's file was
-/// replaced or removed, that text ends ` (deleted)`, and no code here takes the ending off.
-fn program() -> io::Result<PathBuf> {
-    std::env::current_exe()
 }
 
 /// `supervise` of the process's own invocation: the command line and the configuration are judged first,
@@ -225,7 +219,7 @@ pub(crate) fn own(words: &[OsString], err: &mut dyn Write) -> u8 {
         Ok(configured) => configured,
         Err(status) => return status,
     };
-    let program = match program() {
+    let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => {
             said(
