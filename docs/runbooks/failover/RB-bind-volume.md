@@ -2195,16 +2195,19 @@ What the read does not see:
     directory's rule where the tool would read a mappings record, and the tool refused before any device write.
     The rule's walk judges the owner, the mode and the file system type of a directory and of each entry on the
     way to it (`Trusted::walked` in `bind/binder.rs`), and the rule judges the owner and the mode of a
-    mappings record on the file the read opened (`Trusted::admits_entry`). For a bind,
+    mappings record on the file the read opened (`Trusted::admits_entry`). A symbolic link on the way is judged
+    by its owner and its file system type, and its mode is not read. For a bind,
     `<path>` is an `--other-state-dir`, an entry on the way to it, or the mappings record in it; a release holds
-    the record of `{bind_state_dir}` to the rule as well. `<check>` is `Owner(<uid>)` or `Overflow(<uid>)` for an
-    owner other than root, `Writable(<mode>)` for an entry that its group or other users can write, with the mode
-    in octal, `FileSystem(<type>)` for a file system type outside the tool's list, and `Unread` or `Unresolved`
-    for an entry or a path the tool could not read. A record that another user can write shows no device as free
-    and names no device to restore, so the tool decides nothing from it. Where the command gave a path that is no
-    other owner's state directory, run step 2 and this step again with the other owner's state directory in its
-    place. Otherwise change no entry at or above `<path>`, run no bind and no release again, and escalate to
-    `{escalation_owner}` with the output.
+    the record of `{bind_state_dir}` to the rule as well. `<check>` is `Owner(<uid>)` for an owner other than
+    root, `Overflow(<uid>)` for an owner that reads as the kernel's overflow user ID, as an owner that the user
+    namespace does not map does and as an account with that ID does, `Writable(<mode>)`
+    for an entry that its group or other users can write, with the mode in octal, `FileSystem(<type>)` for a
+    file system type outside the tool's list, and `Unread` or `Unresolved` for an entry or a path the tool could
+    not read. A record that another user can write shows no device as free and names no device to restore, so
+    the tool decides nothing from it. Where a bind printed the line and its command gave a path that is no other
+    owner's state directory, run step 2 and this step again with the other owner's state directory in its place.
+    Otherwise change no entry at or above `<path>`, run no bind and no release again, and escalate to
+    `{escalation_owner}` with the output. A release that printed the line follows this step's Rollback.
   - `kestrike-bind: Lock(Kind(WouldBlock))`: another holder has a lock the tool takes. The first is the lock of
     `{bind_state_dir}`, the file `bind.lock` in that directory, which a bind and a release take ahead of their
     checks of the devices and of every driver write: a bind or a release of this owner that still runs holds it,
@@ -2900,6 +2903,11 @@ What the read does not see:
   `kestrike-bind: RecordChanged { state_dir: "<directory>" }` refused before any restore, for the cause the
   Deviation states. Run no release again on that print: a release takes the record that `{bind_state_dir}` then
   holds, and while the other owner's operation ran, another bind or release can have changed it. Escalate to
+  `{escalation_owner}` with the output. A release that prints
+  `kestrike-bind: Untrusted { path: "<path>", fault: <check> }` refused before any restore and kept the record
+  of `{bind_state_dir}`, for the cause the Deviation states, whether `<path>` is that record, an
+  `--other-state-dir`, an entry on the way to it or the record in it. This sentence holds over the tool's remedy
+  line: change no entry at or above `<path>`, run no bind and no release again, and escalate to
   `{escalation_owner}` with the output. A release that prints `kestrike-bind: Mappings(Instance)`,
   `kestrike-bind: Wc(Kernel)`, `kestrike-bind: Wc(Loaded("<name>"))` or
   `kestrike-bind: Wc(Interface("<symbol>"))` refused before any restore. This sentence holds over the tool's
