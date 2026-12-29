@@ -405,8 +405,8 @@ transfer request that tenure sets its own roll, so the next start on its host en
 the road of the last row of the table each of the landings above can come.
 
 A second use of a payload place inside a tenure rests on none of these premises. On a shared volume the place is
-written again once no right is left on it and its removal is durable (EXCLUSION-BEFORE-REUSE of
-`crates/kestrike/src/storage/mod.rs`). The read carries it: it compares the key, the allocation, the session and
+written again once no right is left on it and its removal lies below the acknowledged certified end
+(EXCLUSION-BEFORE-REUSE of `crates/kestrike/src/storage/mod.rs`). The read carries it: it compares the key, the allocation, the session and
 the version of the header with the entry's exactly, and each chunk with its checksum in the current header. A
 place whose write ended with an error that the device posted is held out of the free set to the end of the attach,
 under four checks: fewer than 64 held entries, the held units, a floor of free units and a floor of placeable
