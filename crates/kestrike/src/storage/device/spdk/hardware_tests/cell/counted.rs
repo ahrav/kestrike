@@ -172,16 +172,16 @@ impl loads::Peer for Dialed<'_, '_> {
     }
 }
 
-/// Runs `owner` on the calling thread, and the load of `asks` with its peer on threads beside it. The peer answers
-/// until `owner` has returned.
+/// The calling thread runs `owned`. Other threads run the `asks` load and its peer. The peer answers
+/// until `owned` has returned.
 pub(super) fn beside<R: Send>(
     control: &Control,
     laid: (Far, Receiver<Wire>),
     (load, asks, attended): (&mut Load, &[Ask<'_>], Beside<'_>),
     seats: &Seats,
-    owner: impl FnOnce() -> Result<R, String>,
+    owned: impl FnOnce() -> Result<R, String>,
 ) -> Result<Tenure<R>, String> {
-    played(control, laid, (load, asks, attended), seats, (owner, false)).map(|(tenure, _)| tenure)
+    played(control, laid, (load, asks, attended), seats, owned, false).map(|(tenure, _)| tenure)
 }
 
 pub(super) fn played<R: Send>(
@@ -189,7 +189,8 @@ pub(super) fn played<R: Send>(
     laid: (Far, Receiver<Wire>),
     (load, asks, mut attended): (&mut Load, &[Ask<'_>], Beside<'_>),
     seats: &Seats,
-    (owner, keep): (impl FnOnce() -> Result<R, String>, bool),
+    owned: impl FnOnce() -> Result<R, String>,
+    keep: bool,
 ) -> Result<(Tenure<R>, Vec<Round>), String> {
     let (bodies, classes) = (load.bodies().to_vec(), load.classes().to_vec());
     let (told, telling) = sync_channel::<()>(1);
@@ -242,7 +243,7 @@ pub(super) fn played<R: Send>(
             })
         });
         let ending = Ending(told, &over);
-        let report = owner();
+        let report = owned();
         drop(ending);
         let loaded = loading.join();
         let (phases, rounds, cut) = loaded.map_err(|_| "the load's thread panicked".to_owned())?;
@@ -454,7 +455,7 @@ fn turn(
             limit_ns: phases.limit_us.saturating_mul(1_000),
             answers: kept.as_deref(),
         };
-        let owner = || {
+        let owned = || {
             let grounds = (&store, &marks);
             let driven = drive(&custody, &plan, grounds, &card, &control, incarnation);
             (started, unstopped) = (driven.started, driven.unstopped);
@@ -462,13 +463,7 @@ fn turn(
         };
         let laid = (far, wires);
         let loaded = (&mut load, asks, attended);
-        let tenure = played(
-            &control,
-            laid,
-            loaded,
-            plan.seats(),
-            (owner, named.is_some()),
-        );
+        let tenure = played(&control, laid, loaded, plan.seats(), owned, named.is_some());
         bench.started.extend(started);
         bench.unstopped |= unstopped;
         let (mut tenure, rounds) = tenure?;

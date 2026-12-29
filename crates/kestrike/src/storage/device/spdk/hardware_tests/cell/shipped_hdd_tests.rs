@@ -293,7 +293,8 @@ fn lived(
         laid,
         (load, asks, unattended()),
         plan.seats(),
-        (owner, true),
+        owner,
+        true,
     );
     let (tenure, rounds) = ran.expect("the load's thread returns");
     let Tenure {
@@ -428,7 +429,10 @@ fn a_first_start_surveys_its_region_ahead_of_ready_and_two_sessions_small_fills_
     let least_us = (survey - 1) * READ_ALONE_NS / 1_000;
     let live_us = lived.report.live_us.expect("a serving turn");
     assert_eq!((lived.report.start, survey), ("fresh", 1_025));
-    assert!(reads >= survey && live_us >= least_us, "{reads} {live_us}");
+    assert!(
+        reads >= survey && live_us >= least_us,
+        "{reads} reads ahead of the first serving turn, where one survey of the region is {survey}; {live_us} us to it, where that survey with one read at a time takes {least_us}"
+    );
 
     let joined = volume.writes(joining, holding);
     unrefused(&phases[1], 224);

@@ -87,7 +87,7 @@ fn steady(index: usize, send: &Planned) -> Answer {
             end_kind: End::Miss,
             ..answered(send, 0, 30_000)
         },
-        2 => answered(send, 30_500, 100_000),
+        2 => answered(send, 0, 100_000),
         4 => Answer {
             end_kind: End::Refused(STORAGE_PRESSURE),
             ..answered(send, 0, 40_000)
@@ -108,7 +108,7 @@ const STEADY: &str = "\
 {\"phase\":\"steady\",\"begin_us\":5000}
 [5000,5000,5040,\"get\",1,8192,\"hit\"]
 [6000,6000,6030,\"get\",3,936,\"miss\"]
-[6000,6030,6130,\"fill\",3,936,\"acked\"]
+[6000,6000,6100,\"fill\",3,936,\"acked\"]
 [7000,7000,7040,\"get\",3,936,\"hit\"]
 [8000,8000,8040,\"get\",0,936,\"refused\"]
 {\"phase\":\"steady\",\"end_us\":8040}
@@ -135,7 +135,7 @@ fn a_hit_on_the_bytes_of_a_refused_fill_is_mismatched() {
     let (cut, text, _) = played(scripted(|index, send| match index {
         2 => Answer {
             end_kind: End::Refused(STORAGE_PRESSURE),
-            ..answered(send, 30_500, 100_000)
+            ..answered(send, 0, 100_000)
         },
         _ => steady(index, send),
     }));
