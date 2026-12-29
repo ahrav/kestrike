@@ -2150,7 +2150,10 @@ fn a_tenure_that_refused_gets_writes_their_counts_by_cause_once_at_its_end() {
                 }
                 _ => {}
             },
-            |owner, _| tenure.set(Some(owner.authority_report().tenure)),
+            |owner, _| {
+                let volume = owner.tenure().active();
+                tenure.set(Some((owner.authority_report().tenure, volume)));
+            },
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert!(served.teardown.is_ok(), "the owner shut down");
@@ -2158,13 +2161,14 @@ fn a_tenure_that_refused_gets_writes_their_counts_by_cause_once_at_its_end() {
             pressed, 2,
             "the client read `RequestPressure` for both GETs"
         );
-        let (generation, epoch) = tenure.get().expect("a serving turn ran the duties");
+        let ((generation, epoch), volume) = tenure.get().expect("a serving turn ran the duties");
         assert_eq!(
             stage.rounds.lines(),
             [format!(
-                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0",
+                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0 volume {}",
                 generation.get(),
-                epoch.get()
+                epoch.get(),
+                volume.as_str()
             )],
             "one line, with both refusals under the cause of a peer that holds its two GET places"
         );

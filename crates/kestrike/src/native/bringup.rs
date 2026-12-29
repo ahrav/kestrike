@@ -212,7 +212,7 @@ use spdk_sys as sys;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
-    Claimed, DataplaneError, StartupReport, allowed_devices, attach_port, claim, current,
+    Claimed, DataplaneError, POOLS, StartupReport, allowed_devices, attach_port, claim, current,
     start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
@@ -1297,7 +1297,7 @@ impl<P: Platform> Stages<P> for Native {
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::header(arena, registration, device, c"kestrike-hdr", budget)
+        PacketMempool::header(arena, registration, device, POOLS[0], budget)
     }
 
     fn payload_pool<'a>(
@@ -1308,8 +1308,7 @@ impl<P: Platform> Stages<P> for Native {
         descriptors: u32,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        let name = c"kestrike-pay";
-        PacketMempool::payload(arena, registration, device, name, descriptors, budget)
+        PacketMempool::payload(arena, registration, device, POOLS[1], descriptors, budget)
     }
 
     fn receive_pool<'a>(
@@ -1319,7 +1318,7 @@ impl<P: Platform> Stages<P> for Native {
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::receive(view, registration, device, c"kestrike-rx", budget)
+        PacketMempool::receive(view, registration, device, POOLS[2], budget)
     }
 
     fn start_port(

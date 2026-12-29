@@ -8,8 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use super::PATCHES;
 use super::burst::Unproven;
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, Stop, allowed_devices, claim, current_eni,
-    marked_eni, owners_devices, stations, stop_allowed, stop_functions,
+    DataplaneError, POOLS, SOURCE_PORTS, StartupReport, Stop, allowed_devices, claim, current_eni,
+    marked_eni, owner_pools, owners_devices, stations, stop_allowed, stop_functions,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReading, PortReport};
@@ -1162,4 +1162,21 @@ fn several_owners_devices_are_the_drive_s_controller_and_each_owner_s_function_o
     let unparsed = [owner("0000:00:06.0"), owner("eth1")];
     assert_eq!(refused(&drive(), &unparsed), inventory("address"));
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_packet_pools_of_four_owners_and_of_one_carry_fifteen_names_that_the_library_holds_whole() {
+    const HELD: usize = 25;
+    let one = POOLS.map(|pool| pool.to_owned());
+    let every: Vec<_> = (0..4).flat_map(owner_pools).chain(one).collect();
+    let apart: std::collections::BTreeSet<_> = every.iter().collect();
+    assert_eq!(apart.len(), 15, "{every:?}");
+    assert!(
+        every.iter().all(|name| name.count_bytes() <= HELD),
+        "{every:?}"
+    );
+    assert_eq!(
+        owner_pools(2),
+        [c"kestrike-hdr.2", c"kestrike-pay.2", c"kestrike-rx.2"].map(ToOwned::to_owned)
+    );
 }
