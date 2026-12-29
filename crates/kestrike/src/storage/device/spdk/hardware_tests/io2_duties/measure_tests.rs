@@ -18,12 +18,13 @@ use super::super::cell::samples::Samples;
 use super::super::cell::tape::Header;
 use super::super::cell::tools::{Tools, sha256_of};
 use super::super::io2::admission::Io2;
+use super::super::io2::cell_form::device;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::bound::Asked;
 use super::bound_tests::{PACE_NS, over_the_rig, small};
 use super::hit::Left;
 use super::measure::{
-    Behind, End, Entered, Entry, SERIAL, Stated, entered, probed, retaken, targeted, vacant,
+    Behind, End, Entered, Entry, SERIAL, Stated, entered, retaken, targeted, vacant,
 };
 use super::sizing::Plan;
 use super::span_tests::spanned;
@@ -141,9 +142,9 @@ fn a_volume_of_another_serial_than_the_caller_named_is_refused_ahead_of_the_run_
         let host = Host::rooted(root.path(), INSTANCE, BOOT);
         shown(&host);
         let steps = Io2::over(Binder::new(host, state.path().to_owned()));
-        let base = inputs(state.path(), "baseline").base();
-        let probe = |lock: &OwnerLock| probed(&serial.into(), &base, &steps, lock);
-        let entry = entered(&base, user(), probe).map(drop);
+        let inputs = inputs(state.path(), "baseline");
+        let probe = |lock: &OwnerLock| device(Some(serial), &inputs, &steps, lock);
+        let entry = entered(&inputs.base(), user(), probe).map(drop);
         assert_eq!(entry, admits, "{serial}");
         let left = names(state.path());
         let identity = left.iter().any(|name| name == "cell-identity");

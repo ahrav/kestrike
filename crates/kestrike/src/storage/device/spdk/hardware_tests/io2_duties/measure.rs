@@ -29,9 +29,9 @@ use super::super::cell::binding::{self, Binder, HeldLog, Host, Manifest, OwnerLo
 use super::super::cell::commands::lifecycle;
 use super::super::cell::inputs::{Base, Inputs, USAGE};
 use super::super::cell::measure::{
-    Admitted, Checked, Device, MARK_PAUSE, Reads, Standing, Stopped, Untenured, admit, approved,
-    begun, bind, checked, clock_us, device, finished_held, inside, mark_written, parted, queued,
-    regular, runnable, sealing_inputs, settled, staged, state_rule, timely,
+    Admitted, Checked, Device, MARK_PAUSE, Standing, Stopped, Untenured, admit, approved, begun,
+    bind, checked, clock_us, finished_held, inside, mark_written, parted, queued, regular,
+    runnable, sealing_inputs, settled, staged, state_rule, timely,
 };
 use super::super::cell::owner::Cpus;
 use super::super::cell::record::{Ended, IDENTITY, RECORD, Released, SAMPLES, identity, membered};
@@ -42,7 +42,10 @@ use super::super::cell::tools::{
     Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::super::io2::admission::{Io2, admitted};
-use super::super::io2::measure::{AdmittedDir, class_admitted, load, reread, unwound};
+use super::super::io2::cell_form::device;
+use super::super::io2::measure::{
+    AdmittedDir, class_admitted, load, reread, serial_named, unwound,
+};
 use super::super::io2::relay::clipped;
 use super::super::io2::stand::{Volume, tenured};
 use super::super::io2::tenure::identity as numbers;
@@ -92,13 +95,14 @@ fn usage(why: &str) -> i32 {
 type Var<'v> = &'v dyn Fn(&str) -> Option<OsString>;
 
 /// The serial of the volume that the run's caller means, where the variables ask for nothing that this entry takes no
-/// value of. The serial is the first variable that a run reads.
+/// value of. The serial is the first variable that a run reads. The io2 module's reading of it admits a run that names
+/// none, and this entry refuses that run.
 ///
 /// # Errors
 ///
 /// The refusal by its variable's name.
-pub(super) fn named(var: Var<'_>) -> Result<OsString, String> {
-    let serial = var(SERIAL).ok_or_else(|| {
+pub(super) fn named(var: Var<'_>) -> Result<String, String> {
+    let serial = serial_named(var)?.ok_or_else(|| {
         format!(
             "{SERIAL}: unset, and this run writes the volume at KESTRIKE_CELL_DEVICE: name the serial of the one it may write"
         )
@@ -133,7 +137,7 @@ pub(super) fn targeted(targets: &[u8], kind: &str) -> Result<(), String> {
 
 /// A run's inputs, read with no lock taken and nothing written.
 pub(super) struct Entry {
-    serial: OsString,
+    serial: String,
     checked: Checked,
     /// The workload file's bytes, which the tape's tool and the judge read as well.
     workload: Vec<u8>,
@@ -162,27 +166,6 @@ impl Entry {
             checked,
             workload,
         })
-    }
-}
-
-/// The cell's probe of the run's volume, held to `serial`, the one that the caller named. It writes nothing.
-///
-/// # Errors
-///
-/// The probe's refusal, or the one of a volume of another serial.
-pub(super) fn probed(
-    serial: &OsString,
-    base: &Base,
-    kind: &dyn Reads,
-    lock: &OwnerLock,
-) -> Result<Device, String> {
-    let device = device(base, kind, lock)?;
-    match *serial == *device.serial {
-        true => Ok(device),
-        false => Err(format!(
-            "the volume's serial reads {:?}, and {SERIAL} names another",
-            device.serial
-        )),
     }
 }
 
@@ -477,8 +460,11 @@ fn measured(var: Var<'_>) -> i32 {
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
     let base = inputs.base();
-    let entered = settled(&inputs.state, 0)
-        .and_then(|()| entered(&base, 0, |lock| probed(&serial, &base, &steps, lock)));
+    let entered = settled(&inputs.state, 0).and_then(|()| {
+        entered(&base, 0, |lock| {
+            device(Some(&serial), &inputs, &steps, lock)
+        })
+    });
     let Entered {
         guard,
         cycle,
