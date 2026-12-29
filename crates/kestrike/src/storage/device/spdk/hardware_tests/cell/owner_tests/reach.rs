@@ -1074,20 +1074,27 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
 }
 
-/// `single_reach_lock` writes the sample mappings over a device of single reach into `dir` and acquires the owner lock there. A draw under that lock is deferred: its take makes or opens the soak store.
-fn single_reach_lock(scratch: &super::super::device_tests::BuildScratch) -> OwnerLock {
-    let dir = scratch.path();
+fn bound_lock(
+    scratch: &super::super::device_tests::BuildScratch,
+    (kind, pci, serial): (crate::bind::DeviceKind, (u16, u16), Option<&str>),
+) -> OwnerLock {
     super::super::binding::Record::sample().write(&scratch.anchored());
     let path = super::super::binding::mappings_path(&scratch.anchored());
-    let mut single = crate::bind::Mappings::read_regular(&path).unwrap();
-    single.nvme = single.nvme.map(|nvme| crate::bind::NvmeBinding {
-        kind: crate::bind::DeviceKind::Nvme,
-        pci: (0x1d0f, 0xcd01),
-        serial: "AWS1F2E3D4C5B6A7980".into(),
+    let mut bound = crate::bind::Mappings::read_regular(&path).unwrap();
+    bound.nvme = bound.nvme.map(|nvme| crate::bind::NvmeBinding {
+        kind,
+        pci,
+        serial: serial.map_or_else(|| nvme.serial.clone(), str::to_owned),
         ..nvme
     });
-    single.write(&path).unwrap();
-    OwnerLock::acquire(dir).unwrap()
+    bound.write(&path).unwrap();
+    OwnerLock::acquire(scratch.path()).unwrap()
+}
+
+/// `single_reach_lock` writes the sample mappings over a device of single reach into `dir` and acquires the owner lock there. A draw under that lock is deferred: its take makes or opens the soak store.
+fn single_reach_lock(scratch: &super::super::device_tests::BuildScratch) -> OwnerLock {
+    let stated = Some("AWS1F2E3D4C5B6A7980");
+    bound_lock(scratch, (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01), stated))
 }
 
 type Deferred = std::collections::VecDeque<Result<super::super::device::Queued, Refused>>;
@@ -1310,6 +1317,127 @@ fn a_publish_whose_look_and_directory_sync_both_fail_does_not_read_as_an_install
         "(the opens interrupted behind the rename; those left unused; the sync's error kind; whether the \
          cause reads as an installed file left unsynced; the record)"
     );
+}
+
+fn restart_commands(
+    rig: &mut Sim<'_>,
+    dir: &std::path::Path,
+    row: &str,
+) -> (Vec<(Operation, u64, u32)>, &'static str) {
+    use crate::failover::records::LabelState;
+    use crate::storage::device::sim::Captured as Seen;
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(rig, dir, &storages);
+    let cold = (first.open, first.reason_code.as_str(), first.fallback);
+    assert_eq!(cold, (Opened::Cold, "Open", false), "{row}");
+    let acked = drive(rig, dir, &mut tenure, &all(Op::Fill));
+    assert_eq!(acked, [Outcome::Acked; KEYS as usize], "{row}");
+    let file = clean_stop(rig, tenure).unwrap();
+    let named = file.captured.named;
+    let captured = (named.slot, named.units, file.captured.entries);
+    let held = "the clean stop names slot 0 with its header unit and the one unit of its entries";
+    assert_eq!(captured, (0, 2, KEYS as usize), "{row}: {held}");
+
+    let storages = Storages::default();
+    let (record, tenure) = opened(rig, dir, &storages);
+    let warm = (record.open, record.reason_code.as_str(), record.fallback);
+    assert_eq!(warm, (Opened::Warm, "Open", false), "{row}");
+    let enrolled = rig.records().and_then(|records| records.enrolled());
+    if let Some(label) = enrolled.and_then(|read| read.value().label) {
+        let roots = Some(u128::from_be_bytes(label.id.bytes()));
+        let compared = "the committed label holds the format ID of the owner file";
+        assert_eq!((label.state, roots), (LabelState::Committed, file.format), "{row}: {compared}");
+    }
+    let label = super::super::binding::label(rig.records().map(|records| &*records));
+    let capture = rig.control().unwrap().capture();
+    assert!(!capture.overflow, "{row}");
+    let submitted = |event: &Seen| match event {
+        Seen::Submitted {
+            operation, device, ..
+        } => Some((*operation, device.start(), device.byte_len())),
+        Seen::Delivered { .. } => None,
+    };
+    let commands: Vec<_> = capture.events.iter().filter_map(submitted).collect();
+    let whole = "the capture holds every command the restart's device accepted";
+    assert_eq!(capture.accepted, commands.len() as u64, "{row}: {whole}");
+    stop(rig, tenure).unwrap();
+    (commands, label)
+}
+
+#[test]
+fn a_warm_restart_of_each_kind_reads_the_blocks_its_binding_s_form_names_and_writes_nothing() {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    use crate::failover::records::{FIRST_SLOT_UNIT, ROOT_UNITS, Reach, UNIT_ENTRIES};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    const _: () = assert!(crate::storage::IO_UNIT == 4096 && KEYS <= UNIT_ENTRIES);
+    const _: () = assert!(ROOT_UNITS * 4096 == 32_768 && FIRST_SLOT_UNIT * 4096 == 36_864);
+    let read = |start: u64, len: u32| (Operation::Read, start, len);
+    let root_slots = [read(0, 4096), read(4096, 4096)];
+    let other_root_blocks = [8192, 12_288, 16_384, 20_480, 24_576, 28_672];
+    let other_root_blocks = other_root_blocks.map(|start| read(start, 4096));
+    let named_slot = read(36_864, 8192);
+    let three = [&root_slots[..], &[named_slot]].concat();
+    let labelled_atomic = [
+        &root_slots[..],
+        &other_root_blocks,
+        &other_root_blocks,
+        &[named_slot],
+    ]
+    .concat();
+    let why = "the two root slots, then, on an atomic area under a label of single reach, each other \
+               block of the root area once for a root of another layout and once more because its \
+               first read held no valid root, then the named slot's header unit and entry unit";
+
+    let stated = Some("AWS1F2E3D4C5B6A7980");
+    let (ebs, local, direct) = ((0x1d0f, 0x8061), (0x1d0f, 0xcd01), (0x1d0f, 0xcd02));
+    let rows = [
+        ("ebs", Ebs, ebs, None, Reach::Shared, false),
+        ("nvme", Nvme, local, stated, Reach::Instance, false),
+        ("nvme, sealed", Nvme, local, stated, Reach::Instance, true),
+        ("hdd on the EBS controller", Hdd, ebs, None, Reach::Attached, false),
+        ("hdd on the EBS controller, sealed", Hdd, ebs, None, Reach::Attached, true),
+        ("hdd attached directly", Hdd, direct, stated, Reach::Instance, false),
+        ("hdd attached directly, sealed", Hdd, direct, stated, Reach::Instance, true),
+    ];
+    for (row, kind, pci, serial, reach, sealed) in rows {
+        assert_eq!(crate::bind::identity_reach(kind, pci), reach, "{row}");
+        let single = reach != Reach::Shared;
+        let _assumed = single.then(|| crate::storage::device::assume_supplies(kind));
+        let _gated = single.then(crate::storage::gated);
+        let _facts = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
+        let scratch = super::super::device_tests::BuildScratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        zero(&mut rig, dir, &shape()).unwrap();
+        let mut lock = bound_lock(&scratch, (kind, pci, serial));
+        let pair = crate::storage::gate_fixture::own();
+        match single {
+            false => rig.drawn = Some(super::super::device::taken_authorities(&mut lock, 2)),
+            true => {
+                rig.reach = Some(super::super::sim::SingleReach {
+                    draw: Box::new(move || crate::soak::tenancy(&mut lock.0, pair)),
+                    pair,
+                    reach,
+                    records: None,
+                    failed: None,
+                    closed: 0,
+                    turn: None,
+                });
+            }
+        }
+        let (commands, label) = restart_commands(&mut rig, dir, row);
+        let (compared, restart) = match (single, sealed) {
+            (false, _) => ("shared", &three),
+            (true, true) => ("committed", &three),
+            (true, false) => ("committed", &labelled_atomic),
+        };
+        assert_eq!(label, compared, "{row}");
+        let writes = commands.iter().filter(|command| command.0 == Operation::Write);
+        assert_eq!(writes.count(), 0, "{row}: a warm restart writes nothing");
+        assert_eq!(&commands, restart, "{row}: {why}");
+    }
 }
 
 impl Scratch {
