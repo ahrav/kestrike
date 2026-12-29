@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -306,6 +307,8 @@ pub(super) struct Catalog<'a> {
     /// What [`rooting_and_harness`] answers for a crate, a target and a kind, read once.
     rooted: HashMap<(String, String, Kind), (Rooting, bool)>,
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
+    /// The two sets [`Self::known_tests`] answers for a job and a module, made once.
+    known: HashMap<(Text, Option<Text>), Rc<(HashSet<Text>, HashSet<Text>)>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
     /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run.
@@ -339,6 +342,7 @@ impl<'a> Catalog<'a> {
             tests: HashMap::new(),
             rooted: HashMap::new(),
             cases: HashMap::new(),
+            known: HashMap::new(),
             package: None,
             library: LIBRARY_CRATE,
             reader: Reader::new(top),
@@ -1423,7 +1427,16 @@ impl Catalog<'_> {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
-        let (declared, ignored) = self.known_tests(job, module)?;
+        let key = (job.clone(), module.cloned());
+        let known = match self.known.get(&key) {
+            Some(known) => Rc::clone(known),
+            None => {
+                let known = Rc::new(self.known_tests(job, module)?);
+                self.known.insert(key, Rc::clone(&known));
+                known
+            }
+        };
+        let (declared, ignored) = &*known;
         let builds = self.builds_of(word, job_of(word).and_then(|job| job.arch));
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?
