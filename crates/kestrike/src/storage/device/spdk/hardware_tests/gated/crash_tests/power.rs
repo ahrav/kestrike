@@ -208,9 +208,9 @@ fn filled_until(
 }
 
 /// At each of the six states of a fill the cell's fill prints `INSTANT` and the state's word once, as a whole
-/// line of its own, while the owner stands parked at the hold, and nothing else: no `HELD` line, and no `FILLED`
-/// line, since the held act leaves the pattern short. The interruption then ends the held act's call with no
-/// reply, and the fill exits 0.
+/// line of its own, and the line stands with the owner parked at the hold while the fill has not returned.
+/// It prints nothing else: no `HELD` line, and no `FILLED` line, since the hold leaves the pattern short. The
+/// interruption then ends the fill's outstanding call with no reply, and the fill exits 0.
 #[test]
 fn the_cell_s_fill_prints_one_instant_line_while_the_gated_owner_is_parked_at_each_state_of_a_fill()
 {
@@ -243,7 +243,7 @@ fn the_cell_s_fill_prints_one_instant_line_while_the_gated_owner_is_parked_at_ea
 }
 
 /// Behind its line the fill exits 0 only for a call that ended with no reply or at its limit: another error of
-/// the held act's call exits 1.
+/// the outstanding call exits 1.
 #[test]
 fn a_fill_whose_held_call_ends_in_another_error_behind_its_line_exits_1() {
     let state = State::SegmentWrite;

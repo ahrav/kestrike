@@ -42,7 +42,10 @@ reads the first two for a state of a fill:
                              crash's instant is read under either arm, and so is a word of neither list
   KESTRIKE_CELL_INSTANT      unset, or one of activation-write, root-slot-write, root-slot-landed, segment-write,
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
-                             exits 2, and so does root-slot-landed on the network-disk kind; an empty word and a
+                             exits 2 at the start and the owner, and so does root-slot-landed on the network-disk
+                             kind; the cell's fill refuses no word behind a gated owner's open record, and is the
+                             plain fill under each word but a state of a fill that the last start armed; an empty
+                             word and a
                              word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
                              streaming) name no state here. suffix-write is a state of the write path, read under
                              the event arm alone; suffix-write-outstanding is a crash's instant, read under either.
@@ -84,15 +87,21 @@ completion of a -landed state's, appends the hold's line to cell-writes, makes t
 durable, replaces cell-trip, takes the mark away once that publish returned, and parks. Where the mark's
 removal does not return, it parks where no entry is seen at the mark's name, and beside an entry there it
 does not park and withdraws the cell-trip it published. Once cell-trip stands confirmed and states the
-command's run, cycle, start and state, one command prints INSTANT and the state's word as one flushed line.
-Under activation-write and root-slot-write that is the cycle's first start, whose owner parks ahead of its
-open: it prints no OPEN, sends its unit no stop, releases nothing and exits 3. Under the six states of a fill
-it is the cell's fill behind the open record of the start that armed the state: it exits 0 where the held
-act's call then ended with no reply or at its limit and 1 for another error. A hold that does not stand
-inside the command's limit gives no such line, and the command exits 1. A
+command's run, cycle, start and state, one command syncs the state directory and prints INSTANT and the
+state's word as one flushed line: the line is the signal for a power cut, and it says that the write is held
+and the record stands on stable storage.
+Under activation-write and root-slot-write that is the start of the cycle's first tenure, whose owner parks
+ahead of its open: beside a row of the units' listing that shows its unit as active it prints no OPEN, sends
+its unit no stop, releases nothing and exits 3. Under the six states of a fill
+it is the cell's fill behind the open record of the start that armed the state: behind its line it exits 0
+where it then sent every act and where a call then ended with no reply or at its limit, and 1 for another
+error of a call. A hold that the command does not read
+inside its limit gives no such line, and the command exits 1. Ahead of a command's own wait, at its
+admission, a
 cell-trip beside no cell-writes, one beside cell-trip-pending, one that is no trip record's line, and one
 of another tenure than
-cell-writes states, exit 2. The start that
+cell-writes states, exit 2; in the wait a record beside the mark is read again, and a confirmed one of
+another tenure ends the command with exit 1. The start that
 finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
 write and as the write's for a landed one, and where the cycle held no unit.";

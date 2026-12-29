@@ -2409,16 +2409,17 @@ type OpenResult = Result<Awaited<&'static str>, String>;
 pub(crate) enum Begun {
     /// A warm or cold open stands, and its `OPEN` line is printed.
     Open,
-    /// The owner is parked at the hold that the start's words armed, and its `INSTANT` line is printed.
+    /// The confirmed record of the hold that the start's words armed stood, and its `INSTANT` line is printed.
     Held,
 }
 
-/// The exit of a start that left its owner parked at a hold: no open stands, which exit 0 states, and the
+/// The exit of a start that read its owner's hold and left the unit as it is: no open stands, which exit 0
+/// states, and the
 /// start did not fail.
 pub(crate) const HELD_EXIT: i32 = 3;
 
 /// `opened_by` writes the line of what a start's wait found to `out`: `OPEN` with the open record's line, or
-/// `INSTANT` with the word of the hold the owner is parked at, in the form of [`super::holds::watched`]'s line.
+/// `INSTANT` with the word of the hold whose record the wait read, in the form of [`super::holds::watched`]'s line.
 ///
 /// # Errors
 ///
