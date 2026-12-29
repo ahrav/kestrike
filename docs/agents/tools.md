@@ -4894,7 +4894,8 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
   ahead of the bind and again behind it. The command reserves 1,048,577 bytes for the standard error
   of fio and of each `kestrike-bind` ahead of their start, and refuses, ahead of its first write, a
-  soft limit on a file's size below that figure.
+  soft limit on a file's size below that figure. SPDK's engine starts on processor 0, so the command
+  refuses, ahead of its first write too, a start in which it may not run on that processor.
 - A point of many drives and queues at depth 256 can ask for more than those 512 MiB, since SPDK keeps
   memory of its own for each request in flight. fio then ends with an error and the record holds no
   figure. The drives are released where fio's standard error reads and holds none of the lines that
@@ -4929,21 +4930,28 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
 - A rung on this road names its queues in `queue_ids`, which count from 1. `processor_queues` is the
   kernel's map, which counts from 0, as it stood behind the last release. The counters that refuse
   another program's use of the drive are not read around such a rung.
+- `drives[].spdk.queue_entries` is the count of entries that the job asks for a queue: 256, or the
+  drive's own count where that is fewer. `io_queues` is the count of I/O queues that the kernel held
+  for the drive. `refused` holds the reason where `kestrike-bind` refused the drive.
+- At a rate each size of a workload is a job of its own. On this road each such job polls, so each
+  size takes `--queues` processors of its own from `--cpus`, and `processor_percent` is the mean over
+  the sizes. `region_bytes` is then the least region over the sizes.
 - Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
   no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
   that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the line
   of fio's standard error by which its exit does not show that the drive stopped. A `fio_unstopped` of
   null is no proof of a stop: it says that none of the known lines stood there. It is null also where
   `overstayed_fio` or `fio_killed_by` was recorded first.
-- `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the command does
-  not hold the drive again and that directory may still hold the bind's record, whatever driver the
-  drive is on. Where no reboot is asked, release it with `kestrike-bind --release --state-dir DIR`, with
-  the directory that the record names. It reads `unknown` where the end of a `kestrike-bind` was not
-  seen, in its 600 s or at all. Wait for the end of the process in `running_bind`, then make the same
-  release: it returns a drive whose bind ended late, and it prints `nothing to release` where the
-  directory holds no bind. Look then with `lsblk` whether the drive is back, since that line does not
-  say so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
-  drive again: there is nothing to release.
+- `drives[].spdk` holds the volume and the state directory of the bind. `stands` reads `bound` where
+  the command does not hold the drive again and that directory may still hold the bind's record,
+  whatever driver the drive is on. Where no reboot is asked, release it with
+  `kestrike-bind --release --volume VOLUME --state-dir DIR`, with the volume and the directory that the
+  record names. It reads `unknown` where the end of a `kestrike-bind` was not seen, in its 600 s or at
+  all. Wait for the end of the process in `running_bind`, then make the same release, with
+  `--volume` too: it returns a drive whose bind ended late, and it ends with `Mappings(Io(NotFound))`
+  and status 1 where the directory holds no bind. Look then with `lsblk` whether the drive is back,
+  since that line does not say so. `stands` reads `unheld` where the bind is off the record and the
+  command could not hold the drive again: there is nothing to release.
 - A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
   with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard
