@@ -164,7 +164,7 @@ fn a_read_with_a_command_ahead_borrows_one_of_the_volume_s_places_until_it_ends_
 }
 
 #[test]
-fn a_volume_that_reads_no_command_ahead_keeps_no_places_and_a_read_s_record_fits_seven_cache_lines()
+fn a_volume_that_reads_no_command_ahead_keeps_no_places_and_a_read_s_record_fits_eight_cache_lines()
 {
     let storage = super::volume_tests::storage_shared(2, 2);
     let arena = arena_with_read_len(2 * CHUNK);
@@ -173,7 +173,12 @@ fn a_volume_that_reads_no_command_ahead_keeps_no_places_and_a_read_s_record_fits
         places_through_a_read(&mut volume, &control, 5 * CHUNK),
         (0, 0)
     );
-    assert!(size_of::<super::read::ReadRecord<'_>>() <= 7 * 64);
+    let bytes = size_of::<super::read::ReadRecord<'_>>();
+    assert!(
+        bytes <= 8 * 64,
+        "a read's record holds {bytes} bytes: seven lines for the owner's road, and an eighth for the tickets \
+         of the checking thread's jobs in its stage, its commands ahead and the bytes it keeps behind its end"
+    );
 }
 
 /// A grant whose command ahead the device queue refused as full keeps the grant in the waiting set, and the next tick with room submits that command ahead while the current command is still outstanding.

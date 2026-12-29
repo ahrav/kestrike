@@ -330,6 +330,24 @@ pub use bindings::*;
 
 use core::ffi::{c_int, c_void};
 
+/// `spdk/nvme.h` defines the corresponding C typedef.
+#[allow(non_camel_case_types)]
+pub type spdk_nvme_req_reset_sgl_cb =
+    Option<unsafe extern "C" fn(cb_arg: *mut core::ffi::c_void, offset: u32)>;
+
+/// `spdk/nvme.h` defines the corresponding C typedef.
+#[allow(non_camel_case_types)]
+pub type spdk_nvme_req_next_sge_cb = Option<
+    unsafe extern "C" fn(
+        cb_arg: *mut core::ffi::c_void,
+        address: *mut *mut core::ffi::c_void,
+        length: *mut u32,
+    ) -> core::ffi::c_int,
+>;
+
+/// `spdk/nvme.h` defines the corresponding C enumerator of `spdk_nvme_ctrlr_flags`.
+pub const SPDK_NVME_CTRLR_SGL_SUPPORTED: u64 = 1 << 0;
+
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
@@ -337,6 +355,31 @@ unsafe extern "C" {
     ///
     /// The caller must keep `dev` valid for the duration of the call.
     pub fn spdk_pci_device_is_removed(dev: *mut spdk_pci_device) -> bool;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ns_cmd_writev`.
+    pub fn spdk_nvme_ns_cmd_writev(
+        ns: *mut spdk_nvme_ns,
+        qpair: *mut spdk_nvme_qpair,
+        lba: u64,
+        lba_count: u32,
+        cb_fn: spdk_nvme_cmd_cb,
+        cb_arg: *mut core::ffi::c_void,
+        io_flags: u32,
+        reset_sgl_fn: spdk_nvme_req_reset_sgl_cb,
+        next_sge_fn: spdk_nvme_req_next_sge_cb,
+    ) -> core::ffi::c_int;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_flags`.
+    pub fn spdk_nvme_ctrlr_get_flags(ctrlr: *mut spdk_nvme_ctrlr) -> u64;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_max_sges`.
+    pub fn spdk_nvme_ctrlr_get_max_sges(ctrlr: *const spdk_nvme_ctrlr) -> u16;
 
     pub fn spdk_sys_page_hold_set(
         hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,

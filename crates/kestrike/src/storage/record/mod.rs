@@ -90,7 +90,7 @@ pub(crate) use header::HEADER_VERSION;
 pub(crate) use header::{ChunkMismatch, EncodeError, claim_header};
 pub(crate) use header::{
     ExpectedHeader, ExtentPosition, admits, check_header, encode_header, feed_header, framing,
-    put_chunk_crc, seal_header, verify_header,
+    put_chunk_crc, seal_header, stored_chunk_crc, verify_header,
 };
 pub use header::{HeaderMismatch, RecordIdentity};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
