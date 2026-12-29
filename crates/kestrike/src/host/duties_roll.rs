@@ -1700,10 +1700,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         Some(None)
     }
 
-    /// Submits the certify the machine asked for once the open settled at `Opened`, the lane is idle and the set is
-    /// here, so the certify is the lane's one outstanding job from its submit to its adoption, as a suffix step is. A
-    /// view, a listing or a page job in flight delays the submit until the duties adopt its completion. Certifies end
-    /// once the owner is closed to writes, as steps do.
     fn submit_certify<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         roll: &mut Roll,

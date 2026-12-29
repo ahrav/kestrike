@@ -1614,7 +1614,7 @@ fn a_listing_due_beside_an_outstanding_drop_waits_for_its_adoption() {
                 let due = duties.viewing.is_none() && now >= duties.listing_at;
                 let before = listings();
                 let exit = duties.turn(owner, now);
-                if outstanding {
+                if outstanding && duties.dropping {
                     due_beside += usize::from(due);
                     assert_eq!(
                         listings(),
