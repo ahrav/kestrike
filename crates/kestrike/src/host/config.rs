@@ -20,6 +20,14 @@
 //! - OPTIONAL-STATES-A-RATE: the two keys of the volume's rate, `volume_iops` and `volume_bytes_per_sec`, are
 //!   absent together or present together, each a count above zero. An absent pair is read as no statement,
 //!   never as a rate, and one key without the other is refused by both keys.
+//! - REQUEST-WITHIN-CALL: `store_request_deadline_us`, the deadline the owner's binary builds its store client
+//!   with for one request, is a count above zero and at most `store_deadline_us`, the deadline of one store
+//!   call that the periods were accepted under. A store call of the table's class is one request, or one
+//!   group of requests under one deadline, so a file this rule accepts states a client whose requests end
+//!   inside the store call's deadline. The watermark log's write behind a raised mark counts against the
+//!   same deadline, and no rule of the loader measures it.
+//! - OWN-HOST-LISTED: the file names each owner host by an `owner.<n>` line, its number with its instance,
+//!   and the own number, `host`, has such a line.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -39,6 +47,7 @@ use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::bounds::{Bounds, BoundsError};
+use crate::failover::records::Host;
 #[cfg(kestrike_lab)]
 use crate::failover::records::VolumeId;
 use crate::storage::{ReservationLimits, ReservationLimitsError};
@@ -234,12 +243,13 @@ fn admit(owner: u32, mode: u32, len: u64, user: u32) -> Result<(), FileError> {
     Ok(())
 }
 
-/// A key of the file: a field of the format's table, or `client.<n>`, whose number is one of 32 bits, the width
-/// of a principal.
+/// A key of the file: a field of the format's table, `client.<n>`, whose number is one of 32 bits, the width
+/// of a principal, or `owner.<n>`, whose number is an owner host's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Field(&'static str),
     Client(u32),
+    Owner(u64),
 }
 
 /// Why a configuration was refused.
@@ -273,6 +283,9 @@ pub enum ConfigError {
     Periods(&'static [Key], PeriodRefusal),
     /// The file states one of these two rates of the volume without the other.
     Rates([Key; 2]),
+    /// The deadline of one request of the store client, the first key's, is above the deadline of one store
+    /// call, the second's (REQUEST-WITHIN-CALL).
+    Request([Key; 2]),
 }
 
 /// One client of the owner: its principal, its address and its base port.
@@ -336,10 +349,21 @@ pub struct Config {
     /// does, where the listing is read. A run under a configured listing is no evidence that a control plane
     /// reports the loss of an attachment.
     pub attachment: InstanceId,
+    /// The name of the store's table: 3 to 255 ASCII letters, digits, `_`, `-` or `.`.
+    pub table: String,
+    /// The Region of the store's table: 1 to 32 lowercase ASCII letters, digits or hyphens, the form the
+    /// store client's constructor takes for the label it builds its endpoint host from, which judges it again.
+    pub region: String,
+    /// The host's own number in the records.
+    pub host: Host,
+    /// The deadline of one request of the store client, in microseconds (REQUEST-WITHIN-CALL).
+    pub store_request_deadline_us: u64,
+    /// Each owner host's number with its instance, by number, the own host's among them (OWN-HOST-LISTED).
+    pub owners: Vec<(Host, InstanceId)>,
 }
 
 /// The keys of the format in the order [`Config::parse`] reads them, `client.<n>` apart.
-const FIELDS: [&str; 23] = [
+const FIELDS: [&str; 27] = [
     "format",
     "state",
     "keys",
@@ -363,6 +387,10 @@ const FIELDS: [&str; 23] = [
     "keys_max",
     "object_bytes",
     "attachment",
+    "table",
+    "region",
+    "host",
+    "store_request_deadline_us",
 ];
 
 /// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
@@ -375,6 +403,12 @@ const OPTIONAL: [&str; 2] = ["volume_iops", "volume_bytes_per_sec"];
 
 /// The two keys of the volume's rate, which a file states together.
 const RATES: [Key; 2] = [Key::Field(OPTIONAL[0]), Key::Field(OPTIONAL[1])];
+
+/// The two keys of REQUEST-WITHIN-CALL: the request's deadline, then the store call's.
+const REQUEST: [Key; 2] = [
+    Key::Field("store_request_deadline_us"),
+    Key::Field("store_deadline_us"),
+];
 
 /// The two keys [`ReservationLimits::agrees_with`] compares between the limits and the bounds.
 const AGREED: [Key; 2] = [
@@ -444,6 +478,12 @@ fn climbs(path: &Path) -> bool {
     path.components().any(|part| part == Component::ParentDir)
 }
 
+/// `text` where it holds a count of bytes inside `length`, each an ASCII letter, a digit or a byte of `marks`.
+fn named(text: &str, length: std::ops::RangeInclusive<usize>, marks: &[u8]) -> Option<String> {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || marks.contains(&byte);
+    (length.contains(&text.len()) && text.bytes().all(plain)).then(|| text.to_owned())
+}
+
 fn absolute(text: &str) -> Option<PathBuf> {
     // No path the system takes holds a NUL byte, so such a value names no directory or file.
     Some(PathBuf::from(text)).filter(|path| path.is_absolute() && !text.contains('\0'))
@@ -476,22 +516,25 @@ fn agreed(limits: ReservationLimits, bounds: &Bounds) -> Result<(), ConfigError>
     }
 }
 
-/// The value of each field of [`FIELDS`], of each field of [`DEFAULTED`], of each field of [`OPTIONAL`] and of
-/// each `client.<n>` the file holds.
+/// The value of each field of [`FIELDS`], of each field of [`DEFAULTED`], of each field of [`OPTIONAL`], of
+/// each `client.<n>` and of each `owner.<n>` the file holds.
 type Lines<'t> = (
     [Option<&'t str>; FIELDS.len()],
     [Option<&'t str>; DEFAULTED.len()],
     [Option<&'t str>; OPTIONAL.len()],
     BTreeMap<u32, &'t str>,
+    BTreeMap<Host, &'t str>,
 );
 
-/// Where a key's value is kept: the place of a field in [`FIELDS`] or in [`OPTIONAL`], or a client's number.
+/// Where a key's value is kept: the place of a field in [`FIELDS`] or in [`OPTIONAL`], a client's number, or an
+/// owner host's.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
     Defaulted(usize),
     Optional(usize),
     Client(u32),
+    Owner(Host),
 }
 
 /// The slot the bytes ahead of a line's `=` name, `None` for bytes that are no key of the format. A client's
@@ -499,6 +542,9 @@ enum Slot {
 /// each such number, and a number that does not fit them is no key.
 fn slot(key: &[u8]) -> Option<Slot> {
     let key = std::str::from_utf8(key).ok()?;
+    if let Some(number) = key.strip_prefix("owner.") {
+        return number.parse().ok().and_then(Host::new).map(Slot::Owner);
+    }
     match key.strip_prefix("client.") {
         Some(peer) => peer.parse().ok().map(Slot::Client),
         None => {
@@ -529,6 +575,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
     let mut defaulted = [None; DEFAULTED.len()];
     let mut optional = [None; OPTIONAL.len()];
     let mut clients = BTreeMap::new();
+    let mut owners = BTreeMap::new();
     for (at, line) in lines {
         let cut = line.iter().position(|byte| *byte == b'=');
         let cut = cut.ok_or(ConfigError::Line(at + 1))?;
@@ -542,6 +589,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
                 return Err(ConfigError::Clients(Key::Client(peer)));
             }
             Slot::Client(peer) => Key::Client(peer),
+            Slot::Owner(host) => Key::Owner(host.get()),
         };
         let value = std::str::from_utf8(&line[cut + 1..]).map_err(|_| ConfigError::Value(key))?;
         let repeated = match slot {
@@ -549,12 +597,13 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
             Slot::Defaulted(index) => defaulted[index].replace(value).is_some(),
             Slot::Optional(index) => optional[index].replace(value).is_some(),
             Slot::Client(peer) => clients.insert(peer, value).is_some(),
+            Slot::Owner(host) => owners.insert(host, value).is_some(),
         };
         if repeated {
             return Err(ConfigError::Repeated(key));
         }
     }
-    Ok((fields, defaulted, optional, clients))
+    Ok((fields, defaulted, optional, clients, owners))
 }
 
 /// The clients in peer order: `client.0` and each next number with no gap.
@@ -590,7 +639,7 @@ impl Config {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, [engine_bytes], optional, clients) = lines(bytes)?;
+        let (fields, [engine_bytes], optional, clients, owners) = lines(bytes)?;
         let [
             _,
             state,
@@ -615,6 +664,10 @@ impl Config {
             keys_max,
             object_bytes,
             attachment,
+            table,
+            region,
+            host,
+            store_request_deadline_us,
         ] = std::array::from_fn(|index| (FIELDS[index], fields[index]));
         let state = typed(state, |text| {
             absolute(text).filter(|path| !climbs(path) && !named_volatile(path))
@@ -644,6 +697,28 @@ impl Config {
         let keys_max = number(keys_max)?;
         let object_bytes = number(object_bytes)?;
         let attachment = typed(attachment, InstanceId::new)?;
+        let table = typed(table, |text| named(text, 3..=255, b"_-."))?;
+        let region = typed(region, |text| {
+            named(text, 1..=32, b"-")
+                .filter(|region| !region.bytes().any(|byte| byte.is_ascii_uppercase()))
+        })?;
+        let host = typed(host, |text| text.parse().ok().and_then(Host::new))?;
+        let store_request_deadline_us = typed(store_request_deadline_us, |text| {
+            text.parse().ok().filter(|us| *us > 0)
+        })?;
+        let owners = owners
+            .into_iter()
+            .map(|(number, value)| {
+                let instance = InstanceId::new(value);
+                Ok((
+                    number,
+                    instance.ok_or(ConfigError::Value(Key::Owner(number.get())))?,
+                ))
+            })
+            .collect::<Result<Vec<_>, ConfigError>>()?;
+        if !owners.iter().any(|(number, _)| *number == host) {
+            return Err(ConfigError::Missing(Key::Owner(host.get())));
+        }
         let engine_bytes = match engine_bytes {
             None => ENGINE_BYTES,
             given => number((DEFAULTED[0], given))?,
@@ -676,6 +751,9 @@ impl Config {
         agreed(limits, &bounds)?;
         let periods = Periods::new(&bounds, view_us, listing_us, deadlines)
             .map_err(|refusal| ConfigError::Periods(&PERIODS, refusal))?;
+        if store_request_deadline_us > periods.store_deadline_us() {
+            return Err(ConfigError::Request(REQUEST));
+        }
         Ok(Self {
             state,
             keys,
@@ -696,7 +774,19 @@ impl Config {
             volume_iops,
             volume_bytes_per_sec,
             attachment,
+            table,
+            region,
+            host,
+            store_request_deadline_us,
+            owners,
         })
+    }
+
+    /// The instance the file names for the owner host `host`, the lookup of a peer's instance; `None` for a
+    /// host with no `owner.<n>` line.
+    pub fn instance(&self, host: Host) -> Option<InstanceId> {
+        let listed = self.owners.iter().find(|(number, _)| *number == host);
+        listed.map(|(_, instance)| *instance)
     }
 
     /// The configured listing of `volume`: the listing a lab owner reads in place of a control plane's, which

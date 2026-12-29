@@ -122,6 +122,14 @@ pub(in crate::host) fn configured() -> Config {
         volume_iops: None,
         volume_bytes_per_sec: None,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
+        table: "kestrike-lab".to_owned(),
+        region: "us-east-1".to_owned(),
+        host: crate::failover::records::Host::new(1).unwrap(),
+        store_request_deadline_us: 4_000,
+        owners: vec![(
+            crate::failover::records::Host::new(1).unwrap(),
+            InstanceId::new("i-0123456789abcdef0").unwrap(),
+        )],
     }
 }
 

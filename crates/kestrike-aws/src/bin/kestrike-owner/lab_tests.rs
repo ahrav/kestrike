@@ -161,6 +161,14 @@ fn configured(attachment: &str) -> Config {
         volume_iops: None,
         volume_bytes_per_sec: None,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
+        table: "kestrike-lab".to_owned(),
+        region: "us-east-1".to_owned(),
+        host: OwnerHost::new(7).expect("a host number"),
+        store_request_deadline_us: 4_000,
+        owners: vec![(
+            OwnerHost::new(7).expect("a host number"),
+            InstanceId::new(attachment).expect("an instance ID"),
+        )],
     }
 }
 
@@ -971,7 +979,9 @@ pub(crate) fn lab_host(
          registrant_max=8\nretry_max=3\nwindow_us=10000000\nreport_deadline_us=100000\n\
          report_period_us=90000\nclock_error_us=1000\npreempt_deadline_us=200000\nview_us=50000\n\
          listing_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=6000\n\
-         volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n",
+         volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n\
+         table=kestrike-lab\nregion=us-east-1\nhost=7\nstore_request_deadline_us=4000\n\
+         owner.7={INSTANCE}\n",
         state.display(),
         keys.display()
     );

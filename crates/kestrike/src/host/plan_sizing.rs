@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use super::{Plan, Refused};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
-use crate::failover::records::{Layout, delta_blocks};
+use crate::failover::records::{Host, Layout, delta_blocks};
 use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
 use crate::storage::{CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
@@ -82,6 +82,7 @@ fn configured(
     let periods = Periods::new(&bounds, 50_000, 1_000_000, (5_000, 6_000))
         .map_err(|refusal| format!("periods: {refusal:?}"))?;
     let attachment = InstanceId::new("i-00000000000000000").ok_or("the attachment's instance")?;
+    let host = Host::new(1).ok_or("the host's number")?;
     Ok(Config {
         state: PathBuf::from("/"),
         keys: PathBuf::from("/"),
@@ -105,6 +106,11 @@ fn configured(
         volume_iops: None,
         volume_bytes_per_sec: None,
         attachment,
+        table: "sizing".to_owned(),
+        region: "sizing".to_owned(),
+        host,
+        store_request_deadline_us: periods.store_deadline_us(),
+        owners: vec![(host, attachment)],
     })
 }
 
