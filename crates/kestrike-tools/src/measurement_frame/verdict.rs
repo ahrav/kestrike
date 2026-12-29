@@ -303,15 +303,16 @@ pub(super) fn term(cell: &Text) -> Result<Option<Term>, Refusal> {
 ///
 /// `cited` returns a fault when a non-null `target` is not an object, a lookup of `receipt` or `cell`
 /// finds the key missing, or the `cell` lookup yields a list or an object. `cited` propagates faults
-/// from [`evidence_problem`] and [`parse()`]. With `Some`, three more faults stand behind the
-/// comparison of the campaigns, each at the test that reads the value: the fault of `terms` of
-/// `columns.rs` for a frame that is no object or that holds no object of `fields` or of `stages`;
-/// the fault of a frame with no `comparison`, or with a comparison that is no object or holds no
-/// `row_classes`, and the fault of `admits_class` for a list that is no object or that holds a
-/// number, a boolean or null for the key's field, ahead of the cold class's refusal; and the fault
-/// of `admits_kind` for a term that is no object or holds no `evidence`, or a number, a boolean
-/// or null there. A report checks its frame before it judges and reads the same tables and the
-/// same list for its columns ahead of the citation, so these faults reach a direct caller alone.
+/// from [`evidence_problem`] and [`parse()`]. With `Some`, further faults stand behind the
+/// comparison of the campaigns, each at the test that reads the value. At the field's test: the
+/// fault of `terms` of `columns.rs` for a frame that is no object or that holds no object of
+/// `fields` or of `stages`. At the class's test: the fault of a frame with no `comparison`, or
+/// with a comparison that is no object or holds no `row_classes`, and the fault of `admits_class`
+/// for a list that is no object or that holds a number, a boolean or null for the key's field,
+/// ahead of the cold class's refusal. At the kind's test: the fault of `admits_kind` for a term
+/// that is no object or holds no `evidence`, or a number, a boolean or null there. A report
+/// checks its frame before it judges and reads the same tables and the same list for its columns
+/// ahead of the citation, so these faults reach a direct caller alone.
 /// Where the decode of the cited cell's key fails a reservation, `cited` returns the
 /// [`Refusal::unfit`] of `term` as its outer error, which ends the caller's report.
 pub fn cited(target: &Value, frame: Option<&Value>) -> Result<Result<Object, Text>, Refusal> {

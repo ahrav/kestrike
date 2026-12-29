@@ -1,7 +1,8 @@
 //! The four evidence columns of a receipt, filled from its judged cells, and the gaps a frame and a
-//! campaign header leave open. The module owns two readings of a frame, which the columns ask for
-//! their rows and [`cited`](super::cited) for a target: the term a name finds in the frame's stages
-//! and fields, [`frame_term`], and the frame's `comparison.row_classes`, [`admits_class`].
+//! campaign header leave open. The module owns two readings of a frame. [`frame_term`] is the term
+//! a name finds in the frame's stages and fields, which a report asks for a cell, the columns for
+//! a row and [`cited`](super::cited) for a target. [`admits_class`] reads the frame's
+//! `comparison.row_classes`, which the columns ask for their rows and `cited` for a target.
 
 use super::cell::{
     admits_kind, contains, key_of, keys_of, label, member, object, platform_problem,
