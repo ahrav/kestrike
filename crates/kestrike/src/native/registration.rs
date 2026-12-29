@@ -293,6 +293,10 @@ impl fmt::Debug for Retained<'_> {
 }
 
 impl Retained<'_> {
+    pub(crate) fn port_counted(&self) -> bool {
+        self.registration.port_counted()
+    }
+
     pub fn report(&self) -> DmaReport {
         self.registration.report()
     }
@@ -682,6 +686,10 @@ impl<'a> ArenaRegistration<'a> {
     /// attached; a refused attach whose rollback detach returned zero returns the lease.
     pub(crate) fn devices(&self) -> u32 {
         self.devices
+    }
+
+    pub(crate) fn port_counted(&self) -> bool {
+        self.devices as usize > self.ranges.len()
     }
 
     pub(crate) fn range_leased(&self) -> bool {

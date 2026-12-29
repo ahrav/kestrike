@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::burst::Port;
 use super::dma::DmaPolicy;
-use super::ena::{Llq, PortClaim};
+use super::ena::{EnaConfig, EnaPort, Llq, PortClaim, PortError, PortReading};
 use super::ena_reset::tests::Card;
 use super::ena_tests::restartable;
 use super::env::{Environment, Registrations};
@@ -16,6 +16,7 @@ use super::registration::ArenaRegistration;
 use super::registration_tests::{
     Fake, Noted, Recorder, TableCalls, new_arena, ready, undone, watchdog,
 };
+use crate::bind::Host;
 use crate::storage::BufferArena;
 use crate::storage::test_platform::TestPlatform;
 
@@ -329,5 +330,77 @@ fn a_port_whose_stop_was_not_proven_keeps_its_address_claimed_behind_its_drop() 
         PortClaim::take(PROVEN).is_some(),
         "a proven stop returns its address"
     );
+    let _undone = undone(second);
+}
+
+#[test]
+fn a_port_beside_a_lost_one_starts_nothing_more_by_that_port_s_name_and_its_own_stop_still_proves()
+{
+    const DEAF: &str = "0000:7c:00.0";
+    let (env, spare) = (Environment::detached(), new_arena());
+    let arenas = [new_arena(), new_arena()];
+    let [mut first, mut second] = [ready(&env, &arenas[0]), ready(&env, &arenas[1])];
+    let dirs = [Dir::new(ON, Some(true)), Dir::new(ON, Some(true))];
+    let supervisor = Arc::new(Recorder::new());
+    let deaf = Rc::new(Card::default());
+    deaf.resets.set(false);
+    let initialized = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&initialized);
+    let mut lost = restartable(&dirs[0], &mut first, false, Arc::clone(&supervisor))
+        .claiming(DEAF)
+        .sharing(env.registrations())
+        .device(deaf);
+    let mut other = restartable(&dirs[1], &mut second, false, Arc::clone(&supervisor))
+        .claiming("0000:7d:00.0")
+        .sharing(env.registrations())
+        .reinitializing(ATTACHED, move || {
+            counted.set(counted.get() + 1);
+            (0, PROBED.to_owned())
+        });
+    assert!(Port::stop(&mut other).is_ok());
+    assert_eq!(
+        Port::reset(&mut other),
+        Ok(()),
+        "premise: with no port lost a restart begins"
+    );
+    assert_eq!(env.registrations().lost_port(), None);
+
+    assert!(Port::stop(&mut lost).is_err());
+    assert_eq!(env.registrations().lost_port(), Some(DEAF));
+    assert!(Port::reinitialize(&mut other).is_err());
+    assert_eq!(other.restart_error(), Some(PortError::LostPort(DEAF)));
+    assert_eq!(
+        initialized.get(),
+        0,
+        "the driver takes no memory from the heap"
+    );
+    assert!(Port::stop(&mut other).is_ok(), "a stop is no start");
+    assert!(Port::reset(&mut other).is_err());
+    assert_eq!(
+        (dirs[1].command(), other.restart_error()),
+        (OFF, Some(PortError::LostPort(DEAF))),
+        "bus mastering stays off"
+    );
+    let (mut third, mut read) = (ready(&env, &spare), PortReading::Failed);
+    let config = EnaConfig {
+        mac: [0; 6],
+        rx_buffers: 0,
+    };
+    let attached = EnaPort::attach(
+        &env,
+        &mut third,
+        &Host::system(),
+        "0000:7e:00.0",
+        config,
+        supervisor,
+        &mut read,
+    );
+    assert_eq!(
+        (attached.map(drop), read),
+        (Err(PortError::LostPort(DEAF)), PortReading::Failed),
+        "a next incarnation attaches no port"
+    );
+    let proof = other.stop_proof().expect("the stop proves");
+    second.device_stopped(proof).unwrap();
     let _undone = undone(second);
 }

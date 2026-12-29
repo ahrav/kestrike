@@ -1035,6 +1035,7 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
             let sim = Sim::new(1 << 40);
             sim.act(0, &[act]);
             let (mut told, mut ended) = (None, None);
+            let (mut asked, mut beside) = (false, None);
             let mut script = || {
                 let now = sim.clock.load(Ordering::Acquire);
                 if told.is_none() && sim.turns(0) >= 3 && sim.turns(1) >= 3 {
@@ -1045,11 +1046,19 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
                     let took = told.map(|told| told.elapsed());
                     ended = Some((now, sim.turns(1), took));
                 }
-                if ended.is_some_and(|(at, ..)| now >= at + 10 * BACKOFF_US) {
+                if !asked && ended.is_some_and(|(_, turns, _)| sim.turns(1) > turns + 10) {
+                    asked = true;
+                    sim.ranges[1].word.store(true, Ordering::Release);
+                }
+                if beside.is_none() && sim.ranges[1].ends.load(Ordering::Acquire) > 0 {
+                    beside = Some(now);
+                }
+                if beside.is_some_and(|at| now >= at + 10 * BACKOFF_US) {
                     sim.stop.store(true, Ordering::Release);
                 }
             };
             let (over, held) = ran(&sim, &mut script);
+            let siblings = if act == Act::LoseLease { 2 } else { 1 };
             let lines = sim.lines();
             assert_eq!(
                 (over, held),
@@ -1068,8 +1077,8 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
             );
             assert_eq!(
                 (sim.began(0), sim.began(1)),
-                (1, 1),
-                "{act:?}: ten backoffs behind the end the owner has not started again: {lines:?}"
+                (1, siblings),
+                "{act:?}: ten backoffs behind the sibling's end the owner has not started again, and the sibling has where no port is lost: {lines:?}"
             );
             let took = ended.and_then(|(.., took)| took);
             assert!(
