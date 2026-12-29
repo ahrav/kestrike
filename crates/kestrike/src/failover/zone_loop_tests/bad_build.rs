@@ -84,6 +84,9 @@ struct Day {
     fault: Fault,
     struck: BTreeSet<u32>,
     taken: usize,
+    late: (u64, usize),
+    looked: usize,
+    since: BTreeMap<u64, u64>,
     processes: BTreeMap<u32, Process>,
     dark: BTreeSet<u32>,
     faulty: BTreeSet<u32>,
@@ -172,6 +175,9 @@ impl Day {
             fault,
             struck: BTreeSet::new(),
             taken: 0,
+            late: (0, 0),
+            looked: 0,
+            since: BTreeMap::new(),
             processes: BTreeMap::new(),
             dark: BTreeSet::new(),
             faulty: BTreeSet::new(),
@@ -261,10 +267,15 @@ impl Day {
     fn strike(&mut self) {
         let now_us = self.cell.now_us;
         let digests = &self.cell.fixture.digests;
+        let (delay_us, since) = (self.late.0, &self.since);
         let on = |at: Host| digests[&at.get()] == NEW;
+        let due = |at: Host| {
+            let first_us = since.get(&at.get());
+            first_us.is_some_and(|&first_us| now_us >= first_us + delay_us)
+        };
         let ends = |record: &&ShardRecord| {
             let named = record.standby.filter(|&named| named != record.owner);
-            named.is_some_and(on) && !on(record.owner)
+            named.is_some_and(|named| on(named) && due(named)) && !on(record.owner)
         };
         let records = self.records();
         let faulty: BTreeSet<u32> = (records.iter().filter(ends))
@@ -573,6 +584,7 @@ impl Day {
         let now_us = self.cell.now_us;
         self.restarts += 1;
         self.cell.fixture.digests.insert(to.get(), NEW);
+        self.since.entry(to.get()).or_insert(now_us);
         if self.fault == Fault::Own {
             self.faulty.insert(number);
         }
@@ -619,6 +631,9 @@ impl Day {
     }
 
     fn tick(&mut self) -> Read {
+        let watched = self.restarts == 1 && self.looked < self.late.1;
+        self.looked += usize::from(watched);
+        self.cell.fixture.listing.as_mut().unwrap().zone_hold = watched;
         if self.fault == Fault::Pairs {
             self.strike();
         }
@@ -760,16 +775,46 @@ fn left_dark(ends_ahead: bool) -> usize {
 }
 
 fn beside(hosts: u64, colors: u16, fault: Fault) -> (End, usize, usize, usize) {
+    let (end, day) = ran(hosts, colors, fault, (0, 0));
+    (end, day.struck.len(), day.taken, unserved(&day))
+}
+
+fn ran(hosts: u64, colors: u16, fault: Fault, late: (u64, usize)) -> (End, Day) {
     let order: Vec<u16> = (1..colors).chain([0]).collect();
     let cell = standing_of(hosts, u64::from(colors));
     let mut day = Day::over(cell, false, fault).opened();
+    day.late = late;
     let end = wave(&mut day, &order, 360);
     for _ in 0..300 {
         day.tick();
     }
+    (end, day)
+}
+
+fn unserved(day: &Day) -> usize {
     let serves = |process: &&Process| matches!(process.stage, Stage::Serving { .. });
-    let unserved = day.processes.len() - day.processes.values().filter(serves).count();
-    (end, day.struck.len(), day.taken, unserved)
+    day.processes.len() - day.processes.values().filter(serves).count()
+}
+
+fn shown_late(watch: usize) -> (End, usize, usize, usize) {
+    let (end, day) = ran(HOSTS, 2, Fault::Pairs, (300 * S, watch));
+    let digests = day.cell.fixture.digests.values();
+    let on_the_build = digests.filter(|&&digest| digest == NEW).count();
+    (end, on_the_build, day.taken, unserved(&day))
+}
+
+#[test]
+fn a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host()
+{
+    let halted = End::Halted(Reason::ProgressUnverified);
+    assert_eq!(shown_late(40), (halted, 1, 4, 0));
+}
+
+#[test]
+fn control_with_no_zone_hold_a_fault_that_shows_at_300_s_stands_on_three_hosts_and_none_is_taken_over()
+ {
+    let held = End::Stands(State::Held, Some(Reason::OwnerNotServing));
+    assert_eq!(shown_late(0), (held, 3, 0, 12));
 }
 
 #[test]
