@@ -890,3 +890,29 @@ fn the_registration_s_no_iommu_permission_comes_from_a_start_that_holds_files_an
         );
     }
 }
+
+#[test]
+fn the_soak_run_ends_a_held_memory_refusal_at_status_1_with_the_refusal_s_own_line() {
+    use super::super::bound::{SoakError, soak_status};
+    let refusal = HeldRefusal::Unheld {
+        stands: String::new(),
+    };
+    let receipt = Path::new("receipt");
+    let (status, line) = soak_status(Err(SoakError::Held(refusal)), receipt);
+    assert_eq!(
+        (status, line.as_deref()),
+        (
+            1,
+            Some(
+                "kestrike-soak: held memory: the mark of the boot stands, and held-memory names no start \
+                 of this boot that holds memory behind it; a process may have taken this state \
+                 directory's device in this boot, and nothing shows its memory held; reboot the host \
+                 before the next run on this state directory"
+            )
+        ),
+        "a run whose start is refused for memory not shown held. A status of 2, as for every other \
+         error, tells a caller to read an error where the guide tells it to reboot"
+    );
+    let (status, _) = soak_status(Err(SoakError::Error("arena".to_owned())), receipt);
+    assert_eq!(status, 2, "every other error");
+}
