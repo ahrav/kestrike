@@ -167,6 +167,14 @@ impl Rest {
         }
     }
 
+    /// The greater of each count.
+    pub(crate) fn raised(self, other: Self) -> Self {
+        Self {
+            units: self.units.max(other.units),
+            slots: self.slots.max(other.slots),
+        }
+    }
+
     const fn within(
         share: u64,
         (most_units, most_slots): (u64, usize),
