@@ -35,7 +35,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::host::config::{Client as Peer, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
-use crate::host::duties::{Duties, Periods, Records};
+use crate::host::duties::{Composes, Duties, Filed, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
 use crate::host::fencer_tests::{Driving, connected, shared_table};
 use crate::host::incarnation::{PassShape, Serving};
@@ -884,26 +884,34 @@ impl Composed {
         queue_depth: u32,
     ) -> Result<Option<crate::storage::Shaped>, ShapeRefusal> {
         let _assumed = assume_label(kind);
+        HostGate::serving().admit(
+            &self.storage,
+            &self.arena,
+            &self.driver(kind, queue_depth, MEDIA),
+            self.plan.depth(),
+            &self.plan.grant(),
+        )
+    }
+
+    fn driver(
+        &self,
+        kind: DeviceKind,
+        queue_depth: u32,
+        capacity: u64,
+    ) -> crate::storage::device::sim::SimDisk {
         let max_transfer = self.plan.shaped().shape.buffer_bytes;
         let config = SimConfig {
             seed: 7,
-            capacity: MEDIA,
+            capacity,
             queue_depth,
             max_transfer,
             form: StatusForm::Kernel,
             mode: Mode::Direct,
             script: SCRIPT,
         };
-        let mut facts = facts_for(MEDIA, max_transfer);
+        let mut facts = facts_for(capacity, max_transfer);
         facts.kind = kind;
-        let (disk, _control) = sim_attached(config, media(MEDIA), facts);
-        HostGate::serving().admit(
-            &self.storage,
-            &self.arena,
-            &disk,
-            self.plan.depth(),
-            &self.plan.grant(),
-        )
+        sim_attached(config, media(capacity), facts).0
     }
 
     fn judged(&self, kind: DeviceKind, max_transfer: u32) -> Result<(), ShapeRefusal> {
@@ -1445,6 +1453,82 @@ fn the_smallest_ebs_plan_s_empty_share_holds_a_pass_s_command_and_the_journal_s_
     assert_eq!(
         (empty, AttachShape::unit_beside(DeviceKind::Ebs, 64)),
         (320, 16)
+    );
+}
+
+fn told_next_start<D: Disk>(
+    composed: &Composed,
+    disk: D,
+    told: Option<u32>,
+) -> ((u32, u16), Result<(), crate::storage::StartRefusal>) {
+    let plan = &composed.plan;
+    let (storage, arena) = (&composed.storage, &composed.arena);
+    let shaped = HostGate::serving().admit(storage, arena, &disk, plan.depth(), &plan.grant());
+    let shaped = shaped.expect("the serving gate admits the driver");
+    let shaped = shaped.expect("the serving gate derives a shape");
+    let counts = crate::storage::Counts::under(storage, &shaped.shape);
+    let counts = counts.expect("the storage holds the shape's counts");
+    let tick = match shaped.shape.table_depth < plan.depth() {
+        true => super::lowered_tick(plan.tick(), &shaped),
+        false => plan.tick(),
+    };
+    let (mut lent, mut budget) = (Some(ServingAuthority::fixture()), EngineBudget::new(BUDGET));
+    let clock = ScriptedClock::trusted();
+    let budget = (&mut budget, 0);
+    let attached = Attached::attach_lent(
+        storage, arena, disk, clock, &mut lent, &counts, tick, budget,
+    );
+    let volume = attached.map_err(|(refused, _)| refused);
+    let volume = volume.expect("the bring-up's attach");
+    assert_eq!(
+        (
+            counts.depth(),
+            volume.granted_queue() >= u32::from(counts.depth())
+        ),
+        (shaped.shape.table_depth, true),
+        "the attach holds the table of the gate's shape inside the queue its driver keeps"
+    );
+    let mut next = super::Next::of(plan, hosted(plan, &Rc::default()));
+    next.owner_charged(Some(0));
+    next.driver_granted(told.unwrap_or(volume.granted_queue()));
+    let start = crate::storage::NextStart {
+        shaped: true,
+        ..next.next_start()
+    };
+    (
+        (start.queue_depth, shaped.shape.table_depth),
+        volume.admit_start(&start, None),
+    )
+}
+
+#[test]
+fn an_nvme_next_start_told_the_queue_of_its_owner_s_attach_is_admitted_and_one_told_23_is_refused_as_the_gate_refuses_a_driver_of_23()
+ {
+    let under = |derived, today| ShapeRefusal::BelowToday {
+        member: ShapeMember::TableDepth,
+        derived,
+        today,
+    };
+    let _assumed = assume_label(DeviceKind::Nvme);
+    let bytes = configured().volume_bytes;
+    let local = |queue, told| {
+        let nvme = Composed::of(DeviceKind::Nvme);
+        assert_eq!(nvme.plan.depth(), 192);
+        let disk = nvme.driver(DeviceKind::Nvme, queue, bytes);
+        told_next_start(&nvme, disk, told)
+    };
+    for (queue, table) in [(192, 192), (96, 96), (48, 48)] {
+        let judged = local(queue, None);
+        assert_eq!(judged, ((queue, table), Ok(())), "nvme: {queue}");
+    }
+    assert_eq!(
+        local(192, Some(23)).1,
+        Err(crate::storage::StartRefusal::Shape(under(23, 24)))
+    );
+    let nvme = Composed::of(DeviceKind::Nvme);
+    assert_eq!(
+        nvme.kept(DeviceKind::Nvme, 23).map(drop),
+        Err(under(23, 24))
     );
 }
 
@@ -3154,6 +3238,33 @@ thread_local! {
     static REQUESTS: RefCell<Option<Vec<Vec<u8>>>> = const { RefCell::new(None) };
     /// `STRAYED` retains the most recent `Some` returned by `Duties::strayed_roll` on this thread.
     static STRAYED: Cell<Option<crate::host::duties::StrayedRoll>> = const { Cell::new(None) };
+    static STATED: Cell<Option<(u32, u16)>> = const { Cell::new(None) };
+}
+
+struct Stated(Box<dyn Composes>);
+
+impl Composes for Stated {
+    fn next_start(&mut self) -> crate::storage::NextStart<'_> {
+        let next = self.0.next_start();
+        STATED.set(Some((next.queue_depth, next.depth)));
+        next
+    }
+
+    fn owner_charged(&mut self, bytes: Option<usize>) {
+        self.0.owner_charged(bytes);
+    }
+
+    fn driver_granted(&mut self, queue: u32) {
+        self.0.driver_granted(queue);
+    }
+
+    fn filed(&mut self, again: bool) -> Filed {
+        self.0.filed(again)
+    }
+
+    fn unasked(&mut self) {
+        self.0.unasked();
+    }
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -3374,7 +3485,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 }
             }
             if let Some(next) = next_start {
-                duties.set_composing(next);
+                duties.set_composing(Box::new(Stated(next)));
             }
             duties
         });
