@@ -7711,11 +7711,26 @@ fn a_device_hold_of_a_restart_s_owner_short_of_full_evidence_halts_the_gate_unde
 fn a_remembered_first_format_hold_of_a_watched_restart_s_owner_halts_the_gate_under_a_census_full_row()
  {
     use crate::failover::records::EventKind;
+    use crate::failover::report::{Ended, Metadata};
     let row = (ShardState::NoCandidate, Some(Blocker::CensusFull));
     let tick = |remembered: bool| {
         let (mut cell, _) = restart_under(UNPLACED);
         let owner = cell.shard(1).owner;
         cell.fixture.owners_serve = false;
+        if remembered {
+            surveyed_keeping(&mut cell, |owned| {
+                if owned.shard.get() == 1 {
+                    owned.metadata = Some(Metadata::Unformatted);
+                    owned.ended = Some(Ended::Held);
+                }
+                true
+            });
+        }
+        super::actuate::plant_volume(&cell, 1, |volume| {
+            let seq = volume.live(owner).expect("the owner's live attach");
+            let ended = volume.events.iter_mut().find(|e| e.seq == seq);
+            ended.expect("the owner's entry").kind = EventKind::Ended;
+        });
         let mut survey = surveyed_keeping(&mut cell, |owned| owned.shard.get() != 1);
         let edit = survey.edit();
         let view = edit.observation.zone.as_mut().unwrap();
@@ -7729,11 +7744,9 @@ fn a_remembered_first_format_hold_of_a_watched_restart_s_owner_halts_the_gate_un
         let records = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
         assert_eq!(records.record.shard.get(), 1);
         assert!(records.entries.is_empty(), "{:?}", records.entries);
-        assert!(!records.unformatted && !records.held && !records.unsent);
-        let seq = records.active.live(owner).expect("the owner's live attach");
-        let ended = records.active.events.iter_mut().find(|e| e.seq == seq);
-        ended.expect("the owner's entry").kind = EventKind::Ended;
-        records.unformatted = remembered;
+        assert!(!records.held && !records.unsent);
+        assert_eq!(records.active.live(owner), None);
+        assert_eq!(records.unformatted, remembered);
         let status = &mut edit.status.shards[0];
         (status.state, status.blocker) = row;
         (owner_acted(&mut cell, &survey), unreleased_of(&cell))
