@@ -10,8 +10,10 @@
 //! `front` plays a tape's rows through it at their intended times, or a load's in a closed loop. Both live on the
 //! owner's thread, where the watch steps the front once a turn.
 //!
-//! `passes` bounds from below the share of a timed span for which a pass of the duties stood in flight. The module holds no
-//! timed span of a measure.
+//! `passes` bounds from below the share of a timed span for which a pass of the duties stood in flight. `rows` holds the
+//! ids of the measure's rows and splits a targets file for the judge, `span` cuts the tape's rows for a span and holds
+//! the rule by which a span prints its row, and `record` states the working values of a run. The module holds no timed
+//! span of a measure.
 //!
 //! The module's files are laid over the tree of the start commit that the kind's baseline is built from, so they call
 //! only what that tree and this one hold with one signature. One file is the exception and has two forms:
@@ -31,7 +33,12 @@ mod host_form;
 mod host_form_tests;
 mod passes;
 mod passes_tests;
+mod record;
+mod rows;
+mod rows_tests;
 mod sizing;
 mod sizing_tests;
+mod span;
+mod span_tests;
 mod tenure;
 mod tenure_tests;

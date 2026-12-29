@@ -1,0 +1,247 @@
+//! The hit span's rows, the rule of a span's lines, and what `RECORD` states of a span and of the run's working values.
+
+use serde_json::json;
+
+use super::super::cell::ops::{Op, Request};
+use super::super::cell::owner::Cut;
+use super::super::cell::timed::Row;
+use super::super::io2::tenure::Counted;
+use super::passes::Flight;
+use super::record::{Built, TEST_BUILD, record};
+use super::rows::HIT;
+use super::sizing::Plan;
+use super::span::{Spanned, hits, steady};
+use super::tenure_tests::shape;
+
+/// The hit span plays the first rows of the open section that the rate and the steady seconds take, without those that
+/// name a key past the population, each at the tape's own time. A section shorter than that gives no rows.
+#[test]
+fn the_hit_span_plays_the_steady_rows_of_loaded_keys_at_their_intended_times() {
+    let row = |(nth, key): (u64, u64)| Row {
+        offset_us: Some(nth * 250_000),
+        request: Request {
+            op: Op::Get,
+            key,
+            version: 1,
+            class: 0,
+        },
+    };
+    let open: Vec<Row> = (0..).zip([3, 10, 9, 11, 0, 9, 12, 1, 2]).map(row).collect();
+    let rows = steady(&open, (4, 2)).unwrap();
+    assert_eq!(rows.len(), 8);
+    let hits = hits(rows, 10).unwrap();
+    let played: Vec<_> = hits
+        .iter()
+        .map(|row| (row.offset_us.unwrap(), row.request.key))
+        .collect();
+    let expected = [
+        (0, 3),
+        (500_000, 9),
+        (1_000_000, 0),
+        (1_250_000, 9),
+        (1_750_000, 1),
+    ];
+    assert_eq!(played, expected);
+    assert!(steady(&open, (5, 2)).is_none());
+    assert!(steady(&open, (u64::MAX, 2)).is_none());
+}
+
+/// A span of 8 s with two adoptions, whose bound is 95 percent, and with 9 hits.
+fn spanned() -> Spanned {
+    Spanned {
+        row: HIT,
+        flight: Ok(Flight {
+            length_us: 8_000_000,
+            adopted: 2,
+            late_us: 0,
+            refused: 3,
+            abandoned: 1,
+        }),
+        counts: Counted {
+            completed: 9,
+            hits: 9,
+            ..Counted::default()
+        },
+        cut: None,
+    }
+}
+
+const JUDGED: &str =
+    r#"MEASURE {"target": "io2.hit-latency-p99", "value": 0.412, "low": 0.401, "high": 0.433}"#;
+
+/// A span at the share prints the judge's line under the row's own id, with the judge's figures, and beside it the bound,
+/// the adoptions, the duties' counts and the span's counts. The judge's lines of other measures are no line of the span.
+#[test]
+fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
+    let other = JUDGED.replace("p99", "p50");
+    let lines = spanned().lines("io2", &[other, JUDGED.to_owned()]);
+    assert_eq!(
+        lines.unwrap(),
+        [
+            r#"MEASURE {"target": "io2.hit-latency-p99-duties-capture", "value": 0.412, "low": 0.401, "high": 0.433}"#,
+            concat!(
+                r#"SPAN {"target": "io2.hit-latency-p99-duties-capture", "in_flight_percent": 95.00, "adopted": 2, "#,
+                r#""captures_refused": 3, "captures_abandoned": 1, "requests_refused": 0, "requests_failed": 0}"#
+            ),
+        ]
+    );
+}
+
+/// Each end that keeps the row back prints no line, though the judge printed one, and `RECORD` states its word and keeps
+/// the span's counts. A refused or a failed request comes ahead of the share, so a percentile over the successes alone is
+/// printed at no share. The ends:
+///
+/// - a cut, whose text `RECORD` states;
+/// - a request that was refused or that failed, a get and a fill alike;
+/// - reads that bound no share, whose reason `RECORD` states;
+/// - a bound a microsecond of the span under 95 percent;
+/// - a judge that printed no line of the row, or two.
+#[test]
+fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts() {
+    let ended = |change: fn(&mut Spanned)| {
+        let mut span = spanned();
+        change(&mut span);
+        span
+    };
+    let one = [JUDGED.to_owned()];
+    let two = [one[0].clone(), one[0].clone()];
+    let short: fn(&mut Spanned) = |span| span.flight.as_mut().unwrap().length_us -= 1;
+    for (span, judged, word, why) in [
+        (
+            ended(|span| {
+                span.cut = Some(Cut::new("client: no session"));
+                span.counts.failed = 1;
+            }),
+            &one[..],
+            "cut",
+            Some("client: no session"),
+        ),
+        (
+            ended(|span| span.counts.refused = 1),
+            &one,
+            "requests",
+            None,
+        ),
+        (ended(|span| span.counts.failed = 1), &one, "requests", None),
+        (
+            ended(|span| span.counts.fills_refused = 1),
+            &one,
+            "requests",
+            None,
+        ),
+        (
+            ended(|span| span.counts.fills_failed = 1),
+            &one,
+            "requests",
+            None,
+        ),
+        (
+            ended(|span| span.flight = Err("the span did not close".to_owned())),
+            &one,
+            "passes",
+            Some("the span did not close"),
+        ),
+        (ended(short), &one, "share", None),
+        (spanned(), &[], "judge", None),
+        (spanned(), &two, "judge", None),
+    ] {
+        let printed = span.lines("io2", judged).map(drop);
+        assert_eq!(printed, Err(word), "{span:?}");
+        let stated = span.json("io2", None, printed);
+        let withheld = [&stated["printed"], &stated["withheld"], &stated["why"]];
+        assert_eq!(json!(withheld), json!([false, word, why]), "{span:?}");
+        let counts = &span.counts;
+        for (member, count) in [
+            ("completed", counts.completed),
+            ("hits", counts.hits),
+            ("refused", counts.refused),
+            ("failed", counts.failed),
+            ("fills_refused", counts.fills_refused),
+            ("fills_failed", counts.fills_failed),
+        ] {
+            assert_eq!(stated[member], count, "{member} of {span:?}");
+        }
+    }
+}
+
+/// `RECORD` states a printed span with its share and the parts it is computed from, and the working values of the run: the
+/// policy of the plan that the tenure ran, its passes planned and used, the poll of the helpers' pools, and the test
+/// build's three constants with the commit whose files ran. The pace is the plan's own, here one that a case set.
+#[test]
+fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
+    let shape = shape();
+    let mut plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    assert_eq!(plan.paced_unit_ns, 100_000, "the pace that a plan commits");
+    plan.paced_unit_ns = 2_000_000;
+    let built = Built {
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        install_run: 1 << 20,
+    };
+    let span = spanned().json("io2", Some("ab12"), Ok(()));
+    let stated = record(vec![span], (&plan, 5, false), built);
+    let expected = json!({
+        "spans": [{
+            "target": "io2.hit-latency-p99-duties-capture",
+            "printed": true,
+            "withheld": null,
+            "why": null,
+            "samples_sha256": "ab12",
+            "flight": {
+                "length_us": 8_000_000,
+                "in_flight_us": 7_600_000,
+                "gaps": 4,
+                "gap_us": 100_000,
+                "late_us": 0,
+                "adopted": 2,
+                "captures_refused": 3,
+                "captures_abandoned": 1,
+            },
+            "completed": 9,
+            "hits": 9,
+            "refused": 0,
+            "failed": 0,
+            "fills_refused": 0,
+            "fills_failed": 0,
+        }],
+        "working": {
+            "in_flight_share_percent": 95,
+            "turn_us": 5_000,
+            "view_us": 50_000,
+            "store_deadline_us": 5_000,
+            "capture_policy": {
+                "time_ceiling_us": 100_000,
+                "side_list": plan.layout.entries,
+                "paced_unit_us": 2_000,
+            },
+            "passes_planned": 8,
+            "passes_used": 5,
+            "helpers_wait": false,
+            "test_build": {
+                "commit": "0123456789abcdef0123456789abcdef01234567",
+                "install_run": 1_048_576,
+                "publish_run": 4,
+                "run_bits": 2,
+            },
+        },
+    });
+    assert_eq!(stated, expected);
+    let policy = plan.policy(0).unwrap();
+    assert_eq!(
+        policy.paced_unit_ns(),
+        2_000_000,
+        "the pace of the plan's passes"
+    );
+    assert_eq!(policy.side_cap().entries, plan.layout.entries as usize);
+}
+
+/// The two constants that the record states as literals stand in the warm load's source under the test configuration.
+#[test]
+fn the_record_s_constants_of_the_test_build_are_the_warm_load_s_own() {
+    let source = include_str!("../../../../volume/warm.rs");
+    for (name, value) in TEST_BUILD {
+        let stands = ["usize", "u32"].iter().any(|kind| {
+            source.contains(&format!("#[cfg(test)]\nconst {name}: {kind} = {value};\n"))
+        });
+        assert!(stands, "{name} is not {value} in the test build");
+    }
+}

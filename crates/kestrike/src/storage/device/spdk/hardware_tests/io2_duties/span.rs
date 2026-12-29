@@ -1,0 +1,139 @@
+//! A timed span of the measure: the rows of the tape that it plays, and what it leaves for the run's output.
+//!
+//! Invariants:
+//!
+//! - HITS-ALONE: the hit span plays the steady rows of the tape that name a loaded key, each at its own intended time, so
+//!   it asks for no key that the load did not fill.
+//! - SHOWN-OR-NO-LINE: a span prints its row only where it ran to its end, each request that it counts succeeded, and its
+//!   reads bound the passes' time in flight at the share or more. Under any other end it prints no line, and `RECORD`
+//!   states the word of why with the span's counts.
+//! - OWN-PATH: each of a span's times holds the owner's datagram path both ways. So its row is judged against its own
+//!   baseline and ceiling, and no line sets it beside a row of a direct call into the storage.
+
+use serde_json::{Value, json};
+
+use super::super::cell::owner::Cut;
+use super::super::cell::timed::Row;
+use super::super::io2::relay::{clipped, renamed};
+use super::super::io2::tenure::Counted;
+use super::passes::{Flight, GAP_US};
+use super::rows::{SUFFIX, id};
+
+/// The steady rows of a tape: the first of its open section, `open`, that a rate of `rate` requests a second takes over
+/// `steady_s` seconds. `None` where the section holds fewer.
+pub(super) fn steady(open: &[Row], (rate, steady_s): (u64, u64)) -> Option<&[Row]> {
+    let rows = rate.checked_mul(steady_s)?;
+    open.get(..usize::try_from(rows).ok()?)
+}
+
+/// The rows of `steady` that name one of the `population` loaded keys, the first ones of the workload's key range.
+///
+/// # Errors
+///
+/// The cut says that the rows find no memory.
+pub(super) fn hits(steady: &[Row], population: u64) -> Result<Vec<Row>, Cut> {
+    let loaded = || steady.iter().filter(|row| row.request.key < population);
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(loaded().count())
+        .map_err(|_| Cut::new("the span's rows: no memory"))?;
+    rows.extend(loaded().copied());
+    Ok(rows)
+}
+
+/// One span as it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Spanned {
+    /// The judge's name of the row that the span hands over.
+    pub(super) row: &'static str,
+    /// The span's share, or why its reads bound none.
+    pub(super) flight: Result<Flight, String>,
+    /// The span's requests by their ends.
+    pub(super) counts: Counted,
+    /// What ended the span ahead of its last request's end.
+    pub(super) cut: Option<Cut>,
+}
+
+impl Spanned {
+    /// The word of why the span prints no line whatever the judge says: it was cut, one of its requests was refused or
+    /// failed, its reads bound no share, or they bound one under the share.
+    pub(super) fn withheld(&self) -> Option<&'static str> {
+        let counts = &self.counts;
+        let ends = [
+            counts.refused,
+            counts.failed,
+            counts.fills_refused,
+            counts.fills_failed,
+        ];
+        match &self.flight {
+            _ if self.cut.is_some() => Some("cut"),
+            _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
+            Err(_) => Some("passes"),
+            Ok(flight) => (!flight.held()).then_some("share"),
+        }
+    }
+
+    /// The lines that the span prints of `judged`, the lines of the judge's run over its samples file in a run of `kind`:
+    /// the judge's line under the row's own id, and behind it one line with what the row was measured under.
+    ///
+    /// # Errors
+    ///
+    /// The word of [`withheld`](Self::withheld), or `judge` where the judge printed no line of the row or more than one.
+    pub(super) fn lines(&self, kind: &str, judged: &[String]) -> Result<[String; 2], &'static str> {
+        let flight = match (self.withheld(), &self.flight) {
+            (None, Ok(flight)) => flight,
+            (word, _) => return Err(word.unwrap_or("passes")),
+        };
+        let mut lines = renamed(judged, kind, (&[self.row], SUFFIX));
+        let (Some(line), true) = (lines.pop(), lines.is_empty()) else {
+            return Err("judge");
+        };
+        let beside = format!(
+            "SPAN {{\"target\": \"{}\", \"in_flight_percent\": {}, \"adopted\": {}, \"captures_refused\": {}, \"captures_abandoned\": {}, \"requests_refused\": {}, \"requests_failed\": {}}}",
+            id(kind, self.row),
+            flight.percent(),
+            flight.adopted,
+            flight.refused,
+            flight.abandoned,
+            self.counts.refused + self.counts.fills_refused,
+            self.counts.failed + self.counts.fills_failed,
+        );
+        Ok([line, beside])
+    }
+
+    /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, its samples
+    /// file's digest, its share with what bounds it, and its requests by their ends. `printed` is the word that
+    /// [`lines`](Self::lines) gave, where the judge ran. The counts stand here whatever kept the row back.
+    pub(super) fn json(
+        &self,
+        kind: &str,
+        samples_sha256: Option<&str>,
+        printed: Result<(), &'static str>,
+    ) -> Value {
+        let withheld = self.withheld().or(printed.err());
+        let why = (self.cut.as_ref().map(|cut| &cut.what)).or(self.flight.as_ref().err());
+        let flight = self.flight.as_ref().ok();
+        json!({
+            "target": id(kind, self.row),
+            "printed": withheld.is_none(),
+            "withheld": withheld,
+            "why": why.map(|why| clipped(why)),
+            "samples_sha256": samples_sha256,
+            "flight": flight.map(|flight| json!({
+                "length_us": flight.length_us,
+                "in_flight_us": flight.in_flight_us(),
+                "gaps": flight.gaps(),
+                "gap_us": GAP_US,
+                "late_us": flight.late_us,
+                "adopted": flight.adopted,
+                "captures_refused": flight.refused,
+                "captures_abandoned": flight.abandoned,
+            })),
+            "completed": self.counts.completed,
+            "hits": self.counts.hits,
+            "refused": self.counts.refused,
+            "failed": self.counts.failed,
+            "fills_refused": self.counts.fills_refused,
+            "fills_failed": self.counts.fills_failed,
+        })
+    }
+}
