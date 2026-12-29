@@ -155,6 +155,11 @@ const FAMILY: Family<'static> = Family {
 
 impl OwnerLock {
     /// `held_record` returns `Ok(None)` when opening the record yields `NotFound`.
+    ///
+    /// # Errors
+    ///
+    /// `held_record` returns `InvalidData` when `read` yields `Ok(None)`. It propagates read errors and open errors
+    /// other than `NotFound`.
     pub fn held_record(&self) -> io::Result<Option<HeldRecord>> {
         let file = match self.directory().regular(name(), false) {
             Ok(file) => file,
@@ -166,6 +171,10 @@ impl OwnerLock {
             .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
+    /// # Errors
+    ///
+    /// `write_held_record` returns `InvalidInput` when `encode` yields `None` or the text exceeds `READ_BYTES`. It
+    /// propagates write errors.
     pub fn write_held_record(&self, record: &HeldRecord) -> io::Result<()> {
         let text = record
             .encode()

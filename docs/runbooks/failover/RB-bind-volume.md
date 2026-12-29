@@ -3192,8 +3192,9 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   it for a write that a power loss cuts, and neither the file system's type nor the acceptance mode's capture
   of the cache volume shows it. Where no such statement stands: `TBD - BLOCKS EXECUTION`, and escalate to
   `{escalation_owner}` ahead of the first soak.
-- The pages: at every `KESTRIKE_N_REG` the run admits the soak's arena maps four 2 MiB hugepages on NUMA node 0;
-  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
+- The pages: the soak's arena maps two 2 MiB hugepages on NUMA node 0 on kind `nvme` and four on `ebs` and `hdd`,
+  at every `KESTRIKE_N_REG` the run admits;
+  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 4 MiB or 8 MiB, with room beside
   it for the memory DPDK itself locks for the device. That limit is the soft `RLIMIT_MEMLOCK` of the running
   thread, and a thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has none; the
   capability in a child user namespace keeps the soft limit. DPDK's own allocations draw from the same
@@ -3211,6 +3212,16 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   admit no address mode. A cause line and a remedy line follow it in the words that `kestrike-bind` prints behind
   `Posture`, with `KESTRIKE_ALLOW_NO_IOMMU=1` in the place of `--allow-no-iommu`: give that word only on a host of
   the no-IOMMU allowlist, and change the module's parameter only once every binding of the host is released.
+- The held memory: a start whose earlier start of the same boot gave its device memory that is not shown held, or
+  that finds too few free pages of node 0 beside such memory, is refused with exit status 1 and one line that begins
+  `kestrike-soak: held memory:`. That start wrote no receipt line: the receipt at the path is an earlier run's, a
+  `concluded: failed` in it among its lines, and the act of that failure is not this refusal's. Do what the line
+  asks: reboot the host, and until then start no run, bind, release or zeroing on that state directory. The line that
+  names free 2 MiB hugepages asks for more of them on node 0 or for the reboot. Where the line that `held-memory`
+  does not read stands again behind the reboot, remove `held-memory` from the state directory. A mark of the boot
+  that does not read as a boot's id, or that cannot be judged, ends a start at exit status 2 with a line that begins
+  `kestrike-soak: cell-unstopped`: do the act the line names, and where it names none keep it and escalate to
+  `{escalation_owner}`.
 - A run names one CPU to the native environment, which takes a CPU below 128 alone. A start that stands on a
   higher CPU takes an allowed one below 128. Where its thread is allowed none, the line
   `kestrike-soak: environment core: this thread runs on CPU <n> and may use no CPU below 128` ends with the act:

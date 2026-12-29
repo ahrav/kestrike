@@ -306,7 +306,8 @@ and SIGHUP ask the same from that line on, each where the run was not
 started with it ignored, as under `nohup`. The line names each of the two
 that the run took, as `owner serving until 60s or SIGTERM, SIGINT, SIGHUP`,
 and the notice `soak: close requested by <signal> after <time>` names the
-first signal that asked. That
+first signal that asked. The run prints that line ahead of its held memory,
+its arena and its native environment. That
 order holds until the write of the receipt's `concluded` line has returned,
 with the rename of a partial receipt behind it,
 or that line's bound of 30 seconds has passed,
@@ -611,12 +612,14 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-The soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena at
-every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB
+The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, two on
+kind `nvme` and four on `ebs` and `hdd`. On a volume whose ownership is by
+NVMe reservations that count stands at every `KESTRIKE_N_REG` the run
+admits: its two reservation buffers hold 4 KiB
 each up to 62 registrants and at most 256 KiB each, at 4,094. DPDK's own
 allocations draw from the same hugepage pool. In IOMMU mode the arena's
 registration requires a memlock limit of at least the arena's extent,
-8 MiB for four hugepages. The limit is the soft `RLIMIT_MEMLOCK` of the
+4 MiB for two hugepages and 8 MiB for four. The limit is the soft `RLIMIT_MEMLOCK` of the
 running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.
@@ -677,15 +680,18 @@ wrote the mark and the record names no other start: it leaves nothing held
 and no mark. That is a run whose last controller's stop, release and drain
 ended, whatever the run's outcome, a run that ends ahead of its first
 attach, and a run whose attach was refused with no controller left
-attached. The acceptance mode removes them where its step returned, its
-teardown ended and its verdict was written. A second attach of one run removes the first arena's file behind
-the first controller's proven stop and makes its own.
+attached. The acceptance mode removes them where its step returned and its
+teardown ended, also behind a refused open, a stop signal and a verdict
+that was not written. A second attach of one run removes the first arena's file behind
+the first controller's proven stop and makes its own. It takes that file out
+of the record first, so a later run goes on beside a run that is killed
+between the two attaches.
 
 A run that is killed (SIGKILL, another fatal signal, the kernel's memory
 kill, a unit's stop timeout), that parks, or whose stop, unregistration,
 detach or teardown fails behind an attach leaves the mark, the record and
-its files. So does an acceptance mode whose open is refused or whose step
-ends on an error, also where its stop was proven. Those files keep the
+its files. So does an acceptance mode whose step ends on an error, also
+where its stop was proven. Those files keep the
 memory out of the pool, and no run removes them: they stay until the host's
 next boot, which empties the pool. Each such run holds its arena, 4 MiB of
 a soak run on kind `nvme`, 8 MiB on `ebs` and `hdd` and 2 MiB of the
@@ -711,7 +717,9 @@ held:
   names no start           the mark of this boot stands and the record names
                            no start: a process may have taken the device in
                            this boot with nothing recorded, as an earlier
-                           build or another program on this state directory.
+                           build or another program on this state directory,
+                           or a start that was killed between its write of
+                           the mark and its first record.
   free 2 MiB hugepages     node 0 has fewer free 2 MiB pages than the fewest
                            an arena takes, two for the soak run and one for
                            the acceptance mode, while the record names an
@@ -733,6 +741,13 @@ read, a short pool ends the run `kestrike-soak: arena:` at exit status 2;
 read the files that stand as above. Without
 KESTRIKE_ALLOW_NO_IOMMU the program writes no mark and keeps no file, and
 it reads the mark and the record by the same rule.
+
+A mark that does not read as a boot's id, or that cannot be judged because
+an entry or the host's boot id does not read, ends the start at exit status
+2 with a line that begins `kestrike-soak: cell-unstopped`, as
+`kestrike-soak: cell-unstopped holds no boot's id; reboot the host before
+the next start and remove the file`. Where the line names an act, do it
+ahead of the next start.
 
 The checks read names and lengths, and the native library opens its
 directory by its path. A process of the run's own user that holds no lock
