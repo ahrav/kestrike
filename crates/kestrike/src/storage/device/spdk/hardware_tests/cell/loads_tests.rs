@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
+use super::ahead::status_end;
 use super::loads::{
     Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned, ROW, Said,
     Stated, TOP_UP, TURNED_AWAY, Tenure, Times, Told, Waits, alike, clock, record, tenure,
@@ -10,8 +11,10 @@ use super::loads::{
 use super::loads_tape::restarted;
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
 use super::owner_tests::Scratch;
+use super::peer::wire_status;
 use super::phases::{self, Step};
 use super::timed::Row;
+use crate::net::Status;
 
 pub(super) const CLASSES: [Class; 2] = [
     Class {
@@ -886,6 +889,13 @@ fn an_answer_that_contradicts_its_send_fails_the_phase() {
     assert_eq!(
         spoiled(&|answer| answer.end_kind = End::Unanswered),
         Some("send 1 had no answer".to_owned())
+    );
+    let status = Status::TimedOut as u16;
+    let owner_s = [status_end(status), wire_status(Status::TimedOut)];
+    assert_eq!(owner_s[0], owner_s[1], "both forms of the peer");
+    assert_eq!(
+        spoiled(&|answer| answer.end_kind = owner_s[0]),
+        Some("send 1 was refused TimedOut".to_owned())
     );
     assert_eq!(
         spoiled(&|answer| answer.end_kind = End::Unlike),

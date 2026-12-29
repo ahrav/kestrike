@@ -20,8 +20,6 @@ const OWNER: PeerId = PeerId(0);
 const GROUP: usize = 4;
 const TAKES: usize = 4;
 const RETRY_NS: u64 = 3_000_000;
-/// The fragments past a receipt's base that its mask can name, with the base itself: a fill's window holds no more.
-const NAMED: usize = 64;
 const WAIT_NS: u64 = 10_000_000_000;
 /// The wait for the answer of an INVALIDATE, which is sent once.
 const ONCE_NS: u64 = 1_000_000_000;
@@ -89,8 +87,8 @@ struct Put {
     copied: bool,
     /// The fragments to hand over once more, lowest first: each was handed over, and no receipt has passed it.
     again: Vec<u32>,
-    /// At `index % NAMED`, the instant ahead of which a mask that leaves fragment `index` out asks for nothing.
-    guards: [u64; NAMED],
+    /// Fragments that a mask asked for, each with the instant ahead of which another mask asks for it in vain.
+    guards: Vec<(u32, u64)>,
     /// The instant at which the fill's last control frame is due again.
     retry: u64,
 }
@@ -117,9 +115,10 @@ impl Put {
         }
         for index in base..(base + named + 1).min(self.sent) {
             let left_out = index == base || mask & 1 << (index - base - 1) == 0;
-            let guard = &mut self.guards[index as usize % NAMED];
-            if left_out && now >= *guard {
-                *guard = now + RETRY_NS;
+            let guarded = (self.guards.iter()).any(|&(of, until)| of == index && now < until);
+            if left_out && !guarded {
+                self.guards.retain(|&(of, _)| of != index);
+                self.guards.push((index, now + RETRY_NS));
                 if let Err(at) = self.again.binary_search(&index) {
                     self.again.insert(at, index);
                 }
@@ -199,10 +198,9 @@ pub(super) struct Ahead<'e> {
     ended: Vec<(usize, Answer)>,
 }
 
-fn status_end(status: u16) -> End {
+pub(super) fn status_end(status: u16) -> End {
     match Status::from_wire(status) {
         Some(Status::Missing | Status::Expired) => End::Miss,
-        Some(Status::TimedOut) => End::Unanswered,
         _ => End::Refused(u8::try_from(status).unwrap_or(u8::MAX)),
     }
 }
@@ -567,7 +565,7 @@ impl<'e> Ahead<'e> {
                     laid: here.and_then(|at| self.laid.remove(at)),
                     copied: false,
                     again: Vec::new(),
-                    guards: [0; NAMED],
+                    guards: Vec::new(),
                     retry: u64::MAX,
                 })
             }
