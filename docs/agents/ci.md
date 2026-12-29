@@ -1597,7 +1597,8 @@ when the step's test selection or the nightly pin changes.
   `scheduled` run that reaches the total is judged a timeout and credits no
   record. The declared cut has grown past those 35 batches: the four harnesses over
   the standby credit of the pending count and the sealed unit's spread and
-  gather proof each run alone.
+  gather proof each run alone, as does each harness whose weight is the
+  `scheduled` budget, 14, that has come since.
   `bash scripts/tool.sh judge-kani batches --profile scheduled` prints the
   cut, a batch a line; no `scheduled` run has measured it. That proof,
   `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
