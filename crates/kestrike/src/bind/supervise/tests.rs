@@ -4253,10 +4253,11 @@ fn a_turn_that_takes_two_statuses_counts_each_as_the_agent_s_receipt_takes_it() 
 /// part: both frames stand ahead of the status in the pipe, so a turn that takes the status finds both
 /// counted. The report sealed behind the second child's frame reads 3, by a turn whose takes gave no
 /// status: the first child's status leaves the cell in the turn that reads it, ahead of that child's end,
-/// and the second child publishes none. A later seal of the same writer boot reads 3 again, and the cell
-/// holds no count behind the supervision. A turn that handed the agent no count of the cell's would seal 0
-/// throughout, one that handed a count it left in the cell would seal more with each turn, and one that
-/// took the cell's count only where a take gave a status would seal 2 and never the second child's frame.
+/// and the second child
+/// publishes none. A later seal of the same writer boot reads 3 again, and the cell holds no count behind
+/// the supervision. A turn that handed the agent no count of the cell's would seal 0 throughout, one that
+/// handed a count it left in the cell would seal more with each turn, and one that took the cell's count
+/// only where a take gave a status would seal 2 and never the second child's frame.
 #[test]
 fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
     exact_child::run(
@@ -4314,8 +4315,7 @@ fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
 /// once the grace has passed, a report carries no entry of the volume; behind its second frame the count
 /// reads 2, and that report and a later one carry none either. All are reports of one writer boot, in the
 /// order of their sequences. A shell that counted and dropped the frames and told the agent of no later
-/// child would seal the first child's entry in every report for as long as the second child runs, and one
-/// that told it of each frame would start the grace again at the second.
+/// child would seal the first child's entry in every report for as long as the second child runs.
 #[test]
 fn a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_entry_behind_the_grace()
  {
@@ -4384,22 +4384,25 @@ fn a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_ent
 /// frame does, and a refused frame of run 3 behind that status starts none. A frame refused half a period
 /// ahead of turn 3, where no seal is due, is heard then and not at turn 3: 60.5 s have passed at turn 63. A
 /// frame heard in the turn that takes the final status itself starts the grace at that turn. With no
-/// notice the entry stands in every report, however many refused frames the cell counted, and a notice of
-/// the held run itself starts nothing. A sealer that held a notice back until a seal is due would carry the
-/// entry in turn 63 of that row, and an agent that started the grace again at each notice would carry it up
-/// to turn 90.
+/// notice the entry stands in every report, where the cell counted no refused frame and where it counted
+/// two, and a notice of the held run itself starts nothing. A sealer that held a notice back until a seal
+/// is due would carry the entry in turn 63 of that row, an agent that started the grace again at each
+/// notice would carry it up to turn 90, and a sealer that started the grace at a count of the cell's would
+/// end the entry of the row with two counted frames at turn 62.
 #[test]
 fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_child() {
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let (grace, last) = (RESTART_GRACE_US / STATUS_US, 94);
     assert_eq!(grace, 60, "the turns below are counted under this grace");
-    // What a row hears: at a time in half periods, a refused frame of a run or a readable start of it.
+    // What a row hears: at a time in half periods, a refused frame of a run, a readable start of it, or a
+    // refused frame that the cell counts and of which the sealer is told nothing.
     enum Heard {
         Unread(u64, u64),
         Started(u64, u64),
+        Counted(u64),
     }
-    use Heard::{Started, Unread};
-    let rows: [(&str, &[Heard], u64); 8] = [
+    use Heard::{Counted, Started, Unread};
+    let rows: [(&str, &[Heard], u64); 9] = [
         ("one later child", &[Unread(4, 2)], 62),
         ("two later children", &[Unread(4, 2), Unread(60, 3)], 62),
         ("a start behind", &[Unread(4, 2), Started(60, 3)], 62),
@@ -4407,6 +4410,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
         ("between two seals", &[Unread(5, 2)], 62),
         ("in the final status's turn", &[Unread(2, 2)], 61),
         ("no notice", &[], last),
+        ("counted, no notice", &[Counted(4), Counted(60)], last),
         ("the held run itself", &[Unread(4, 1)], last),
     ];
     for (name, heard, carries) in rows {
@@ -4425,6 +4429,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
                         let status = starting(&stage, run(incarnation), Some(Ended::Held));
                         assert!(cell.publish(status), "{name}");
                     }
+                    Counted(at) if at == half => cell.count_other_version(),
                     _ => {}
                 }
             }
@@ -4439,9 +4444,10 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
             };
             assert_eq!(report.entries, entries, "{name}, turn {turn}");
         }
-        let unread = heard.iter().filter(|heard| matches!(heard, Unread(..)));
+        let refused = |heard: &&Heard| matches!(heard, Unread(..) | Counted(..));
+        let refused = heard.iter().filter(refused).count() as u64;
         let counted = sealed(&stage).unwrap().host.other_version_statuses;
-        assert_eq!(counted, Some(unread.count() as u64), "{name}");
+        assert_eq!(counted, Some(refused), "{name}");
     }
 }
 

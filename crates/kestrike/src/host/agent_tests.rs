@@ -7268,9 +7268,10 @@ fn an_entry_that_encodes_only_without_its_status_s_exit_label_is_left_out_and_th
 /// say 1, 3 and no attempts, in turns a report period apart. With no count given, each entry carries its
 /// status's own. With 9 for the first volume, that volume's entry alone reads 9, in the turn that takes the
 /// statuses and in one that takes none; with 9 for the volume whose entry says no count, every entry reads
-/// what its status says; and with 9 for the first volume under another shard, so does every entry. A seal
-/// that laid the count into every entry would read 9 for the second volume, and one that laid it where no
-/// count stands would report attempts that no status said.
+/// what its status says; and with 9 for the first volume under the second's shard, so does every entry. A
+/// seal that laid the count into every entry would read 9 for the second volume, and one that laid it where
+/// no count stands would report attempts that no status said. In the last turn a seal that matched by the
+/// shard alone would read 9 for the second volume, and one that matched by the volume alone 9 for the first.
 #[test]
 fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_volume_alone() {
     let said = |shard: u32, count: Option<u32>| {
@@ -7280,7 +7281,7 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
         status
     };
     let statuses = [said(1, Some(1)), said(2, Some(3)), said(3, None)];
-    let [first, _, third] = statuses.map(|status| (status.shard, status.volume));
+    let [first, second, third] = statuses.map(|status| (status.shard, status.volume));
     let own = [Some(1), Some(3), None];
     let turns: [(&str, &[Status], _, _); 5] = [
         ("none given", &statuses, None, own),
@@ -7300,7 +7301,7 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
         (
             "a shard apart",
             &statuses,
-            Some(((third.0, first.1), 9)),
+            Some(((second.0, first.1), 9)),
             own,
         ),
     ];
@@ -7324,11 +7325,10 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
 /// [`Agent::takes`] answers for a status as the receipt and the seal then do with it. `receive` and the seal
 /// own the rules, and `takes` reads them a second time: this table holds the two readings together. Each
 /// row asks `takes` of one agent, gives that agent the status in a turn whose seal is due, and reads what
-/// the agent did: whether it kept the status, as its volume's row taken at that turn or as its volume's
-/// latch, whether the sealed report carries
+/// the agent did: whether the status took its volume's row at that turn, whether the sealed report carries
 /// the status's own entry under its phase and label, and the report's count of refused entries. Each row's
 /// entry says its row's number as its attempt count, so no other row's entry reads as its own. The
-/// expectations are literals, and `takes` answers true exactly where the agent kept the status and the report
+/// expectations are literals, and `takes` answers true exactly where the status took the row and the report
 /// carries its entry. The rows stand on each side of each rule: a tenure's sample again with equal counts is
 /// taken, and one whose `io` fell or whose `completions` fell is dropped; a status of an earlier tenure is
 /// dropped, and one of a later tenure with lower counts and one of a later incarnation under an earlier
@@ -7337,8 +7337,10 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
 /// the receipt and left out by the seal, which counts it; a final held status is taken and sealed from its
 /// latch; a `Starting` status with no entry of that incarnation is dropped behind it, and one of the next
 /// incarnation, and a second one of that, are taken and carry nothing; and the final status of a hold on a
-/// collided load, which takes no row and is latched, is sealed from its latch. A `receive` whose rule changed
-/// and left `takes` behind, or a `takes` that read a rule otherwise, fails the row on that rule's side.
+/// collided load, which takes no row and is latched, is sealed from its latch: for that last row alone
+/// `takes` answers true where the status stands as its volume's latch and the report carries its entry. A
+/// `receive` whose rule changed and left `takes` behind, or a `takes` that read a rule otherwise, fails the
+/// row on that rule's side.
 #[test]
 fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
     let sample = |nth: u32, run: u32, epoch: u32, (io, completions): (u64, u64)| {
@@ -7386,7 +7388,7 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
         )
     };
     let held_load = collided_load_final(&record(1, OWN, Some(11)), run(10));
-    // The row's name, its status, whether the agent keeps it, whether the seal carries its entry, and the
+    // The row's name, its status, whether the receipt takes it, whether the seal carries its entry, and the
     // report's count of refused entries.
     let rows = [
         (
@@ -7491,13 +7493,13 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
         (
             "a held load's final status, which takes no row",
             numbered(15, held_load),
-            true,
+            false,
             true,
             0,
         ),
     ];
     let mut agent = agent();
-    for (turn, (name, status, keeps, carried, refused)) in (0..).zip(rows) {
+    for (turn, (name, status, took, carried, refused)) in (0..).zip(rows) {
         let now = turn * REPORT_US;
         let said = agent.takes(&status);
         let inputs = Inputs {
@@ -7513,12 +7515,14 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
         let row = |kept: &super::Received| kept.status == status && kept.at == now;
         let own = Agent::own_entry(&status).map(|own| Agent::stamped(&status, own));
         let did = (
-            agent.statuses.iter().any(row) || agent.latched.contains(&status),
+            agent.statuses.iter().any(row),
             own.is_some_and(|own| report.entries.contains(&own)),
             out.entries_refused,
         );
-        assert_eq!(did, (keeps, carried, refused), "{name}");
-        assert_eq!(said, keeps && carried, "{name}");
+        assert_eq!(did, (took, carried, refused), "{name}");
+        // The last row alone takes no row of its volume: there `takes` answers for the volume's latch.
+        let kept = took || (turn == 15 && agent.latched.contains(&status));
+        assert_eq!(said, kept && carried, "{name}");
     }
 }
 

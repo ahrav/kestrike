@@ -782,8 +782,9 @@ carry. One sign that another host report gives of a child on another link
 version is not this file's: its `producer.missing` reads unavailable, since
 the supervisor gives its agent no sync, so no `producer-missing` ticket
 follows from it. In this file, as in any host report, a status that is refused
-for its link version adds no entry and takes none away, so an entry of the
-volume can stand beside a count `other_version_statuses` that rises. Such an
+for its link version adds no entry and takes none away at its receipt, so an
+entry of the volume can stand beside a count `other_version_statuses` that
+rises. Such an
 entry is the last status of a child that has ended: an ordinary one for the
 3 s behind its receipt in which it is fresh, or a final held one. The agent
 keeps a final held status until it takes a later status of the volume, with
@@ -796,9 +797,13 @@ same grace; neither a later `Starting` status nor a later refused one starts
 it again. So behind a child whose statuses are all refused the entry of a
 child before it stands in a report for 60 s at most, counted from the first of
 them, and for as long as no later child publishes or writes a status it stands
-in each. The volume has no entry where no held status stands for it and its
-last status is stale or carries no entry, as a child's first `Starting` status
-does. So
+in each. The volume has no entry where no held status stands for it, its last
+status is stale or carries no entry, as a child's first `Starting` status
+does, and the agent keeps no status of the volume for one more report. It
+keeps two for that: the last status of a tenure, where a later status replaced
+its row while a count of refused capture starts, failed reads or failed writes
+stood above what a report had carried, and the final status of a start that
+ended held short of service. So
 neither an entry, nor its absence, nor a quiet alarm shows that the running
 child's statuses are accepted. The supervisor says one line on its error
 stream for each child's first status that it refuses for its link version,

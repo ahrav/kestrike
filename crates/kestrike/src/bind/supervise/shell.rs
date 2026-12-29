@@ -94,8 +94,9 @@
 //!   behind the start. A wait's error that
 //!   ends the supervision is
 //!   returned behind the agent's turn as well. A turn is the two takes of the cell and, where
-//!   they gave a status or the agent's work is due, the agent's own turn over what they gave and the
-//!   install of a report it sealed (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
+//!   they gave a status, a notice of a child whose statuses are not read stands or the agent's work is
+//!   due, the agent's own turn over what they gave and the notice, and the install of a report it sealed
+//!   (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
 //!   holds when a start falls due, a final status the keeper handed over among them, reaches the
 //!   agent ahead of the successor's first status, which replaces an untaken one in the cell, and the turn
 //!   ahead of the start seals it where a seal is due. A due tick's start comes back from the loop's rest

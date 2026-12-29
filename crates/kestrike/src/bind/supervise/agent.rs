@@ -41,7 +41,8 @@
 //!   (`Outputs::deadline` of `host::agent`), or where that turn named no time. Every other call returns
 //!   behind its first take: the agent has nothing to read and nothing due. So a status is given to the agent
 //!   in the call that took it and waits for no later turn, and the shell's turns between two of the agent's
-//!   cost one take and one comparison. The agent dates a status's publication from its own previous turn,
+//!   cost one take, one test of the notice and one comparison. The agent dates a status's publication from
+//!   its own previous turn,
 //!   which this rule aims to keep within a status period and which a stalled turn of the shell can put
 //!   further back. For a status its child published behind that turn, the ages a heartbeat would carry read
 //!   older than they are, the safe side. A frame that stood in the pipe across that turn, as behind a turn
