@@ -4716,6 +4716,12 @@ supervisor the entry reads none.
    record of the ends. On the build that the zone ran before, or with no earlier build to go to, escalate to
    `{escalation_owner}` with the entries, the `end` lines and the shard records.
 5. An end whose cause cannot be read counts as one of the build.
+6. Owners that end within about 10 s of their open: the gate restarts an owner only on a tick whose fresh report shows
+   it serving, and such an owner is down on too many of them, so a rollback by the gate alone does not end. The earlier
+   build goes into the file that each owner's unit starts on every host of the zone that runs the build, one host at a
+   time by [step B1](#step-b1-put-the-earlier-build-in-the-file-that-the-hosts-owner-units-start), whose proof 3 reads
+   `TBD - BLOCKS EXECUTION` today, and the `Rollback` of item 4 goes out behind that. Each end then brings its owner
+   back on the earlier build.
 
 No standby takes over here: each return to `serving` ends the host agent's count of the owner's silence. The gate
 counts these ends only while a release has a color short of `Done`; behind the last one this ticket is the one signal.

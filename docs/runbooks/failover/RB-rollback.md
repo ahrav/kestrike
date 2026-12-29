@@ -564,6 +564,7 @@ kind `nvme` ([RB-bind-volume](RB-bind-volume.md)).
 - **Deviation:** The gate of a phase reopened over a latched halt answers both the same way, as the gate it replaces would (`Gate::start_head`): the halt and the installed release stay.
   A wave that was installed before the command admits nothing while the bound stands.
   A restart of the rollback whose owner ended by itself ahead of the copy holds nothing: the gate ends it and proposes the shard again at its new tenure (`outrun`; [RB-wave](RB-wave.md#what-the-code-does)).
+  A rollback from a build whose owners end within about 10 s of their open does not end by the gate alone: the gate restarts an owner only on a tick whose fresh report shows it serving. There the earlier build goes on every host first, and the `Rollback` behind it ([RB-blocker](RB-blocker.md#an-owner-that-ended-by-a-fault-or-a-signal), item 6).
 
 ### The code at step 3
 
