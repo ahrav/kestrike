@@ -17,7 +17,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::Ordering;
@@ -281,6 +281,7 @@ enum Recorded {
     Nothing,
     /// A record with this controller.
     Controller(NvmeBinding),
+    Writable(NvmeBinding),
     /// A record with a network interface and no controller.
     Interface,
 }
@@ -640,6 +641,7 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
             format!("mappings: {:?}", MappingsError::Io(absent)),
         ),
         ("moved", Recorded::Controller(moved), ebs(), another()),
+        ("writable", Recorded::Writable(ebs()), ebs(), None),
         // The directory records a controller of local storage at the shared mapping's own address, and then
         // a network interface with no controller: a comparison of the address alone, or one that passes
         // over a record with no controller, admits these.
@@ -651,9 +653,25 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         let mut lock = OwnerLock::acquire(&state).expect("the state directory's owner lock");
         match &recorded {
             Recorded::Nothing => {}
-            Recorded::Controller(recorded) => record(&state, Some(recorded)),
+            Recorded::Controller(recorded) | Recorded::Writable(recorded) => {
+                record(&state, Some(recorded));
+            }
             Recorded::Interface => record(&state, None),
         }
+        let refusal = match &recorded {
+            Recorded::Writable(_) => {
+                let entry = state.join("mappings");
+                let bits = std::fs::Permissions::from_mode(0o666);
+                std::fs::set_permissions(&entry, bits).expect("the record's mode");
+                let owner = std::fs::metadata(&entry).expect("the record").uid();
+                Some(format!(
+                    "mappings: Io(Custom {{ kind: InvalidData, error: Unruled {{ path: \"{}\", owner: \
+                     {owner}, mode: 0666 }} }})",
+                    entry.display()
+                ))
+            }
+            _ => refusal,
+        };
         let store = state.join(kestrike::soak::STORE_DIR);
         let watermark = store.join("watermark");
         // The view the call returns reads the directory's record while the client lives: a lane thread of a
