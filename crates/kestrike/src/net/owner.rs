@@ -531,12 +531,6 @@ pub struct RetainedCensus {
 /// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
 pub(super) const MAINTAIN_REST_US: u64 = 1_000;
 
-/// An ended fill's publication or a PUT BEGIN can defer maintenance for at most this many consecutive turns.
-pub(super) const MAINTAIN_PASS_TURNS: u32 = 4;
-
-/// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
-pub(super) const MAINTAIN_PASS_US: u64 = 15;
-
 /// The gate tries and work the planted aborting detach's invalidation takes.
 #[cfg(test)]
 const PLANT_TRIES: usize = 4;
@@ -644,9 +638,11 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     data_waits: bool,
     /// Replies sent before receive processing count against the turn's remaining data-send budget.
     answered: usize,
+    /// Set when the turn publishes an ended fill.
+    turn_ended: bool,
     transport: T,
     receive: &'m PacketPool<'a>,
-    /// Receive slots for one batch. Between turns, deferred PUT BEGIN datagrams occupy the first `deferred` receive slots.
+    /// Receive slots for one batch, empty between turns.
     scratch: Box<[Option<PacketLease<'m>>]>,
     meta: Box<[Received]>,
     deferred: usize,
@@ -695,16 +691,6 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     quiesce: Option<crate::storage::QuiesceProgress>,
     /// The turn time at which the maintenance stage's rest ends, while it rests.
     maintain_rest_until_us: Option<u64>,
-    /// Set when the turn publishes an ended fill.
-    turn_ended: bool,
-    /// Set when the turn's receive step takes a PUT BEGIN.
-    turn_begun: bool,
-    /// Consecutive turns that deferred the maintenance stage.
-    maintain_passed: u32,
-    /// The turn time of the last turn that reached the maintenance stage.
-    maintained_us: u64,
-    /// Whether the last maintenance call left work, read the volume short of its watermarks, or was refused.
-    maintain_owed: bool,
     /// Steps the last turn's maintenance call spent, and whether its allowance stopped it.
     #[cfg(test)]
     maintain_spent: (usize, bool),
@@ -1862,6 +1848,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             ownership_leads: false,
             data_waits: false,
             answered: 0,
+            turn_ended: false,
             transport,
             receive,
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
@@ -1897,11 +1884,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             close_effects: CloseEffects::Awaiting,
             quiesce: None,
             maintain_rest_until_us: None,
-            turn_ended: false,
-            turn_begun: false,
-            maintain_passed: 0,
-            maintained_us: 0,
-            maintain_owed: false,
             #[cfg(test)]
             maintain_spent: (0, false),
             #[cfg(test)]
@@ -2469,7 +2451,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = true;
         self.observe_gap(now_us);
         self.turn_start = self.turn_sources();
-        (self.turn_ended, self.turn_begun) = (false, false);
+        self.turn_ended = false;
         self.answered = 0;
         // The volume counts the turn's payload commands against the PUT core's command allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
         self.volume
@@ -3189,9 +3171,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.config.maintain_work == 0 || self.draining() == Some(DrainStage::Mutations) {
             return;
         }
-        if self.maintenance_waits(now_us) {
-            return;
-        }
         if let Some(until) = self.maintain_rest_until_us {
             if now_us < until {
                 return;
@@ -3221,8 +3200,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         u64::from(report.clock_unavailable);
                     self.report.maintenance_contended += report.contended as u64;
                     self.report.last_certify_stall = report.certify_stall;
-                    self.maintain_owed =
-                        report.more_work || report.domain.is_some_and(|domain| domain.short());
                     if report.headroom.ran {
                         self.put.window_rests(report.window_resting);
                     }
@@ -3232,27 +3209,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             }
             Err(error) => {
-                self.maintain_owed = true;
                 self.report.maintenance_refused += 1;
                 self.report.last_maintenance_refusal = Some(error);
             }
         }
-    }
-
-    /// A turn that reaches the maintenance stage restarts both deferral limits, even if the rest deadline postpones maintenance work.
-    fn maintenance_waits(&mut self, now_us: u64) -> bool {
-        let waits = (self.turn_ended || self.turn_begun)
-            && !self.maintain_owed
-            && self.maintain_passed < MAINTAIN_PASS_TURNS
-            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US
-            && !self.put.waits_for_run();
-        if waits {
-            self.maintain_passed += 1;
-        } else {
-            self.maintain_passed = 0;
-            self.maintained_us = now_us;
-        }
-        waits
     }
 
     fn receive_batch(&mut self, now_us: u64) {
@@ -3272,18 +3232,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let mut ahead: Option<[u8; TAG_LEN]> = None;
         let mut group: [Option<(PacketLease<'m>, Received)>; DATA_GROUP] = [None, None, None, None];
         let mut count = 0;
-        let most = BEGINS_HELD.min(self.scratch.len() / 4);
-        let mut held = 0;
         for at in 0..end {
             let here = ordinal;
             let meta = self.meta[at];
             let packed = packed_gets(self.scratch[at].as_ref(), meta);
             ordinal += packed.map_or(1, |(frames, _)| frames);
             let mut early_tag = ahead.take();
-            if held < most && packed.is_none() && self.begin_waits(at, end) {
-                held += 1;
-                continue;
-            }
             // A packed datagram's frames are handled one by one, each to its end before the next, through the GET
             // path a lone datagram of the same bytes takes; a refused frame counts under its reason alone.
             if let Some((_, peer)) = packed {
@@ -3380,7 +3334,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 None => (None, early_tag),
             };
             let served = self.report.get_frames;
-            self.turn_begun |= is_put_begin(lease.bytes());
             let outcome = self.accept(lease.bytes(), meta, prepared, tag, now_us);
             self.tally(outcome);
             self.report.get_datagrams += u64::from(self.report.get_frames != served);
@@ -3388,38 +3341,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
-        if held > 0 {
-            let mut kept = 0;
-            for at in 0..end {
-                if let Some(lease) = self.scratch[at].take() {
-                    self.meta[kept] = self.meta[at];
-                    self.scratch[kept] = Some(lease);
-                    kept += 1;
-                }
-            }
-            self.deferred = kept;
-        }
-    }
-
-    /// After the turn takes a PUT BEGIN, `begin_waits` returns `true` for another PUT BEGIN at `at` only if it has a known peer and a readable sequence that stays within the peer's replay window across all later datagrams from that peer in the batch.
-    fn begin_waits(&self, at: usize, end: usize) -> bool {
-        let Some(lease) = self.scratch[at].as_ref() else {
-            return false;
-        };
-        if !self.turn_begun || !is_put_begin(lease.bytes()) {
-            return false;
-        }
-        let peer = self.meta[at].peer;
-        let Some(earlier) = peer.and(raw_sequence(lease.bytes())) else {
-            return false;
-        };
-        !(at + 1..end).any(|later| {
-            self.meta[later].peer == peer
-                && self.scratch[later]
-                    .as_ref()
-                    .and_then(|lease| raw_sequence(lease.bytes()))
-                    .is_some_and(|later| self.sessions.ages_out(earlier, later))
-        })
     }
 
     /// The lookup context and window tag of the frame at `ordinal`, which the window `run` holds. A window frame
@@ -5322,10 +5243,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             denied: None,
         };
         let budget = self.config.batch as usize / 2;
-        self.answered =
-            (self.serve).poll_replies(&mut self.requests, now_us, budget, |frames| {
-                sender.send(frames)
-            });
+        self.answered = (self.serve).poll_replies(&mut self.requests, now_us, budget, |frames| {
+            sender.send(frames)
+        });
         #[cfg(test)]
         if self.answered > 0 {
             step(Step::Answered);
@@ -6332,11 +6252,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.maintain_rest_until_us
     }
 
-    #[cfg(test)]
-    pub(super) fn maintain_passed(&self) -> u32 {
-        self.maintain_passed
-    }
-
     /// The key epoch of this owner's ring, which every frame it seals names.
     #[cfg(test)]
     pub(super) fn key_epoch(&self) -> u32 {
@@ -6771,9 +6686,6 @@ const DATA_GROUP: usize = 4;
 
 const LOOKS: u32 = 3;
 
-/// A receive step defers at most `BEGINS_HELD` PUT BEGIN datagrams to the next turn.
-const BEGINS_HELD: usize = 4;
-
 fn checks_capacity(put: &PutConfig) -> u32 {
     put.puts.saturating_mul(put.window).max(1)
 }
@@ -6877,11 +6789,6 @@ fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>>(
 #[inline]
 fn is_put_data(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::PutData as u8))
-}
-
-#[inline]
-fn is_put_begin(bytes: &[u8]) -> bool {
-    bytes.get(KIND_AT) == Some(&(Kind::PutBegin as u8))
 }
 
 /// Whether the kind byte of `bytes` says GET; false for bytes that end before it.
