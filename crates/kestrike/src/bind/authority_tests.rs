@@ -1202,6 +1202,17 @@ pub(super) fn unwritten_by(entry: LocalEntry, step: LocalStep, cause: IoCause) -
     AdmissionError::DurableWrite(Unwritten { entry, step, cause })
 }
 
+fn failed_at(step: RecordStep) -> LocalStep {
+    match step {
+        RecordStep::Create | RecordStep::Write | RecordStep::Link => LocalStep::Write,
+        RecordStep::FileSync | RecordStep::DirectoryOpen | RecordStep::DirectorySync => {
+            LocalStep::Sync
+        }
+        RecordStep::Rename => LocalStep::Rename,
+        other => panic!("no step of a local write: {other:?}"),
+    }
+}
+
 pub(crate) fn marker_path(setup: &Setup, record: &LocalRecord) -> PathBuf {
     setup.state.join(super::authority::refusal_name(
         record.binding(),
@@ -1448,7 +1459,7 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
             (
                 Check::Retention {
                     original: Box::new(Check::Write(Failed(None))),
-                    error: unwritten(LocalEntry::Refusal, LocalStep::Write, libc::EIO),
+                    error: unwritten(LocalEntry::Refusal, failed_at(step), libc::EIO),
                 },
                 Some(bumped)
             ),
@@ -1705,7 +1716,7 @@ fn a_landed_marker_whose_read_is_refused_gets_no_second_write_and_the_local_reco
             (
                 Check::Retention {
                     original: Box::new(Check::Write(Failed(None))),
-                    error: unwritten(LocalEntry::Refusal, LocalStep::Write, libc::EIO),
+                    error: unwritten(LocalEntry::Refusal, failed_at(step), libc::EIO),
                 },
                 Some(bumped())
             ),
@@ -1816,7 +1827,7 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
             vec![Create, Unlink, DirectoryOpen, DirectorySync],
             (false, true),
             (restart::Check::Local(Local::Absent), None),
-            (LocalEntry::Refusal, LocalStep::Write),
+            (LocalEntry::Refusal, LocalStep::Sync),
         ),
         (
             "no marker landed and the removal's directory open failed behind its unlink",
@@ -3396,7 +3407,11 @@ fn failed_fresh_write_withholds_the_attempt_and_leaves_one_complete_record() {
                     Ok::<(), ()>(())
                 }
             ),
-            Err(FreshError::Admission(AdmissionError::UNWRITTEN))
+            Err(FreshError::Admission(unwritten(
+                LocalEntry::Authority,
+                failed_at(step),
+                libc::EIO
+            )))
         );
         assert!(SCRIPT.take().unwrap().outcomes.is_empty());
         assert!(!cas, "{step:?} withheld the compare-and-swap");
@@ -4182,7 +4197,11 @@ fn a_failed_standby_persist_refuses_and_its_retry_rewrites_the_landed_record() {
             .lock
             .persist_standby(&setup.host.host, &Placement, record().pair().key);
         assert!(SCRIPT.take().unwrap().outcomes.is_empty(), "{step:?}");
-        assert_eq!(refused, Err(AdmissionError::UNWRITTEN), "{step:?}");
+        assert_eq!(
+            refused,
+            Err(unwritten(LocalEntry::Authority, failed_at(step), libc::EIO)),
+            "{step:?}"
+        );
         let visible = LocalRecord::decode(&fs::read(&path).unwrap()).unwrap();
         let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
         if landed {
@@ -4202,7 +4221,11 @@ fn a_failed_standby_persist_refuses_and_its_retry_rewrites_the_landed_record() {
                     .lock
                     .persist_standby(&setup.host.host, &Placement, record().pair().key);
             assert!(SCRIPT.take().unwrap().outcomes.is_empty(), "{step:?}");
-            assert_eq!(refused, Err(AdmissionError::UNWRITTEN), "{step:?}");
+            assert_eq!(
+                refused,
+                Err(unwritten(LocalEntry::Authority, failed_at(step), libc::EIO)),
+                "{step:?}"
+            );
             assert_eq!(local(&setup), Ok(visible.clone()), "{step:?}");
         }
         let mut retried = None;
@@ -4677,7 +4700,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                 held,
                 Err(unwritten(
                     LocalEntry::Unconfirmed,
-                    LocalStep::Write,
+                    failed_at(step),
                     libc::EIO
                 )),
                 "{step:?}"
@@ -8075,7 +8098,7 @@ fn an_authority_write_over_a_cut_staging_record_answers_durable_write_and_the_op
     assert_eq!(
         written,
         Err(unwritten_by(
-            LocalEntry::Authority,
+            LocalEntry::Staged,
             LocalStep::Write,
             IoCause::Kind(io::ErrorKind::AlreadyExists)
         ))

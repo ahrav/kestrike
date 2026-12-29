@@ -1,5 +1,4 @@
-//! A host fault during a fresh start's local-record step triggers a rerun with zero flip requests. The start exits
-//! before any store write or device command.
+//! A host fault during a fresh start's local-record step triggers a rerun with zero flip requests.
 
 use std::fs;
 use std::io;
@@ -126,6 +125,15 @@ impl Idle {
         metadata: &dyn Metadata,
         faults: &[(RecordStep, Scripted)],
     ) -> (Result<(), Refused>, Reached) {
+        self.start_beside(metadata, faults, |_| {})
+    }
+
+    fn start_beside(
+        &self,
+        metadata: &dyn Metadata,
+        faults: &[(RecordStep, Scripted)],
+        beside: impl FnMut(RecordStep) + 'static,
+    ) -> (Result<(), Refused>, Reached) {
         let (disk, control) = host_over(&self.registry, &self.media, fresh_tests::own());
         let arena = arena_with(16, 9);
         let clock = Driving::new(&control, []);
@@ -163,7 +171,7 @@ impl Idle {
                 }
             }
         };
-        let (ended, reached) = scripted_run(faults, |_| {}, started);
+        let (ended, reached) = scripted_run(faults, beside, started);
         let refused = ended.map_err(|(exit, cause)| Refused {
             exit,
             cause,
@@ -238,18 +246,23 @@ fn row(refused: &Refused) -> Row {
 }
 
 /// `true` means failure at that step leaves the renamed record in place.
-const BOUNDARIES: [(RecordStep, bool); 7] = [
-    (RecordStep::Create, false),
-    (RecordStep::Write, false),
-    (RecordStep::FileSync, false),
-    (RecordStep::Link, false),
-    (RecordStep::Rename, false),
-    (RecordStep::DirectoryOpen, true),
-    (RecordStep::DirectorySync, true),
+const BOUNDARIES: [(RecordStep, &str, bool); 7] = [
+    (RecordStep::Create, "write", false),
+    (RecordStep::Write, "write", false),
+    (RecordStep::FileSync, "sync", false),
+    (RecordStep::Link, "write", false),
+    (RecordStep::Rename, "rename", false),
+    (RecordStep::DirectoryOpen, "sync", true),
+    (RecordStep::DirectorySync, "sync", true),
 ];
 
 const FULL: Scripted = Scripted::Errno(libc::ENOSPC);
-const FULL_CAUSE: &str = "fresh::Check::Persist error=DurableWrite(authority: write: No space left on device (os error 28))";
+
+fn full_at(step: &str) -> String {
+    format!(
+        "fresh::Check::Persist error=DurableWrite(authority: {step}: No space left on device (os error 28))"
+    )
+}
 
 /// A write that failed before its rename leaves every entry of the state directory unchanged. A write that failed
 /// after its rename leaves a whole record, whose pair the next start keeps.
@@ -257,7 +270,7 @@ const FULL_CAUSE: &str = "fresh::Check::Persist error=DurableWrite(authority: wr
 fn a_first_start_on_a_full_disk_runs_again_at_each_step_and_opens_once_there_is_space() {
     let own = fresh_tests::local_record();
     for prior in [Prior::Absent, Prior::Own, Prior::Elsewhere] {
-        for (step, lands) in BOUNDARIES {
+        for (step, failed, lands) in BOUNDARIES {
             let named = format!("{prior:?} {step:?}");
             let idle = Idle::new(prior);
             let marker = marker_path(&idle.setup, &elsewhere());
@@ -266,7 +279,7 @@ fn a_first_start_on_a_full_disk_runs_again_at_each_step_and_opens_once_there_is_
             let (refused, reached) = idle.start(&Placement, &[(step, FULL)]);
             let refused = refused.expect_err(&named);
             assert_eq!(row(&refused), runs_again(), "{named}: {refused:?}");
-            assert_eq!(refused.cause, FULL_CAUSE, "{named}");
+            assert_eq!(refused.cause, full_at(failed), "{named}");
             let last = reached.last().map(|(step, _)| *step);
             assert_eq!(
                 last,
@@ -295,6 +308,72 @@ fn a_first_start_on_a_full_disk_runs_again_at_each_step_and_opens_once_there_is_
             }
         }
     }
+}
+
+#[test]
+fn a_rename_that_landed_and_reported_a_failure_leaves_a_whole_record_that_the_next_start_keeps() {
+    let own = fresh_tests::local_record();
+    for prior in [Prior::Absent, Prior::Own, Prior::Elsewhere] {
+        let named = format!("{prior:?}");
+        let idle = Idle::new(prior);
+        let marker = marker_path(&idle.setup, &elsewhere());
+        fs::write(&marker, elsewhere().encode().unwrap()).unwrap();
+        let (staged, authority) = (idle.setup.state.join("authority.tmp"), idle.authority());
+        let landing = move |step| {
+            if step == RecordStep::Rename {
+                fs::rename(&staged, &authority).unwrap();
+            }
+        };
+        let faults = [(RecordStep::Rename, Scripted::Errno(libc::EIO))];
+        let (refused, _) = idle.start_beside(&Placement, &faults, landing);
+        let refused = refused.expect_err(&named);
+        assert_eq!(row(&refused), runs_again(), "{named}: {refused:?}");
+        let cause = "fresh::Check::Persist error=DurableWrite(authority: rename: Input/output error (os error 5))";
+        assert_eq!(refused.cause, cause, "{named}");
+        idle.untouched(&named);
+        let landed = idle.stored();
+        assert_eq!(landed.binding(), own.binding(), "{named}");
+        let kept = fs::read(&marker).unwrap();
+        assert_eq!(kept, elsewhere().encode().unwrap(), "{named}: the refusal");
+        idle.opens(&named);
+        assert_eq!(idle.stored(), landed, "{named}: the record the start kept");
+    }
+}
+
+#[test]
+fn an_entry_the_write_did_not_make_asks_for_the_flip_and_stands() {
+    let standing = Idle::new(Prior::Own);
+    let staged = standing.setup.state.join("authority.tmp");
+    fs::write(&staged, b"another program's").unwrap();
+    let before = standing.entries();
+    for start in 1..=2 {
+        let (refused, _) = standing.start(&Placement, &[]);
+        let refused = refused.expect_err("a taken name");
+        assert_eq!(row(&refused), asks_for_the_flip(), "start {start}");
+        let cause = "fresh::Check::Persist error=DurableWrite(another entry at authority.tmp: write: entity already exists)";
+        assert_eq!(refused.cause, cause, "start {start}");
+        assert_eq!(standing.entries(), before, "start {start}");
+        standing.untouched("a taken name");
+    }
+    let replaced = Idle::new(Prior::Own);
+    let staged = replaced.setup.state.join("authority.tmp");
+    let taking = move |step| {
+        if step == RecordStep::Rename {
+            fs::remove_file(&staged).unwrap();
+            fs::write(&staged, b"another program's").unwrap();
+        }
+    };
+    let (refused, _) = replaced.start_beside(&Placement, &[], taking);
+    let refused = refused.expect_err("a replaced record");
+    assert_eq!(row(&refused), asks_for_the_flip());
+    let cause =
+        "fresh::Check::Persist error=DurableWrite(another entry at authority: rename: other error)";
+    assert_eq!(refused.cause, cause);
+    assert_eq!(
+        fs::read(replaced.authority()).unwrap(),
+        b"another program's"
+    );
+    replaced.untouched("a replaced record");
 }
 
 struct Failing<E> {
@@ -329,10 +408,10 @@ impl Metadata for Another {
 }
 
 #[test]
-fn a_first_start_with_no_answer_or_a_503_from_the_metadata_service_runs_again_and_opens_on_the_next()
+fn a_first_start_with_no_answer_a_500_or_a_503_from_the_metadata_service_runs_again_and_opens_on_the_next()
  {
     let os = |errno| move || io::Error::from_raw_os_error(errno);
-    let rows: [(&str, Box<dyn Metadata>); 5] = [
+    let rows: [(&str, Box<dyn Metadata>); 6] = [
         (
             "NoAnswer(timed out)",
             failing_once(|| io::ErrorKind::TimedOut.into()),
@@ -348,6 +427,10 @@ fn a_first_start_with_no_answer_or_a_503_from_the_metadata_service_runs_again_an
         (
             "NoAnswer(Network is unreachable (os error 101))",
             failing_once(os(libc::ENETUNREACH)),
+        ),
+        (
+            "Status(500)",
+            failing_once(|| io::Error::new(io::ErrorKind::InvalidData, Answered(500))),
         ),
         (
             "Status(503)",
@@ -372,12 +455,20 @@ fn a_first_start_with_no_answer_or_a_503_from_the_metadata_service_runs_again_an
 fn an_answer_of_the_metadata_service_other_than_this_host_s_instance_asks_for_the_flip() {
     use io::ErrorKind::{FileTooLarge, InvalidData, NotFound};
     let status = |kind, status| move || io::Error::new(kind, Answered(status));
-    let answers: [(&str, Box<dyn Metadata>); 5] = [
+    let answers: [(&str, Box<dyn Metadata>); 7] = [
         ("Instance", Box::new(Another)),
         ("Metadata(Status(404))", failing_once(status(NotFound, 404))),
         (
             "Metadata(Status(401))",
             failing_once(status(InvalidData, 401)),
+        ),
+        (
+            "Metadata(Status(502))",
+            failing_once(status(InvalidData, 502)),
+        ),
+        (
+            "Metadata(NotUnderstood(invalid input parameter))",
+            failing_once(|| io::ErrorKind::InvalidInput.into()),
         ),
         (
             "Metadata(NotUnderstood(invalid data))",

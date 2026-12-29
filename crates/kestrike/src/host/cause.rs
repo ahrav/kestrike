@@ -22,6 +22,8 @@ use std::fmt;
 
 use super::exit::Exit;
 use super::time_namespace::Refused;
+use crate::failover::admission::AdmissionError;
+use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::{fresh, restart, takeover};
 use crate::storage::Coded;
 use crate::storage::OpenReason;
@@ -43,6 +45,18 @@ pub enum Cause {
     TimeNamespace(Refused),
     /// An end that carries no check and no open reason: the exit, or the fault, that ended the open stands for it.
     Exit(Exit),
+}
+
+impl Cause {
+    pub(crate) fn file(&self) -> Option<&'static str> {
+        match self {
+            Self::Fresh(fresh::Check::Persist(AdmissionError::DurableWrite(unwritten)))
+            | Self::Open(OpenReason::SingleReach(SingleReachCheck::Persist(
+                AdmissionError::DurableWrite(unwritten),
+            ))) => unwritten.entry.file(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Cause {

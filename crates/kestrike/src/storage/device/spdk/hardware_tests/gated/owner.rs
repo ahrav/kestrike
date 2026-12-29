@@ -2085,6 +2085,7 @@ where
         instance: &unbound,
         execution: Execution::new([0; EXECUTION]),
         client,
+        state: local.lock.state_dir(),
         local: &mut local,
         plane: &mut plane,
         refusals: &mut refusals,

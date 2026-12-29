@@ -42,14 +42,28 @@ impl fmt::Debug for IoCause {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LocalEntry {
     Authority,
+    Staged,
+    Replaced,
     Refusal,
     Unconfirmed,
+}
+
+impl LocalEntry {
+    pub const fn file(self) -> Option<&'static str> {
+        match self {
+            Self::Authority | Self::Replaced => Some("authority"),
+            Self::Staged => Some("authority.tmp"),
+            Self::Refusal | Self::Unconfirmed => None,
+        }
+    }
 }
 
 impl fmt::Display for LocalEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Authority => "authority",
+            Self::Staged => "another entry at authority.tmp",
+            Self::Replaced => "another entry at authority",
             Self::Refusal => "authority-refused",
             Self::Unconfirmed => "authority-unconfirmed",
         })
@@ -59,6 +73,8 @@ impl fmt::Display for LocalEntry {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LocalStep {
     Write,
+    Sync,
+    Rename,
     Removal,
 }
 
@@ -66,6 +82,8 @@ impl fmt::Display for LocalStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Write => "write",
+            Self::Sync => "sync",
+            Self::Rename => "rename",
             Self::Removal => "removal",
         })
     }
@@ -131,9 +149,23 @@ impl AdmissionError {
     /// undetermined.
     pub(super) const fn reruns(&self) -> bool {
         match self {
-            Self::DurableWrite(_)
+            Self::DurableWrite(Unwritten {
+                entry: LocalEntry::Authority,
+                step: LocalStep::Write | LocalStep::Sync | LocalStep::Rename,
+                cause: _,
+            })
             | Self::Metadata(MetadataFault::NoAnswer(_) | MetadataFault::Status(500 | 503)) => true,
-            Self::Metadata(MetadataFault::Status(_) | MetadataFault::NotUnderstood(_))
+            Self::DurableWrite(Unwritten {
+                entry:
+                    LocalEntry::Authority
+                    | LocalEntry::Staged
+                    | LocalEntry::Replaced
+                    | LocalEntry::Refusal
+                    | LocalEntry::Unconfirmed,
+                step: LocalStep::Write | LocalStep::Sync | LocalStep::Rename | LocalStep::Removal,
+                cause: _,
+            })
+            | Self::Metadata(MetadataFault::Status(_) | MetadataFault::NotUnderstood(_))
             | Self::Instance
             | Self::Record
             | Self::Volume

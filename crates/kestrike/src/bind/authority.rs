@@ -1,5 +1,7 @@
 //! Persistent authority preparation under the attachment's owner lock.
 
+use super::mappings::Unconfirmed;
+use super::record_step::RecordStep;
 use super::{HeldDirectory, Host, Imds, Mappings, Metadata, NvmeBinding, OwnerLock};
 use crate::failover::admission::{
     self, AdmissionError, FreshError, LocalEntry, LocalStep, MetadataFault, Unwritten,
@@ -63,7 +65,14 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> String {
             "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority"
         }
         AdmissionError::DurableWrite(Unwritten { entry, step, cause }) => {
-            return format!("{entry} in the state directory: its {step} failed: {cause}");
+            return match (entry, entry.file()) {
+                (LocalEntry::Staged | LocalEntry::Replaced, Some(file)) => {
+                    format!(
+                        "{file} in the state directory is an entry the write did not make: {cause}"
+                    )
+                }
+                _ => format!("{entry} in the state directory: its {step} failed: {cause}"),
+            };
         }
         AdmissionError::Metadata(fault) => {
             let service = "the instance metadata service";
@@ -211,13 +220,30 @@ fn unwritten(name: &str, step: LocalStep, cause: &std::io::Error) -> AdmissionEr
     let entry = match name {
         name if name.starts_with(REFUSAL_PREFIX) => LocalEntry::Refusal,
         name if name.starts_with(UNCONFIRMED_PREFIX) => LocalEntry::Unconfirmed,
-        _ => LocalEntry::Authority,
+        _ => match (Unconfirmed::of(cause), cause.kind()) {
+            (Some(Unconfirmed::Staging), _) | (None, std::io::ErrorKind::AlreadyExists) => {
+                LocalEntry::Staged
+            }
+            (Some(_), _) => LocalEntry::Replaced,
+            (None, _) => LocalEntry::Authority,
+        },
     };
     AdmissionError::DurableWrite(Unwritten {
         entry,
         step,
         cause: cause.into(),
     })
+}
+
+const fn failed_step(reached: RecordStep) -> LocalStep {
+    match reached {
+        RecordStep::Create | RecordStep::Write | RecordStep::Link => LocalStep::Write,
+        RecordStep::FileSync | RecordStep::DirectoryOpen | RecordStep::DirectorySync => {
+            LocalStep::Sync
+        }
+        RecordStep::Rename | RecordStep::Exchange => LocalStep::Rename,
+        RecordStep::Unlink | RecordStep::Probe => LocalStep::Removal,
+    }
 }
 
 fn hold_name(record: &LocalRecord) -> String {
@@ -482,8 +508,9 @@ impl OwnerLock {
 
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
-        Mappings::write_private_in(self.directory(), OsStr::new(name), &bytes)
-            .map_err(|error| unwritten(name, LocalStep::Write, &error))
+        let mut reached = RecordStep::Create;
+        Mappings::write_private_reached(self.directory(), OsStr::new(name), &bytes, &mut reached)
+            .map_err(|error| unwritten(name, failed_step(reached), &error))
     }
     /// The local record: `None` for an absent file, otherwise the decoded sector of a private regular file of `owner` of at most one sector.
     ///
@@ -535,7 +562,7 @@ impl OwnerLock {
         self.check_authority_directory()
             .map_err(|_| crate::failover::restart::Local::Unreadable)?;
         let name = hold_name(record);
-        let probed = super::record_step::step(super::record_step::RecordStep::Probe, || {
+        let probed = super::record_step::step(RecordStep::Probe, || {
             self.directory().link_metadata(OsStr::new(&name))
         });
         let absent = match probed {
@@ -560,7 +587,7 @@ impl OwnerLock {
     /// If the removal fails and the probe behind it returns `NotFound`, recovery calls `write_record_file`, and calls
     /// `create_hold` at the hold's name when `write_record_file` fails.
     fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        use super::record_step::{RecordStep, step};
+        use super::record_step::step;
         self.check_authority_directory()?;
         let name = hold_name(record);
         let entry = OsStr::new(&name);
@@ -586,23 +613,25 @@ impl OwnerLock {
     /// If `name` names an entry when `create_hold` attempts exclusive creation, `create_hold` preserves the entry
     /// and returns `AdmissionError::DurableWrite`.
     fn create_hold(&self, name: &OsStr, record: &LocalRecord) -> Result<(), AdmissionError> {
-        use super::record_step::{RecordStep, StepWriter, step};
+        use super::record_step::{StepWriter, step};
         use std::io::Write;
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let mut reached = RecordStep::Create;
         let written = step(RecordStep::Create, || {
             self.directory().entry(name, flags, 0o600)
         })
         .and_then(|file| {
             StepWriter(&file).write_all(&bytes)?;
+            reached = RecordStep::FileSync;
             step(RecordStep::FileSync, || file.sync_all())
         })
         .and_then(|()| Mappings::sync_in(self.directory()));
-        written.map_err(|error| unwritten(UNCONFIRMED_PREFIX, LocalStep::Write, &error))
+        written.map_err(|error| unwritten(UNCONFIRMED_PREFIX, failed_step(reached), &error))
     }
 
     fn unlink_hold(&self, name: &OsStr) -> std::io::Result<()> {
-        use super::record_step::{RecordStep, step};
+        use super::record_step::step;
         let directory = step(RecordStep::DirectoryOpen, || self.directory().readable())?;
         step(RecordStep::Unlink, || self.directory().unlink(name))?;
         super::record_step::sync_directory(&directory)

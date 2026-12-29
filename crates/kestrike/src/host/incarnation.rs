@@ -138,6 +138,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
@@ -1332,6 +1333,7 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     pub execution: Execution,
     pub client: Client<S, L>,
     pub local: &'r mut R,
+    pub state: &'r Path,
     pub plane: &'r mut K,
     pub refusals: &'r mut Refusals,
     pub device: Device<'a, P, C>,
@@ -1393,9 +1395,10 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     ///
     /// ```text
     /// open volume=<id> incarnation=<n> opened warm|cold|fresh tenure=<g>.<a>
-    /// open volume=<id> incarnation=<n> refused <cause>
+    /// open volume=<id> incarnation=<n> refused <cause>[ file=<path>]
     /// ```
     ///
+    /// `<path>` is the file under `state` whose write a [`Cause`] reports ([`Cause::file`]).
     /// `<n>` is the incarnation of [`Announce::run`]. `<g>.<a>` is the `(g, a)` the tenure serves at, the pair a
     /// client's session carries: the shard's generation and the activated epoch of the tenure's attempt, twice
     /// the attempt counter. `<cause>` is the [`Cause`] as it prints: its first word, the text ahead of the first
@@ -1492,6 +1495,7 @@ pub const OPEN: &str = "open ";
 struct OpenLine<'o> {
     volume: VolumeId,
     incarnation: Incarnation,
+    state: &'o Path,
     open: &'o Opening,
 }
 
@@ -1505,8 +1509,11 @@ impl fmt::Display for OpenLine<'_> {
             Opening::Cold(g, a) => (OpenReason::OpenedCold, g, a),
             Opening::Fresh(g, a) => (OpenReason::OpenedFresh, g, a),
             Opening::Refused(cause) => {
-                let cause = cause.to_string().replace(['\n', '\r'], " ");
-                return write!(f, "refused {cause}");
+                let file = cause.file().map(|name| self.state.join(name));
+                let file =
+                    file.map_or_else(String::new, |path| format!(" file={}", path.display()));
+                let refused = format!("{cause}{file}").replace(['\n', '\r'], " ");
+                return write!(f, "refused {refused}");
             }
         };
         write!(f, "{opened} tenure={}.{}", g.get(), a.get())
@@ -1744,6 +1751,7 @@ where
         execution,
         mut client,
         local,
+        state,
         plane,
         refusals,
         device,
@@ -1775,6 +1783,7 @@ where
         let line = OpenLine {
             volume,
             incarnation: numbered,
+            state,
             open,
         };
         let _ = contain(|| written(&mut *opens, line));

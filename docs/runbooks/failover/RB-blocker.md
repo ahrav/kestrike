@@ -4127,14 +4127,24 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   A `persist` that reads `entries.recovery.next` `stop` is such a check: a fault of the owner's host kept the start
   from its host-local record (`AdmissionError::reruns`), and the volume is untouched. Read
   the free space of the state directory's file system first. The incarnation's `open` line names the fault behind
-  `refused fresh::Check::Persist error=`: `DurableWrite` with the entry, the step and what the system said, as in
-  `DurableWrite(authority: write: No space left on device (os error 28))`, or `Metadata(NoAnswer(...))` for an
+  `refused fresh::Check::Persist error=`: `DurableWrite` with the entry, the failed step (`write`, `sync` or `rename`)
+  and what the system said, with the file's path behind it, as in
+  `DurableWrite(authority: write: No space left on device (os error 28)) file={state_dir}/authority`, or
+  `Metadata(NoAnswer(...))` for an
   instance metadata service that gave no answer and `Metadata(Status(503))` for one that answered with that status, as `Metadata(Status(500))` is for a 500. [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request)
-  gives the command that shows that line. The start sent no store write and asks for no retirement, and it runs again
+  gives the command that shows that line. The attempt sent no store write and no device command and asks for no
+  retirement; ahead of each attempt the owner's stage resets and connects the host's own controller. The start runs again
   behind the supervisor's backoff, 8 s at the most, until the fault ends: once the host has space, or the service
   answers, the next start goes on with no operator act. Every other `persist` of a shard of shared reach reads `next`
   `flip` and parks, and [RB-retirement step 2](RB-retirement.md#step-2-read-the-cause) takes it: a state directory of
   the wrong mode or owner is one, which reads `error=StateDirectory`, since its check refuses ahead of the write.
+  `DurableWrite(another entry at authority.tmp: write: ...)` is one as well: an entry this host's writes did not make
+  stands at the name the write stages at, each start meets it again, and the write leaves it as it stood. So is every
+  status of the metadata service but 500 and 503: a 501, a 502, a 504 and a 505 park the start as a 401 and a 404 do,
+  though a 502 or a 504 can pass and says nothing of the volume. The lab build's owner opens a session for its one
+  metadata read, so a 401 is no token that ran out there; a caller that keeps a session past its end parks on that 401,
+  since the read itself takes no new token. A connection that the service closes ahead of a whole answer reads
+  `Metadata(NotUnderstood(...))` and parks too.
   `fresh-refused` counts the entry only on three reports in a row, and a report finds a final status only while the
   agent's receipt of it is at most `STALE_US` (3 s) old, so a loop at the cap of the backoff can raise no ticket.
   `shard-unserved` pages once nobody has served the shard for longer than its bound: no start of the loop sets that

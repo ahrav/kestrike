@@ -1999,6 +1999,13 @@ fn a_failed_local_write_no_metadata_answer_and_a_500_or_a_503_alone_of_the_persi
     let malformed = IoCause::Kind(ErrorKind::InvalidData);
     for (error, flip) in [
         (full(LocalEntry::Authority, LocalStep::Write), None),
+        (full(LocalEntry::Authority, LocalStep::Sync), None),
+        (full(LocalEntry::Authority, LocalStep::Rename), None),
+        (full(LocalEntry::Authority, LocalStep::Removal), read),
+        (full(LocalEntry::Staged, LocalStep::Write), read),
+        (full(LocalEntry::Replaced, LocalStep::Rename), read),
+        (full(LocalEntry::Refusal, LocalStep::Write), read),
+        (full(LocalEntry::Unconfirmed, LocalStep::Write), read),
         (metadata(MetadataFault::NoAnswer(timed_out)), None),
         (metadata(MetadataFault::NoAnswer(IoCause::Os(111))), None),
         (metadata(MetadataFault::Status(400)), read),

@@ -1757,7 +1757,14 @@ impl Mappings {
         private: bool,
         read: Option<&File>,
     ) -> io::Result<File> {
-        let file = Self::installed_in(directory.borrow(), name, bytes, private, read)?;
+        let file = Self::installed_in(
+            directory.borrow(),
+            name,
+            bytes,
+            private,
+            read,
+            &mut RecordStep::Create,
+        )?;
         // Behind the publication of a write with a file read, a record's name that links nothing is a lost
         // record, and the look's `NotFound` carries that cause.
         let installed = match read {
@@ -1813,7 +1820,15 @@ impl Mappings {
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
         let removed = Self::cleared(&directory, name, parent)?;
-        let written = Self::installed_in(&directory, name, bytes, false, None).map(|file| {
+        let written = Self::installed_in(
+            &directory,
+            name,
+            bytes,
+            false,
+            None,
+            &mut RecordStep::Create,
+        )
+        .map(|file| {
             let installed = directory.links(name, &file);
             (file, Self::settled(directory, installed))
         });
@@ -1831,7 +1846,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        Self::written_in(directory, name, bytes, false)
+        Self::written_in(directory, name, bytes, false, &mut RecordStep::Create)
     }
 
     pub(crate) fn write_private_in(
@@ -1839,7 +1854,16 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        Self::written_in(directory, name, bytes, true)
+        Self::written_in(directory, name, bytes, true, &mut RecordStep::Create)
+    }
+
+    pub(crate) fn write_private_reached(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        reached: &mut RecordStep,
+    ) -> io::Result<()> {
+        Self::written_in(directory, name, bytes, true, reached)
     }
 
     fn written_in(
@@ -1847,9 +1871,13 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
         private: bool,
+        reached: &mut RecordStep,
     ) -> io::Result<()> {
-        let file = Self::installed_in(directory, name, bytes, private, None)?;
+        let file = Self::installed_in(directory, name, bytes, private, None, reached)?;
         let installed = directory.links(name, &file);
+        if !matches!(installed, Ok(false)) {
+            *reached = RecordStep::DirectorySync;
+        }
         Self::confirmed(installed, Self::sync_in(directory))
     }
 
@@ -1883,9 +1911,10 @@ impl Mappings {
         bytes: &[u8],
         private: bool,
         read: Option<&File>,
+        reached: &mut RecordStep,
     ) -> io::Result<File> {
-        let file =
-            Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)?;
+        let rename = HeldDirectory::rename;
+        let file = Self::published_in(directory, name, bytes, private, read, rename, reached)?;
         file.unlock()?;
         Ok(file)
     }
@@ -1912,8 +1941,11 @@ impl Mappings {
         private: bool,
         read: Option<&File>,
         publication: Publication,
+        reached: &mut RecordStep,
     ) -> io::Result<File> {
-        let (staging, file) = Self::staged_in(directory, (name, STAGING_SUFFIX), bytes, private)?;
+        let staged = (name, STAGING_SUFFIX);
+        let (staging, file) = Self::staged_in(directory, staged, bytes, private, reached)?;
+        *reached = RecordStep::Rename;
         let renamed = match read {
             None => step(RecordStep::Rename, || {
                 publication(directory, &staging, name)
@@ -1940,7 +1972,13 @@ impl Mappings {
         bytes: &[u8],
         read: &File,
     ) -> io::Result<File> {
-        let (staging, file) = Self::staged_in(directory, (name, suffix), bytes, true)?;
+        let (staging, file) = Self::staged_in(
+            directory,
+            (name, suffix),
+            bytes,
+            true,
+            &mut RecordStep::Create,
+        )?;
         let file = Self::exchanged(directory, (&staging, name), read, file)?;
         file.unlock()?;
         Self::settled(directory, Self::installed(directory, name, &file))?;
@@ -1961,7 +1999,9 @@ impl Mappings {
         (name, suffix): (&OsStr, &str),
         bytes: &[u8],
         private: bool,
+        reached: &mut RecordStep,
     ) -> io::Result<(OsString, File)> {
+        *reached = RecordStep::Create;
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
@@ -1987,8 +2027,11 @@ impl Mappings {
                 ));
             }
         }
+        *reached = RecordStep::Write;
         StepWriter(&file).write_all(bytes)?;
+        *reached = RecordStep::FileSync;
         step(RecordStep::FileSync, || file.sync_all())?;
+        *reached = RecordStep::Link;
         Self::linked(directory, &staging, &file)?;
         #[cfg(test)]
         if let Some(act) = LINKED.take() {
