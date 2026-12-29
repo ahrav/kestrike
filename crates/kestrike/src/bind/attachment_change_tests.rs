@@ -414,6 +414,17 @@ fn a_release_removes_the_record_of_a_controller_that_left_the_host() {
     }
 }
 
+#[test]
+fn a_release_judges_its_record_s_mode_ahead_of_the_skip_of_a_controller_that_left() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::detached(false);
+    let record = mappings_path(&world.dir(Owner::A));
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o666)).unwrap();
+    world.refuses(Op::Release(Owner::A), false, "Mappings");
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(world.release(Owner::A, false), skipped());
+}
+
 /// The stale record naming `X` blocks `V1` from binding at `Z` until release clears the record.
 #[test]
 fn a_volume_that_returns_at_another_address_binds_behind_the_release() {

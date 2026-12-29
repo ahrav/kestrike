@@ -12,6 +12,7 @@
 //!   a malformed held-directory record.
 //! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
+//!   An entry names one start's directory, and `names_held` returns `InvalidInput` for a second.
 //!   The owner holds the file's lock as long as its entry's. `enter` reads a locked file beside a locked
 //!   entry as one line and removes a file whose lock it takes beside a locked entry, since that file's
 //!   writer ended and the entry is a later owner's.
@@ -119,7 +120,11 @@ pub(super) fn named_under(owner: &Path) -> io::Result<Option<u64>> {
         let mut highest = None;
         for name in entered.table.names_where(beside)? {
             let text = match entered.table.regular(&name, false) {
-                Ok(file) => Host::fitting(&file, HELD_BYTES)?,
+                Ok(file) => match Host::fitting(&file, HELD_BYTES) {
+                    // The scan counts an entry containing invalid UTF-8 as an entry without a held-directory reference.
+                    Err(other) if other.kind() == io::ErrorKind::InvalidData => None,
+                    read => read?,
+                },
                 Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
@@ -134,19 +139,18 @@ pub(super) fn named_under(owner: &Path) -> io::Result<Option<u64>> {
 
 pub(super) fn names_held(dir: &Path) -> io::Result<()> {
     ENTERED.with_borrow_mut(|entered| {
-        let Some(entered) = entered
-            .as_mut()
-            .filter(|entered| entered.held.get().is_none())
-        else {
+        let Some(entered) = entered.as_mut() else {
             return Ok(());
         };
         let line = format!("{}\n", dir.as_os_str().as_bytes().escape_ascii());
         let fits = u64::try_from(line.len()).is_ok_and(|line| line <= HELD_BYTES);
         let found = entered.table.link_metadata(OsStr::new(&entered.name))?;
-        if found.ino() != entered.inode || !fits || !dir.is_absolute() {
+        let named = entered.held.get().is_some();
+        if found.ino() != entered.inode || named || !fits || !dir.is_absolute() {
             let refused = format!(
-                "the entry {} takes no held directory: it is another file than this owner's, the \
-                 directory's line exceeds {HELD_BYTES} bytes, or the directory's path is relative",
+                "the entry {} takes no held directory: it is another file than this owner's, it names a \
+                 start's directory already, the directory's line exceeds {HELD_BYTES} bytes, or the \
+                 directory's path is relative",
                 entered.name
             );
             return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
@@ -769,10 +773,19 @@ fn unescaped(line: &str) -> Option<Vec<u8>> {
     (bytes.escape_ascii().to_string() == line).then_some(bytes)
 }
 
-/// `stands` treats `NotFound` when opening `dir` as empty and every other read error as evidence of an entry.
+/// `stands` treats `NotFound` when opening a directory as empty and every other read error as evidence of an
+/// entry. When `owner_named` matches the final component of `dir`, `stands` tests the immediate children and
+/// returns `true` on the first entry error or child for which `holds` returns `true`.
 fn stands(dir: &Path) -> bool {
-    match fs::read_dir(dir) {
+    let holds = |dir: &Path| match fs::read_dir(dir) {
         Ok(mut files) => files.next().is_some(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    };
+    if !dir.file_name().is_some_and(super::held_memory::owner_named) {
+        return holds(dir);
+    }
+    match fs::read_dir(dir) {
+        Ok(mut starts) => starts.any(|start| start.map_or(true, |start| holds(&start.path()))),
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
 }

@@ -2370,7 +2370,7 @@ fn observed_turn(observation: [u8; 12]) -> [u8; RECORD] {
 /// Every collection a turn records names its result, its status, client
 /// and owner on the turn's line under request field names, and writes back
 /// byte for byte: each GET and PUT result with every status. A status no
-/// wire code names, 0 and 29 among them, reads unknown. An absent
+/// wire code names, 0 and 31 among them, reads unknown. An absent
 /// observation names no request field; multiple names neither client nor
 /// owner, so a byte past the variant reads as spare, as does a status
 /// beside a result that carries none; and an unknown variant reads unknown.
@@ -2404,7 +2404,7 @@ fn observations_name_their_collection() {
             );
         }
     }
-    for wire in [0u16, 29, u16::MAX] {
+    for wire in [0u16, 31, u16::MAX] {
         let mut bad = Collected::Get(1, 2, Get::Pressure(Status::Missing)).code();
         bad[1..3].copy_from_slice(&wire.to_le_bytes());
         assert_eq!(

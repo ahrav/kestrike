@@ -336,7 +336,7 @@
   {"case": "a_committed_hold_runbook_says_how_the_held_row_fires_and_what_step_a1_reads_and_counts_from",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [],
-   "count": {"                    Decision::Provision(_) => {\n                        return done(ShardState::Replacing { phase: Phase::Open }, None);\n                    }": 1, "        if record.attempts == 0 {\n            return done(ShardState::Initial, None);\n        }": 1}},
+   "count": {"                    Decision::Provision(_) => {\n                        return done(ShardState::Replacing { phase: Phase::Open }, None);\n                    }": 1, "        if record.attempts == 0 {\n            return done(ShardState::Initial, self.owner_retired(record));\n        }": 1}},
   {"case": "a_committed_hold_runbook_says_how_the_held_row_fires_and_what_step_a1_reads_and_counts_from",
    "document": "crates/kestrike/src/failover/zone_loop/evidence.rs",
    "region": [],
