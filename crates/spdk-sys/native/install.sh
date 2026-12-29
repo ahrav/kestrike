@@ -70,6 +70,17 @@
 # text other than `0x` and 1 to 16 hexadecimal digits, stops `build` before
 # cloning.
 #
+# The pinned SPDK's dpdkbuild/Makefile passes `-Dplatform=generic` where
+# `uname -m` prints `aarch64` and `uname -p` prints `unknown`, as the
+# coreutils of Debian print it, whatever core the host holds, and no install
+# record holds that platform's flags. On such a host whose register reads a
+# part other than 0x000, the part the Makefile gives `generic` on every host,
+# `build` appends `-Dplatform=native`, the default of DPDK's option, behind
+# the Makefile's word: Meson configures the later value, so DPDK reads the
+# core from the register, as it does on a host whose `uname -p` names the
+# processor. For Neoverse V3 the platform `v2` stands in its place. A
+# `uname -p` that fails appends nothing.
+#
 # Ahead of the clone `build` reads the version of the compiler, of each
 # program of HOST_PROGRAMS and, on x86-64, of each of HOST_PROGRAMS_X86_64.
 # A version read that fails or prints an empty first line stops `build` with
@@ -124,7 +135,7 @@
 # record's lineage holds), `Build inputs` (the sha256 of the install's
 # build-inputs.txt, `unrecorded` without one, or `stale` when it lacks a
 # configure option or make variable this script names; `build_inputs` also
-# accepts the DPDKBUILD_FLAGS line with ` -Dplatform=v2` appended), `Compilers` (the
+# accepts the DPDKBUILD_FLAGS line with ` -Dplatform=v2` or ` -Dplatform=native` appended), `Compilers` (the
 # `.comment` entries of every static archive in LIBDIR), `Configure` (the
 # configure text's sha256) and one `Archive` line per static archive in
 # LIBDIR. It also writes DIR/native-archive-rows.txt, the `Archive` lines in
@@ -228,7 +239,8 @@ plain() {
     shift
   done
 }
-plain variable line CRATE SPDK_COMMIT DPDK_COMMIT NEOVERSE_V3 NEOVERSE_V3_PLATFORM LISTED TREE_NAME RECORD_BYTES_MAX \
+plain variable line CRATE SPDK_COMMIT DPDK_COMMIT NEOVERSE_V3 NEOVERSE_V3_PLATFORM NATIVE_PLATFORM LISTED TREE_NAME \
+  RECORD_BYTES_MAX \
   CONFIGURE MAKE_VARIABLES MIDR_EL1 HOST_PROGRAMS HOST_PROGRAMS_X86_64 MODULE MODULE_PACKAGE MODULE_ROOTS TOOL lock \
   group stopped starting earlier tree work probes
 # A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
@@ -262,6 +274,11 @@ DPDK_COMMIT=cf36799c473a686fa14fde9af97f917a2125d3d5
 # Neoverse V3 in the output format of `native-install arm-part`.
 NEOVERSE_V3="0x41 0xd84"
 NEOVERSE_V3_PLATFORM=-Dplatform=v2
+# meson_options.txt at DPDK_COMMIT gives the option `platform` the default `native`, under which
+# config/arm/meson.build reads the core from cpu0's MIDR_EL1. Lines 15 to 18 of dpdkbuild/Makefile at SPDK_COMMIT
+# pass `-Dplatform=generic` in its place where `uname -m` prints `aarch64` and `uname -p` prints `unknown`, and
+# lines 19 to 23 pass it to every other AArch64 host whose part reads 0x0.
+NATIVE_PLATFORM=-Dplatform=native
 # LISTED holds the bytes of `LISTED` in crates/kestrike-tools/src/tools/native_install/prefix.rs.
 LISTED=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-
 # TREE_NAME gives the build tree's paths in an archive one name across builds.
@@ -320,7 +337,8 @@ build_inputs() {
   text=$'\n'$(tr '\0' '\1' < "$inputs")$'\n' || return
   for option in "${CONFIGURE[@]/#/configure }" "${MAKE_VARIABLES[@]/#/make }"; do
     [[ $text != *$'\n'"$option"$'\n'* ]] || continue
-    [[ $option == "make DPDKBUILD_FLAGS="* && $text == *$'\n'"$option $NEOVERSE_V3_PLATFORM"$'\n'* ]] \
+    [[ $option == "make DPDKBUILD_FLAGS="* ]] \
+      && [[ $text == *$'\n'"$option $NEOVERSE_V3_PLATFORM"$'\n'* || $text == *$'\n'"$option $NATIVE_PLATFORM"$'\n'* ]] \
       || { echo stale; return; }
   done
   sum=$(sha256sum < "$inputs") || return
@@ -567,7 +585,7 @@ module_absent() {
 
 build() {
   local spelled=$1 answer resolved of judged prefix part stage spdk dpdk option variable variables=() name here
-  local applied entry new compiler shared held machine program programs version status=0 physical map
+  local applied entry new compiler shared held machine processor program programs version status=0 physical map
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -608,9 +626,15 @@ build() {
   done
   ! module_absent \
     || die "the Python module $MODULE, which DPDK's build imports, is absent: no package $MODULE_PACKAGE is installed, and no $MODULE/__init__.py stands in a directory <root>/*/site-packages or <root>/*/dist-packages for <root> among ${HOME:+$HOME/.local/lib, }${MODULE_ROOTS[*]}, where a Python reads it with no variable set"
+  # The Makefile of the pinned SPDK reads the same two words of `uname`, through the PATH `cleared` keeps, and
+  # takes a `uname -p` that fails as no word.
+  processor=$(uname -p) || processor=
   for variable in "${MAKE_VARIABLES[@]}"; do
     if [ "$part" = "$NEOVERSE_V3" ] && [[ $variable == DPDKBUILD_FLAGS=* ]]; then
       variable+=" $NEOVERSE_V3_PLATFORM"
+    elif [ "$machine" = aarch64 ] && [ "$processor" = unknown ] && [[ -n $part && $part != *" 0x000" ]] \
+      && [[ $variable == DPDKBUILD_FLAGS=* ]]; then
+      variable+=" $NATIVE_PLATFORM"
     fi
     variables+=("$variable")
   done

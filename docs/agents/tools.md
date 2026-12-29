@@ -5458,15 +5458,22 @@ in a build with no `--cross-prefix`, DPDK's default platform (`meson_options.txt
 `config/arm/armv8_machine.py` from `config/arm/meson.build`; that script opens the same sysfs path,
 and `meson setup` stops behind the clone with `Error when getting Arm Implementer ID and part number.`
 Those four lines of the Makefile read no register, so a host whose sysfs names the entry gets
-the Makefile's `-Dplatform=generic` as well where `uname -p` prints `unknown`. Where `uname -p`
+the Makefile's `-Dplatform=generic` as well where `uname -p` prints `unknown`, as the coreutils of
+Debian print it. There `build` appends `-Dplatform=native`, the option's default, to
+`DPDKBUILD_FLAGS` where the register reads a part other than `0x000`, so DPDK reads the core from
+the register, as on a host whose `uname -p` prints another word, and `build-inputs.txt` holds the
+flag. Where `uname -p`
 prints another word, lines 19 to 23 of the Makefile run `config/arm/armv8_machine.py` and pass
-`-Dplatform=generic` where the script's fourth field, the part, reads `0x0`. A Graviton3
-install's flags therefore name `-mcpu=neoverse-v1`, the core of its install record, where
-`uname -p` prints another word than `unknown` and that field reads another part than `0x0`.
-The Makefile's option and the platform of the build are two things on part `0xd84`: line 229
+`-Dplatform=generic` where the script's fourth field, the part, reads `0x0`; `build` leaves a part
+of `0x000` to that platform under either word. A Graviton3
+install's flags therefore name `-mcpu=neoverse-v1`, the core of its install record, under either
+word of `uname -p`.
+The Makefile's option and the platform of the build are two things on part `0xd84` and on a host
+whose `uname -p` prints `unknown`: line 229
 of the Makefile gives `meson setup` its own options ahead of `DPDKBUILD_FLAGS`, so the
-`-Dplatform=v2` that `build` appends stands behind a `-Dplatform=generic` of the Makefile, and
-Meson configures the later value of a repeated option, `v2` (read with Meson 0.63.3 on a
+`-Dplatform=v2` or `-Dplatform=native` that `build` appends stands behind a `-Dplatform=generic` of
+the Makefile, and
+Meson configures the later value of a repeated option (read with Meson 0.63.3 on a
 string option, the type of DPDK's `platform`).
 
 `prefix PREFIX` prints two lines at exit 0 and exits 1 with one line for a PREFIX outside the rule

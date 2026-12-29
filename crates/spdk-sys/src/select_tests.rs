@@ -2112,12 +2112,31 @@ const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
 
 /// `host_stubs` stubs the programs whose version `native/install.sh build` reads ahead of its clone, and
 /// a package query `rpm` that names every package installed, so `build` tells the module of its DPDK
-/// build present on a host that holds none.
+/// build present on a host that holds none. Its `uname` names a processor for `-p` and hands every
+/// other word to the host's own, so `build` appends no platform for what the test host prints.
 fn host_stubs(stub: &Path) {
     for program in HOST_PROGRAMS {
         executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
     }
     executable(stub, "rpm", "exit 0\n");
+    executable(
+        stub,
+        "uname",
+        "[ \"$*\" != -p ] || { echo stub; exit; }\ncommand -p uname \"$@\"\n",
+    );
+}
+
+/// `stand_in_uname` replaces the stub directory's `uname` with one that prints `machine` for `-m` and
+/// `processor` for `-p`, the two words the build and the pinned SPDK's `dpdkbuild/Makefile` read.
+fn stand_in_uname(stub: &Path, machine: &str, processor: &str) {
+    executable(
+        stub,
+        "uname",
+        &std::format!(
+            "case \"$*\" in\n  -m) echo {machine} ;;\n  -p) echo {processor} ;;\n  \
+             *) command -p uname \"$@\" ;;\nesac\n"
+        ),
+    );
 }
 
 fn pinned(name: &str) -> String {
@@ -2541,8 +2560,91 @@ fn the_build_appends_dpdk_s_v2_platform_for_arm_part_0xd84_alone() {
     }
 }
 
+/// The pinned SPDK's `dpdkbuild/Makefile` passes DPDK the platform `generic` where `uname -m` prints
+/// `aarch64` and `uname -p` prints `unknown`, and Meson configures the later value of a repeated
+/// option. On such a host whose register reads a part other than 0x000, `native/install.sh build`
+/// appends `-Dplatform=native` to `DPDKBUILD_FLAGS`, and `build-inputs.txt` records the words `make`
+/// received. Neoverse V3 keeps `-Dplatform=v2` there. A part of 0x000, a missing register, a `uname -p`
+/// that prints another word and an x86-64 host each give `make` the pinned words.
+#[test]
+fn the_build_appends_dpdk_s_native_platform_where_uname_names_no_processor() {
+    assert_eq!(
+        (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT")),
+        (
+            "44b23be7c35469bc0aba4b942c08c935125e2315".to_string(),
+            "cf36799c473a686fa14fde9af97f917a2125d3d5".to_string()
+        ),
+        "NATIVE_PLATFORM names the default of meson_options.txt at this DPDK commit, behind the words \
+         of dpdkbuild/Makefile at this SPDK commit; read both files at the new commits, then update \
+         the platform and these values"
+    );
+    let (_, flags, drivers) = documented_recipe();
+    let tree = Tree::new("install-native-platform");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
+    let v1: &[u8] = b"0x00000000411fd401\n";
+    let v2: &[u8] = b"0x00000000410fd4f1\n";
+    let v3: &[u8] = b"0x00000000410fd841\n";
+    let part_zero: &[u8] = b"0x00000000410f0001\n";
+    let hosts = [
+        (
+            "unnamed-v2",
+            "aarch64",
+            "unknown",
+            Some(v2),
+            " -Dplatform=native",
+        ),
+        (
+            "unnamed-v1",
+            "aarch64",
+            "unknown",
+            Some(v1),
+            " -Dplatform=native",
+        ),
+        (
+            "unnamed-v3",
+            "aarch64",
+            "unknown",
+            Some(v3),
+            " -Dplatform=v2",
+        ),
+        (
+            "unnamed-part-0x000",
+            "aarch64",
+            "unknown",
+            Some(part_zero),
+            "",
+        ),
+        ("unnamed-no-register", "aarch64", "unknown", None, ""),
+        ("named-v2", "aarch64", "aarch64", Some(v2), ""),
+        ("another-word-v2", "aarch64", "Unknown", Some(v2), ""),
+        ("unnamed-x86-64", "x86_64", "unknown", Some(v2), ""),
+    ];
+    for (case, machine, processor, midr, platform) in hosts {
+        stand_in_uname(&stub, machine, processor);
+        let built = built(root, case, midr);
+        if unlisted(root, &built.stderr) {
+            continue;
+        }
+        let flags = std::format!("{flags}{platform}");
+        let make = ["-j1".to_string(), flags.clone(), drivers.clone()];
+        assert_eq!(
+            built.make.as_deref(),
+            Some(&make[..]),
+            "{case}: {}",
+            built.stderr
+        );
+        let inputs = built.inputs.unwrap_or_default();
+        let line = std::format!("make {flags}\n");
+        assert_eq!(inputs.matches(&line).count(), 1, "{case}: {inputs}");
+    }
+}
+
 /// `native/install.sh measure` prints the SHA-256 of the build inputs that the build of part 0xd84
-/// records. `measure` prints `stale` for each build-input variation listed below.
+/// records, and of those inputs with `-Dplatform=native` in the place of `-Dplatform=v2`. `measure`
+/// prints `stale` for each other build-input variation listed below.
 #[test]
 fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
     let (options, flags, drivers) = documented_recipe();
@@ -2569,6 +2671,11 @@ fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
     let altered = |line: &str, by: &str| recorded.replace(line, by);
     for (name, text, stale) in [
         ("as the build recorded them", recorded.clone(), false),
+        (
+            "under the native platform",
+            altered(&platform, &std::format!("make {flags} -Dplatform=native\n")),
+            false,
+        ),
         (
             "under the generic platform",
             altered(

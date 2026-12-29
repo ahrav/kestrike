@@ -77,6 +77,24 @@ a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`.
 
+The checkout holds records for AArch64 builds on Neoverse V1 (Graviton3) and
+on Neoverse V2 (Graviton4, and Graviton5, which `build` builds for that core),
+and two for x86-64: one host's own `-march=native` build, which the command
+above makes, and the portable install, which `--target-arch=x86-64-v2` behind
+`PREFIX` makes. Among the headers a record's digest covers,
+`rte_build_config.h` names what DPDK's configuration found on the build host:
+on x86-64 the CPU features of a `-march=native` build, and on either
+architecture each of libarchive, libbsd, jansson, libpcap and libfdt whose
+development files the host holds. An install made on Amazon Linux 2023 on
+Graviton4, on a host that holds none of the five, has the digest of its
+record. Where the command exits 1 at that last step, its line names the record
+it looked for, or the record's digest and the install's, and
+`crates/spdk-sys/regenerate.sh`, which writes a record and states at its head
+the versions of `bindgen`, `clang` and `rustfmt` it runs under. On an AArch64
+host whose `uname -p` prints `unknown`, as the coreutils of Debian print it,
+`build` asks DPDK for the core that the host's register names, as
+[the tool's guide](docs/agents/tools.md#the-tool-native-install) states.
+
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak

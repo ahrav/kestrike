@@ -157,6 +157,16 @@
 //! open and the no-follow lookup of cpu0's `MIDR_EL1` path each fail with
 //! `ENOENT` or `ENOTDIR`.
 //!
+//! On an AArch64 host whose `uname -p` prints `unknown`, as the coreutils of
+//! Debian print it, the pinned SPDK's `dpdkbuild/Makefile` passes DPDK
+//! `-Dplatform=generic`, whose flags name `-march=armv8-a+crc`, a core that
+//! no install record holds. Where cpu0's `MIDR_EL1` reads a part other than
+//! `0x000` on such a host, `install.sh build` appends `-Dplatform=native`,
+//! the default of DPDK's option, to `DPDKBUILD_FLAGS`: DPDK then reads the
+//! core from the register and the install's flags name it, as on a host whose
+//! `uname -p` names the processor. A manual build on such a host passes make
+//! `DPDKBUILD_FLAGS="-Denable_driver_sdk=true -Dplatform=native"`.
+//!
 //! The portable x86_64 install targets x86-64-v2 (`-march=x86-64-v2`, with
 //! the `-mrtm` DPDK adds for x86_64 builds). It is configured
 //! with `--prefix=/opt/spdk-v25.05.1-x86-64-v2 --target-arch=x86-64-v2` in
