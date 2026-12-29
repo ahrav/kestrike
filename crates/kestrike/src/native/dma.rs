@@ -191,7 +191,9 @@ pub struct DmaObserved {
     /// over the parameter.
     pub vfio_no_iommu: Option<bool>,
     /// The roads that FRAME-HELD refuses this host for under the two
-    /// observations above; `None` where the rule holds.
+    /// observations above; `None` where the rule holds, and in the reading
+    /// that a refusal for the start's policy carries, since closing a road
+    /// would not admit a host that the policy forbids.
     pub movable: Option<OpenRoads>,
 }
 

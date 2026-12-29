@@ -352,7 +352,8 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 }
 
 /// The check that holds a start's DMA policy and FRAME-HELD to the host's posture, which each native start of the
-/// soak makes ahead of what it builds. `observed` reads the host's posture: whether the kernel's IOMMU class
+/// soak makes ahead of the storage and the arena it builds and of its environment's start. `observed` reads the
+/// host's posture: whether the kernel's IOMMU class
 /// lists a guest IOMMU unit, whether VFIO runs in no-IOMMU mode, and, where the two show a host with no IOMMU,
 /// the roads on which its kernel may move a huge page. The check calls it once and holds both rules to that one
 /// reading.
@@ -745,11 +746,12 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run holds its DMA policy, `bound.allow_no_iommu`, to the host's posture behind its configuration's
 /// admission and ahead of its storage. Where the registration's rule
 /// ([`DmaMode::select`](crate::native::DmaMode::select)) admits neither address mode for what the host shows
-/// under the policy, the run returns an error that names the policy and the reading and gives the cause and the
-/// remedy in the words of the registration's mode refusal. The same check holds
-/// FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host that shows no IOMMU and
-/// whose kernel may move a huge page gets the registration's own line for it, which starts
-/// `registration: Frames: `. A run that ends at the check has built no storage and no arena, and the environment
+/// under the policy, the run returns an error that names the policy and the reading's two observations, without
+/// the roads, and gives the cause and the remedy in the words of the registration's mode refusal. The same check
+/// holds FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host that shows none, no
+/// guest IOMMU unit with VFIO in no-IOMMU mode, and whose kernel may move a huge page gets the registration's own
+/// line for it, which starts `registration: Frames: ` and names the roads and their acts. A run that ends at the
+/// check has built no storage and no arena, and the environment
 /// is not initialized with the volume's address.
 ///
 /// A storage initialization failure reports any mapping its rollback
@@ -762,12 +764,17 @@ pub(super) fn storage_indexed<P: Platform>(
 /// policy (as at its mode step, for the address mode the environment chose,
 /// or at its capacity step), an instance-metadata refusal, an attach
 /// refusal that left no controller attached, and a stop that failed at
-/// the device-stopped record, the watchdog, unregistration or detach,
-/// return their error directly and drop the storage unfinalized, so the
-/// storage's mappings stay mapped until the process exits. An attach
-/// refusal that left its controller attached returns nothing: the owner
-/// thread parks behind a notice that holds the refusal, and the process
-/// keeps the controller's custody.
+/// the device-stopped record, at the start of its teardown watchdog, or
+/// at an unregistration or detach refused inside that watchdog's
+/// deadline, return their error directly and drop the storage
+/// unfinalized, so the storage's mappings stay mapped until the process
+/// exits. Three ends return nothing. An attach refusal that left its
+/// controller attached parks the owner thread behind a notice that holds
+/// the refusal, and the process keeps the controller's custody. A stop
+/// whose controller disable stayed unproven past the patience, or gave no
+/// stop proof, parks the owner thread as well. A teardown that outlasts
+/// its watchdog's deadline parks the watchdog's thread behind its notice,
+/// and the owner thread waits on it.
 ///
 /// The run first blocks `SIGXFSZ` on the calling thread and leaves it blocked, so a write past the file size limit
 /// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
@@ -928,7 +935,8 @@ pub(super) fn bound_run<W: Write>(
     conclude(outcome, finished)
 }
 
-/// FRAME-HELD ahead of what a start builds and of the environment's start, which is given the volume's address.
+/// FRAME-HELD ahead of the storage and the arena a start builds and of the environment's start, which is given
+/// the volume's address.
 /// Each native start of the soak asks it through [`posture_admitted`], of that check's one reading of the
 /// posture. The reading holds roads only for a host that shows no IOMMU: no guest IOMMU unit, with VFIO in
 /// no-IOMMU mode. Such a host that `allow_no_iommu` does not admit passes here and is refused by the rule of the
@@ -1826,9 +1834,12 @@ pub(super) const DRIVEN: &str = "{\"driven\": true}";
 /// its buffer. The storage then drains to [`Finalization::Drained`](crate::storage::Finalization::Drained), so an
 /// obligation the soak left behind fails the run. The run's outcome comes
 /// back inside `Ok` with the watchdog whenever the stop was proved, so the
-/// caller finishes the environment after a failed run too; `Err` is a stop,
-/// unregistration or detach that failed. The watchdog's deadline also covers
-/// the environment's finish.
+/// caller finishes the environment after a failed run too; `Err` is a
+/// device-stopped record or the teardown watchdog's start that failed, or
+/// an unregistration or detach refused inside that watchdog's deadline.
+/// The deadline also covers the environment's finish, and a teardown that
+/// outlasts it returns nothing: the owner thread waits on the watchdog's
+/// parked thread.
 #[expect(
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
