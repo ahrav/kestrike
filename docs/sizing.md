@@ -1779,21 +1779,22 @@ behind such a write:
   log's head rises: once the head has stood for a view period such a pass
   is due as every other is, by the blocks it lets in, so a burst that ends
   short of those last blocks gets its pass in the quiet behind it and the
-  next burst finds the region whole. On an EBS volume a pass is counted at its
-  paced share and runs at twice and at four times that share once under half
-  the region is left, so there a pass behind the tenure's own checkpoint that
-  lets in more than half the region's blocks is due that half ahead of the
-  last block, and none is due earlier. The log keeps room through it while the
-  pressed pass lets in no more than that half. On a simulated volume of 2.2 ms
+  next burst finds the region whole. On an EBS volume and on an NVMe device a
+  pass that begins while the log's head rises is due half the region's blocks
+  ahead of that last block at the latest. A load that steps up beside the pass
+  lengthens it, and the passes behind it do not tell that ahead. On an NVMe
+  device a pass that lets in more than that half is due as soon as the one ahead
+  of it has ended. On an EBS volume none is due earlier than that half: a pass is
+  counted there at its paced share and runs at twice and at four times that share
+  once under half the region is left. The log keeps room through a pass that
+  lets in no more than that half, 7.9 s at 4,150 blocks a second on an NVMe
+  device, and no start carries a longer one. The price falls on a load under the
+  limit: a simulated owner of 1.78 million objects on an NVMe device at 47,000
+  fills a second began 4.6 passes a minute where it began 2.8, and one of
+  1,532,000 on an EBS volume at 900 blocks a second six where it began five. On a simulated volume of 2.2 ms
   a unit command an owner of 1,532,000 objects that wrote 2,400 blocks a
   second had some 4,600 of them left at the least, about 1.9 seconds of a
-  volume that stalls beside the pass. Where the volume's operations or bytes a
-  second are stated, the pass is due at least as early as a pressed pass over
-  the same objects needs at the most blocks a second that those rates carry,
-  each block one command of 4,096 bytes, and at that same half at the
-  earliest: a load that steps up beside the pass then finds its room. On a
-  volume of 256,000 operations a second an owner of 1,532,000 objects at 900
-  blocks a second so starts six passes a minute in place of five. The first pass that a tenure starts
+  volume that stalls beside the pass. The first pass that a tenure starts
   while its log's head rises is due half the region's blocks ahead of that
   last block, where the blocks it lets in and the margin are fewer: the
   tenure has measured no pass beside its changes until that pass ends, and

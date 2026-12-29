@@ -2655,14 +2655,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(left)
     ));
     assert_eq!((left * 10 + rate / 2) / rate, 19);
-    page.states(&format!(
-        "at the most blocks a second that those rates carry, each block one command of {} bytes, and at that same \
-         half at the earliest: a load that steps up beside the pass then finds its room. On a volume of 256,000 \
-         operations a second an owner of {} objects at 900 blocks a second so starts six passes a minute in place \
-         of five.",
-        grouped(IO_UNIT as u64),
-        grouped(1_532_000)
-    ));
     let tenths = |share: u64| units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share);
     assert_eq!(
         tenths(crate::storage::AttachShape::SHARED_PASS.0),
@@ -2731,6 +2723,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          1.53 million objects took 2.57 s, and the edge there is about 3,000 blocks a second: in ten minutes at \
          3,036 in the mean the journal had no room for 1,613 tries beside 24.7 million PUTs that it took. At half \
          of its rate, 18.7 million PUTs in ten minutes, none was refused.",
+    );
+    assert_eq!(
+        (65_536 / 2 * 10_u64).div_ceil(4_150),
+        79,
+        "tenths of a second"
+    );
+    page.states(
+        "7.9 s at 4,150 blocks a second on an NVMe device, and no start carries a longer one.",
+    );
+    page.states(
+        "a simulated owner of 1.78 million objects on an NVMe device at 47,000 fills a second began 4.6 passes a \
+         minute where it began 2.8, and one of 1,532,000 on an EBS volume at 900 blocks a second six where it began \
+         five.",
     );
     page.states(
         "8,000 large PUTs a second over a full table asked for 3,500 blocks a second on a device",
