@@ -27,6 +27,7 @@ use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status, StatusCell};
 use super::supervise::{Core, Event, Output, Policy, State, Unpublished};
 use super::time_namespace::{Refused, Source};
+use crate::bind::BootMark;
 use crate::failover::report::Ended;
 use crate::native::{ArenaRegistration, DeviceStopped, Retained, Unregistered, Watchdog};
 use crate::storage::device::Native;
@@ -99,6 +100,8 @@ pub struct Ending<E> {
     pub entry: Option<E>,
     /// When `last` is `true`, the loop stops every owner and returns [`Over::Full`].
     pub last: bool,
+    /// When `held` is `true`, the loop suppresses further restarts for the owner.
+    pub held: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -135,6 +138,22 @@ pub enum Over {
     Kept,
 }
 
+pub struct Ran<H> {
+    pub over: Over,
+    pub holder: H,
+    /// `held` lists owner indices in drive range order, including each owner for which any ending set
+    /// [`Ending::held`].
+    pub held: Vec<usize>,
+}
+
+impl<H> Ran<H> {
+    /// When `held` is empty, `lifts` returns the boot mark from drive detach. Otherwise it drops the mark
+    /// and returns `None`.
+    pub fn lifts(&self, laid: Option<BootMark>) -> Option<BootMark> {
+        laid.filter(|_| self.held.is_empty())
+    }
+}
+
 pub type Body<'b, S, E> = dyn Fn(Start<'_, S, E>) -> Ending<E> + Sync + 'b;
 
 struct Running<'s, E> {
@@ -153,6 +172,7 @@ struct Owner<'s, E> {
     asked_us: Option<u64>,
     ends: u64,
     exited: bool,
+    held: bool,
 }
 
 struct StopsAll<'o>(&'o [Owned<'o>]);
@@ -172,7 +192,7 @@ impl Drop for StopsAll<'_> {
 pub fn run<H: Holding, E: Send>(
     owners: Owners<'_, H>,
     body: &Body<'_, H::Seat, E>,
-) -> Result<(Over, H), Refused> {
+) -> Result<Ran<H>, Refused> {
     let Owners {
         holder,
         ranges,
@@ -195,13 +215,14 @@ pub fn run<H: Holding, E: Send>(
             asked_us: None,
             ends: 0,
             exited: false,
+            held: false,
         });
     }
     #[expect(
         clippy::disallowed_methods,
         reason = "the loop runs each incarnation on its own thread; a simulation steps its owners on one thread and calls no `run`"
     )]
-    let over = std::thread::scope(|scope| {
+    let ran = std::thread::scope(|scope| {
         let _stops = StopsAll(ranges);
         let mut turns = Turns {
             holder,
@@ -215,12 +236,17 @@ pub fn run<H: Holding, E: Send>(
         };
         loop {
             if let Some(over) = turns.turn(now_us(), stop) {
-                return (over, turns.holder);
+                let held = |at: usize| turns.owners[at].held;
+                return Ran {
+                    over,
+                    held: (0..ranges.len()).filter(|at| held(*at)).collect(),
+                    holder: turns.holder,
+                };
             }
             park();
         }
     });
-    Ok(over)
+    Ok(ran)
 }
 
 struct Turns<'s, 'e, H: Holding, E> {
@@ -287,6 +313,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     .unwrap_or_else(|payload| resume_unwind(payload));
                 owner.entry = ending.entry;
                 owner.ends += 1;
+                owner.held |= ending.held;
                 if ending.last {
                     self.over.get_or_insert(Over::Full);
                 }
@@ -318,12 +345,17 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     State::Idle => first,
                     _ => owner.wake.is_some_and(|at_us| now >= at_us),
                 };
-                (due && !waits)
+                (due && !waits && !owner.held)
                     .then(|| owner.wake.take())
                     .and_then(|_| owner.core.step(Event::Tick { now_us: now }))
             }
         };
         self.carry(at, now, output);
+        let owner = &mut self.owners[at];
+        if owner.held && owner.running.is_none() && !owner.exited {
+            let output = owner.core.step(Event::Stop);
+            self.carry(at, now, output);
+        }
     }
 }
 
