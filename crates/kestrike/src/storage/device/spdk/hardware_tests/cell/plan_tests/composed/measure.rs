@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::cell::arrival::{self, Arrival};
 use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock, OwnerTurn};
 use super::cell::clocked::{Clocks, Provider};
 use super::cell::commands::{Var, crosses, own_euid, within};
@@ -45,8 +46,12 @@ pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound device of the file's
 kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
-volume. It reads the variables of the cell's measure command as that command's usage text states them, less
-KESTRIKE_CELL_BODIES, which it ignores: it takes whole bodies. It reads KESTRIKE_CELL_FILLS_IN_FLIGHT and
+volume. It reads the variables of the cell's measure command as that command's usage text states them,
+KESTRIKE_CELL_BODIES and KESTRIKE_CELL_ARRIVAL_US among them: under fragments each fill of each phase takes
+its body in fragments, a replace and a fill of a phase of fills among them, the owner's turn checks them and
+hands them to the storage as that text states, and RECORD states bodies and fragments as that command's RECORD
+does, each phase of fills under its own name. A fill that starts again is offered again with the same body and
+its fragments are checked again. It reads KESTRIKE_CELL_FILLS_IN_FLIGHT and
 KESTRIKE_CELL_GETS_IN_FLIGHT as that
 text states them, with three differences. With both unset every phase holds rates.concurrency requests in
 flight and each tenure's storage is planned for that many fills. A set variable is refused where
@@ -137,7 +142,10 @@ for a kind that the host plans no owner over:
   its attempt and claims again behind each turn's maintenance stage, ahead of each fill that began to wait
   behind it, and a fill that starts while another waits takes its place behind it with no claim of its own. A
   fill ends refused under the cause run wait in the first turn whose reading stands the plan's run_wait_us past
-  the reading of the turn its wait began in. An object of several extents does not wait;
+  the reading of the turn its wait began in. An object of several extents does not wait. Under
+  KESTRIKE_CELL_BODIES=fragments a fill makes its first claim in the turn that checked its last fragment: a
+  claim that waits keeps the checked fragments, no later claim checks one again, the fill's row starts at its
+  offer, and a fill that ends refused keeps none of them;
 - at most the plan's PUTs of fills and replaces stand in flight, a waiting one among them. A phase of fills
   alone, the load, the refill and a phase of KESTRIKE_CELL_FILLS, holds no more rows in flight. In the other
   phases a fill or a replace past them is not started and ends refused under the cause puts;
@@ -150,7 +158,10 @@ run_waiters, run_wait_us, requests (the request slots) and watermarks, the six m
 watermarks. The plain measure reads no KESTRIKE_CELL_TURN and its RECORD holds no turn.
 The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
 cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
-fill or a replace, or unrepeated where the second call passes. A refused invalidation or publication counts as
+fill or a replace, or unrepeated where the second call passes. Under KESTRIKE_CELL_BODIES=fragments a fill or
+a replace starts in the storage in the turn that checked its last fragment, and one refused there counts under
+the cause that start met, staged, admission, or begin or reserve with the error, with no second ask. A refused
+invalidation or publication counts as
 history where the storage's suffix is required and closed, as behind a warm open, and as invalidate or
 publication otherwise. A refused invalidation whose second lookup ends in another error than missing or expired
 counts as lookup with that error. A fill or a replace that ends in error behind an accepted invalidation of its key counts
@@ -247,6 +258,8 @@ pub(super) struct Checked {
     /// The planned owner's turn with the record's `turn` member, or `None` under the cell's turn.
     pub(super) turn: Option<(OwnerTurn, serde_json::Value)>,
     pub(super) compare: Compare,
+    /// The turn and the pace of a run whose fills take their bodies in fragments.
+    pub(super) arrival: Option<(arrival::Turn, u64)>,
     pub(super) end: End,
     pub(super) fills: Fills,
     pub(super) clock: Provider,
@@ -298,7 +311,12 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
     let clock = Provider::named(var)?;
     let journal = Word::named(var)?.beside(clock == Provider::Segment)?;
     let (gets, filling) = (gets_named(var)?, fills_named(var)?);
+    let bodies = arrival::Word::named(var)?;
     if inputs.class != "characterization" {
+        if bodies == arrival::Word::Fragments {
+            let (variable, word) = (arrival::Word::VARIABLE, bodies.word());
+            return Err(Reader::refused(variable, word, arrival::SEALED));
+        }
         if let Some(filling) = filling {
             return Err(Reader::refused(FILLS, &filling.word(), SEALED_FILLS));
         }
@@ -389,6 +407,8 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
     composed.planned(&plan)?;
     let spare = composed.member.spare_slots;
     let turn = (turn.map(|turn| turn::marked(&plan, turn, spare))).transpose()?;
+    let planned = binding::arrival_turn(&composed.workload.kind);
+    let arrival = arrival::asked(var, bodies, compare == Compare::Edges, planned)?;
     let tools = match Tools::pinned(&inputs.tools) {
         Ok(tools) => Ok(tools),
         Err(Unpinned::File) => return Err("KESTRIKE_CELL_TOOLS".to_owned()),
@@ -415,6 +435,7 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         plan,
         turn,
         compare,
+        arrival,
         end,
         fills,
         clock,
@@ -708,6 +729,7 @@ fn measured(var: Var<'_>) -> i32 {
         plan,
         turn,
         compare,
+        arrival,
         end,
         fills,
         clock,
@@ -797,7 +819,7 @@ fn measured(var: Var<'_>) -> i32 {
     let mut custody: Option<OwnerLock> = None;
     let mut third: Option<String> = None;
     let mut stated = (None, Vec::new());
-    let mut pool_bytes = None;
+    let (mut pool_bytes, mut arrived) = (None, None);
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: unwound(&device, standing, &*binder, limit_us),
@@ -837,6 +859,9 @@ fn measured(var: Var<'_>) -> i32 {
                 let pool = pooled(compare, tape.header().seed, &plan, RUN_BYTES)
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
+                let stride = plan.shape.values().buffer_bytes as usize;
+                let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
+                    .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -873,7 +898,10 @@ fn measured(var: Var<'_>) -> i32 {
                     let sessions = ran.cell.opens.iter().filter_map(|open| open.session);
                     sessions.max()
                 };
-                let (ran, stopped) = tenures(&of, &mut provenance.io, &mut custody, run, last)?;
+                let tenured = tenures(&of, &mut provenance.io, &mut custody, run, last);
+                let laid = pool.as_ref().and_then(|pool| pool.arrival.as_ref());
+                arrived = laid.map(Arrival::record);
+                let (ran, stopped) = tenured?;
                 third = ran.composed;
                 stated = (ran.settings, ran.commands);
                 Ok((ran.cell, stopped))
@@ -937,7 +965,10 @@ fn measured(var: Var<'_>) -> i32 {
         serving: None,
         fills_in_flight: Some(concurrency),
         journal,
-        bodies: (super::cell::arrival::Word::Whole, None),
+        bodies: (
+            arrival.map_or(arrival::Word::Whole, |_| arrival::Word::Fragments),
+            arrived,
+        ),
         gets_in_flight: plan.shape.values().gets,
         recovery_share: plan.shape.recovery_share().ok(),
     };

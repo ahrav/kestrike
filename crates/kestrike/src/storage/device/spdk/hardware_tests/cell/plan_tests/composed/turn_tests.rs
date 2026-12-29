@@ -841,6 +841,9 @@ super::cell::binding::head_form! {
     use crate::storage::device::sim::Stage;
     use super::cell::owner::Shape;
     use super::input::Member;
+    use super::cell::arrival::{self, FRAGMENT, Turn};
+    use super::cell::ops::{BLOCKS, Pool};
+    use crate::net::HEADER_LEN;
 
     /// What one turn of an owner shows of its maintenance stage and its run waits.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -966,15 +969,20 @@ super::cell::binding::head_form! {
         seen
     }
 
-    fn cell_history() -> Vec<Seen> {
+    fn history_classes() -> Vec<Class> {
         let classes = FILLS.iter().map(|&(.., units)| Class {
             metadata: 0,
             body: body(units) as usize,
         });
+        classes.collect()
+    }
+
+    /// When `pool` is `Some`, fills draw their bodies from that pool.
+    fn cell_history(pool: Option<&Pool>) -> (Vec<Seen>, Vec<(u64, Outcome)>) {
         let shape = Shape {
             bytes: 8 << 20,
             keys: 80,
-            classes: classes.collect(),
+            classes: history_classes(),
             concurrency: 8,
             record: None,
             cpus: None,
@@ -1010,7 +1018,8 @@ super::cell::binding::head_form! {
         let now = Cell::new(0u64);
         let mut clock = || Some(now.get());
         let words = Ended::default();
-        let local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
+        let mut local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
+        local.pool = pool;
         let of = (storage, shape.classes.as_slice(), u64::MAX);
         let ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
         let mut ops = ops.under(Some(turn));
@@ -1024,6 +1033,7 @@ super::cell::binding::head_form! {
         for _ in 0..6 {
             at_us += 1_000;
             now.set(at_us);
+            ops.turn(at_us);
             ops.poll();
             ops.settle(&mut ended);
         }
@@ -1034,6 +1044,7 @@ super::cell::binding::head_form! {
                 pins.remove(0).cancel().unwrap();
             }
             let before = made(&ops);
+            ops.turn(now.get());
             ops.poll();
             let called = made(&ops) > before;
             for &(_, fill) in STARTS.iter().filter(|&&(turn, _)| turn == at) {
@@ -1043,7 +1054,10 @@ super::cell::binding::head_form! {
                     version: 1,
                     class: fill % FILLS.len(),
                 };
-                ended.extend(ops.start(fill as u64, request).map(|outcome| (fill as u64, outcome)));
+                match ops.start(fill as u64, request) {
+                    Some(outcome) => ended.push((fill as u64, outcome)),
+                    None => assert_eq!(ops.begins(fill as u64, now.get()), now.get()),
+                }
             }
             ops.settle(&mut ended);
             let ready = control.ready(Stage::Execute);
@@ -1059,18 +1073,35 @@ super::cell::binding::head_form! {
             });
         }
         held.drain(..).for_each(|token| control.release(token));
-        for _ in 0..65_536 {
-            if ops.ops.in_flight() == 0 {
-                break;
+        let again = Request {
+            op: Op::Fill,
+            key: 102,
+            version: 1,
+            class: 2,
+        };
+        let read = Request {
+            op: Op::Get,
+            ..again
+        };
+        for start in [None, Some((10, again)), Some((11, read))] {
+            if let Some((id, request)) = start {
+                pins.drain(..).for_each(|pin| pin.cancel().unwrap());
+                let started = ops.start(id, request);
+                assert_eq!(started, None, "with each pin cancelled, key 102 starts: {id}");
             }
-            now.set(now.get() + 100);
-            ops.step(&mut ended);
+            for _ in 0..65_536 {
+                if ops.ops.in_flight() == 0 {
+                    break;
+                }
+                now.set(now.get() + 100);
+                ops.turn(now.get());
+                ops.step(&mut ended);
+            }
+            assert_eq!(ops.ops.in_flight(), 0, "{ended:?}");
         }
-        assert_eq!(ops.ops.in_flight(), 0, "{ended:?}");
         drop(ops);
-        drop(pins);
         stop(&mut sim, tenure).unwrap();
-        seen
+        (seen, ended)
     }
 
     /// One history over a volume with no free run of more than 41 units, in turns of 100 us with a run wait of 2,000 us. Fills of 60, 20, 50 and 45 units start in turns 2, 3, 4 and 4: the first waits, the second queues behind it and begins in turn 4, and the other two wait. A fifth fill starts in turn 6 while four are open. A run of 60 units returns ahead of turn 9 and the first fill takes it. The last two fills end refused in turn 24.
@@ -1079,7 +1110,7 @@ super::cell::binding::head_form! {
     #[test]
     fn the_cell_s_planned_turn_and_an_owner_s_make_the_same_calls_waits_and_refusals_over_one_history()
      {
-        let (owner, cell) = (owner_history(), cell_history());
+        let (owner, (cell, _)) = (owner_history(), cell_history(None));
         assert!(cell[0].called, "premise: the cell's first turn calls");
         for at in 0..TURNS as usize {
             let shown = |seen: &Seen| (seen.run_waits, seen.waiters, seen.capped, seen.failed);
@@ -1094,5 +1125,42 @@ super::cell::binding::head_form! {
         let last = owner[TURNS as usize - 1];
         assert_eq!((last.capped, last.failed), (1, 2));
         assert_eq!(last.run_waits, 1 + 2 + 3 + 4 * 3 + 15 * 2);
+    }
+
+    #[test]
+    fn a_fill_in_fragments_waits_claims_and_ends_refused_in_the_turns_of_a_whole_body_and_each_offer_is_checked_once()
+     {
+        let classes = history_classes();
+        let longest = classes.iter().map(Class::staged).max().unwrap();
+        let pool = Pool::drawn(6, longest, BLOCKS * FRAGMENT).unwrap();
+        let turn = Turn {
+            fragments: 64,
+            copy_bytes: 64 * FRAGMENT,
+        };
+        let stride = HEADER_LEN + FRAGMENT;
+        let pool = arrival::over(Some(pool), &classes, stride, Some((turn, 0)));
+        let pool = pool.unwrap().expect("a pool");
+        let (whole, mut whole_ended) = cell_history(None);
+        let (fragments, mut ended) = cell_history(Some(&pool));
+        assert_eq!(fragments, whole);
+        whole_ended.sort_unstable_by_key(|&(id, _)| id);
+        ended.sort_unstable_by_key(|&(id, _)| id);
+        assert_eq!(ended, whole_ended);
+        let expected = [
+            (0, Outcome::Acked),
+            (1, Outcome::Acked),
+            (2, Outcome::Refused),
+            (3, Outcome::Refused),
+            (4, Outcome::Refused),
+            (10, Outcome::Acked),
+            (11, Outcome::Hit),
+        ];
+        assert_eq!(ended, expected);
+        let arrival = pool.arrival.as_ref().expect("an arrival");
+        let counts = arrival.counts();
+        let checked = (counts.bodies, counts.fragments, counts.mismatched);
+        let offered = 30 + 10 + 25 + 23 + 25;
+        assert_eq!(checked, (5, offered, 0), "four fills and the second offer of key 102");
+        assert_eq!((counts.ahead, arrival.unchecked()), (0, 0));
     }
 }
