@@ -505,14 +505,17 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
         OpenReason::Unfit => vec!["OpenReason::Unfit".to_owned()],
-        OpenReason::Caused(..) | OpenReason::Clocked(..) | OpenReason::Unread(..) => Vec::new(),
+        OpenReason::Caused(..)
+        | OpenReason::Clocked(..)
+        | OpenReason::Unread(..)
+        | OpenReason::Stopped(..) => Vec::new(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 21] {
+fn samples() -> [OpenReason; 22] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -536,6 +539,10 @@ fn samples() -> [OpenReason; 21] {
         ),
         OpenReason::Unfit,
         OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
+        OpenReason::Stopped(
+            MetadataOutcome::Bootstrapping,
+            super::super::report::FailedReads::default(),
+        ),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -878,8 +885,8 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     );
 }
 
-fn unread() -> super::Unread {
-    super::Unread {
+fn unread() -> Box<super::Unread> {
+    Box::new(super::Unread {
         units: 2,
         first_unit: Some(5),
         blocks: 3,
@@ -887,7 +894,8 @@ fn unread() -> super::Unread {
         disputed_units: 1,
         disputed_blocks: 0,
         second_reads: 4,
-    }
+        failed_reads: super::super::report::FailedReads::default(),
+    })
 }
 
 #[test]
@@ -906,13 +914,28 @@ fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
     }
     let located = super::Unread {
         first_lsn: Some(7),
-        ..unread()
+        ..*unread()
     };
-    let printed = OpenReason::Unread(LoadRefusal::Units, Some(LoadCause::Limit), located);
+    let printed = OpenReason::Unread(
+        LoadRefusal::Units,
+        Some(LoadCause::Limit),
+        Box::new(located),
+    );
     assert!(
         (printed.to_string()).starts_with("LoadRefusal::Units cause=Limit unread_units=2 ")
             && printed.to_string().contains(" first_unread_lsn=7 "),
         "{printed}"
+    );
+    let failed = super::Unread {
+        failed_reads: super::super::report::FailedReads {
+            any: true,
+            first_units: [Some(64), Some(0), None, None],
+        },
+        ..*unread()
+    };
+    assert_eq!(
+        OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(failed)).to_string(),
+        format!("LoadRefusal::Unreadable {account} failed_reads=2 failed_read_units=64,0")
     );
 }
 
@@ -966,7 +989,7 @@ fn a_clock_reason_prints_ahead_of_the_unread_account_and_a_clock_cause_alone_kee
     use crate::storage::portable::{ClockInput, ClockReason};
     let reason = ClockReason::MissingInput(ClockInput::Segment);
     let (refusal, clock) = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
-    let both = OpenReason::refused(refusal, clock, Some(reason), Some(unread()));
+    let both = OpenReason::refused(refusal, clock, Some(reason), Some(*unread()));
     assert_eq!(
         both,
         OpenReason::Clocked(refusal, reason, Some(unread())),
@@ -983,13 +1006,13 @@ fn a_clock_reason_prints_ahead_of_the_unread_account_and_a_clock_cause_alone_kee
         "a clock reason of a load with no unread account prints alone"
     );
     assert_eq!(
-        OpenReason::refused(refusal, clock, None, Some(unread())),
+        OpenReason::refused(refusal, clock, None, Some(*unread())),
         OpenReason::Unread(refusal, clock, unread()),
         "a clock cause with no reason keeps the unread account"
     );
     for cause in [None, Some(LoadCause::Saved), Some(LoadCause::Limit)] {
         assert_eq!(
-            OpenReason::refused(refusal, cause, Some(reason), Some(unread())),
+            OpenReason::refused(refusal, cause, Some(reason), Some(*unread())),
             OpenReason::Unread(refusal, cause, unread()),
             "{cause:?}: a reason beside another cause is no clock reason"
         );
