@@ -351,7 +351,8 @@ fn a_preempt_that_passed_its_deadline_reads_deadline_passed_behind_its_check() {
                 crate::host::fencer_tests::stop(table, &control);
                 true
             }
-            Release::Driver(_) | Release::Unconnected | Release::Refused => false,
+            Release::Driver(_) => false,
+            Release::Unconnected | Release::Refused => panic!("the restart connected"),
         };
         let commands = crate::host::fencer_tests::commands(&registry);
         (ended.exit, ended.cause, outstanding, commands)
