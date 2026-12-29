@@ -20,15 +20,15 @@ const BUILDS_MOST: usize = 2;
 
 const USAGE: &str = "\
 usage: measure-host share --series FILE [--series FILE]... --record FILE
-share reads series of raw and cache runs in pairs on the same drives and prints the cache's share of
-the drives' ceiling with its 95 percent bound. FILE is one JSON object of form 1 for one metric (hit,
-fill or mixed), one load (saturation, half or ninety) and one build. A call takes the three loads of
-one build, and those of a second build beside them: each row then holds both, the first named ahead.
-A series names each record by a file under its own directory and that file's SHA-256: the sweeps of
-measure-raw that give the ceiling, a raw point over all drives where there are several or the boot is
-later than the sweep's, and for each pair the record of measure-raw point, the record of measure-host
-judge, the record of measure-raw condition ahead of each, three instants of CLOCK_MONOTONIC and the
-owners' BUSY lines, or FILL-BUSY for fills, which no program prints yet: such a list is empty.
+share reads series of raw and cache runs in pairs on the same drives and prints the ratio of the cache to
+the raw side with its 95 percent bound, and the cache's share of the drives' ceiling, which has none. FILE
+is one JSON object of form 1 for one metric (hit, fill or mixed), one load (saturation, half or ninety) and
+one build. A call takes the three loads of one build, and those of a second build beside them: each row then
+holds both, the first named ahead. A series names each record by a file under its own directory and that
+file's SHA-256: the sweeps of measure-raw that give the ceiling, a raw point over all drives where there are
+several or the boot is later than the sweep's, and for each pair the record of measure-raw point, the record
+of measure-host judge, the record of measure-raw condition ahead of each, three instants of CLOCK_MONOTONIC
+and the owners' BUSY lines, or FILL-BUSY for fills, which no program prints yet: such a list is empty.
 The figure of a pair is the cache's over the raw side's. ratio is the geometric mean over the whole
 pairs. bound is one-sided at 95 percent by Student's t on the logarithms: the lower one of a rate and
 of delivered, the upper one of a latency. A state stands for each bar, 0.90 and 0.95 or 1.10 for a
