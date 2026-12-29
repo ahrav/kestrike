@@ -4,7 +4,7 @@ use super::super::io2::relay::{CAPTURED, Copied, NONE, REPEATED, RETIRED, SUFFIX
 use super::rows::{HIT, ROWS, copy_of, id};
 
 /// The hit row of the measure with a figure that a double rounds, an integer past a double's 53 bits and an escaped text.
-const OWN: &str = r#""measure": "below", "value": 0.10500000000000000001, "n": 18446744073709551615, "limit": {"terms": [], "why": "a \"rate\""}"#;
+const OWN: &str = r#""measure": "below", "value": 0.10500000000000000001, "n": 18446744073709551615, "limit": {"terms": [{"on": true}, {"by": null}], "why": "a \"rate\""}"#;
 
 fn file(rows: &[String]) -> Vec<u8> {
     format!("{{\"kind\": \"io2\", \"targets\": [{}]}}", rows.join(", ")).into_bytes()
@@ -37,7 +37,7 @@ fn the_split_routes_the_hit_row_s_id_and_no_sealed_id() {
     let copy = String::from_utf8(copy_of(&whole, &[HIT]).unwrap()).unwrap();
     let expected = concat!(
         r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p99","measure":"below","value":0.10500000000000000001,"#,
-        r#""n":18446744073709551615,"limit":{"terms":[],"why":"a \"rate\""}}]}"#
+        r#""n":18446744073709551615,"limit":{"terms":[{"on":true},{"by":null}],"why":"a \"rate\""}}]}"#
     );
     assert_eq!(copy, expected);
     let without = file(&others);

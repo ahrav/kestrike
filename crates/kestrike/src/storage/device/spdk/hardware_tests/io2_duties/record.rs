@@ -1,8 +1,8 @@
 //! What `RECORD` states of the measure beside its spans: the working values that a row was measured under.
 //!
 //! Invariant AS-RUN: each figure is read from the plan, the constant or the switch that the tenure ran by, and none is
-//! written here a second time. The exception is [`TEST_BUILD`], which holds two constants that the product keeps
-//! private, and which a case compares with their source.
+//! written here a second time. There are two exceptions: [`TEST_BUILD`], which holds two constants that the product keeps
+//! private, and which a case compares with their source, and [`WATCHED`], which holds the tenure's order in words.
 
 use serde_json::{Value, json};
 
