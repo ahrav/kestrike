@@ -65,12 +65,12 @@ constructor, or that binary's serving path, compile in a
 default build opens the gate, and step 13 decides it.
 
 A lab host starts, stops and restarts its owner by the unit
-[`kestrike-owner@.service`](../../../crates/kestrike-aws/kestrike-owner@.service), one instance a volume. The unit runs
+`crates/kestrike-aws/kestrike-owner@.service`, one instance a volume. The unit runs
 the lab build at `/usr/local/bin/kestrike-owner` over the configuration `/etc/kestrike-owner/NAME.conf`, the file that
 `init` reads.
 
 - `systemctl start kestrike-owner@NAME` returns ahead of the serving. The file `open` in the owner's state directory then
-  says `opened fresh` or `opened warm`, and `kestrike-owner status --config /etc/kestrike-owner/NAME.conf` prints the
+  says `opened fresh` or `opened warm`, and the owner binary's word `status`, given the same configuration, prints the
   newest start's phase.
 - `systemctl stop kestrike-owner@NAME` ends the owner in order: exit status 0, and the next start opens warm.
 - `systemctl restart kestrike-owner@NAME` does both. The owner's devices stay bound, so it takes no release and no bind.
