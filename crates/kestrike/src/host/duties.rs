@@ -166,9 +166,6 @@
 //!   to an idle lane, where only a drop joins it, so one submitted after the takeover write holds a due view for
 //!   its one store call and that drop's. The bound holds while each Report certifies within its deadline, each
 //!   store call returns within the store deadline, and the lane thread and the owner thread run.
-//! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries of a page
-//!   write whose acknowledged commit the turn adopted: the entries the write carried, and with a saturated commit
-//!   every entry held on its page.
 //! - Submitting a listing sets `listed_last`, and a turn that ends with a shard-record or page job outstanding
 //!   clears `listed_last`. When `listed_last` is clear, the turn gives a due listing priority over page writes, the
 //!   suffix step, Publish and certify. When `listed_last` is set, the turn gives those jobs priority over a due
