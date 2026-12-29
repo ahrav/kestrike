@@ -164,7 +164,7 @@ fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
 
 type Wired<'a> = (LinkEnd<'a>, Rc<RefCell<Net<'a>>>);
 
-fn lived<'a>(
+fn lived(
     ground: &mut Ground,
     incarnation: u64,
     serve: Duration,
