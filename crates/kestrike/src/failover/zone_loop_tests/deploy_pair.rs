@@ -4,6 +4,7 @@
 use super::*;
 use crate::failover::report::{Ended, Metadata};
 use crate::failover::rollout::tests::{Plant, changed, with_plant};
+use crate::failover::rollout::{Authorization, Release};
 
 const CANARY: u32 = 1;
 const PAIRED: u32 = 2;
@@ -18,6 +19,7 @@ enum Shape {
     PairedOwnerForeign,
     PairedOwnerFlips,
     PairedOwnerStarting,
+    CanaryStandbyAway,
 }
 
 impl Shape {
@@ -92,10 +94,25 @@ struct Seen {
     held: Option<(usize, Reason)>,
     alarm: Option<usize>,
     paired: Option<ShardState>,
+    held_ticks: usize,
+    /// The last tick on which shard 2's record named the canary's host as standby.
+    stood: usize,
+    /// The first tick that read `Done`, with the standby named in shard 2's record on that tick.
+    done: Option<(usize, Option<crate::failover::records::Host>)>,
 }
 
 fn tick(cell: &mut Actuated, shape: Shape, seen: &mut Seen) {
-    let survey = turn_as(cell, |owned| shape.edits(owned));
+    let away = shape == Shape::CanaryStandbyAway;
+    if away {
+        cell.fixture.stopped.insert((2, PAIRED));
+    }
+    let keep = |owned: &mut VolumeEntry| {
+        shape.edits(owned);
+        true
+    };
+    let waits = |number: u64, shard: u32| !(away && (number, shard) == (2, PAIRED));
+    let survey = surveyed_waiting(cell, keep, waits);
+    let survey = acted(cell, survey);
     let outcome = cell.zone.deployed().unwrap().clone();
     let admitted =
         (outcome.admitted.iter()).map(|action| (action.host.get(), action.shard.0.get()));
@@ -104,6 +121,14 @@ fn tick(cell: &mut Actuated, shape: Shape, seen: &mut Seen) {
     seen.ticks += 1;
     if let (State::Held, Some(reason)) = (outcome.state, outcome.reason) {
         seen.held.get_or_insert((seen.ticks, reason));
+        seen.held_ticks += 1;
+    }
+    let standby = cell.shard(PAIRED).standby;
+    if standby == Some(host(2)) {
+        seen.stood = seen.ticks;
+    }
+    if seen.done.is_none() && outcome.state == State::Done {
+        seen.done = Some((seen.ticks, standby));
     }
     if outcome.hold_alarm {
         seen.alarm.get_or_insert(seen.ticks);
@@ -119,32 +144,35 @@ fn rolled(shape: Shape) -> Seen {
 const LANDING: usize = 3;
 
 fn rolled_from(shape: Shape, behind: usize) -> Seen {
-    let mut cell = zone();
+    rolled_in(&mut zone(), shape, behind)
+}
+
+fn rolled_in(cell: &mut Actuated, shape: Shape, behind: usize) -> Seen {
     cell.zone.phased(start_of(WAVE)).unwrap();
     let mut seen = Seen::default();
-    tick(&mut cell, Shape::Whole, &mut seen);
-    tick(&mut cell, Shape::Whole, &mut seen);
+    tick(cell, Shape::Whole, &mut seen);
+    tick(cell, Shape::Whole, &mut seen);
     assert_eq!(seen.admitted, [(2, CANARY)]);
-    restart_in_place(&mut cell, CANARY);
+    restart_in_place(cell, CANARY);
     let from = |at: usize| match at >= behind {
         true => shape,
         false => Shape::Whole,
     };
     for at in 0..3 {
-        tick(&mut cell, from(at), &mut seen);
+        tick(cell, from(at), &mut seen);
     }
-    name_checkpoint(&mut cell, CANARY);
+    name_checkpoint(cell, CANARY);
     let mut next_at = None;
     for at in 0..40 {
-        tick(&mut cell, from(at + 3), &mut seen);
+        tick(cell, from(at + 3), &mut seen);
         if next_at.is_none() && seen.admitted.contains(&(4, NEXT)) {
             next_at = Some(at);
         }
         if next_at.is_some_and(|next| at == next + 1) {
-            restart_in_place(&mut cell, NEXT);
+            restart_in_place(cell, NEXT);
         }
         if next_at.is_some_and(|next| at == next + 4) {
-            name_checkpoint(&mut cell, NEXT);
+            name_checkpoint(cell, NEXT);
         }
     }
     seen
@@ -154,6 +182,8 @@ const HALTED: Option<(State, Option<Reason>)> = Some((State::Halted, Some(Reason
 const OWNERLESS: Option<(State, Option<Reason>)> =
     Some((State::Held, Some(Reason::OwnerNotServing)));
 const ALARM_TICKS: usize = 30;
+const UNHELD: usize = 2;
+const PROGRESS_TICKS: usize = 60;
 
 #[test]
 fn the_loop_s_wave_admits_no_restart_beside_an_owner_whose_volume_another_build_formatted() {
@@ -171,9 +201,13 @@ fn the_loop_s_wave_admits_no_restart_beside_an_owner_whose_volume_another_build_
             assert_eq!(read.paired, Some(ShardState::RetirementRequested));
             assert_eq!(read.last, OWNERLESS, "{shape:?} {behind}");
             let fault = LANDING + behind;
-            let held = Some((fault, Reason::OwnerNotServing));
+            let held = Some((fault + UNHELD, Reason::OwnerNotServing));
             assert_eq!(read.held, held, "{shape:?} {behind}");
-            assert_eq!(read.alarm, Some(fault + ALARM_TICKS), "{shape:?} {behind}");
+            assert_eq!(
+                read.alarm,
+                Some(fault + UNHELD + ALARM_TICKS),
+                "{shape:?} {behind}"
+            );
         }
     }
 }
@@ -184,8 +218,8 @@ fn the_loop_s_wave_holds_with_the_alarm_beside_an_owner_that_starts_again_one_ti
     let read = rolled_from(Shape::PairedOwnerStarting, 1);
     assert_eq!(read.admitted, [(2, CANARY)]);
     assert_eq!(read.last, OWNERLESS);
-    let fault = LANDING + 1;
-    assert_eq!(read.held, Some((fault, Reason::OwnerNotServing)));
+    let from = LANDING + 1 + UNHELD;
+    assert_eq!(read.held, Some((from, Reason::OwnerNotServing)));
     assert_eq!(read.alarm, Some(LANDING + ALARM_TICKS));
 }
 
@@ -210,4 +244,99 @@ fn control_the_pairs_unread_admit_the_loop_s_next_host_beside_the_withdrawn_owne
     let unread = with_plant(Plant::PairsUnread, || rolled(Shape::PairedOwnerWithdrawn));
     assert!(changed());
     assert_eq!(unread.admitted, [(2, CANARY), (4, NEXT)]);
+}
+
+#[test]
+fn the_loop_s_wave_holds_beside_a_canary_whose_standby_stops_waiting_until_another_host_waits_for_the_shard()
+ {
+    for behind in [1, 5] {
+        let read = rolled_from(Shape::CanaryStandbyAway, behind);
+        let from = LANDING + behind + UNHELD;
+        assert_eq!(
+            read.held,
+            Some((from, Reason::Enrolling)),
+            "{behind} ticks behind the landing: the loop's gate read `Done` at {:?} beside shard 2, whose \
+             standby does not wait",
+            read.done
+        );
+        let (done, standby) = read.done.unwrap();
+        assert_eq!(standby, Some(host(1)), "{behind}: the first `Done`");
+        assert!(done > read.stood + 1, "{behind}");
+        assert_eq!(read.held_ticks, read.stood + 2 - from, "{behind}");
+        assert_eq!(read.admitted, [(2, CANARY), (4, NEXT)], "{behind}");
+        assert_eq!(read.paired, Some(ShardState::Protected), "{behind}");
+    }
+}
+
+fn returned(shape: Shape) -> (Seen, Vec<(usize, u32)>, Seen) {
+    let mut cell = zone();
+    let forward = rolled_in(&mut cell, shape, 5);
+    let Command::Start {
+        order,
+        authorization,
+        release,
+    } = start_of(WAVE)
+    else {
+        unreachable!("`start_of` builds a `Start`");
+    };
+    let rollback = Command::Rollback {
+        order,
+        authorization: Authorization {
+            target: OLD,
+            ..authorization
+        },
+        release: Release {
+            id: 2,
+            target: OLD,
+            ..release
+        },
+    };
+    cell.zone.phased(rollback).unwrap();
+    let mut back = Seen::default();
+    let mut landing: Vec<(usize, u32)> = Vec::new();
+    for _ in 0..90 {
+        let known = back.admitted.len();
+        tick(&mut cell, shape, &mut back);
+        for &(at, number) in &landing {
+            if back.ticks == at + 1 {
+                restart_in_place(&mut cell, number);
+                let owner = cell.shard(number).owner.get();
+                cell.fixture.digests.insert(owner, OLD);
+            }
+            if back.ticks == at + 4 {
+                name_checkpoint(&mut cell, number);
+            }
+        }
+        landing.extend(
+            back.admitted[known..]
+                .iter()
+                .map(|&(_, number)| (back.ticks, number)),
+        );
+    }
+    (forward, landing, back)
+}
+
+#[test]
+fn the_loop_s_rollback_takes_the_host_of_the_build_back_beside_an_owner_that_serves_nothing_and_goes_on()
+ {
+    let done = Some((State::Done, None));
+    let (_, landing, whole) = returned(Shape::Whole);
+    assert_eq!((landing[0], landing.len()), ((1, CANARY), 2));
+    assert_eq!(whole.last, done);
+    for shape in [Shape::PairedOwnerStarting, Shape::PairedOwnerForeign] {
+        let (forward, landing, back) = returned(shape);
+        assert_eq!(
+            forward.admitted,
+            [(2, CANARY), (4, NEXT)],
+            "{shape:?}: both run the build"
+        );
+        let bound = LANDING + 5 + PROGRESS_TICKS;
+        assert_eq!(
+            landing,
+            [(1, NEXT), (bound - forward.ticks, CANARY)],
+            "{shape:?}: the rollback ended {:?} beside shard 2, which no host serves",
+            back.last
+        );
+        assert_eq!(back.last, done, "{shape:?}");
+    }
 }

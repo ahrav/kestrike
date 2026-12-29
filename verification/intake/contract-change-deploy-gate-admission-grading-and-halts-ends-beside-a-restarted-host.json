@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-ends-beside-a-restarted-host",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one passage behind the count of the build's own ends, and the record gains six tests. The gate counted the ends of the owners that the release restarted. A build that ended the owners its hosts stand by for, again and again and for a few seconds each, took a whole color, and where the struck owners ran the earlier build the wave read Done over the zone. The gate now halts OwnerEnded once owners on two hosts have ended by a fault beside restarted hosts. Five of the six cases fail on the earlier code at a halt that never comes. The sixth, a_neighbour_that_the_release_restarted_counts_as_the_build_s_own_alone, passes on both and refuses a count that reads one shard on both sides.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which ends of owners halt the gate. The new passage names the second set of owners that it reads, where that reading starts, and why it asks for two owner hosts."
+  }
+}

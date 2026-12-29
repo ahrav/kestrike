@@ -58,8 +58,9 @@
 // the library's test target: they reach the tree's `unit_test!`, which is
 // the one in scope there. The architecture lanes, the hardware lane, the
 // plant runner, the Quint replay and the tag comparison scan run tests of
-// these modules in the library's target by name. `client` and `owner`
-// keep their tests in that target too, each by a `unit_test!` of its own.
+// these modules in the library's target by name. `client`, `owner` and
+// `takeover_history_tests::preserve_replay` keep their tests in that
+// target too, each by a `unit_test!` of its own.
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
@@ -222,8 +223,11 @@ mod get_bytes_tests;
 mod get_deadline_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
+mod held;
 #[cfg(test)]
 mod held_get_retry_tests;
+#[cfg(test)]
+mod held_tests;
 #[cfg(test)]
 mod hello_active_session_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -394,6 +398,8 @@ mod put_held_answer_tests;
 mod put_lend_tests;
 #[cfg(test)]
 mod put_newest_member_tests;
+#[cfg(test)]
+mod put_one_answer_tests;
 #[cfg(test)]
 mod put_permission_rekey_tests;
 #[cfg(test)]
@@ -607,6 +613,7 @@ pub use frame::{
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
+pub(crate) use geometry::GET_WINDOW;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
