@@ -376,7 +376,7 @@ fn report_bound(deadline_us: u64, rate: u64) -> u32 {
 }
 
 /// [`rate_need`] sizes the table for 6 ms of commands at the stated operation rate.
-/// `io2` volumes of 16,000 operations a second reached that rate with some 47 commands of 241,664 bytes
+/// Two `io2` volumes of 16,000 operations a second reached that rate with some 47 commands of 241,664 bytes
 /// open, and with 16 to 32 where writes alone stood open, in the runs of one night. 6 ms of 16,000 operations
 /// a second are 96 commands. The observed depths apply to one volume kind at one rate and one command size,
 /// and the provider guarantees no such depth.

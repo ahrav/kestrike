@@ -604,7 +604,7 @@ operations a second or more takes the 192 commands of the driver's queue, and
 one of 2,833 or fewer the 16 of an owner with no stated rate. The need counts
 the stated operations where the bound counts the lesser of the two rates,
 since a volume ends small commands at its operation rate. The 6 ms stand on
-the runs of one night: `io2` volumes of 16,000 operations a second reached
+the runs of one night: two `io2` volumes of 16,000 operations a second reached
 that rate with some 47 commands of 241,664 bytes open, and with 16 to 32
 where writes alone stood open. That is a measurement of one volume kind at
 one rate and one command size, and the provider guarantees no such depth. A
