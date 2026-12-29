@@ -1,6 +1,6 @@
 //! Namespace and qpair facts against the driver's effective limits.
 
-use super::limits::{LimitsError, MAX_COMMAND, NamespaceFacts, completion_cap};
+use super::limits::{LimitsError, MAX_COMMAND, NamespaceFacts, Slice, completion_cap};
 
 fn facts(sector_size: u32) -> NamespaceFacts {
     NamespaceFacts {
@@ -248,4 +248,50 @@ fn a_boundary_that_is_no_power_of_two_is_refused_ahead_of_the_transfer() {
             "{row}: behind the capacity's check"
         );
     }
+}
+
+/// `Slice::on` checks whole 4 KiB units, then the capacity, then the base through `off_grain`.
+#[test]
+fn a_slice_is_held_to_whole_units_then_to_the_capacity_then_to_the_lengths_of_its_base() {
+    const CAPACITY: u64 = 1 << 30;
+    const LAST: u64 = u64::MAX - 4095;
+    let on = |base, length| Slice { base, length }.on(CAPACITY, |_| None);
+    for (base, length) in [
+        (0, 0),
+        (4096, 0),
+        (512, 4096),
+        (0, 4608),
+        (512, 2 * CAPACITY),
+    ] {
+        let refused = Err(LimitsError::SliceUnits);
+        assert_eq!(on(base, length), refused, "{base} {length}");
+    }
+    for (base, length) in [
+        (0, CAPACITY + 4096),
+        (4096, CAPACITY),
+        (CAPACITY, 4096),
+        (LAST, 4096),
+        (LAST, LAST),
+    ] {
+        let refused = Err(LimitsError::SliceEnd);
+        assert_eq!(on(base, length), refused, "{base} {length}");
+    }
+    for (base, length) in [
+        (0, CAPACITY),
+        (0, 4096),
+        (4096, CAPACITY - 4096),
+        (CAPACITY - 4096, 4096),
+    ] {
+        let taken = Ok(Slice { base, length });
+        assert_eq!(on(base, length), taken, "{base} {length}");
+    }
+    let judged = |base, length| Slice { base, length }.on(CAPACITY, |base| Some(base / 2));
+    assert_eq!(judged(8192, 4096), Err(LimitsError::SliceBase(4096)));
+    let zero = Slice {
+        base: 0,
+        length: 4096,
+    };
+    assert_eq!(judged(0, 4096), Ok(zero), "no length judges base zero");
+    assert_eq!(judged(512, 4096), Err(LimitsError::SliceUnits));
+    assert_eq!(judged(8192, CAPACITY), Err(LimitsError::SliceEnd));
 }

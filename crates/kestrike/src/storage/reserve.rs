@@ -794,7 +794,7 @@ fn return_held(
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
             let extents = &mut tables.extents();
-            let marked = failed & WRITE_FAILED != 0;
+            let marked = failed & WRITE_FAILED != 0 || pool.failed_writes.take_read(locator);
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
                 units: locator.len_units(),
@@ -979,7 +979,7 @@ pub(crate) fn return_last(
 #[inline(always)]
 fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> bool {
     if failed & WRITE_FAILED == 0 {
-        return false;
+        return pool.failed_writes.take_read(locator);
     }
     let recorded = pool.failed_writes.take(locator);
     recorded || failed & RANGE_DROPPED != 0
@@ -1011,11 +1011,15 @@ fn try_hold(
     (phase, payload): (HeldPhase, usize),
     offered: bool,
 ) -> Option<usize> {
-    if offered {
-        hold_extent(extents, locator, phase, payload, pool.hold_floor())
-    } else {
-        None
+    if !offered {
+        return None;
     }
+    let held = hold_extent(extents, locator, phase, payload, pool.hold_floor());
+    if held.is_none() {
+        let refused = pool.holds_refused.load(Ordering::Relaxed);
+        (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+    }
+    held
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase

@@ -6,34 +6,17 @@ use kestrike_tools::json::{self, Value};
 
 use crate::quint_check::tree;
 use crate::quint_family_cli::member;
-use crate::quint_starting_cli::{SILENT, declared, listing, run};
+use crate::quint_starting_cli::{SILENT, declared, listing, run, verify_in};
 
 pub(super) fn verify(family: &str, case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
-    let main = format!("{family}Case");
-    let config = format!("{{dir}}/out/{case}/tlc.json");
-    let words = [
-        "verify",
-        "case.qnt",
-        "--main",
-        main.as_str(),
-        "--server-endpoint",
-        "127.0.0.1:{port}",
-        "--backend",
-        "tlc",
-        "--tlc-config",
-        config.as_str(),
-        "--invariant",
-        invariant,
-    ];
-    let words = words.iter().chain(step);
-    words.map(|word| (*word).to_owned()).collect()
+    verify_in(&format!("{family}Case"), case, invariant, step)
 }
 
 fn model() -> String {
     fs::read_to_string(tree().join("quint/endbind.qnt")).expect("the model reads")
 }
 
-fn changed_lines<'t>(tracked: &'t str, checked: &'t str) -> Vec<(&'t str, &'t str)> {
+pub(super) fn changed_lines<'t>(tracked: &'t str, checked: &'t str) -> Vec<(&'t str, &'t str)> {
     assert_eq!(tracked.lines().count(), checked.lines().count());
     let pairs = tracked.lines().zip(checked.lines());
     pairs

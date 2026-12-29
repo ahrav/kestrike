@@ -548,6 +548,7 @@ fn replay_limits(uncertified: u64) -> SuffixLimits {
         queue_blocks: usize::MAX,
         oldest_ns: u64::MAX,
         uncertified,
+        rest_ns: 50_000_000,
     }
 }
 

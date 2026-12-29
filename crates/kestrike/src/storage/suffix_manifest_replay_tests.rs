@@ -1,7 +1,7 @@
 use super::*;
 use crate::failover::planned::machine::{
     Certified, Deadline, Input, Planned, Position, Published, State as Stage, Step as Effect, Then,
-    tests,
+    Writes, tests,
 };
 use crate::failover::planned::request::Kind as Request;
 use crate::failover::records::{Host, ShardRecord};
@@ -336,6 +336,7 @@ impl Drain {
 
     fn withdraw(&mut self) -> Result<(), String> {
         let certified = self.certified.take().ok_or("no certify outcome")?;
+        expect(self.plan.step(Input::Writes(Writes::Ended)), Effect::Wait)?;
         expect(
             self.plan.step(Input::Certified(certified)),
             Effect::Withdraw(Then::Transfer {
