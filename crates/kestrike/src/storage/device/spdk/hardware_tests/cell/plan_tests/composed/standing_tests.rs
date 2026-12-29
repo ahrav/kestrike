@@ -17,7 +17,7 @@ use super::tape::Taped;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 
-const TURN: OwnerTurn = OwnerTurn {
+pub(super) const TURN: OwnerTurn = OwnerTurn {
     maintain: 1,
     rest_us: 1_000,
     puts: 2,
@@ -25,13 +25,13 @@ const TURN: OwnerTurn = OwnerTurn {
     run_wait_us: 5_000,
     requests: 4,
 };
-const POPULATION: u64 = 40;
+pub(super) const POPULATION: u64 = 40;
 const RETIRED: u64 = 531;
 const ROWS: u64 = FULL_RATE * 4;
-const NEW: u64 = ROWS / 2 - 1;
-const YOUNG: u64 = 4;
+pub(super) const NEW: u64 = ROWS / 2 - 1;
+pub(super) const YOUNG: u64 = 4;
 
-fn new_keys_tape(workload: &str) -> String {
+fn new_keys_tape(workload: &str, asked: u64) -> String {
     let class = |key: u64| SplitMix64::new(key ^ 0x5eed).next_u64() % 4;
     let digest = sha256_of(workload.as_bytes());
     let mut text = format!(
@@ -44,7 +44,7 @@ fn new_keys_tape(workload: &str) -> String {
     text.push_str(&format!(
         "{{\"section\":\"open\",\"rows\":{ROWS},\"rate\":{FULL_RATE}}}\n"
     ));
-    let young = |at: u64| POPULATION - 1 - (at / 2) % YOUNG;
+    let young = |at: u64| POPULATION - 1 - (at / 2) % asked;
     for at in 0..ROWS {
         let offset = at * 1_000_000 / FULL_RATE;
         let key = match at % 2 {
@@ -58,7 +58,7 @@ fn new_keys_tape(workload: &str) -> String {
         "{{\"section\":\"saturation\",\"rows\":{POPULATION}}}\n"
     ));
     for at in 0..POPULATION {
-        let key = POPULATION - 1 - at % YOUNG;
+        let key = POPULATION - 1 - at % asked;
         text.push_str(&format!("[null,\"get\",{key},{},1]\n", class(key)));
     }
     text
@@ -68,18 +68,18 @@ fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
 }
 
-fn sized_under(planned: bool, fills: Fills) -> (Composed, Plan, Taped) {
+fn sized_under(planned: bool, fills: Fills, asked: u64) -> (Composed, Plan, Taped) {
     let text = full_workload(POPULATION, RETIRED, 1);
     let (mut composed, plan) = full_plan(POPULATION, RETIRED, 1);
     composed.turned(planned);
     composed.spared(fills, 1).unwrap();
-    let tape = Taped::read(&new_keys_tape(&text), None).unwrap();
+    let tape = Taped::read(&new_keys_tape(&text, asked), None).unwrap();
     let plan = composed.sized(&plan, &tape).unwrap();
     (composed, plan, tape)
 }
 
-fn ran_under(turn: Option<OwnerTurn>, end: End) -> (u64, Ran) {
-    let (composed, plan, tape) = sized_under(turn.is_some(), Fills::default());
+pub(super) fn ran_under(turn: Option<OwnerTurn>, end: End, asked: u64) -> (u64, Ran) {
+    let (composed, plan, tape) = sized_under(turn.is_some(), Fills::default(), asked);
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
     let mut now = FIRST_US;
@@ -103,7 +103,7 @@ fn ran_under(turn: Option<OwnerTurn>, end: End) -> (u64, Ran) {
 #[test]
 fn a_tape_of_more_new_keys_than_the_table_holds_runs_under_the_planned_turn_to_its_end_and_each_hit_is_the_pattern_s_bytes()
  {
-    let (keys, ran) = ran_under(Some(TURN), End::Refill);
+    let (keys, ran) = ran_under(Some(TURN), End::Refill, YOUNG);
     assert_eq!(keys, POPULATION, "the table holds the population's keys");
     assert!(NEW > keys + 1, "premise: more new keys than object slots");
     let first = "        fresh: past(plan, tape),\n";
@@ -145,7 +145,7 @@ fn a_tape_of_more_new_keys_than_the_table_holds_runs_under_the_planned_turn_to_i
 
 #[test]
 fn the_same_tape_under_the_cell_s_turn_sizes_a_slot_for_each_of_its_keys_and_evicts_nothing() {
-    let (keys, ran) = ran_under(None, End::Saturation);
+    let (keys, ran) = ran_under(None, End::Saturation, YOUNG);
     assert_eq!(keys, POPULATION + NEW);
     assert_eq!(ran.cell.cut, None);
     let steady = phased(&ran, "steady");
@@ -167,7 +167,7 @@ fn the_planned_turn_sizes_the_population_and_the_spare_slots_and_a_phase_of_fill
     };
     let spare = 1 + RETIRED;
     for (fills, spare) in [(Fills::default(), 0), (asked, spare)] {
-        let (composed, cell, tape) = sized_under(false, fills);
+        let (composed, cell, tape) = sized_under(false, fills, YOUNG);
         assert_eq!(cell.shape.keys, POPULATION + NEW + spare);
         assert_eq!(
             past(&cell, &tape),
@@ -180,7 +180,7 @@ fn the_planned_turn_sizes_the_population_and_the_spare_slots_and_a_phase_of_fill
         let count = POPULATION + expected + above + spare;
         assert_eq!(composed.counted(), Some([count, expected, above, spare]));
 
-        let (composed, planned, tape) = sized_under(true, fills);
+        let (composed, planned, tape) = sized_under(true, fills, YOUNG);
         assert_eq!(planned.shape.keys, POPULATION + spare);
         assert_eq!(composed.counted(), Some([POPULATION + spare, 0, 0, spare]));
         let first = past(&planned, &tape);

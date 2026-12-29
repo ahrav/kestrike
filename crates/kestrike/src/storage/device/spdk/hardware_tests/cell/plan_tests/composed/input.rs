@@ -12,6 +12,8 @@ use crate::storage::layout::ObjectGeometry;
 use crate::storage::page_coverage::ENTRY_LEN;
 
 pub(super) const MEMBER: &str = "composition";
+pub(super) const YOUNG_KEYS: &str = "young_keys";
+const YOUNG_KEYS_MAX: u64 = 1 << 32;
 const RETIRED_UNITS_MAX: u64 = u32::MAX as u64;
 const ATTACH_BUDGET_MIN: u64 = 1 << 28;
 const ATTACH_BUDGET_MAX: u64 = 1 << 32;
@@ -143,13 +145,17 @@ fn portion(field: &Field<'_>) -> Result<Share, String> {
     }
 }
 
-fn member(field: &Field<'_>) -> Result<Member, String> {
-    let [retired, invalidate, replace, budget] = field.members([
+fn member(field: &Field<'_>) -> Result<(Member, Option<u64>), String> {
+    let required = [
         "retired_units",
         "invalidate_share",
         "replace_share",
         "attach_budget_bytes",
-    ])?;
+    ];
+    let ([retired, invalidate, replace, budget], [young]) =
+        field.members_with(required, [YOUNG_KEYS])?;
+    let young = young.map(|young| young.integer(1, YOUNG_KEYS_MAX));
+    let young = young.transpose()?;
     let retired_units = retired.integer(1, RETIRED_UNITS_MAX)?;
     let (invalidate_share, replace_share) = (portion(&invalidate)?, portion(&replace)?);
     let scaled = |share: Share, other: Share| u128::from(share.0) * u128::from(other.1);
@@ -169,13 +175,14 @@ fn member(field: &Field<'_>) -> Result<Member, String> {
             "is not a power of two from {ATTACH_BUDGET_MIN} to {ATTACH_BUDGET_MAX}"
         ))
     })?;
-    Ok(Member {
+    let member = Member {
         retired_units,
         invalidate_share,
         replace_share,
         attach_budget,
         spare_slots: 0,
-    })
+    };
+    Ok((member, young))
 }
 
 struct Back<'t> {
@@ -214,6 +221,8 @@ fn cut(text: &str) -> Option<std::ops::Range<usize>> {
 pub(super) struct Split {
     pub(super) plain: String,
     pub(super) member: Member,
+    /// `young` holds `composition.young_keys`. A file without the key yields `None`.
+    pub(super) young: Option<u64>,
     rest: Value,
 }
 
@@ -231,7 +240,7 @@ pub(super) fn split(bytes: &[u8]) -> Result<Split, String> {
     }
     let last = Value::Object(members.split_off(at));
     let [field] = Field::root(&last).members([MEMBER])?;
-    let member = member(&field)?;
+    let (member, young) = member(&field)?;
     let rest = Value::Object(members);
     let unplain = || format!("{MEMBER}: its text is not a plain last member");
     let text = std::str::from_utf8(bytes).map_err(|_| unplain())?;
@@ -241,6 +250,7 @@ pub(super) fn split(bytes: &[u8]) -> Result<Split, String> {
         Ok(left) if left == rest => Ok(Split {
             plain,
             member,
+            young,
             rest,
         }),
         _ => Err(unplain()),
@@ -278,18 +288,32 @@ pub(super) struct Composed {
     miss_share: Share,
     /// Under the planned turn the owner evicts at the plan's watermarks and a new key's fill takes an evicted slot, so a tenure's table holds `population + spare_slots` keys.
     evicting: bool,
+    /// With `Some(young)`, each open row of a loaded key and each saturation row asks one of the load's last `young` keys.
+    young: Option<u64>,
 }
 
 impl Composed {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let split = split(bytes)?;
+        let workload = Workload::parse(split.plain.as_bytes())?;
+        let [population, ..] = workload.tape_rows();
+        if let Some(young) = split.young.filter(|&young| young > population) {
+            return Err(format!(
+                "{MEMBER}.{YOUNG_KEYS}: {young} keys are more than the {population} of sizes.population_objects"
+            ));
+        }
         Ok(Self {
-            workload: Workload::parse(split.plain.as_bytes())?,
+            workload,
             member: split.member,
             sha256: sha256_of(bytes),
             miss_share: miss_share(&split.rest),
             evicting: false,
+            young: split.young,
         })
+    }
+
+    pub(super) fn young_keys(&self) -> Option<u64> {
+        self.young
     }
 
     pub(super) fn turned(&mut self, planned: bool) {
@@ -503,6 +527,17 @@ impl Composed {
                 .and_then(|at| tape.load().get(at));
             load.is_some_and(|load| load.request.class == row.request.class)
         };
+        let oldest = self
+            .young
+            .map_or(0, |young| population.saturating_sub(young));
+        let old = |row: &Row| row.request.key < oldest;
+        let aged = |section: &str, at: usize, row: &Row| {
+            format!(
+                "the tape: {section} row {at} asks key {}, below the last {} keys of the load that {MEMBER}.{YOUNG_KEYS} states",
+                row.request.key,
+                population - oldest
+            )
+        };
         let mut keys = population;
         let steady = plan.rate.saturating_mul(plan.steady_s);
         let restart = plan.rate.saturating_mul(plan.restart_span_s);
@@ -540,12 +575,17 @@ impl Composed {
                     "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor a get of the next new key under a miss share in a class with a weight",
                     row.request.key, row.request.class
                 ));
+            } else if old(row) {
+                return Err(aged("open", at, row));
             }
         }
         if let Some(at) = tape.saturation().iter().position(|row| !filled(row)) {
             return Err(format!(
                 "the tape: saturation row {at} reads no filled key in its class"
             ));
+        }
+        if let Some((at, row)) = (tape.saturation().iter().enumerate()).find(|(_, row)| old(row)) {
+            return Err(aged("saturation", at, row));
         }
         if written > rows_within(limit) {
             let spans = match restarts {

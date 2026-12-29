@@ -36,7 +36,7 @@ use super::cell::tools::{
     children_awaited, limits_as_errors, relayed, tool,
 };
 use super::file::{COMPOSED, FILE_LIMIT, closing};
-use super::input::{Composed, Fills};
+use super::input::{Composed, Fills, YOUNG_KEYS};
 use super::run::{self, Bench, Given, Runner};
 use super::tape::Taped;
 use super::turn;
@@ -249,6 +249,14 @@ and names that product. Under cell it plans the owner with the population, the o
 up, four times the rounded-up square root of the open rows and the spare slots, and refuses a file where the
 watermarks or the attach charge refuse the plan of that count, with the largest count that the plan holds.
 Its refusal of a population names the largest population that fits.
+The member composition may hold a fifth key, young_keys, a count from 1 to sizes.population_objects: the
+load's last keys, which a policy that evicts first in, first out evicts last, because they were filled last.
+measure-composed tape then draws each open row of a loaded key and each saturation row from those keys alone,
+and the check behind the tape refuses a tape with such a row of an older key. The input check refuses 0 and a
+count above the population by the key's name. With no young_keys the tape's gets ask the whole population.
+RECORD states young_keys, null for a file without the key, and loaded_misses, an object of one count for each
+of steady and restart that the run held: the phase's gets of loaded keys that ended miss, which are its
+misses beyond the gets of the tape's new keys. The run refuses nothing by that count.
 cell-record holds the member full: drive, the serial and the namespace; boot; span_bytes; condition; marks;
 settings, of ends, fills, fills_s, spare_slots, min_free_slots, retired_units, reserve_units, low_units and
 attach_budget_bytes; and commands, the read commands and the payload write commands of each phase under its
@@ -707,6 +715,16 @@ pub(super) fn closed_for(
 }
 
 pub(super) const CONDITION: &str = "zeroed by the run and filled by its own load";
+/// `loaded_misses` counts gets of loaded keys that returned `miss` in each `steady` or `restart` phase the run held.
+pub(super) const LOADED_MISSES: &str = "loaded_misses";
+
+/// `mixed` returns the record's `young_keys`, null for a file without the key, and its `loaded_misses`, one count for each phase of `missed`.
+pub(super) fn mixed(young: Option<u64>, missed: &[(&'static str, u64)]) -> [serde_json::Value; 2] {
+    let misses: serde_json::Map<String, serde_json::Value> = (missed.iter())
+        .map(|&(phase, count)| (phase.to_owned(), count.into()))
+        .collect();
+    [serde_json::json!(young), misses.into()]
+}
 pub(super) const MARKS: &str = "the measuring cell's watermarks: one free slot and the spare slots of a phase of fills stay free, where the product keeps free every slot that its keys do not take";
 
 pub(super) fn full(
@@ -831,6 +849,7 @@ fn measured(var: Var<'_>) -> i32 {
     let mut custody: Option<OwnerLock> = None;
     let mut third: Option<String> = None;
     let mut stated = (None, Vec::new());
+    let mut missed = Vec::new();
     let (mut pool_bytes, mut arrived) = (None, None);
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
@@ -916,6 +935,7 @@ fn measured(var: Var<'_>) -> i32 {
                 let (ran, stopped) = tenured?;
                 third = ran.composed;
                 stated = (ran.settings, ran.commands);
+                missed = ran.missed;
                 Ok((ran.cell, stopped))
             });
             concluded(ran, || {
@@ -993,6 +1013,8 @@ fn measured(var: Var<'_>) -> i32 {
         attached,
     );
     ended.record["turn"] = turn::stated(turn.as_ref());
+    let [young, misses] = mixed(composed.young_keys(), &missed);
+    (ended.record[YOUNG_KEYS], ended.record[LOADED_MISSES]) = (young, misses);
     ended.record["full"] = full(&device, inputs.bytes, stated);
     if turn.is_some() {
         ended.record["full"]["marks"] = turn::MARKS.into();
