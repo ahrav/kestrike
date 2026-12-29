@@ -670,6 +670,15 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
     names
 }
 
+/// `path` as `launch` prints a path behind `path=`: its bytes in the spelling of `escape_ascii`, which the
+/// case applies itself, so a checkout whose path holds a quote, a backslash or a byte outside ASCII is
+/// expected as the word spells it.
+fn spelled(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+
+    path.as_os_str().as_bytes().escape_ascii().to_string()
+}
+
 /// `launch` over the records the case writes, in a child that reads its own two streams. Each answer is
 /// three lines on standard output and nothing on standard error. The first line states the SHA-256 of this
 /// executable, as the case hashes the file's bytes, and the third the same digest under this executable's
@@ -678,7 +687,7 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
 ///
 /// - no record: `unread` with the open's error, status 1, and no record is made;
 /// - a record with no `start` line, empty or an `end` alone: `unread`, since no complete start stands in
-///   the part of the record the word read, status 1;
+///   the part of the record that the word examined, status 1;
 /// - a start of the form before the field: its incarnation and its pid with `unread`, status 1;
 /// - a start with its field: the digest the line states, status 0;
 /// - a start whose field reads `unread`, or holds 63 digits: `unread`, status 1;
@@ -708,7 +717,7 @@ fn launched() {
     let answering = format!("answering executable-sha256={image}\n");
     let would = format!(
         "would-start executable-sha256={image} path={}\n",
-        own.display()
+        spelled(&own)
     );
     let answer = |newest: &str, status: u8| {
         let printed = format!("{answering}{newest}{would}");
@@ -739,7 +748,7 @@ fn launched() {
         )
     };
     let none = "newest-start executable-sha256=unread cause=no complete start stands in the part of the \
-                record the word read\n";
+                record that the word examined\n";
     let earlier = "started=9 command=owner run";
     let torn = start(8, 43, &stated(&second));
     let rows = [
@@ -955,7 +964,7 @@ fn copy_s_round(round: &str, config: &str) {
         format!("newest-start volume={VOLUME} incarnation=7 pid=41 executable-sha256={recorded}\n");
     let would = format!(
         "would-start executable-sha256={image} path={}\n",
-        own.display()
+        spelled(&own)
     );
     assert_eq!(
         answered_into_files(files, &line),
@@ -977,7 +986,7 @@ fn copy_s_round(round: &str, config: &str) {
         );
         let would = format!(
             "would-start executable-sha256=unread cause=no regular file there could be read path={}\n",
-            gone.display()
+            spelled(&gone)
         );
         assert_eq!(
             answered_into_files(files, &line),
@@ -1093,12 +1102,12 @@ fn launch_states_three_different_digests_in_one_answer_each_of_the_thing_its_lin
 /// carriage return as `\r`, a backslash as `\\` and a byte outside ASCII as `\x` and two hexadecimal
 /// digits, which the case spells by hand for each name. The names are one that holds a line feed and the
 /// text of a line of the word, one that holds a carriage return and a backslash, and two that differ in one
-/// byte outside UTF-8. A word that printed the path as it stands would print four lines for the first and
-/// the same line for the last two. A directory at the path reads `unread` with the cause of a path that
-/// names no regular file. A lookup that failed with a text that holds a line feed, a carriage return and
-/// the text ` path=` prints its cause on one line, the line feed and the carriage return each as a space,
-/// and no path behind it: the line ends with the cause. A word that wrote the line feed alone as a space
-/// would leave the carriage return in the line.
+/// byte outside UTF-8. A word that printed the path as it stands would print four lines for the first,
+/// and for the last two the same path field, under digests that still differ. A directory at the path
+/// reads `unread` with the cause of a path that names no regular file. A lookup that failed with a text
+/// that holds a line feed, a carriage return and the text ` path=` prints its cause on one line, the line
+/// feed and the carriage return each as a space, and no path behind it: the line ends with the cause. A
+/// word that wrote the line feed alone as a space would leave the carriage return in the line.
 #[test]
 fn launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold() {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};

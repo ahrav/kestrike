@@ -6,7 +6,8 @@
 //! build holds an owner to supervise.
 //!
 //! - [`supervise`] is the loop (`shell`): the core's events and outputs, the record's lines, the stop, and
-//!   the one thread beside the loop, which reads each child's image for its `start` line.
+//!   the one thread beside the loop, which the shell reserves at the supervision's start and to which a
+//!   start offers the read of its child's image for its `start` line.
 //! - `child` is one child: its launch, the hook ahead of its exec, the read of the image it runs, the lines
 //!   of its standard output and the frames of its status pipe.
 //! - [`frames`] is the status pipe between a child and its supervisor: one status of the link codec a frame,

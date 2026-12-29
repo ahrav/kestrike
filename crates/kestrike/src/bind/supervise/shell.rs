@@ -66,18 +66,29 @@
 //!   and that status carries the end's label.
 //! - IMAGE-OFF-LOOP: the digest that a child's `start` line states is read on a thread of its own, the one
 //!   worker of the shell's set of helper threads (`kept_threads::Workers`, a set of one), and no open, no
-//!   read of a file's type and no read of the image runs on the thread of the loop. A start hands that
-//!   worker the read of its child's image and waits for the answer for [`IMAGE_WAIT`] at the most, counted
-//!   on the monotonic clock from the spawn's return. The line states the digest where the answer came
-//!   inside that time, and `unread` where it did not, where the worker is still inside an earlier start's
-//!   read, and where its thread could not start: one read is outstanding at the most, and none waits
-//!   behind another. The answer comes over a channel that the start makes and drops at its return, so a
-//!   read that ends late, an earlier start's among them, finds no receiver and reaches no line. The line
-//!   is the child's first: the shell takes no line, no frame and no end of a child ahead of it. The shell
+//!   read of a file's type and no read of the image runs on the thread of the loop. The shell reserves
+//!   that worker once, at the supervision's start, ahead of the record's open and of the first launch
+//!   (`Workers::reserve`): the worker's thread starts with no child running and with the directory's lock
+//!   not yet taken, no job runs to warm it, and where the reserve fails no start tries it again. A start
+//!   makes one attempt at the most. It computes one deadline, [`IMAGE_WAIT`] behind the spawn's return on
+//!   the monotonic clock, and offers the read of its child's image to the worker (`Workers::offer`). The
+//!   offer starts no thread, joins none and waits for none: it takes the set's lock, which no thread but
+//!   the loop's takes, reads the worker's flag and, where the worker stands idle, sends the read on the
+//!   worker's channel, which has no bound. A start that finds the worker inside an earlier start's read,
+//!   that finds no worker since the reserve failed, or that comes to its offer behind its deadline hands
+//!   over no read and states `unread`: one read is outstanding at the most, and none waits behind
+//!   another. A start whose read the worker took waits for the answer up to its deadline, an absolute
+//!   cutoff: the line states the digest only where the shell holds the answer ahead of that instant, and
+//!   `unread` where it does not, a digest that stands ready behind the deadline among them. The answer
+//!   comes over a channel that the start makes and drops at its return, so a read that ends late, an
+//!   earlier start's among them, finds no receiver and reaches no line. The line is the child's first:
+//!   the shell takes no line, no frame and no end of a child ahead of it. While a start waits, the loop
+//!   reads no stop flag, drains neither pipe of its child, takes no status frame and reaps nothing;
+//!   [`IMAGE_WAIT`] states what the child meets meanwhile. The shell
 //!   joins no worker that is inside a read: at the supervision's end such a worker's handle goes to the
 //!   process's list of kept threads, and its thread ends with the process. So a read that never returns
 //!   costs each later start its digest and holds nothing else: the directory's lock, the record, the
-//!   pipes, the cell, the stop and the wait stay with the loop, which a start holds for [`IMAGE_WAIT`] at
+//!   pipes, the cell, the stop and the wait stay with the loop, which a start holds up to its deadline at
 //!   the most. The child's descriptor stays on the loop's thread, as DESCRIPTOR-ONLY asks: the worker is
 //!   given the child's process ID, which names that child while the shell holds it unreaped, and the
 //!   shell reaps no child while it waits.
@@ -144,15 +155,20 @@ pub const POLICY: Policy = {
 const TURN: Duration = Duration::from_millis(50);
 /// The pause behind a descriptor that reads ended while the wait reports no exit, as a traced child's does.
 const PAUSE: Duration = Duration::from_millis(1);
-/// The longest a start waits for the digest of its child's image, counted on the monotonic clock from the
-/// spawn's return: 1 s (IMAGE-OFF-LOOP). The wait stands inside the start bound of the policy
+/// The bound on a start's wait for the digest of its child's image: 1 s on the monotonic clock from the
+/// spawn's return, an absolute cutoff (IMAGE-OFF-LOOP). A start takes a digest only where the shell holds
+/// it ahead of that instant: a pass that ends inside the bound gives the digest, and every other leaves
+/// the line `unread`. While a start waits, the loop reads no stop flag, drains neither pipe of the child,
+/// takes no status frame and reaps nothing, and the child runs. Its standard output is a pipe whose read
+/// end alone does not wait, so a child that fills that pipe meanwhile is held in its write until the loop
+/// reads again. Its status pipe waits at neither end and takes a frame whole or refuses it: a frame the
+/// child sends meanwhile stands in the pipe until the loop takes it, and a frame that a full pipe refuses
+/// is not offered again by the owner's relay (ONE-FRAME-A-WRITE of `frames`). A stop request that comes
+/// during the wait is read behind it, as much later, a fortieth of the 40 s behind which the supervisor's
+/// unit ends a supervisor that has not stopped. The wait stands inside the start bound of the policy
 /// ([`START_US`], 10 s up to the receipt of a start's first status), of which it takes a tenth at the most,
-/// and a stop request that comes during it is read as much later, a fortieth of the 40 s behind which the
-/// supervisor's unit ends a supervisor that has not stopped. It is as long as the policy's first backoff,
-/// so a read that stays out lengthens a restart by no more than one such backoff. The child is not held
-/// meanwhile: the pipe of its standard output takes its lines up to that pipe's capacity, and its status
-/// pipe never waits. A pass over an executable that the page cache holds ends well inside the bound; a
-/// pass that does not leaves the line `unread`.
+/// and it is as long as the policy's first backoff, so a read that stays out lengthens a restart by no
+/// more than one such backoff.
 pub const IMAGE_WAIT: Duration = Duration::from_secs(1);
 /// The reads of a child's standard output, and of its status pipe, in one turn of the loop.
 const READS: usize = 4;
@@ -489,11 +505,12 @@ impl Shell<'_> {
     /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child, takes the
     /// digest of the image it runs from the shell's reader ([`Shell::image`]) and writes the record's `start`
     /// line, or answers a launch that made no child with that start's end (ONE-END-A-START). A child whose
-    /// image was not read inside [`IMAGE_WAIT`] of its spawn's return is supervised as every other: its
-    /// line states `unread` in the digest's place. The spawn is not held back for the digest, and the line
-    /// waits for it for that bound at the most. The wait stands behind the spawn and ahead of the clock's
-    /// reading, so the line's time is that of its write, and the wait counts inside the policy's start
-    /// bound.
+    /// digest the shell did not hold inside [`IMAGE_WAIT`] of its spawn's return is supervised as every
+    /// other: its line states `unread` in the digest's place. The spawn is not held back for the digest,
+    /// and the start makes one attempt at it at the most, which ends at that bound's cutoff. The order is
+    /// the spawn, the attempt with its wait, the clock's reading for the line's `at_us`, the lookup of the
+    /// tick the child's process started in, and the append. So the line's time is read behind the wait
+    /// and ahead of that lookup and of the write, and the wait counts inside the policy's start bound.
     ///
     /// # Errors
     ///

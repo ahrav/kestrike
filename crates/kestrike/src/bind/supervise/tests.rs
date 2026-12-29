@@ -3331,7 +3331,8 @@ fn a_digest_that_is_ready_behind_the_bound_is_dropped_and_one_inside_the_bound_i
 /// The digest of a candidate file is read behind a pin of its entry. [`file_sha256`] of a FIFO gives no
 /// digest and opens the FIFO for no data: an inotify watch of the FIFO stands across the call and reads no
 /// open (`data_opened` of the fixture), on a kernel whose watch does not report a pin. The control is the
-/// case's own open of the FIFO for reading, which the same watch reads. A regular file beside the FIFO
+/// case's own open of the FIFO for reading, which a second watch reads: each call of `data_opened` makes a
+/// watch of its own on the same entry. A regular file beside the FIFO
 /// gives the SHA-256 of the bytes the case wrote. A read that opened the path for data ahead of the check
 /// of its type, as the open of a device runs its driver's open, is read by the watch.
 #[test]

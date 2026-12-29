@@ -258,29 +258,31 @@ fn sha256(file: File) -> Option<[u8; 32]> {
     Some(hash.finalize().into())
 }
 
-/// The SHA-256 of the regular file at `path`, for a reader that names an executable by its path, as the lab
-/// word `launch` names the file a supervisor would start. The entry is pinned with no open for data and
-/// with no final link followed, the file's type is read on the pin, and only that same regular file is
-/// opened for the one pass, as the record's reader opens the record (`HeldDirectory::regular_at`): a
-/// device, a FIFO, a socket, a directory or a link at the path is opened for no data, so no driver's open
-/// runs for it. `None` where no entry stands at the path, where the entry is no regular file, where the
-/// caller may not read it, and where a read of it fails.
+/// The SHA-256 of the regular file at `path`, for a reader that names a file by its path, as the lab word
+/// `launch` names the file at the path the kernel gives for its executable. The entry is pinned with no
+/// open for data and with no final link followed, the file's type is read on the pin, and only that same
+/// regular file is opened for the one pass, as the record's reader opens the record
+/// (`HeldDirectory::regular_at`): a device, a FIFO, a socket, a directory or a link at the path is opened
+/// for no data, so no driver's open runs for it. `None` where no entry stands at the path, where the entry
+/// is no regular file, where the caller may not read it, and where a read of it fails.
 pub fn file_sha256(path: &Path) -> Option<[u8; 32]> {
     HeldDirectory::regular_at(path, false).ok().and_then(sha256)
 }
 
-/// The SHA-256 of the image the process `pid` runs when this call opens it: the kernel's link of the
-/// process, `/proc/<pid>/exe`, opened once and read in one pass. The link names the file
-/// the process executes at that open, an interpreter for a script, whatever the path of a program names by
-/// then. For a child whose spawn has returned that is the file the kernel executed for the spawn only
-/// where the started program has not replaced itself by a further exec ahead of the open: the digest is of
-/// the image the child ran when the supervisor read it, and no witness of the spawn's own exec. Where the
-/// program has replaced itself by then, the digest is the second program's. An exec or an end of
-/// the process behind the open changes nothing of the pass, which reads the file that open reached. The
-/// kernel executes regular files alone, so the open of the link for data reaches no device, and the file's
-/// type is read through the descriptor all the same (`Host::regular`).
-/// `None` where the link does not open as a regular file or a read of it fails: for a process that has
-/// ended, and for an executable the caller's user may not read.
+/// The SHA-256 of the bytes read from the file that the process `pid` executes when this call opens it:
+/// the kernel's link of the process, `/proc/<pid>/exe`, opened once and read in one pass. The link names
+/// the file the process executes at that open, an interpreter for a script, whatever the path of a
+/// program names by then. For a child whose spawn has returned that is the file the kernel executed for
+/// the spawn only where the started program has not replaced itself by a further exec ahead of the open:
+/// the digest is of the image the process ran at the open, and no witness of the spawn's own exec. Where
+/// the program has replaced itself by then, once or more than once, the digest is of the image the
+/// process ran at the open. An exec or an end of the process behind the open changes nothing of the
+/// pass, which reads the file that open reached: a child that ends behind the open gives its digest all
+/// the same. The digest is of the bytes the pass read: bytes of that file that another hand changes
+/// behind the open are not excluded. The kernel executes regular files alone, so the open of the link for
+/// data reaches no device, and the file's type is read through the descriptor all the same
+/// (`Host::regular`). `None` where the link does not open as a regular file or a read of it fails: for a
+/// process that has ended ahead of the open, and for an executable the caller's user may not read.
 ///
 /// The open, the read of the file's type and the pass can each wait on the file's storage with no bound,
 /// so the shell calls this on its reader's thread and never on the thread of its loop (IMAGE-OFF-LOOP of

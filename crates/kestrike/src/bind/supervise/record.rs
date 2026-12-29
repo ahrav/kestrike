@@ -9,15 +9,18 @@
 //! wait that returned the end, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
-//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256 of the image the
-//!   child ran when the supervisor read it, as 64 lowercase hexadecimal digits, read from the child's own
-//!   image behind its spawn, on a thread beside the shell's loop, or `unread` where that read gave the
-//!   shell no digest inside 1 s of the spawn's return (`IMAGE_WAIT` of `shell`): the image could not be
-//!   read, its read was still out at that bound, or an earlier start's read was still out at this start;
-//!   `command=`, its command line to the line's end. The digest is of the file the child's process
-//!   executed at the read's open. That is the program of the command line only where that program had not
-//!   replaced itself by a further exec ahead of the open: where it had, the line states the second
-//!   program's digest under the first's command line. The digest's field stands in that one place: the
+//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256, as 64 lowercase
+//!   hexadecimal digits, of the bytes the supervisor read from the file the child's process executed when
+//!   the supervisor's helper thread opened it, the kernel's link of the process, behind the spawn and
+//!   beside the shell's loop, or `unread` where the shell took no digest inside 1 s of the spawn's return
+//!   (`IMAGE_WAIT` of `shell`): the image could not be read, the child had ended ahead of the open, the
+//!   read was still out at that bound, an earlier start's read was still out at this start, or the helper
+//!   thread had not started; `command=`, its command line to the line's end. A child that ends behind the
+//!   open does not read `unread` for that reason. The file is the program of the command line only where
+//!   that program had not replaced itself by a further exec ahead of the open: where it had, once or more
+//!   than once, the line states, under the first program's command line, the digest of the image the
+//!   process ran at the open. The digest is of the bytes that were read: bytes of the file that another
+//!   hand changes behind the open are not excluded. The digest's field stands in that one place: the
 //!   command line's text neither supplies a digest nor invalidates the field's. A line that an earlier
 //!   build wrote holds no such field, and reads as a start whose digest is `unread`. A reader of the build
 //!   before the field stops at `pid=` and ignores the field.

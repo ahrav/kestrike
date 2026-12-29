@@ -31,14 +31,17 @@
 //!   `unread` there and `cause=` and the cause behind it:
 //!   - `answering`: the executable that answers the word, read from this process's own image, the
 //!     kernel's link `/proc/self/exe`;
-//!   - `newest-start`: the newest complete start in the part of the record the word read, the record's
-//!     last 16 MiB at the most, with its volume, its incarnation and its process ID, and the digest that
-//!     start's line states: the SHA-256 of the image the child ran when its supervisor read it, which is
-//!     the program that supervisor started only where that program had not replaced itself by a further
-//!     exec ahead of the read. `unread` where the record cannot be read, where no complete start stands in
-//!     the part of the record the word read, as for an empty record and for one whose starts all stand
-//!     ahead of that part, or where the newest `start` line states no digest: a line of a build before the
-//!     field, and one whose supervisor took no digest inside its bound;
+//!   - `newest-start`: the newest complete start in the part of the record that the word examined, with its
+//!     volume, its incarnation and its process ID, and the digest that start's line states. The examined
+//!     part is the whole record or, of a record longer than 16 MiB, what stands behind the first line feed
+//!     of its last 16 MiB: the reader passes over the first line of a tail that begins behind the record's
+//!     first byte, a whole line among them. The digest is the SHA-256 of the bytes the supervisor read from
+//!     the file the child's process executed when the supervisor's helper thread opened it, which is the
+//!     program that supervisor started only where that program had not replaced itself by a further exec
+//!     ahead of the open. `unread` where the record cannot be read, where no complete start stands in the
+//!     examined part, as for an empty record and for one whose starts all stand ahead of that part, or
+//!     where the newest `start` line states no digest: a line of a build before the field, and one whose
+//!     supervisor took no digest inside its bound;
 //!   - `would-start`: a read of the file at the path the kernel names for this invocation's executable,
 //!     at this lookup, with that path behind `path=` to the line's end.
 //!     The entry at the path is pinned with no open for data, and only where the pin shows a regular file
@@ -46,9 +49,10 @@
 //!     directory or a link at the path reads `unread` and is opened for no data. The line says what
 //!     stands at that path at the lookup. It says nothing of the path that a supervisor which already runs
 //!     holds, which that supervisor read once at its own start, and it promises nothing behind a later
-//!     rename. Where the kernel names a deleted file, as it does for a process whose executable's file was
-//!     replaced, the line reads `unread`. Equal digests on two lines do not show one file: two files of
-//!     the same bytes read alike.
+//!     rename. The word looks up the literal path the kernel names. Where the executable's file was
+//!     replaced, that name ends ` (deleted)`, and the line reads `unread` where no readable regular file
+//!     stands at that literal name; a file that is so named is read. Equal digests on two lines do not
+//!     show one file: two files of the same bytes read alike.
 //!
 //!   Each of the three is one line, whatever bytes the path and a cause hold. The path is printed in the
 //!   spelling of `escape_ascii`, the one the binder's lines name a state directory by
@@ -63,19 +67,23 @@
 //!   and no path, since the lookup gave none.
 //!
 //!   The word takes no lock, makes no entry and no record, opens no device and constructs no gate, so it
-//!   answers beside a running supervisor, and it reads no process but itself. It writes to its two
-//!   inherited output streams alone, the lab line and its refusals to standard error and its three lines
-//!   to standard output, so it leaves the record's bytes as they stood where neither stream is directed
-//!   into the record or into another file it reads. It needs what `status` needs, a configuration and
-//!   places that the lab's admission passes (`lab_provision`: the configuration's file, its state
-//!   directory, that directory's store and the key file's place, each private to its user and read by its
-//!   metadata with no byte of a key read, and the kernel's process files, the table of mounts and the
-//!   overflow user ID among them), and for three digests a readable image of its own, a readable file at
-//!   its path and a readable record. The
-//!   first line is the digest of the lab executable that answered. It is the running supervisor's own
-//!   digest only where that supervisor was started from the same file and the file was not replaced since,
-//!   and the word shows neither. A digest is
-//!   printed only for the thing it was read from.
+//!   answers beside a running supervisor, and it reads no process but itself. It opens no file for writing
+//!   and writes to its two inherited output streams alone, the lab line and its refusals to standard error
+//!   and its three lines to standard output, so it leaves the record's bytes as they stood where neither
+//!   stream is directed into the record or into another file it reads. It needs what `status` needs, a
+//!   configuration and places that the lab's admission passes (`lab_provision`). The admission opens, reads
+//!   and parses the configuration's file, a regular file of its user or of root that no group and no other
+//!   user may access, in a directory private to its user. It walks the state directory by its metadata,
+//!   holds it private to its user and opens it as a directory. That directory's store may be absent; where
+//!   an entry stands at its name, it is opened as a directory through the state directory, with no link
+//!   followed. Of the key file's place the admission checks the file's directory, private to its user,
+//!   the file's own name and its staging name by their metadata alone, with no byte of a key read and with
+//!   no need for the key file to exist. The admission reads the kernel's process files, the table of
+//!   mounts and the overflow user ID among them. For three digests the word needs a readable image of its
+//!   own, a readable file at its path and a readable record. The first line is the digest of the lab
+//!   executable that answered. It is the running supervisor's own digest only where that supervisor was
+//!   started from the same file and the file was not replaced since, and the word shows neither. A digest
+//!   is printed only for the thing it was read from.
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
@@ -85,9 +93,9 @@
 //! ends with [`STOPPED`] where it read the record, whether or not its standard output took the lines,
 //! with [`FAILED`] where the record cannot be read, and with [`REFUSED`] as `supervise` does. `launch` ends
 //! with [`STOPPED`] only where it read all three digests and its standard output took the lines, with
-//! [`FAILED`] where one of the three reads `unread`, a part of the record with no complete start among
-//! them, and also where its standard output
-//! refused the lines, which it then says on standard error, and with [`REFUSED`] as `supervise` does.
+//! [`FAILED`] where one of the three reads `unread`, an examined part of the record with no complete start
+//! among them, and also where its standard output refused the lines, which it then says on standard error,
+//! and with [`REFUSED`] as `supervise` does.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
 //! each:
@@ -200,9 +208,10 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     }
 }
 
-/// The path of the program a supervisor of this process's executable starts as each child: this
-/// executable's path as the kernel names it at the call, which `supervise` reads once and keeps, and
-/// `launch` reads to name the file it hashes.
+/// The path of the program a supervisor of this process's executable starts as each child: the text the
+/// kernel names this process's executable by at the call, taken as it stands, which `supervise` reads
+/// once and keeps, and `launch` reads to name the file it hashes. Where the executable's file was
+/// replaced or removed, that text ends ` (deleted)`, and no code here takes the ending off.
 fn program() -> io::Result<PathBuf> {
     std::env::current_exe()
 }
@@ -407,13 +416,15 @@ fn stated(digest: &Result<[u8; 32], String>) -> String {
 
 /// The word `launch`: three lines on `out`, the standard output's duplicate, each a digest that was read
 /// from the thing its line names or `unread` with the cause. The first is this process's own image; the
-/// second the newest complete start in the part of the record that the word reads in the configuration's
-/// state directory, with the digest its line states; the third the file at `next`, the path the kernel
-/// named for this invocation's executable at the lookup its caller made. The word takes no lock and makes
-/// no entry, and it writes its lines to `out` and its refusals to `err` alone.
+/// second the newest complete start in the part of the record that the word examined in the
+/// configuration's state directory (the reader's `newest`), with the digest its line states; the third the
+/// file at `next`, the path the kernel named for this invocation's executable at the lookup its caller
+/// made. The word takes no lock and makes no entry, and it writes its lines to `out` and its refusals to
+/// `err` alone.
 ///
 /// The status is [`STOPPED`] only where all three digests were read and `out` took the lines, and
-/// [`FAILED`] where one reads `unread`, a part of the record with no complete start among them, and also
+/// [`FAILED`] where one reads `unread`, an examined part of the record with no complete start among them,
+/// and also
 /// where `out` refused the lines, with the line on `err` that names the stream.
 pub(crate) fn launch(
     words: &[OsString],
@@ -437,7 +448,7 @@ pub(crate) fn launch(
         ),
         Ok(None) => (
             String::new(),
-            unread("no complete start stands in the part of the record the word read"),
+            unread("no complete start stands in the part of the record that the word examined"),
         ),
         Ok(Some(start)) => {
             let (volume, incarnation) = (start.volume.as_str(), start.incarnation.get());

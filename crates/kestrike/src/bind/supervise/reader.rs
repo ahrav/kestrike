@@ -358,8 +358,9 @@ impl fmt::Display for Reading {
 
 /// Reads the supervisor's record of the state directory `state` ([`read`]). It
 /// takes no lock, so it reads beside a running supervisor, and follows no link at the record's name. It
-/// reads the record's last [`TAIL_BYTES`] at the most: a tail that begins inside the record begins inside a
-/// line, which is passed over.
+/// reads the record's last [`TAIL_BYTES`] at the most. A tail that begins behind the record's first byte
+/// is examined from behind its first line feed: its first line is passed over, a whole line among them
+/// where the tail begins at a line's first byte, and a tail that holds no line feed gives no line.
 ///
 /// # Errors
 ///
