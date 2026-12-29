@@ -8342,7 +8342,7 @@
             "storage::device::spdk::quiet_port::tests::a_reset_that_never_ends_is_refused_behind_both_writes",
             "storage::device::spdk::quiet_port::tests::a_reset_that_never_reads_in_progress_is_refused_behind_one_write",
             "storage::device::spdk::quiet_port::tests::a_status_that_does_not_read_ready_with_no_reset_in_progress_is_refused_at_the_certificate",
-            "storage::device::spdk::quiet_port::tests::a_wait_is_held_to_the_device_s_own_reset_timeout_and_to_the_count_of_reads",
+            "storage::device::spdk::quiet_port::tests::a_wait_is_held_to_the_device_s_own_reset_timeout",
             "storage::device::spdk::quiet_port::tests::an_invalid_or_failed_access_inside_the_reset_is_refused_where_it_is_made",
             "storage::device::spdk::quiet_port::tests::an_open_whose_reset_flag_reads_clear_or_does_not_read_is_refused_at_the_device_file",
             "storage::device::spdk::quiet_port::tests::each_wait_passes_on_its_last_permitted_read",

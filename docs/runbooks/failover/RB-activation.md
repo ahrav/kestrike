@@ -234,46 +234,46 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Step 1's receipt times | Step 1 | 315 | the instrument that reads the host agent's receipt times of two statuses |
-| Step 4's refusal age | Step 4 | 729 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
-| Steps 7, 9 and 10's conditions | Step 7 | 1005 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 1316 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
-| Steps 7, 9 and 10's conditions | Step 9 | 1323 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 1378 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 1015 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 1024 | the read of the send the bound counts from |
+| Step 1's receipt times | Step 1 | 318 | the instrument that reads the host agent's receipt times of two statuses |
+| Step 4's refusal age | Step 4 | 732 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
+| Steps 7, 9 and 10's conditions | Step 7 | 1008 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 1319 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
+| Steps 7, 9 and 10's conditions | Step 9 | 1326 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 1381 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 1018 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 1027 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
-| Step 11's launch records | Step 11 | 1428 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 1431 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
 | Step 11's format sets | Required access | 12 | the declared set of a build whose program answers no word `format-set` |
-| Step 11's format sets | Step 11 | 1596 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set |
+| Step 11's format sets | Step 11 | 1599 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler service's running build and the executables its deployment can start, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 1431 | the read of which build each zone's reconciler service runs |
-| Step 11's reconciler builds | Step 11 | 1497 | the read of which build the reconciler service runs and of the executables its deployment can start |
-| Step 11's gate and controller evidence | Step 11 | 1657 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1684 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1711 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1719 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1721 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1728 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1670 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1521 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1732 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1845 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 2049 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 1434 | the read of which build each zone's reconciler service runs |
+| Step 11's reconciler builds | Step 11 | 1500 | the read of which build the reconciler service runs and of the executables its deployment can start |
+| Step 11's gate and controller evidence | Step 11 | 1660 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1687 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1714 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1722 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1724 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1731 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1673 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1524 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1735 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1848 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 2052 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 2042 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 2043 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 2064 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 2081 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 2099 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1992 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's clock contract | Step 12 | 2045 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 2046 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 2067 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 2084 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 2102 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1995 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 2111 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 2128 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 2186 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's owner hosts | Step 12 | 2114 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 2131 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 2189 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -363,7 +363,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     SIGTERM to the unit's control group (`KillMode=control-group`, `KillSignal=SIGTERM`); the supervisor
     forwards it through the child's descriptor, sends no SIGKILL and exits behind the child's end, and the
     unit's stop time is the bound on a child that does not end, a kept process among them, which takes no
-    stop request. Behind it the service manager kills the child, and on a host with no IOMMU the child's device memory then stays in the pool's files until the host boots ([RB-hold-device](RB-hold-device.md#what-an-ended-owner-leaves-in-the-pool)). The same time can end a stop that is still inside its own bounds, since the drain, up to 30 s for the controller's stop and the release follow one another: read the end in the unit's journal, and take a kill there as any other. An owner that the kernel ends for want of memory ends alike, and the unit's `OOMPolicy=continue` leaves the supervisor at work, which starts the next. The unit sets `LimitMEMLOCK=infinity`, `LimitCORE=1` and `UMask=0077`. An owner that could not lock its program's pages in memory writes one line that opens `line=program-unlocked shard=` at its start and goes on: the line names the step, `maps` or `lock`, the error code, the bytes locked and unlocked and both limits of locked memory. Keep the line. The owner serves as it would, and a page of its code that leaves the page cache is read from the program file at its next run, inside a turn. Under this unit both limits read `unlimited`; a finite one shows an owner that runs outside the unit or under a changed one. On a host with no IOMMU, an owner started by hand under a limit that holds its arena and not the pages that its native libraries map ends its start by name, with `Environment(Pin(` and `Page` in the run's line: the process ends with status 1, its files and the boot's mark stay, and the next start on that boot proves the devices quiet and lifts the mark, or is refused for it. For a diagnosis an
+    stop request. Behind it the service manager kills the child, and on a host with no IOMMU the child's device memory then stays in the pool's files until the next start's proofs give it back or the host boots ([RB-hold-device](RB-hold-device.md#what-an-ended-owner-leaves-in-the-pool)). The same time can end a stop that is still inside its own bounds, since the drain, up to 30 s for the controller's stop and the release follow one another: read the end in the unit's journal, and take a kill there as any other. An owner that the kernel ends for want of memory ends alike, and the unit's `OOMPolicy=continue` leaves the supervisor at work, which starts the next. The unit sets `LimitMEMLOCK=infinity`, `LimitCORE=1` and `UMask=0077`. An owner that could not lock its program's pages in memory writes one line that opens `line=program-unlocked shard=` at its start and goes on: the line names the step, `maps` or `lock`, the error code, the bytes locked and unlocked and both limits of locked memory. Keep the line. The owner serves as it would, and a page of its code that leaves the page cache is read from the program file at its next run, inside a turn. Under this unit both limits read `unlimited`; a finite one shows an owner that runs outside the unit or under a changed one. On a host with no IOMMU, an owner started by hand under a limit that holds its arena and not the pages that its native libraries map ends its start by name, with `Environment(Pin(` and `Page` in the run's line: the process ends with status 1, its files and the boot's mark stay, and the next start on that boot proves the devices quiet and lifts the mark, or is refused for it. For a diagnosis an
     operator raises the core limit by a drop-in of the unit on an isolated host whose data and credentials are
     disposable and are thrown away afterward: a dump of an owner carries the wire key ring, the store client's
     credentials and cached object bytes. The override changes no step's marking and stands outside this
