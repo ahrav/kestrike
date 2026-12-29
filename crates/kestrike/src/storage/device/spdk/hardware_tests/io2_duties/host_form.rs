@@ -1,6 +1,6 @@
-//! The twelve calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The thirteen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases, of the
-//! literal answers that `endpoint` and `mismatched` give here.
+//! literal answers that `endpoint` and `mismatched` give here and of the owner's road that `data_packets` opens.
 
 use std::io::Write;
 use std::ops::Range;
@@ -14,7 +14,9 @@ use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, RequestId};
+use crate::net::{
+    Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, PutConfig, RequestId,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -116,6 +118,13 @@ pub(super) fn attachment(
     }
 }
 
+/// The data packets of the owner's receive pool, beside its reserve: the count from which this tree's owner lends a fill's
+/// packets to the device. The product's host plan gives a deployed owner no fewer at the same PUTs. The start commit's
+/// owner copies each fill, and its [`PutConfig`] counts no such packets.
+pub(super) fn data_packets(put: &PutConfig) -> u32 {
+    u32::try_from(put.lent_packets()).unwrap_or(u32::MAX)
+}
+
 /// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`. The tenure names no
 /// CPU in it, so the owner checks each body on its own thread, as the start commit's does.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
@@ -166,6 +175,41 @@ pub(super) fn mismatched() -> Outcome {
 /// seam of a case: no watch of a measure calls it.
 pub(super) fn stray(storage: &Storage<TestPlatform>) {
     storage.stray();
+}
+
+mod lent_tests {
+    use super::super::super::cell::ops::Op;
+    use super::super::client::Objects;
+    use super::super::client_tests::{SEED, frames, mixed, now_us, request, watched};
+    use crate::net::Kind;
+
+    /// The owner writes a fill of the largest class from the packets that brought it. Its READY frame says so: it names a
+    /// first fragment shorter than the others, and none where the owner copies the fill. The owner lends only where its
+    /// receive pool holds data packets for each PUT that it admits, so a pool that is one packet short fails here.
+    #[test]
+    fn the_owner_lends_a_fill_s_packets_to_the_device() {
+        let sized = mixed(4);
+        let objects = Objects {
+            seed: SEED,
+            classes: &sized.0.classes,
+        };
+        watched(&sized, &mut |turn| {
+            let mut client = turn.client.borrow_mut();
+            let mut arrived = frames(&client.net, 0).into_iter();
+            if let Some(ready) = arrived.find(|frame| frame.kind == Kind::PutReady) {
+                assert!(ready.offset > 0, "a fill that the owner copies: {ready:?}");
+                return true;
+            }
+            let now = now_us();
+            if client.ready() && client.in_flight() == 0 {
+                let fill = request(Op::Fill, 2);
+                client.start((now, now), fill, objects).unwrap();
+            }
+            let end = &mut |_, outcome, _| panic!("no READY: {outcome:?}");
+            client.turn(&mut || Some(now), end).unwrap();
+            false
+        });
+    }
 }
 
 mod literal_tests {
