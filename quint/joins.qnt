@@ -132,7 +132,10 @@ module captureSuffix {
 /// Coverage acknowledgment and recovered membership (P5). Tenure 1 of `coverage`, with both pages fenced, serves the
 /// first tenure of `preserve`; tenure 2 is the successor:
 /// - `invalidate` is the coverage INVALIDATE's page compare-and-swap submission for the key of a live preservation
-///   entry; the store's `apply` and `timeout` are coverage alone;
+///   entry; `timeout` is coverage alone;
+/// - `apply` is coverage alone, except the commit of a coverage write over a live entry, which happens together with
+///   preservation's `cover` under the label `commit`: the entry joins `covered`, so a recovery leaves it out whether or
+///   not the reply arrives;
 /// - `reply` is coverage alone, except the reply of a committed coverage write, the acknowledgment, which happens
 ///   together with the preservation drop by invalidation that adds the entry to `acked`;
 /// - `pageFence` and `reread` are coverage alone while the tenure's host runs;
@@ -178,7 +181,13 @@ module coveragePreserve {
   action invalidate(k: int): bool = all {
     host(P::st.srv), P::st.live.get(k) != 0, joint("invalidate"), C::invalidate(P::st.srv, k + 1, 1), keepP,
   }
-  action apply(i: int): bool = all { joint("apply"), C::applyId(i), keepP }
+  /// A fence request carries key 0, so the test that `r` commits a cover stands ahead of the read of its key.
+  action apply(i: int): bool = {
+    nondet r = C::inflight.filter(r => r.id == i).oneOf()
+    if (r.kind == "cover" and C::pages.get(r.page).ver == r.at and P::st.live.get(r.k - 1) != 0)
+      all { joint("commit"), C::applyId(i), P::cover(r.k - 1) }
+    else all { joint("apply"), C::applyId(i), keepP }
+  }
   action timeout(i: int): bool = all { joint("timeout"), C::timeoutId(i), keepP }
   action reply(i: int): bool = {
     nondet r = C::pending.filter(r => r.id == i).oneOf()
@@ -213,16 +222,19 @@ module coveragePreserve {
   val AcksAgree = P::st.acked.map(w => (P::m(w).key + 1, 1)) == C::acks.map(a => (a.k, a.v))
   /// P5: no key of an acknowledged INVALIDATE has a live preservation entry again, through recovery or a later FILL.
   val InvalidationNotReinstated = C::acks.forall(a => P::st.live.get(a.k - 1) == 0)
-  /// P5: every invalidation preservation's recovery excludes is covered by the recovering tenure's coverage, which it
-  /// built by fencing every page.
+  /// P5: every entry that preservation's recovery excludes as invalidated, by `acked` or by `covered`, is covered by
+  /// the recovering tenure's coverage, which it built by fencing every page.
   val ExclusionCovered = P::ev == "recover" implies
-    P::st.acked.forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
+    P::st.acked.union(P::st.covered).forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
+  /// I1: a recovery loads no entry that the recovering tenure's fenced coverage covers, acknowledged or not.
+  val CoveredExcluded = act == "recover" implies
+    P::st.recovered.forall(w => not(C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1)))
   /// At the drop, the dropping tenure's coverage covers every invalidation preservation acknowledged: the coverage
   /// it built by fencing every page stands, and the drop writes no page.
   val DropCovered = P::ev == "fallback" implies
     P::st.acked.forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
   val safety = C::safety and P::safety and AcksAgree and InvalidationNotReinstated and ExclusionCovered
-    and DropCovered
+    and CoveredExcluded and DropCovered
 
   /// A recovery loads a nonempty set and excludes an entry of its cut whose INVALIDATE was acknowledged.
   val witnessAckedExcludedRetained = act == "recover" and P::st.recovered != Set()
@@ -233,13 +245,13 @@ module coveragePreserve {
   /// A recovery loads the entry of a page whose coverage write failed its condition.
   val witnessFailedCasRetained = act == "recover" and C::results.keys().exists(i => C::results.get(i).kind == "cover"
     and not(C::results.get(i).ok) and P::st.recovered.exists(w => P::m(w).key == C::results.get(i).p))
-  /// A recovery loads key 1's entry, which no INVALIDATE targets, beside the entry of a page whose coverage write
-  /// committed while its reply timed out. The recovering tenure's fenced coverage covers that second entry, and
-  /// recovery loads it because it takes its invalidation exclusions from `acked`, which holds acknowledged INVALIDATEs
-  /// only; a recovery that left out covered entries would leave this witness unreached.
-  val witnessLostReplyRetained = act == "recover" and C::timedOut.exists(i => C::results.keys().contains(i)
+  /// A recovery loads key 1's entry, which no INVALIDATE targets, and leaves out the entry of its cut whose coverage
+  /// write committed while its reply timed out: the INVALIDATE was never acknowledged, and the recovering tenure's
+  /// fenced coverage covers the entry.
+  val witnessLostReplyExcluded = act == "recover" and C::timedOut.exists(i => C::results.keys().contains(i)
     and C::results.get(i).ok and C::results.get(i).kind == "cover"
-    and P::st.recovered.exists(w => P::m(w).key == C::results.get(i).p
+    and P::refs(P::st.named).exists(w => P::m(w).key == C::results.get(i).p
+      and not(P::st.acked.contains(w)) and not(P::st.recovered.contains(w))
       and C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1)))
     and P::st.recovered.exists(w => P::m(w).key == 1)
   /// The successor drops a cut that holds an entry whose INVALIDATE tenure 1 acknowledged, and the acknowledgment

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-join-coverage-ack-recovered-membership-model-recovery-excludes-covered-entries",
+  "kind": "contract-change",
+  "changed": "The models quint/preserve.qnt and quint/joins.qnt and the invariant of the record join-coverage-ack-recovered-membership-model of verification/obligations.json follow the production warm load at an INVALIDATE whose page write committed while its reply timed out. The preservation model gains the set covered, the entries whose coverage write the store committed, and its recovery and its eligible set leave out an entry that acked or covered holds; the commit step of the projection coveragePreserve adds the entry to covered, whether or not the reply arrives. The invariant's clause that a recovery loads that entry beside key 1's entry, as a model outcome that the Rust warm load does not produce, now reads that a recovery loads no entry that the recovering tenure's fenced coverage covers, acknowledged or not (CoveredExcluded), and that a reach case shows such an entry left out beside key 1's retained one (witnessLostReplyExcluded, in the place of witnessLostReplyRetained). The record gains the property CoveredExcluded and the control join-coverage-preserve-mutant-recover-reads-acks-alone, whose violation is CoveredExcluded. Every other clause of the invariant stands.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "join-coverage-ack-recovered-membership-model",
+    "reason": "Its invariant states CoveredExcluded: a recovery loads no entry that the recovering tenure's fenced coverage covers, whether or not its INVALIDATE was acknowledged. The reach case join-coverage-preserve-reach-witnessLostReplyExcluded shows such a recovery, and the control join-coverage-preserve-mutant-recover-reads-acks-alone, whose commit adds no entry to covered, fails with the violation CoveredExcluded."
+  }
+}

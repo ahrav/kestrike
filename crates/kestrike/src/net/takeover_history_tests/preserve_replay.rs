@@ -50,7 +50,7 @@
 //!   queued blocks, with the entry the eviction returned. The record itself is read once its block has landed. The
 //!   journal's next position is the log's head, plus one while its open block holds a record. The removal's slot
 //!   waits under slot service behind `drop` and behind `tombDone`.
-//! - The coverage pages, which are empty and unsaturated: no driven step acknowledges an invalidation.
+//! - The coverage pages, which are empty and unsaturated: no driven step commits or acknowledges an invalidation.
 //! - A refused capture, by the start's refusal for want of a free slot.
 //!
 //! A model payload unit stands for the extent its fill took, and a model row unit for the row its key has in the slot's
@@ -219,6 +219,7 @@ struct State {
     tombs: BTreeSet<i64>,
     pend_tomb: BTreeSet<i64>,
     acked: BTreeSet<i64>,
+    covered: BTreeSet<i64>,
     /// The step that made the state is a capture the model refuses.
     #[serde(skip)]
     refused: bool,
@@ -626,7 +627,10 @@ impl Replay {
             let page = page(&tenure.records, at);
             !page.saturated && page.entries.is_empty()
         });
-        holds("coverage pages", empty && st.acked.is_empty())
+        holds(
+            "coverage pages",
+            empty && st.acked.is_empty() && st.covered.is_empty(),
+        )
     }
 
     /// The stored shard record against the model's.
@@ -1034,7 +1038,7 @@ fn a_publish_that_abandons_its_unknown_write_fails_at_the_possible_slots() {
 #[test]
 fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 50] = [
+    let rows: [(&str, &str, Edit); 51] = [
         ("warmTakeover", "state 1: resident slots", |trace| {
             *at(trace, 1, ("live", 0)) = int(0);
         }),
@@ -1189,6 +1193,9 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         }),
         ("warmTakeover", "state 1: coverage pages", |trace| {
             *st(trace, 1, "acked") = set(&[1]);
+        }),
+        ("warmTakeover", "state 1: coverage pages", |trace| {
+            *st(trace, 1, "covered") = set(&[1]);
         }),
         (
             "slotsExhausted",

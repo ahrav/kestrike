@@ -764,11 +764,11 @@ argv of a recorded case of its form under its own invariant, and holds its `case
 of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
 holds the mutated `mint.qnt` to a second digest; where the blob differs and `BEHIND` names the family,
 it skips both.
-The join family's mutant
-`join-coverage-preserve-mutant-acknowledged-entry-stays-live` takes its
+The join family's mutants
+`join-coverage-preserve-mutant-acknowledged-entry-stays-live` and
+`join-coverage-preserve-mutant-recover-reads-acks-alone` take their
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
-the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
-recorded `joins.qnt`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
+the digest of their `case.qnt` from the tool's `quint-check cases`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
 from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
 invariants and replacements, and hold each `case.qnt` to a digest of its own.
 The preserve family's case takes its
@@ -872,6 +872,13 @@ module behind it. `blobs` of the two suffix heads names the blob of that module,
 `tests/quint_suffix.rs` holds the second head whole. The tool `suffix_fixtures` wrote the 40 replay traces
 at that commit. The cases that the family adds, those of the ring and of the journal command among them,
 stand in `added_cases.json` and take no row of these recordings.
+The preservation model that holds the committed coverage, with the `quint/joins.qnt` whose projection
+`coveragePreserve` commits it, was laid this way under four recordings. In `preserve_recorded.json` and
+`preserve_cli_recorded.json`: the pin and each digest of a copy of the model, mutated or not. In
+`join_recorded.json` and `join_cli_recorded.json`: the two pins, the typecheck rows and the digests of the join
+of coverage with preservation, whose case `join-coverage-preserve-reach-witnessLostReplyExcluded` took the
+place, the name and the witness of `join-coverage-preserve-reach-witnessLostReplyRetained` in its rows. Every
+other part of each row stands as recorded.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

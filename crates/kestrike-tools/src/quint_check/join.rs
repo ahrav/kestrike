@@ -99,7 +99,7 @@ const PROJECTIONS: &[Row] = &[
             "witnessAckedExcludedRetained",
             "witnessSuccessorRefusesAcked",
             "witnessFailedCasRetained",
-            "witnessLostReplyRetained",
+            "witnessLostReplyExcluded",
             "witnessFallbackKeepsAcked",
         ],
         mutants: &[
@@ -150,6 +150,12 @@ const PROJECTIONS: &[Row] = &[
                         "P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }"
                     ),
                 )],
+            ),
+            (
+                "recover-reads-acks-alone",
+                "CoveredExcluded",
+                "witnessLostReplyExcluded",
+                &[("P::cover(r.k - 1)", "keepP")],
             ),
         ],
     },
