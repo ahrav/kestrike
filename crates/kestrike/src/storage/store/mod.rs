@@ -7,6 +7,10 @@
 
 mod client;
 pub mod contract;
+#[cfg(test)]
+mod differential;
+#[cfg(test)]
+mod differential_tests;
 pub mod dynamo;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod sim;
