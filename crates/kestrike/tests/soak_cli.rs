@@ -2276,8 +2276,13 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
-    /// The manifest must contain exactly one `[[bin]]` table, matching `MEASURE_TABLE` verbatim.
+    /// Beside the binaries under `src/bin`, the manifest must contain exactly one `[[bin]]` table,
+    /// matching `MEASURE_TABLE` verbatim.
     const MEASURE_TABLE: &str = "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\nrequired-features = [\"measure\"]\ntest = false\n";
+
+    /// The one table more that the census admits, verbatim and once: the end-to-end
+    /// benchmark's program, whose root stands with its files outside `src`.
+    const END_TO_END_TABLE: &str = "[[bin]]\nname = \"kestrike-end-to-end\"\npath = \"benches/end_to_end/kestrike-end-to-end.rs\"\n";
 
     /// Cargo builds each scanned binary without `cfg(test)`. The test fails for a
     /// binary whose bytes hold the chaos catalog's mark or the simulated worlds'
@@ -2299,6 +2304,7 @@ mod chaos {
         let scanned = [
             env!("CARGO_BIN_EXE_kestrike-bind"),
             env!("CARGO_BIN_EXE_kestrike-client"),
+            env!("CARGO_BIN_EXE_kestrike-end-to-end"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
             env!("CARGO_BIN_EXE_kestrike-record"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
@@ -2313,7 +2319,7 @@ mod chaos {
             .iter()
             .filter(|name| *name == "kestrike-measure")
             .count();
-        let sources: Vec<String> = sources
+        let mut sources: Vec<String> = sources
             .into_iter()
             .filter(|name| name != "kestrike-measure")
             .collect();
@@ -2324,14 +2330,19 @@ mod chaos {
             "the manifest declares the measure binary's source once, in its one table"
         );
         let manifest = manifest.replacen(MEASURE_TABLE, "", 1);
+        let admitted = manifest.matches(END_TO_END_TABLE).count();
+        let manifest = manifest.replacen(END_TO_END_TABLE, "", 1);
         assert!(
-            !declares_bin(&manifest)
+            admitted == 1
+                && !declares_bin(&manifest)
                 && !Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).exists(),
-            "every binary of the crate is a source under src/bin"
+            "every binary of the crate is a source under src/bin, but for the one table of the end-to-end program"
         );
+        sources.push("kestrike-end-to-end".to_owned());
+        sources.sort();
         assert_eq!(
             sources, names,
-            "the scan reads {names:?}, one binary per source under src/bin"
+            "the scan reads {names:?}, one binary per source under src/bin and one for the admitted table"
         );
         for binary in scanned {
             let bytes = artifact(Path::new(binary)).unwrap();

@@ -964,7 +964,9 @@ builder. Where a root's prefix length plus its turns overflows `usize`, `handoff
 The Quint replays and histories of the `kestrike` crate read these models and traces. Quint regenerates each
 trace that the `creation_fixtures` tool declares for `generated_creation_traces_replay` of
 `crates/kestrike/src/failover/creation_replay_tests.rs`, each trace that the `prefix_fixtures` tool declares
-for `generated_prefix_traces_replay` of `crates/kestrike/src/storage/prefix_replay_tests.rs`, and each trace
+for `generated_prefix_traces_replay` of `crates/kestrike/src/storage/prefix_replay_tests.rs`, each trace that
+the `displaced_fixtures` tool declares for `generated_displaced_traces_replay` of
+`crates/kestrike/src/storage/displaced_replay_tests.rs`, and each trace
 that the `detect_witness_fixtures`
 tool declares for `generated_detect_witness_traces_replay` of
 `crates/kestrike/src/failover/detect_route_replay_tests/witness.rs`; the committed fixture must equal the
@@ -1143,6 +1145,11 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/measure_judge.rs` | The members of a run receipt of form 1: `RECEIPT_KEYS`, `DEVICE_KEYS` and the form number stand in both, and `bound` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` reads a receipt by the rules of the judge's `RunReceipt::read`, which is private to the judge's file. `bound` also forms the six words of fio's command (the program, `--filename=` with the device's word, `--size=` with the span, `--output-format=json`, `--output=` with the samples' name, and the job's name) as `invocation` of the judge's file does, and holds the receipt's `arguments` to them; like the judge's `output_bound`, the tool compares the samples' global file name with the device's word. `stated` of the tool's `record.rs` reads that name and the fio version from one parse of the samples, from their first `{`, where the judge's `fio::global_name` strips the notice lines the workload predicts; samples whose name does not read bind no receipt in the tool. `a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines` of `crates/kestrike-tools/tests/measure_raw.rs` runs the tool over the receipt that `measure-judge fio-run` itself published, so a word the two form differently refuses that run. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
 | `crates/kestrike-tools/src/tools/measure_raw/disk/spdk.rs` | `crates/kestrike/src/bind/`, with `crates/kestrike/src/bin/kestrike-bind.rs` | What `measure-raw` takes of a `kestrike-bind` that it started. The name of the bind's record in the state directory (`MAPPINGS` and `MAPPINGS_NAME` of `mappings.rs`) and its keys `nvme.bdf`, `nvme.nsid`, `nvme.serial` and `nvme.capacity`, which `Seat::holds` compares with the marked drive. The model by which an EBS volume is known (`EBS_MODEL` in both). The first words of a line on standard error: the refusals of a drive (`REFUSALS`), the two answers of a drive in use (`IN_USE`), the lines that can stand ahead of the answer (`NOTICES`) and the value `unreadable`, by which `kind-model` and `kind-pci` are no refusal. `the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources` of `crates/kestrike-tools/src/tools/measure_raw/disk/command_spdk_tests.rs` finds each of these words in the binder's sources as text, and the keys and the format that the cases' stand-in for the binder writes. It starts no `kestrike-bind`, so no test holds the exit status of an answer or the order of its lines. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/command.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The suffix of a samples file's second name: `PENDING` in the Rust module, in the case's file and in `crates/kestrike/src/net/host_pair_tests/raw_wire.rs`. `samples` of the module and `placed_below` of each case refuse a path under it. `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` requires the declaration once in each case file, with the module's text. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/plan.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The names and the order of the plan's eight lines and the form of a line, a name and its values separated by single spaces: `NAMES` and `text` in the Rust module, `PLAN` and `Plan::read` in the case's file, and the same two in `crates/kestrike/src/net/host_pair_tests/raw_wire.rs`. Equal literals hold the pair: the `expected` text of `the_plan_is_one_line_for_each_figure_in_the_plan_s_order` in `plan_tests.rs` is `PLAN_TEXT` of `raw_volume_tests.rs` and of `raw_wire_tests.rs`, byte for byte. `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads both case files as source text and requires `PLAN` once in each, outside comments, with the names of `NAMES` in their order. The plan's digest: each case writes the SHA-256 of the plan file's bytes into the header's `facts` as `plan_sha256`, and `facts` of `raw.rs` holds it to the SHA-256 of `text`'s output. Equal literals hold the pair: `PLAN_SHA256` of both companions and the digests of `the_reader_opens_the_headers_the_raw_cases_fixtures_hold`. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` | `crates/kestrike/src/net/host_pair_tests/raw_wire.rs` | The form of the wire's raw samples file, which the pinger's `run` and `part` write and `Opened::open` and `Opened::read` hold a file to: the header's members and its `facts`, the parts `open`, `hit-1`, `hit`, `fill-1` and `fill` with their depths and order, the member `counters` behind the stamp of each of a rate part's two lines, and a row's six members with the operations `hit` and `fill` and the outcomes `ok` and `lost`. The DATA datagrams of an object stand on both sides, `ceil((body + metadata) / 8192)`: `datagrams` over `DATA_LEN` in the case's file, `DATA_BYTES` in the Rust module. No test holds the pair but for a rate part's two lines: `the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes` of `raw_tests.rs` reads the companion as source text and requires that the reader takes the opening line and the closing line the companion holds `part` to, and refuses each without its `counters`. The tool's other cases read files that `samples` of `raw_tests.rs` makes, and the case's cases compare what it writes with their own literals. The loss second, 1,000,000 microseconds from the send: `LOST_US` in both files. The rows of a part, 33,554,432: `PART_ROWS` in the case's file, `bounds::COUNT_MAX` in `Opened::read` and in `open_rows` of `schedule.rs`. The DATA datagrams of one object, 64 at most: `STRIPE` in the case's file, `STRIPE_DATAGRAMS` in the Rust module. Equal edges hold the pair: the companion takes 524,288 bytes and refuses 524,289, and `a_file_of_an_object_longer_than_its_raw_case_takes_is_refused` takes 64 datagrams and refuses 65. A row's longest span, `u32::MAX` microseconds: the `u32` of `Stamp::span_us` in the case's file, `SPAN_MAX_US` in the Rust module, which refuses a longer row. The exchanges in flight, 1,024 at the most: `SLOTS` in both files, which the Rust module holds the wire's open part to. The span of a rate: the cases start a row of a rate part only on a turn that begins inside `saturation_s` (`closed`, `duration_us`), and `saturation_us` of the Rust module with `rate` of `derive.rs` count a row that ends inside that span from the part's begin. No test holds the pair. The declared limits: `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads the case's file and `crates/kestrike/src/net/geometry.rs` as source text and requires each of these declarations once, as a whole line outside comments and literals, stating the number of the Rust module's side: `SLOTS` (`SLOTS`), `LOST_US` (`LOST_US`), `STRIPE` (`STRIPE_DATAGRAMS`), `COUNTERS` (`COUNTERS`), `PART_ROWS` (`bounds::COUNT_MAX`), `ROWS_PER_SECOND` (`ROWS_PER_SECOND`), `DATA_LEN` as `FRAGMENT_LEN`, which the file takes by its `use` of the geometry's constant, with the geometry's `FRAGMENT_LEN` of 8,192 (`DATA_BYTES`), and the field line `span_us: u32,` (`SPAN_MAX_US`). The rows a case stores of a part, which bound a rate part: `part_rows`, `room` and the refusal of a filled part in `run` in the case's file, `storage` and `rows` in the Rust module; the same case requires each line of the case's rule once. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The form of the volume's raw samples file, as the row above states it for the wire but for the member `counters`, with the parts `open`, `read-1`, `read`, `write-1` and `write`, of which the file of a run that wrote nothing holds the first three, the operations `read` and `write`, the outcomes `ok` and `error`, the page lines of the two readings of the volume's statistics page at each part with the look ahead of a later part, and the line of the held reads behind the open part of a run that held one. Three figures stand on both sides: the 4,096-byte unit (`UNIT`, `UNIT_BYTES`), the driver's largest command of 256 KiB (`BUFFER`, `COMMAND_MAX_BYTES`) and the rounding of an object's bytes to the device's block (`length`, the `facts` check). No test holds the rounding; the declared limits below hold the other two. A row's longest span, `u32::MAX` microseconds: `poll` ends the case above it, `SPAN_MAX_US` refuses it. The rows of a part: `PART_ROWS_MAX`, `bounds::COUNT_MAX`. A plan whose `raw_flush` is true: `Shape::of` and `facts` refuse it. The commands of one object, 255 at most: the `u8` of `Stamp::left`, which `Shape::of` refuses above, and `COMMANDS_MAX` in the Rust module. Equal edges hold the pair: the companion takes `255 * 4096` bytes at a transfer of 4,096 and refuses a byte more, and the tool's case refuses 256 commands by the count and 255 by the queue. The span of the volume, 95 GiB at most: `SPAN_GIB_MAX` in both files, which `Shape::of` and `facts` refuse above. Equal edges hold the pair: both companions take 95 GiB and refuse 96. The queue the case asks its driver for, four commands an object of the concurrency and 64 at least: `QUEUE`, `QUEUE_PER_OBJECT` and `queue` in both files. `Shape::of` refuses a plan whose `concurrency` objects of the longest class take more commands than the granted queue, which is the asked one or a shorter one; `facts` refuses a header whose objects take more than the asked queue, and `rows` an open row whose class's commands, with one command for each row in flight at its start, pass that queue. Equal values hold the pair: `queue` of 1, 16, 17 and 1,024 gives 64, 64, 68 and 4,096 in both companions. The fit of the span in the device and the granted queue stand in the case's file alone. The span of a rate: the cases start a row of a rate part only on a turn that begins inside `saturation_s` (`closed`, `duration_us`), and `saturation_us` of the Rust module with `rate` of `derive.rs` count a row that ends inside that span from the part's begin. No test holds the pair. The declared limits: `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads the case's file as source text and requires each of these declarations once, as a whole line outside comments and literals, stating the number of the Rust module's side: `UNIT` (`UNIT_BYTES`), `SPAN_GIB_MAX` (`SPAN_GIB_MAX`), `BUFFER` (`COMMAND_MAX_BYTES`), `QUEUE` (`QUEUE`), `QUEUE_PER_OBJECT` (`QUEUE_PER_OBJECT`), `PART_ROWS_MAX` (`bounds::COUNT_MAX`), `ROWS_PER_SECOND` (`ROWS_PER_SECOND`), `PAGE_BOUND_US` (`PAGE_BOUND_US`), and the field lines `left: u8,` (`COMMANDS_MAX`) and `span_us: u32,` (`SPAN_MAX_US`). The rows a case stores of a part, which bound a rate part: `part_rows`, `Rig::full` and the refusal of a filled part in `run` in the case's file, `storage` and `rows` in the Rust module; the same case requires each line of the case's rule once. The first turn of a rate part: `closed` in the case's file starts rows until the part's depth is in flight, ahead of that turn's one pick of completions, and `poll` reads the clock for a row's end only behind a pick. `Batch` in the Rust module states it again for a volume's file: it refuses a rate part at its depth-th row where that row starts behind the end of a row before it, and at its closing line where the part holds a row and fewer rows than its depth; a row that ends in the microsecond of the depth-th start is read, a part with no row is read, and a wire's part has no floor. Equal edges hold the pair: `a_rate_part_keeps_its_depth_in_flight_behind_every_completion` of `raw_volume_tests.rs` holds that row `n` below the depth starts with `n` rows in flight, and the tool's cases refuse the part `read` and the part `write` with their rows one behind another at the fourth row and a part of three rows at its closing line. That a part kept its depth in flight between its first rows and its last stands in the case's file alone. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/schedule.rs` | `crates/kestrike/src/net/host_pair_tests/raw_wire.rs` | Which tape rows a part follows: the open section's rows with an offset below `steady_s` seconds, a key at or above the population as a fill (`Tape::read` and `open` in the case's file, `Schedule::of` in the Rust module), and a rate part's classes in a cycle over its section, each row intended at its start, in start order and at most the depth in flight, for `saturation_s` or longer, with at most the depth of rows that end at or behind `saturation_s` and no row started behind the first such end (`closed` and `part` in the case's file, `expected`, `sample`, `Flight`, `Drain` and `part` of `raw.rs`). The same rules stand in `raw_volume.rs`, where a run that wrote nothing follows the open section's rows of a key of the population alone and no write part (`Tape::without_writes` in the case's file, `Opened::open_rows` of `raw.rs`), and whose turn that starts a row leaves the depth in flight ahead of its pick (`Rig::closed`): `Drain::closes` holds a volume's rate part whose last row starts at or behind `saturation_s` to exactly the depth of rows that end there. No test holds the pair. The tape's digest: each case writes the SHA-256 of the tape file's bytes into `facts` as `tape_sha256`, and `Opened::read` holds it to `Schedule::tape_sha256`. Equal literals hold the pair: the digest of the small workload's tape of seed 1 in both companions and in `the_reader_opens_the_headers_the_raw_cases_fixtures_hold`. |
 | `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the three before them, and `build` of the script exports those three, gives `configure` and `make` its `CC` with the build tree's prefix map behind it, and writes the three as its shell holds them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's six names, and `built_as` of that file holds the `CC` each stand-in starts under and the `CXX` word of `make` to one map. |
 | `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. `digest_words` of `select.rs` reads a prefix that is no UTF-8 as none, and the build refuses an include root that is no UTF-8 ahead of the rule, so over bytes that are no UTF-8 the two differ on no input the build reaches. |
 | `crates/kestrike-tools/src/tools/native_install/outputs.rs` | `crates/spdk-sys/native/select.rs` | The output an install record names. `recorded` of the build's module takes the text behind `Output: ` on the first line that opens with it, where a line ends at a line feed and a carriage return directly ahead of that line feed is dropped, and refuses a value of another form than 16 lowercase hexadecimal digits, so the build joins no other text to the path of `outputs`. `named` of the tool's module takes a record only where every reader reads it alike: one line that opens with `Output: `, 16 lowercase hexadecimal digits behind it, and a carriage return only directly ahead of a line feed. It reads the record as bytes and decodes the digits of that one line alone, so bytes outside UTF-8 on another line pass it. The word `unnamed-outputs`, whose answer the sweep of `crates/spdk-sys/regenerate.sh` removes, and the word `named-output`, to which `record` of `crates/spdk-sys/native/install.sh` gives its copy and the record it assembled, hold a record to that parse alone, so where `recorded` reads a record a writer took, it reads the output that record names. A record with bytes outside UTF-8 on another line passes both words, and `recorded`, which reads a record as UTF-8 text, ends with an error at it. `OUTPUT` of the envelope reader also ends a line at a lone carriage return and takes the first `Output: ` line with text of no white space, and `native_identity` takes every such line. `the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record` and `the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_apart` of `crates/spdk-sys/src/select_tests.rs` give `recorded` and the sweep the same records, and the second states for each record what `recorded` answers. |
@@ -3722,7 +3729,7 @@ flags, the rule the Kani judge holds the tracked names to, it prints one line th
 its escapes and exits 1; it exits 3 where a directory cannot be listed. The Kani lane starts it ahead
 of its listing.
 The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
-`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists forty-seven
+`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists fifty-two
 tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for
 every listed case and no further line of a case, in any outcome, or line that starts with `body ran `.
 It holds a listed name to the form of a test's path, two or more words of ASCII
@@ -3816,7 +3823,7 @@ status and leaves `EVIDENCE` as it stands.
 | 1 | `lane-read check-record`: the same | `cargo check reported N kestrike library artifacts` on standard error |
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
-| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not forty-seven`, or `MOUNT_CASE lists 1 case that mounts, not forty-seven` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
+| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not fifty-two`, or `MOUNT_CASE lists 1 case that mounts, not fifty-two` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
 | 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, a relative `PATH`, a `NAME` that is no single entry's name, or a system other than Linux, is one line on standard error behind `lane-read: ` and nothing on standard output |
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |
@@ -4838,7 +4845,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | 6 | `measure-trace` | a checkout, the binary `kestrike-measure` and a bound in seconds | a new evidence directory of one run of `kestrike-measure measure` under trace |
 | 7 | `measure-judge` | a workload file and a samples file; `fio` and `fio-shape` read an fio output and its receipt | the `MEASURE` lines of a judged run; `fio-run` writes the fio output and its receipt |
 | 8 | `measure-raw` | the cell's `KESTRIKE_CELL_` variables; it runs `measure-judge fio-run` and `measure-judge fio`; `sweep`, `point` and `condition` read a drive named by its serial | the record and the `MEASURE` lines of one raw measure of a cell; `sweep`, `point` and `condition` write the record of a raw drive |
-| 9 | `measure-raw-pair` | a workload file and the raw samples files of the volume and of the wire | the `MEASURE` lines of the kind's raw pair; `--record` writes its record |
+| 9 | `measure-raw-pair` | a workload file and the raw samples files of the volume and of the wire; `lines` also reads the reference file | the `MEASURE` lines of the kind's raw pair; `--record` writes its record |
 | 10 | `measure-drive` | `plan` reads a workload file; `dry` reads a plan and a tape | the measuring driver's plan; `dry` writes the samples file of a run on the stand-in |
 | 11 | `measure-pair` | a workload file and the samples file of the measuring driver or of the hit gate | the `MEASURE` lines of a judged pair; `--record` writes its record |
 
@@ -4894,8 +4901,9 @@ difference inside the limit as well.
 ## The raw drive words
 
 `measure-raw` without a word is sized by a workload file and stays the raw side of the sealed rows.
-Three words of the same tool are sized by the drive. Each destroys the data of the drive it names, and
-`bash scripts/tool.sh measure-raw WORD --help` states its flags, refusals and exit codes.
+Three words of the same tool are sized by the drive. A sweep, a condition and a point that writes
+destroy the data of the drive they name; a point of random reads without `--condition` writes
+nothing. `bash scripts/tool.sh measure-raw WORD --help` states its flags, refusals and exit codes.
 
 | Word | What it does |
 | --- | --- |
@@ -4911,10 +4919,20 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
-  one namespace. It serves drives of one path. On the kernel's road it needs read and write access to
-  the drive's node, and to read the record's directory, and no other right.
+  one namespace. It serves drives of one path, and it refuses a zoned drive, whose `queue/zoned`
+  reads another word than `none`. On the kernel's road it needs read and write access to the
+  drive's node, and to read the record's directory, and no other right. Its `flock` lies on the
+  node that `--drive` named, so a program that takes its lock on another node of the same drive
+  does not see it. On that road fio inherits the command's exclusive open of each drive and its
+  lock, so a fio that a killed command left keeps the drive held to its own end: a mount and a
+  second command are refused until then.
 - `--fio` names fio itself. A stop ends the one process that the command started, and no program
-  that a launcher started behind it.
+  that a launcher started behind it. The command holds that program open and starts it by the
+  descriptor; a rewrite of the file in place is not covered. fio counts the processors online by
+  its own C library, and the command by the kernel's list.
+- A signal that was ignored when the command started stays ignored, as SIGHUP is under `nohup`.
+  `--limit-s` bounds the waits and the runs of fio; the making of the record, its first sync and
+  its write stand outside it.
 - Read a climb's `ceiling` alone. It is the rate of the rung that a climb ended on, run once more
   behind the doublings that raised nothing. `best_rung` can stand above it, since a drive can serve
   a burst to the first load that asks for more than it holds. A burst that outlasts the repeat still
@@ -4929,37 +4947,63 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   the two that name processors give the sweep more of them, on device queues of both parities.
   `drive` says that more depth and more queues raised nothing; a limit that the host sets on the
   drive reads the same.
+- A climb ends behind one flat doubling of the depth and one of the queues where the doubled count
+  stands on device queues of both parities and on a queue more. Else the count doubles again, and
+  the climb ends behind two flat doublings one after the other, once a further queue of the list
+  was tried or where the list has none. A list whose queues all have one parity can leave a further
+  queue untried. A doubling of the queues is flat where it reads under 2 percent above the doubling
+  ahead of it, and the first under 2 percent above the rung that it doubles.
 - With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws
   the sizes of that workload; `split` of the record lists them with their percents.
   `payload_bytes_per_s` is then an estimate by the mix asked. On the kernel's road a point at `--rate`
   runs each size as a job of its own on the same processors: `parts` holds the rates and the
-  percentiles of each, and the payload follows from what each moved.
+  percentiles of each, and the payload follows from what each moved. Figures by size stand where
+  the point is split so; one job that draws the sizes has one entry in `parts`. `region_bytes` is
+  the least region of the point's jobs where each size has a job of its own. The rates of a rung
+  rest on one time, the milliseconds of its longest queue.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
   record of a point reads `as-found`, and no ceiling and no share is read from such a record.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
-  blocks.
+  blocks. Under `sustained` the starts of the last five runs of overwrites span five minutes or
+  more, and `window_s` states how many seconds. Those overwrites run 1,800 s at the least for a
+  point or a condition and 2,550 s for a sweep, which overwrites again for five runs ahead of each
+  of its two loads that write. A `--limit-s` under that is refused ahead of the first write, and
+  so is a command that has fewer seconds left once it holds its drives' locks.
 - On the kernel's road the command refuses a drive that another program used while fio ran or
   between two of its runs. The check sees the kernel's counts of completed requests and flushes, and
   the requests in flight at its end. fio's own count holds what it read and wrote on every disk, so
   foreign reads up to that many can pass in any run, and foreign writes in a run that writes. An
   NVMe command handed to the drive past the kernel's queue is in no count.
+- Behind each run of fio on the kernel's road the command reads again the map of processors to
+  device queues, the processors online and its own list of processors, and refuses a run behind
+  which one of them differs. A map that changes and returns between two of these reads is not seen.
 - A local disk can serve a burst above the rate it holds to the first load behind a pause. A point
   that is to read the held rate runs behind a load that spent the burst.
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
   `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the
-  condition asked. `steps` holds each step of the condition that was taken; one that was refused or
-  cut can have changed the drive too and is not there, but for a step of overwrites, which holds its
-  finished runs. A rung or a point holds its rates, the count of requests and the milliseconds
-  behind them, the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a
-  queue's mean share of its processor, which can read up to 105; `parts` holds the rates, the counts
-  and the percentiles of each size with fio's own depth levels. On the kernel's road a rung of N
-  queues ran on the first N of its drive's `processor_queues`, which pairs each processor with its
-  device queue. Each queue has a part of `region_bytes`. `device_in_flight` is a bound worked out
-  from the queue's entries and no reading. `exit` is 1 and `refusal` holds the cause where the
-  command ended early or a climb is unsettled.
+  condition asked. A line of another form leaves no record, and no more does a refusal ahead of the
+  record's making: of the drive, the shape, fio's file or the record's place. A later refusal, as
+  of fio's release, leaves a record with exit 1. `steps` holds each step of the condition that was
+  taken; one that was refused or cut can have changed the drive too and is not there, but for a
+  step of overwrites, which holds its finished runs. A rung or a point holds its rates, the count
+  of requests and the milliseconds behind them, the p50, p90 and p99 of the reads and of the writes
+  from ahead of the submit, and a queue's mean share of its processor as fio states it: 105 is a
+  bound that the command asks of fio's figure, and the record states the figure. `parts` holds the
+  rates, the counts and the percentiles of each size with depth levels: fio states the levels of
+  each queue, and their mean over the queues, weighted by the requests that each issued, is this
+  command's. On the kernel's road a rung of N queues ran on the first N of its drive's
+  `processor_queues`, which pairs each processor with its device queue. Each queue ran over
+  `region_bytes`; where each size has a job of its own, a job ran over its queue's part in whole
+  requests of its size, and `region_bytes` is the least of these regions. `queue_entries` of a
+  drive are the entries of one device queue. `device_commands` is the commands that the device
+  queues of the rung hold together, one fewer than its entries for each. `device_in_flight` is a
+  bound worked out from these and no reading. It counts whole requests: commands of one request
+  more can be at the device, and it can be 0 while one request works, where that request takes
+  more commands than a queue holds. Both read null on the road through SPDK.
+  `exit` is 1 and `refusal` holds the cause where the command ended early or a climb is unsettled.
 
 ### The road through SPDK
 
@@ -5221,6 +5265,224 @@ who owns the state directories. It starts no owner, and no program of the reposi
   `fills_in_flight` and `journal` agree and `instance_type` is not null. `edges` and `whole` do different work on the owner's thread.
   `unstated` agrees with no word, itself among them: read the build's source for what it did. The record states
   no condition of the drives, so the caller holds it alike.
+
+## The tool measure-raw-pair
+
+```sh
+bash scripts/tool.sh measure-raw-pair plan --workload FILE
+bash scripts/tool.sh measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE \
+  [--record FILE] --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME
+```
+
+The tool serves a device kind's ceiling run: three ignored cases of the cache crate's test build time the
+workload's objects on the host pair with no cache code between, and the tool turns their two files into
+the kind's seven `MEASURE` lines.
+`storage::device::spdk::hardware_tests::raw_volume::the_raw_volume_is_timed` reads and writes the objects
+on the bound volume through the SPDK driver;
+`net::host_pair_tests::raw_wire::the_owner_answers_prepared_datagrams` and
+`net::host_pair_tests::raw_wire::the_client_times_prepared_datagrams` send each object's datagrams
+between the pair's dataplane ports from prepared buffers. Each module's text states its inputs and its
+rules. The measurement cell starts the cases by their exact names from a release test build.
+
+`plan` prints the figures of the workload file that the cases run by, which the raw volume case and the
+wire's pinger read from the file `KESTRIKE_RAW_PLAN` names: one line each for `object_bytes`,
+`metadata_bytes`, `population_objects`, `volume_gib`, `concurrency`, `steady_s`, `saturation_s` and
+`raw_flush`, the name and its values separated by single spaces. The word exits 0 once the plan is
+written whole, 1 for a workload file that is unread or refused, with standard output empty, 2 for a usage
+fault, a target other than 64-bit Linux on x86-64 or aarch64 or a SIGXFSZ that cannot be caught, and 3
+where the duplication of standard output or a write returns an error, where the two standard streams are
+not compared, or where an offset of one regular file that both streams share is not read or not moved.
+`plan` and `lines` refuse, with exit 1, a workload file above one of the two ceilings that
+[The measurement road](#the-measurement-road) states. A workload whose open part, `requests_per_second` times
+`steady_s`, holds more than 33,554,432 rows is refused with exit 1: a part of a raw samples file holds no
+more. A workload whose tape holds more than 33,554,432 rows in a section is refused as well:
+`requests_per_second` times the longer of `steady_s` and `restart_span_s` in its open section, or
+`population_objects` in each of its two others. The tool holds the tape's text whole where it builds the
+tape again, and at that count the text of the rows is under 3 GB.
+
+`lines` reads the raw samples file of the volume and of the wire. It builds the tape of their seed again
+from the workload file, in memory, with the tape writer `measure-tape tape` prints by, and refuses a file
+unless:
+
+- each line is one JSON value with no white space around it, and an object's members stand in the form's
+  order;
+- its header names the workload's kind, its digest, one of its seeds and a commit of 40 lowercase
+  hexadecimal digits, both headers name one seed and one commit and state one patch set, the pair names
+  the commit and states the patch set of the one line of `--reference FILE`, and its `facts` follow the
+  derivation: the device's block is a power of two from 512 to 4,096 bytes, the longest command is a
+  multiple of 4,096 bytes of at most 256 KiB, and the commands of the longest object or the DATA
+  datagrams of each class are what the sizes give; its `facts` end with `plan_sha256` and `tape_sha256`,
+  the SHA-256 of the plan file's and of the tape file's bytes as the case read them, which equal the
+  SHA-256 of the plan `plan` prints for the workload and of the tape `measure-tape tape` prints for the
+  workload and the header's seed; ahead of those two its `facts` state `install_patches` and
+  `commit_patches`, each 64 lowercase hexadecimal digits, and the two are one digest; no wire's file is
+  one of a workload with an object of more than 64 DATA datagrams, and no volume's file one whose longest
+  object takes more than 255 commands at the stated block and transfer; no volume's file is one of a
+  workload whose `raw_flush` is true or whose span is above 95 GiB; and no volume's file is one whose
+  `concurrency` objects of the longest class take, at the stated block and transfer, more commands than
+  the queue the raw volume case asks its driver for, 4 for each object of the concurrency and 64 at
+  least;
+- its `open` part holds the open section's first `rate * steady_s` rows, or of them the rows of a key of
+  the population alone in a volume's file whose header states `reads_only`, with their offsets,
+  operations and classes, a key of the population as a read or a hit and a key at or above the
+  population as a write or a fill, and no more rows in flight than 1,024 on the wire, a pinger's slots,
+  and than the commands of that queue on the volume, where a row takes a command or more: a row of the
+  volume's open part starts only where the commands of its class at the stated block and transfer, and
+  one command for each row in flight, are no more than the commands of that queue;
+- its rate parts hold the depths 1 and `concurrency`, span `saturation_s` or longer, and hold their
+  section's classes in order, the saturation section's for reads and hits and the load section's for
+  writes and fills, and each row of a rate part is intended at its own start;
+- the rows of a part stand in the order they started, and a rate part holds at most its depth of rows in
+  flight, a row from its start up to its end, and at most its depth of rows that end at or behind
+  `saturation_s`, with no row started behind the first such end, since a raw case starts a row only on a
+  turn that begins inside `saturation_s`; a rate part of the volume whose last row starts at or behind
+  `saturation_s` holds exactly its depth of rows that end there, since the raw volume case's turn that
+  starts a row leaves the depth in flight ahead of its one pick of completions; a rate part of the volume
+  that holds a row holds its depth of rows or more, none of them ended ahead of the start of the
+  depth-th, since the raw volume case starts the depth's rows ahead of the part's first pick of
+  completions, and the wire's parts are held from above alone;
+- a rate part holds fewer rows than the storage its raw case reserves for a part, since a case ends a
+  rate part that filled it: 300,000 rows for each second of `saturation_s` and 33,554,432 at the most, or
+  the open part's rows where those are more, or, on the volume, the commands of the queue where those are
+  more;
+- a row of the wire is `ok` where it ends less than a second behind its start and `lost` from a second
+  on, and a row of either file ends at most 4,294,967,295 microseconds behind its start;
+- a volume's file holds the lines of the arm that its `facts` name between `large_commands` and the two
+  patch sets, and of no other: under `held_read_offset_bytes`, the byte at the end of the workload's
+  span, one line of the held reads by outcome, one or more, behind the open part; under `reads_only` the
+  parts `open`, `read-1` and `read` alone; and under neither member, the default run's, no such line and
+  all five parts;
+- a volume's file holds the raw volume case's two readings of the volume's statistics page at every part,
+  the open reading's lines ahead of the part's opening line and the close reading's behind its closing
+  line, or a page line at none; each such line stands in its form, its stamps in the case's order and its
+  readings and looks in an order the case can write, no reading holds the state `lost`, and a returned
+  page's sequence number rises above that of the returned page before it by more than the count of the
+  failed readings between the two; a wire's file holds no page line;
+- each of the two lines of a rate part of the wire's file, its opening line and its closing line, holds
+  behind its stamp the member `counters`, an object of `client` and `owner`, each port's five allowance
+  counts or `null`, and no line of the open part or of the volume's file holds it;
+- it meets each further rule of its form: this list names by subject what `lines` holds a file to and is
+  not whole. The module text of `raw.rs` states what an accepted file holds, and `Opened::open` and
+  `Opened::read` refuse a file at the first line that differs from it, an empty file, an open part of
+  another depth than 0 and a line behind the last part among them; `samples` of `command.rs` refuses a
+  path that names no regular file.
+
+A refusal inside a samples file names its path and its line and gives one sentence; a word it quotes from
+the file is printed escaped. That the span fits the device, and that the queue the driver granted, which
+can be shorter than the one the case asks for, holds the objects, stays the raw volume case's rule: the
+header names neither. That a rate part kept its depth of rows in flight over its first `saturation_s`
+stays its raw case's rule as well: of the volume's the reader holds the first rows and the last alone. A
+file that is not opened names its path and the error. Two headers of two seeds, of two commits or of two
+patch sets name both paths and both values, and a pair that names another commit or states another patch
+set than the reference names both paths, what they state and the reference's commit and digest. A
+workload refused for its open part's rows names the workload file. A line holds at most 4,096 bytes ahead
+of its line feed and a part at most 33,554,432 rows, the count both raw cases hold a part to; a file
+above either is refused. The reader holds the tape's text whole while it reads it, about 30 bytes a row,
+since the tape's digest is taken of all of it. `lines` then prints one line for each of the seven rows
+that has a value:
+
+- `hit-latency-p50`, `-p90`, `-p99`: the nearest-rank quantile, over the volume's counting reads of the
+  `open` part, of each read's latency plus the wire's median of the counting hits of the same class.
+  `hit-latency-large-p99`: the same over the large object's reads, with one median over the hits of every
+  class of its body size. `fill-latency-p99`: the same over the writes, with the fills' median by class.
+  `low` and `high` are the sums at the ranks of the 95 percent interval. A latency runs from a row's
+  intended send to its end. A latency row whose figure takes a class's median transport prints no line
+  where a class with a counting raw read or write has no counting raw transport of that operation. The
+  bound on a latency line holds in every `characterization` run: a raw read, a raw write or a raw
+  transport exchange that did not end well counts for no figure, and a latency row prints no line where
+  more than one in a thousand of the operations it expects, of the device or of the transport, ended
+  otherwise. One sentence on standard error names the line with the class and both counts, or with each
+  side's count that ended otherwise and its count read.
+- `hit-throughput` and `fill-throughput`: the smaller of the volume's and the wire's body bytes a second
+  in the rate part at depth `concurrency`, with `low` and `high` the least and greatest of ten equal
+  parts. All three figures come from the file whose part counts fewer bytes, and from the volume's where
+  both count the same. Each of the three prints as the smaller of that figure and the row's cap, the body
+  bytes a second that the client class's sustained rate, `--sustained-bits-per-s`, carries in the row's
+  direction, and one sentence on standard error names a row with a figure above it. A rate and its ten
+  parts are taken over a rate part's first `saturation_s`, the span in which the turns begin on which the
+  raw cases start the part's rows: a row that ends at or behind that span's end counts for no rate. The
+  volume's case holds the part at its depth there; on the wire the depth is a target and an upper bound
+  that the pinger refills toward. The bound on a throughput line holds by record size for each raw rate
+  part a throughput row reads, the volume's and the wire's at depth `concurrency`: where a record size of
+  positive weight has no row that started inside that span, or more than one in a thousand of the rows of
+  one record size that started inside it ended otherwise, the row prints no line, and one sentence on
+  standard error names the file and the part with, for each record size, the count that ended otherwise
+  and the count that started there. A record size is a body size: the classes that hold one body size are
+  taken together. Above a `saturation_s` of 111 the 33,554,432 rows of a part, and not the raw cases'
+  reserve of 300,000 rows a second, bound the rate a part can hold: 33,554,432 rows divided by
+  `saturation_s`.
+
+A row whose outcome is not `ok` counts for no line, and one sentence for each file on standard error
+counts such rows by part. A line has no value, and one sentence on standard error names the cause in its
+place, where a class the line counts on the volume has no counting row on the wire, where more than one
+in a thousand of its operations on a side ended otherwise, where the volume's counting rows of the line
+are too few for a value with both ranks of the interval, where a rate part at depth `concurrency` does
+not hold the bound by record size, where the lost exchanges of the wire's part `hit` or `fill` held more
+than 0.05 of its slot time, its depth times its `saturation_s`, a lost row holding 1,000,000 microseconds
+from its start, cut at the span's end, where the line is `fill-throughput` and the volume's file is of a
+run that wrote nothing, or where a part at depth `concurrency` holds no counting row that ends inside its
+`saturation_s`. Exit 0 says that each line with a value is written whole, and not that seven lines are.
+`--record FILE` creates, with the mode 0644 at the most, one JSON object with both headers and, for each
+part and each operation of the part, the counts by outcome, the median, p90 and p99 and the rate of a
+rate part, `null` where no row counts; for the open part's reads and hits the large object's counts,
+median and p99; for each operation of either file's open part each class's counts, median, p90 and p99,
+of the device and of the transport; for either file's open part, under `lag_us`, the largest start of a
+row behind its intended send in microseconds, the device's and the transport's apart; for the open part
+of a volume's run that held a read, under `held_read`, the held reads by outcome; for each rate part of
+the wire, under `lost_share`, the share of its slot time that its lost exchanges held, and under
+`counters`, `tenths_bytes_per_s`, `cap_bytes_per_s`, `regime` and `reasons` the two snapshots of both
+ports' allowance counters as `begin` and `end` with, beside them inside `counters`, each count's rise
+between the two as `differences`, the ten tenth rates of the part's first `saturation_s`, the cap of the
+part's direction, the part's word, `baseline` or `peak`, or `null`, and each reason for which it names
+none; for each part of the volume, under `page_open` and
+`page_close`, its two readings of the statistics page and, under `page_look`, the case's look where the
+part holds one, with `page_lines` beside the header of a volume's file whose failed page lines hold no
+state; under `allowance` the four values as given and, for hits and for fills, the cap, the peak's term
+and the threshold in body bytes a second; under `paired`, for each of the five latency rows, the
+nearest-rank figure at the row's quantile over the sums of the volume's and the wire's latency at one
+tape position, with the count of the positions paired and of those left out, beside `by`, the word
+`tape-position` for the pairing's rule, and `unpaired`, which is `null` where the volume's open part
+holds as many rows as its run holds positions and names both counts otherwise; and as its last member,
+under `reference`, the reference's commit and patch set. It holds the terms of the lines and no line's
+`low` and `high` as such: the least and the greatest of a wire part's ten tenths are the `low` and the
+`high`, ahead of the cap, of a throughput line that the wire's part gives. It holds none of the counts by
+record size that the bound on a throughput line reads.
+
+The tool exits 0 once its output is written whole, 1 for an input that is unread or refused, for a
+reservation that finds no memory and for a record that is not created, a path that holds an entry among
+the causes, with standard output empty, 2 for a usage fault, a target other than 64-bit Linux on x86-64
+or aarch64 or a SIGXFSZ that cannot be caught, and 3 where the duplication of standard output, a write of
+the plan, of the lines or of the record, or the record's sync returns an error, where the two standard
+streams are not compared, or where an offset of one regular file that both streams share is not read or
+not moved. The record is made only with `--record` and is written and synced ahead of the lines, so at
+exit 3 FILE can stand, whole or in part, and a second run takes another path.
+
+The lines show that the two files follow the workload's tape and what the derivation gives for their
+rows. The tool reads no device and no clock: that the cases ran on the pair, from the commit both headers
+name, is the cell's record. `lines` reads no verdict of a raw case either, and a samples file holds no
+mark of whether its case passed. A raw case writes its samples file under the path it is given with the
+suffix `.pending` and gives the file that path as its last act, behind every check of its verdict, by a
+link that replaces no entry. So a file appears at the path a case was given only behind a verdict that
+passed, on the wire the pinger's, and a file under the suffix is the file of a run that failed or has not
+ended: `lines` refuses a `--volume` or `--wire` path whose file name ends in `.pending`, with exit 1, by
+the path's file name alone. A file at the path a case was given is no proof that its case passed: the
+case's exit status is the verdict, since a case that fails or is stopped while it settles the name can
+leave the file there, and `lines` is given the files of cases that exited 0. That the wire's responder
+passed as well is read from the responder's own status. The measure rests on `raw_volume.rs`,
+`raw_wire.rs`, each file of `crates/kestrike-tools/src/tools/measure_raw_pair/` whose name does not end
+in `_tests.rs` and the files of the tools crate that those files name, files of the measurement library
+`crates/kestrike-tools/src/measure/` among them; a workload file that lists them under `inputs` seals
+them, and a change to one of them behind that seal breaks it.
+
+The cases of `cargo test -p kestrike-tools --lib -- tools::measure_raw_pair::` make both files from the
+tape of a small workload whose p99 rows each count 368 rows or more, compare each of the seven lines with
+the figure computed by hand from the fixture's layout, and refuse a file that differs from the tape in
+one offset, one operation, one class or one count, or that lacks a part. `cargo test -p kestrike-tools
+--test tools -- measure_raw_pair::` starts the built tool and holds the exit statuses 0, 1, 2 and 3 of
+`plan` with what a run writes, and of `lines` a usage fault, a samples file and a reference that are
+unread or refused, the seven lines of an accepted pair where a file size limit stops the sentences on
+standard error and where one file stands under both streams, and exit 3 with no line where that limit
+stops the record; the library's cases hold what `lines` writes for accepted files.
 
 ## The tool measure-drive
 

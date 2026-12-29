@@ -23,6 +23,8 @@ pub enum Parameter {
     ReportPeriod,
 }
 
+pub(crate) const PAIR_CAP_MIN: usize = 3;
+
 /// Why the bounds were refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BoundsError {

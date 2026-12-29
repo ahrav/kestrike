@@ -1,6 +1,6 @@
 use std::io;
 
-use super::super::hosted::{Record, Unread, file_fault};
+use super::super::hosted::{Record, Unread};
 use super::*;
 use crate::bind::{MappingsError, Misplaced, STAND_IN_READ};
 
@@ -33,9 +33,9 @@ fn a_reopen_that_cannot_be_verified_is_named_as_its_cause() {
     assert_eq!(record.as_deref(), Some("the end record is no regular file"));
 
     let (error, said) = unverified("mappings");
-    let file = file_fault(&MappingsError::Io(error));
+    let file = MappingsError::Io(error).to_string();
     assert_eq!(file, format!("the file cannot be read: {said}"));
-    let file = file_fault(&MappingsError::Io(plain));
+    let file = MappingsError::Io(plain).to_string();
     assert_eq!(
         file,
         "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"

@@ -66,7 +66,8 @@ const RECEIPT_MEMBERS: [&str; 5] = [
 ];
 
 const STAND_IN: &str = r#"#!/bin/bash
-dir=${0%/*}
+dir=$(readlink -f "$0")
+dir=${dir%/*}
 if [ "$1" = --version ]; then
   echo asked >> "$dir/asked"
   readlink /proc/self/cwd > "$dir/asked.cwd"
