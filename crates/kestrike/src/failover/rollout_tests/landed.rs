@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 13), (13, 13)),
-    ("Report", (9, 12), (12, 12)),
+    ("Link", (10, 14), (13, 13)),
+    ("Report", (9, 13), (12, 12)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 2), (0, 0)),
+    ("SuffixRun", (0, 2), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -69,8 +69,8 @@ const TABLE: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 14), (13, 13)),
-    ("Report", (9, 13), (12, 12)),
+    ("Link", (10, 15), (15, 15)),
+    ("Report", (9, 14), (14, 14)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -165,7 +165,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 35] = [
+const BREAKS: [Break; 37] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -512,6 +512,36 @@ const BREAKS: [Break; 35] = [
             road: GRADE_ROAD,
         },
     },
+    Break {
+        family: "Link",
+        change: "geometry-mismatch-check-label",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (10, 14),
+                writes: (13, 13),
+            },
+            after: Versions {
+                reads: (10, 15),
+                writes: (15, 15),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "geometry-mismatch-check-label",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (9, 13),
+                writes: (12, 12),
+            },
+            after: Versions {
+                reads: (9, 14),
+                writes: (14, 14),
+            },
+            work: "format-step-migrations",
+        },
+    },
 ];
 
 fn named(name: &str) -> Option<Family> {
@@ -669,21 +699,18 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     };
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
-    assert_eq!(
-        current.versions(link),
-        reads(written - 3, written + 1, written)
-    );
-    assert_eq!(current.versions(report), reads(9, 13, 12));
+    assert_eq!(current.versions(link), reads(written - 5, written, written));
+    assert_eq!(current.versions(report), reads(9, 14, 14));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let one_form = with(Versions::one(written - 3), Versions::one(9));
-    let readers = with(Versions::one(written - 3), reads(9, 10, 9));
+    let one_form = with(Versions::one(written - 5), Versions::one(9));
+    let readers = with(Versions::one(written - 5), reads(9, 10, 9));
     let writers = with(
-        reads(written - 3, written - 2, written - 2),
+        reads(written - 5, written - 4, written - 4),
         reads(9, 10, 10),
     );
     for (present, target, rollback) in [
@@ -705,7 +732,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
             Err(FormatRefusal::TargetReads(report))
         );
     }
-    for earlier in [Versions::one(written - 3), writers.versions(link)] {
+    for earlier in [Versions::one(written - 5), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
         assert_eq!(compatible(&level, &current, false), Ok(()));
         assert_eq!(compatible(&current, &level, true), Ok(()));
@@ -720,7 +747,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
             "a rollback onto this build, under the earlier build's agent"
         );
     }
-    let apart = with(Versions::one(written + 2), current.versions(report));
+    let apart = with(Versions::one(written + 1), current.versions(report));
     let neither = FormatRefusal::PresentReads(link);
     assert_eq!(compatible(&current, &apart, false), Err(neither));
     assert_eq!(compatible(&apart, &current, false), Err(neither));

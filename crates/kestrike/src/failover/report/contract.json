@@ -1,5 +1,5 @@
 {
-  "schema": 12,
+  "schema": 14,
   "key": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
   "report_key": "2d7e523074b34e4af4fcb79b6af0b493ed046bc5b3e38a88fe6984bf84470ca6",
   "report_key_derivation": "HMAC-SHA256 under the host key over the ASCII bytes \"ebs-host-report-key\"; readers hold the report key, and the tag is HMAC-SHA256 under it over \"ebs-host-report1\" and the body",
@@ -1043,7 +1043,8 @@
       "release",
       "retention",
       "unfenced",
-      "window"
+      "window",
+      "geometry-mismatch"
     ],
     "recovery.next": [
       "flip",
@@ -1289,7 +1290,7 @@
     "writer.host"
   ],
   "units": {
-    "schema": "report schema version; schema 12 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and every unit, rate window and counter reset point below; a label joins a table only with a new version; a production build's first sealed report freezes the rest, and after that a change to any of it takes a new version; a reader of this build also accepts a schema-9, a schema-10 and a schema-11 report, each of which it reads under the layout and the label tables of its schema: schema 9 with 15 exit labels, 48 recovery checks, 8 end labels and 18 withdrawal labels, schema 10 with 16 exit labels and 18 withdrawal labels, and schema 11 with 16 exit labels, the other label tables of schema 12 and no entries.missed, entries.evicted or entries.reports_late, each of which reads null there; it refuses the whole report of a host for an entry whose label code lies past those tables, whichever build sealed it",
+    "schema": "report schema version; schema 14 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and every unit, rate window and counter reset point below; a label joins a table only with a new version; a production build's first sealed report freezes the rest, and after that a change to any of it takes a new version; a reader of this build also accepts a schema-9, a schema-10 and a schema-11 report, each of which it reads under the layout and the label tables of its schema: schema 9 with 15 exit labels, 48 recovery checks, 8 end labels and 18 withdrawal labels, schema 10 with 16 exit labels and 18 withdrawal labels, and schema 11 with 16 exit labels, the other label tables of schema 12 and no entries.missed, entries.evicted or entries.reports_late, each of which reads null there; it refuses the whole report of a host for an entry whose label code lies past those tables, whichever build sealed it",
     "writer.host": "fleet host identifier",
     "writer.boot": "16-byte nonce, hex, drawn when the writer starts; a new value restarts the sequence and every count whose reset identity is writer.boot",
     "sequence": "reports this writer boot sealed, counting from 1",
@@ -1358,7 +1359,7 @@
     "entries.clock_class": "label: the class of the recovery clock's reason for the refusal, present exactly beside entries.load_cause clock: missing-input for an absent or short segment, an unreadable disruption marker and a trusted reading with no monotonic sample ahead of it; writer-order for a provider that cannot vouch for its writer's store order; contract for a reading wider than the local maximum uncertainty or with reversed bounds and for a root clock contract that fails to decode or names another scale; other for every other cause the provider gives, a backward step and an overflow; bit 7 of the flags byte with the cause's bits 3 and 4",
     "entries.recovery.kind": "label: the sequence the last recovery attempt ran, or, for a restart or a fresh acquisition that the incarnation refused ahead of its sequence over a shard record of single reach, the one its role names; lineage is a restart that ran the lineage arm against a recorded holder of another host: the restart completed through the arm, or the arm refused it at its full-table check, its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable, so the kind alone does not say that the arm preempted the predecessor; the entry's outcome and check say how far the arm got: a completed attempt reached its fencing boundary through the arm, after its preempt, and a refused one reads check recorded-holder and stopped inside the arm before that boundary; any other refusal inside the arm, a Report #2 refused on what it shows included, keeps kind restart; kind takeover beside role unrecorded, check local and no tenure is the waiting process's own check of its host-local record and names no attempt, as entries.recovery.check states",
     "entries.recovery.outcome": "label: where the last recovery attempt stands",
-    "entries.recovery.check": "label: the check that refused the last recovery attempt, one label per top-level check of the restart, takeover and fresh sequences, a check name they share reading as one label; an entry of phase standby whose role reads unrecorded beside kind takeover, outcome refused, check local and next stop, with no tenure, no attempts and no age_us, states the waiting process's own check of its host-local record on the third view period in a row that refused and after, the check a takeover runs as its second step, and names no attempt",
+    "entries.recovery.check": "label: the check that refused the last recovery attempt, one label per top-level check of the restart, takeover and fresh sequences, a check name they share reading as one label; one value of the driver check reads a label of its own, geometry-mismatch: the attach refused for the recorded size, which it read otherwise from the live volume or refused in the record's own size lines ahead of its connect; an entry of phase standby whose role reads unrecorded beside kind takeover, outcome refused, check local and next stop, with no tenure, no attempts and no age_us, states the waiting process's own check of its host-local record on the third view period in a row that refused and after, the check a takeover runs as its second step, and names no attempt",
     "entries.recovery.next": "label: the step after a refused recovery attempt, as the attempt's own sequence names it, and stop for one refused ahead of its sequence: flip request, hold with the volume retained, same-host restart or stop; the owner process's exit after the refusal is entries.ended, a separate classification that parks or deposes some refusals whose sequence holds or restarts",
     "entries.recovery.store": "label: the class of the store error the refusing check carries",
     "entries.recovery.attempts": "recovery attempts of the entry's volume since the writer boot; a volume with no attempt reads 0 with no kind",

@@ -1945,18 +1945,24 @@ pub(crate) fn row_fired_on_parts(
     fired_in(row, "zones", &steps)
 }
 
+/// The contract view of a report that holds `entry` alone, sealed as one report of host 1 and accepted; `who` names
+/// the judged row or case in the failure.
+pub(crate) fn view_of_entry(who: &str, entry: crate::failover::report::VolumeEntry) -> Value {
+    let inputs = accepted(who, &[report(entry)]);
+    let Input::Record { view, .. } = &inputs[0] else {
+        panic!("{who}: a report")
+    };
+    view.clone()
+}
+
 /// The value the shipped report row `id` reads from `entry`, sealed as one report of host 1 and accepted: the
 /// contract view's field at the row's signal, an entry signal, which the entry must hold.
 pub(crate) fn signal_on_entry(id: &str, entry: crate::failover::report::VolumeEntry) -> Value {
     let row = record_row(id, "report");
     in_scope(&row, "entries");
-    let (inputs, refused) = controls::sealed(&[report(entry)]);
-    assert_eq!(refused, [], "{id}: the report is accepted");
-    let Input::Record { view, .. } = &inputs[0] else {
-        panic!("{id}: a report")
-    };
+    let view = view_of_entry(id, entry);
     let entry = view["entries"].get(0).expect("the sealed entry");
-    field(view, entry, row["signal"].as_str().unwrap())
+    field(&view, entry, row["signal"].as_str().unwrap())
         .expect("the entry holds the signal")
         .clone()
 }
@@ -2683,7 +2689,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 13.into()
+            c["contracts"]["report"]["schema"] = 15.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();

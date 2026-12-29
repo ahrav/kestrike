@@ -807,7 +807,7 @@ fn device_rows() -> Vec<Case> {
         row.card.fault = Some(fault);
         row
     };
-    // DEVICE-FAILURE-HOLD: a host-local driver refusal and a device step that ends without success, with no
+    // DEVICE-FAILURE-HOLD: a driver refusal and a device step that ends without success, with no
     // completion, a generic status or a deposing one, show no volume loss. Each refuses with no flip and names the
     // step-1 target as the recovery hint.
     let hold = |mut row: Case| {
@@ -829,6 +829,14 @@ fn device_rows() -> Vec<Case> {
         hold(with(
             case("kernel binding", 1, Check::Driver(Driver::KernelBinding)),
             Fault::Start(Driver::KernelBinding),
+        )),
+        hold(with(
+            case(
+                "a size other than the recorded one",
+                1,
+                Check::Driver(Driver::GeometryMismatch),
+            ),
+            Fault::Start(Driver::GeometryMismatch),
         )),
         first(hold(with(
             case(
@@ -1351,6 +1359,18 @@ fn refuse_at_each_check() {
     refuses_every_row(|client, local, card| restart().run(client, local, card));
 }
 
+/// The attach's size error is a driver condition of its own, where a failed connect names none. Every sequence
+/// reads a start's attach error through `Driver::of_attach`, so the value reaches the single-reach sequences as
+/// it reaches the restart and the takeover; a start that told the size error apart in one sequence alone would
+/// leave this reading `None`.
+#[test]
+fn the_attach_s_size_error_is_a_driver_condition_of_its_own() {
+    use crate::storage::SpdkAttachError;
+    let conditions = [SpdkAttachError::Geometry, SpdkAttachError::Connect]
+        .map(|error| Driver::of_attach(&error));
+    assert_eq!(conditions, [Some(Driver::GeometryMismatch), None]);
+}
+
 /// The negative control "a device command after the refusal": a restart that refuses as the production sequence
 /// does and then waits for the device once more leaves one command past the row's issued prefix, so the witness
 /// rejects it at its first row.
@@ -1502,6 +1522,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Driver(Driver::LiveQueues),
         Check::Driver(Driver::KernelBinding),
         Check::Driver(Driver::StaleRecord),
+        Check::Driver(Driver::GeometryMismatch),
         Check::Bump(StoreError::Unavailable),
         Check::Bump(StoreError::Unknown),
         Check::Bump(StoreError::Refused(Refusal::Condition)),
