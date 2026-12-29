@@ -2027,6 +2027,57 @@ struct Owing {
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
 /// tenure ended. The tenure serves no request, and a capture pass's helpers run on the test thread, so the pass
 /// takes the same turns in every run.
+fn lines_of(early: bool) -> (Vec<String>, String) {
+    let serve = || staged(|mut stage| lines_on(&mut stage, early));
+    crate::host::serve::tests::inline(serve)
+}
+
+fn lines_on(stage: &mut Stage<'_>, early: bool) -> (Vec<String>, String) {
+    let mut duties = linked_duties(stage, leaked());
+    let storage = stage.storage;
+    let open = || storage.with_suffix(|log| log.is_open()) == Ok(true);
+    let (written, mut get, mut left) = (Cell::new(false), None, 8);
+    let mut opened = None;
+    let (served, record) = stage.serve_until(
+        |rounds, _, stop| {
+            written.set(!rounds.lines().is_empty());
+            let active = rounds.client.borrow().state() == SessionState::Active;
+            if get.is_none() && active && open() == early {
+                get = Some(rounds.get(1));
+            }
+            left -= u32::from(written.get() && open());
+            stop.store(left == 0, Ordering::Release);
+        },
+        |owner, now| {
+            let exit = (early || written.get()).then(|| duties.turn(owner, now));
+            if opened.is_none() && open() {
+                let (g, a) = owner.authority_report().tenure;
+                opened = Some(format!("fills-open g {} a {} at {now}", g.get(), a.get()));
+            }
+            exit.flatten()
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    let lines = record.lines().map(str::to_owned).collect();
+    (lines, opened.expect("the log opened"))
+}
+
+#[test]
+fn a_recovery_line_that_names_a_hold_is_followed_by_one_line_at_the_turn_that_ends_it() {
+    let (lines, opened) = lines_of(false);
+    let [recovery, open] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(recovery.contains(" until-log-opens "), "{recovery}");
+    assert_eq!(*open, opened);
+
+    let (lines, _) = lines_of(true);
+    let [recovery] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(recovery.contains(" fills-held 0 none "), "{recovery}");
+}
+
 fn owing(refused: Refused, policy: Option<crate::storage::CapturePolicy>, limit: usize) -> Owing {
     let volume = refusing_volume(refused);
     let serve = || staged_over(volume, |stage| owed_on(stage, policy, limit));
