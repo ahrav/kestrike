@@ -498,7 +498,7 @@
              "memory: &|| host.available_memory().map_err(|error| error.to_string()),": 1,
              "(self.entered)(": 1,
              "let made = OwnerBudgets::enter(host, locks, owner, budgets, &seating);": 1,
-             "bind: &bound,": 1,
+             "bind: &bound,": 2,
              "let locks = Path::new(DEVICE_LOCKS);": 1}},
   {"case": "a_committed_activation_holds_the_owners_heap_budgets_to_each_host_s_memory",
    "document": "crates/kestrike/src/bind/host.rs",

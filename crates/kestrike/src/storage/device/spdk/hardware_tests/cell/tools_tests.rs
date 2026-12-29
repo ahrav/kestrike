@@ -3147,7 +3147,7 @@ fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the
     assert_eq!(naming(&["println", "!"]), Vec::<&str>::new());
     assert_eq!(
         naming(&["Printed"]).len(),
-        6,
+        7,
         "premise: the scan reads the commands' sources"
     );
     let images = sources().map(|(_, text)| text.matches("/proc/self/exe").count());

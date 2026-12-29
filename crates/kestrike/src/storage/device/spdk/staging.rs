@@ -71,8 +71,6 @@ pub(crate) struct Staging {
     pub(crate) failed_write: bool,
     /// `polled` identifies the active completion poll's qpair.
     polled: Option<usize>,
-    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
-    /// record's qpair in `placed`.
     pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
@@ -366,7 +364,7 @@ impl Staging {
         }
         self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
-        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
+        self.crossed += u64::from(self.polled != Some(pair));
         self.out[pair] = self.out[pair].saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {

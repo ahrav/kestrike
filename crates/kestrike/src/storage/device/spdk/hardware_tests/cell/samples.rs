@@ -37,6 +37,15 @@ pub(crate) struct Samples {
     spans: Vec<Spanned>,
     compare_ns: Option<u64>,
     mismatched: u64,
+    /// The runner gave the store of staged rows its room for the phase that is open or opens next.
+    roomed: bool,
+    /// The growths of the store inside the open phase, behind the room it was given.
+    grown: u64,
+    /// Each closed phase whose store grew behind its room, with the count of its growths, in execution order.
+    grew: Vec<(&'static str, u64)>,
+    /// Each phase that began behind a room, with the rows its store held room for at its begin.
+    #[cfg(test)]
+    rooms: Vec<(&'static str, usize)>,
 }
 
 #[derive(Default)]
@@ -126,6 +135,37 @@ impl Samples {
             spans: Vec::new(),
             compare_ns: None,
             mismatched: 0,
+            roomed: false,
+            grown: 0,
+            grew: Vec::new(),
+            #[cfg(test)]
+            rooms: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rooms(&self) -> &[(&'static str, usize)] {
+        &self.rooms
+    }
+
+    /// `roomed` gives the store of staged rows room for the `rows` rows of the next phase, ahead of the phase's span. Inside the span a growth of the store copies every staged row on the owner's thread, and the owner stands still for that copy. Where the room cannot be reserved the phase runs on, and each growth inside it counts as behind a room that was given.
+    pub(crate) fn roomed(&mut self, rows: u64) {
+        let rows = usize::try_from(rows).unwrap_or(usize::MAX);
+        let _ = (self.staged).try_reserve_exact(rows.saturating_sub(self.staged.len()));
+        self.roomed = true;
+    }
+
+    /// The phases whose store of staged rows grew inside their span behind the room that [`Samples::roomed`] gave, each with the count of its growths, in execution order. A phase that no room was given counts none.
+    pub(crate) fn grown(&self) -> Vec<(&'static str, u64)> {
+        let open = (self.open.filter(|_| self.grown > 0)).map(|phase| (phase, self.grown));
+        self.grew.iter().copied().chain(open).collect()
+    }
+
+    /// `shed` frees the text and the rows of a whole run and keeps what a record reads of its samples behind that: the phases whose store grew.
+    pub(crate) fn shed(&self) -> Self {
+        Self {
+            grew: self.grown(),
+            ..Self::bounded(0)
         }
     }
 
@@ -189,6 +229,11 @@ impl Samples {
         line.push('}');
         self.line(&line)?;
         self.open = Some(phase);
+        self.grown = 0;
+        #[cfg(test)]
+        if self.roomed {
+            self.rooms.push((phase, self.staged.capacity()));
+        }
         self.flushed.clear();
         self.keys_lost = false;
         self.begun = Begun {
@@ -209,6 +254,9 @@ impl Samples {
         }
         let total = self.fits(row_bytes(&sample))?;
         let short = |_| Cut::new("samples: no memory for a row");
+        if self.roomed && self.staged.len() == self.staged.capacity() {
+            self.grown = self.grown.saturating_add(1);
+        }
         self.staged.try_reserve(1).map_err(short)?;
         self.bytes = total;
         self.staged.push(sample);
@@ -309,6 +357,10 @@ impl Samples {
         let compared_bytes = self.rows_and(line.len() + 1 + OPENING_MAX, hits)?;
         self.line(&line)?;
         self.open = None;
+        if self.grown > 0 {
+            self.grew.push((phase, self.grown));
+        }
+        (self.roomed, self.grown) = (false, 0);
         self.flushed.clear();
         self.keys_lost = false;
         self.spans.push(Spanned {

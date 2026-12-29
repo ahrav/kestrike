@@ -40,7 +40,7 @@ fn tree(read: Sysfs<'_>) -> io::Result<String> {
 }
 
 fn asked(fixture: &Fixture, volume: &str, address: &str, eni: Option<&str>) -> Asked {
-    Asked::new(fixture.state_dir(), volume, address, eni).expect("the arguments are in form")
+    Asked::new(fixture.state_dir(), Some(volume), address, eni).expect("the arguments are in form")
 }
 
 fn lines(
@@ -275,7 +275,8 @@ fn a_state_directory_outside_the_owner_s_alone_is_refused_ahead_of_the_record() 
             "record: refused: {dir:?} fails the state directory's check of owner, mode and file system"
         )]
     );
-    let relative = Asked::new("run".into(), VOLUME, BDF, None).expect("the arguments are in form");
+    let relative =
+        Asked::new("run".into(), Some(VOLUME), BDF, None).expect("the arguments are in form");
     assert_eq!(
         lines(&fixture, &relative, unread),
         ["record: refused: \"run\" is no absolute path"]
@@ -540,16 +541,85 @@ fn a_function_s_inode_is_its_own_directory_s_behind_the_link_and_none_where_cove
 fn an_argument_outside_its_form_is_refused_by_its_name() {
     let dir = || "/run/kestrike".into();
     assert_eq!(
-        Asked::new(dir(), "vol-", BDF, None),
+        Asked::new(dir(), Some("vol-"), BDF, None),
         Err("--volume is no volume ID, as vol-0123456789abcdef0")
     );
     assert_eq!(
-        Asked::new(dir(), VOLUME, "0000:00:1F.0", None),
+        Asked::new(dir(), Some(VOLUME), "0000:00:1F.0", None),
         Err("--address is no PCI address, as 0000:00:1f.0")
     );
     assert_eq!(
-        Asked::new(dir(), VOLUME, BDF, Some("eni")),
+        Asked::new(dir(), Some(VOLUME), BDF, Some("eni")),
         Err("--eni is no ENI ID, as eni-0123456789abcdef0")
     );
-    assert!(Asked::new(dir(), "vol0123456789abcdef0", BDF, Some(ENI)).is_ok());
+    assert_eq!(
+        Asked::new(dir(), None, BDF, None),
+        Err("--volume or --eni is required")
+    );
+    assert!(Asked::new(dir(), Some("vol0123456789abcdef0"), BDF, Some(ENI)).is_ok());
+    assert!(Asked::new(dir(), None, ENI_BDF, Some(ENI)).is_ok());
+}
+
+#[test]
+fn a_function_s_record_is_read_by_its_eni_with_no_volume_given() {
+    let mut record = sample(None);
+    record.nvme = None;
+    record.eni = Some(eni(0));
+    let fixture = planted(&record);
+    let function = |address: &str, id: &str| {
+        Asked::new(fixture.state_dir(), None, address, Some(id)).expect("the arguments are in form")
+    };
+    let head = [
+        format!(
+            "record: instance={INSTANCE} boot={BOOT} nvme.volume=none nvme.bdf=none eni.id={ENI} eni.bdf={ENI_BDF}"
+        ),
+        format!("boot now: {BOOT}"),
+    ];
+    let behind = |lines: &[String]| [&head[..], lines].concat();
+    let read = [
+        format!("{ENI_BDF} driver: ../../drivers/vfio-pci"),
+        format!("{ENI_BDF} override: vfio-pci"),
+        unstated(ENI_BDF),
+    ];
+    assert_eq!(
+        lines(&fixture, &function(ENI_BDF, ENI), tree),
+        behind(&read)
+    );
+    let other = "eni-0123456789abcdef1";
+    assert_eq!(
+        lines(&fixture, &function(ENI_BDF, other), unread),
+        behind(&[format!(
+            "record: names ENI {ENI}, not {other}: no read of a device"
+        )])
+    );
+    assert_eq!(
+        lines(&fixture, &function(BDF, ENI), unread),
+        behind(&[format!(
+            "record: names address {ENI_BDF}, not {BDF}: no read of a device"
+        )])
+    );
+}
+
+#[test]
+fn a_function_read_names_a_volume_the_record_holds_and_leaves_its_controller_unread() {
+    let mut record = sample(None);
+    record.eni = Some(eni(0));
+    let fixture = planted(&record);
+    let asked = Asked::new(fixture.state_dir(), None, ENI_BDF, Some(ENI)).unwrap();
+    let read = |read: Sysfs<'_>| match read {
+        Sysfs::Link(path) | Sysfs::Text(path) if path.starts_with(fixture.host.pci(BDF)) => {
+            panic!("the word read the controller")
+        }
+        read => tree(read),
+    };
+    assert_eq!(
+        lines(&fixture, &asked, read).last().unwrap(),
+        &format!("record: names volume {VOLUME}, and no volume was given: no read of its device")
+    );
+    let alone = planted(&sample(None));
+    let asked = Asked::new(alone.state_dir(), None, ENI_BDF, Some(ENI)).unwrap();
+    assert_eq!(
+        lines(&alone, &asked, unread).last().unwrap(),
+        "record: names no ENI: no read of a device"
+    );
 }
