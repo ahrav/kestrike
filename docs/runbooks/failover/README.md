@@ -1786,14 +1786,16 @@ The parts change so:
   exit 0, a first line that opens with `zone <number>; ` for `{zone_name}`'s number, and a listing that is the
   approved file's, value by value.
 - Where the failing file's values read, as under an error that opens `refused: ` and names a host or a shard, both
-  parts hold the candidate to that file's hosts. Every host that it lists stays listed, a host that it lists twice once.
-  Every host but the one that the error names keeps its row and both its keys, and the candidate lists no further host.
-  Its `version` lies above the failing file's. A candidate that differs ends at exit 2 with a `candidate` count of 1 and
-  a line that names each host, as `it changes the instance of host 11` or `it leaves out host 13`, and one whose version
-  is not above reads `a repair takes a version above <n>`. Behind either stop, and make the candidate again from the
-  file as found, with the one change that the error names. Where that change belongs to another host than the error
-  names, as where the lower-numbered host of two that share an instance holds the wrong one, this rule gives no repair:
-  keep the unit stopped and escalate.
+  parts hold the candidate to that file's hosts and shards. Every host and every shard that it lists stays listed, one
+  that it lists twice once. Every host but the one that the error names keeps its row and both its keys, every shard
+  but the one that the error names keeps its layout, and the candidate lists no further host or shard. `zone_hold` and
+  `host_roles_max` stay, but for a `host_roles_max` that the error names. Its `version` lies above the failing file's.
+  A candidate that differs ends at exit 2 with a `candidate` count of 1 and a line that names what differs, as `it
+  changes the instance of host 11` or `it leaves out shard 2`, and one whose version is not above reads `a repair
+  takes a version above <n>`. Behind either stop, and make the candidate again from the file as found, with the one
+  change that the error names. Where that change belongs to another host than the error names, as where the
+  lower-numbered host of two that share an instance holds the wrong one, this rule gives no repair: keep the unit
+  stopped and escalate.
 - The repair ends at the `installed` line, exit 0 and the digest on disk, as a first file does.
 
 ### The zone's first file
