@@ -1095,8 +1095,10 @@ fn launch_states_three_different_digests_in_one_answer_each_of_the_thing_its_lin
 /// text of a line of the word, one that holds a carriage return and a backslash, and two that differ in one
 /// byte outside UTF-8. A word that printed the path as it stands would print four lines for the first and
 /// the same line for the last two. A directory at the path reads `unread` with the cause of a path that
-/// names no regular file, and a lookup that failed with a text of two lines prints its cause on one line,
-/// the line feed as a space.
+/// names no regular file. A lookup that failed with a text that holds a line feed, a carriage return and
+/// the text ` path=` prints its cause on one line, the line feed and the carriage return each as a space,
+/// and no path behind it: the line ends with the cause. A word that wrote the line feed alone as a space
+/// would leave the carriage return in the line.
 #[test]
 fn launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold() {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -1137,9 +1139,9 @@ fn launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_caus
         (1, format!("{head}{third}"), String::new()),
         "a directory at the path"
     );
-    let failed = io::Error::other("a lookup's refusal\nof two lines");
+    let failed = io::Error::other("a lookup's refusal\nof two lines\rand the text path=/elsewhere");
     let third = "would-start executable-sha256=unread cause=this executable's path: a lookup's refusal of \
-                 two lines\n";
+                 two lines and the text path=/elsewhere\n";
     assert_eq!(
         launched_at(&files, &line, Err(failed)),
         (1, format!("{head}{third}"), String::new()),

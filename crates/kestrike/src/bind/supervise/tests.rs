@@ -42,9 +42,9 @@ use super::super::mappings::STAGING_SUFFIX;
 use super::super::tool_tests::refuse;
 use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::record::{Record, label_form};
-use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
+use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
-    EndLabel, Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
+    EndLabel, Exited, Failed, IMAGE_WAIT, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
     Supervision, Waited, newest, supervise, word,
 };
 use crate::exact_child;
@@ -3195,18 +3195,26 @@ fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unrea
     );
 }
 
-/// How long the case of the pending read waits for a `start` line behind a launch.
+/// How long the case of the pending read watches the record for a `start` line, by its own clock. The
+/// watch stands against a shell that the held read holds: it measures no bound of the shell and is not
+/// counted from a launch.
 const PENDING: Duration = Duration::from_secs(10);
 
-/// A read of a child's image that stays pending holds neither the child's `start` line nor its supervision.
-/// The case holds the first read pending by its own pipe ([`HELD`]) until the supervision has ended. The
-/// first child's `start` line states `unread`, and its end is read and written. The second child is
-/// started while that read is still outstanding: its line states `unread` as well, where a shell that gave
-/// each start a reader of its own would state that child's digest, since the case holds one read alone.
+/// A read of a child's image that stays pending holds neither the child's `start` line nor its supervision,
+/// and a start that is made while that read is out hands the reader no second read. The case holds the
+/// first read pending by its own pipe ([`HELD`]) until the supervision has ended. The first child stands,
+/// at the stub's `w=` step, until its read has taken the hold and its `start` line is written, so the held
+/// read is that child's: the hold records the process ID the read was given, which is the one the first
+/// `start` line states. That line states `unread`, and the child's end is read and written. The second
+/// child is started while the read is still out. The shell's reader took the first start's read and
+/// refused the second's as busy ([`OFFERS`]), where a reader that queued the second read behind the first
+/// would take it. The second line states `unread` as well, where a shell that gave each start a reader of
+/// its own would state that child's digest, since the case holds one read alone.
 /// The second child's status reaches the cell and the record, the stop reaches it, since it ends with the
 /// status of its trap, and it is reaped, all ahead of the read's release. A shell that reads the image on
-/// the thread that attends the child writes no `start` line while the read is held: the case then releases
-/// the read, so that shell ends, and fails at the line that says so.
+/// the thread that attends the child writes no `start` line while the read is held: the case watches the
+/// record for [`PENDING`] and then releases the read, so that shell ends, and fails at the line that says
+/// so.
 #[test]
 fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision()
  {
@@ -3216,13 +3224,13 @@ fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor
         || {
             let stage = Stage::new("supervise-image-pending");
             let (held, release) = io::pipe().unwrap();
-            *HELD.lock().unwrap() = Some(held);
+            HELD.lock().unwrap().end = Some(held);
             let release = Mutex::new(Some(release));
             let cell = StatusCell::default();
             let laid = |incarnation: Incarnation, ended: Option<Ended>| {
                 vec![("serving", status(incarnation, Phase::Serving, ended))]
             };
-            let acts = ["b,x=3", "t,f=serving,b,i"];
+            let acts = ["b,w=go,x=3", "t,f=serving,b,i"];
             let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
                 let bound = Instant::now() + PENDING;
                 let started = || stage.record().iter().any(|line| line.starts_with("start "));
@@ -3230,12 +3238,16 @@ fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor
                     if Instant::now() >= bound {
                         drop(release.lock().unwrap().take());
                         panic!(
-                            "no start line stood {PENDING:?} behind the launch while the read of the \
-                             child's image was held"
+                            "no start line stood in the record inside the case's watch of {PENDING:?} \
+                             while the read of the child's image was held"
                         );
                     }
                     std::thread::sleep(Duration::from_millis(2));
                 }
+                until("the first read's take of the hold", || {
+                    HELD.lock().unwrap().taker
+                });
+                stage.make("go");
                 stage.recorded("status ", " phase=Serving");
                 let second = until("the second start", || stage.starts().get(1).cloned());
                 let serving = status(run_of(&second), Phase::Serving, Some(Ended::Rerun));
@@ -3253,6 +3265,11 @@ fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
+            assert_eq!(
+                OFFERS.take(),
+                [Ok(()), Err(io::ErrorKind::WouldBlock)],
+                "the reader took the first start's read and refused the second's as busy"
+            );
             let starts: Vec<String> = (stage.record().into_iter())
                 .filter(|line| line.starts_with("start "))
                 .collect();
@@ -3263,15 +3280,51 @@ fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor
                 );
             }
             assert_eq!(no_child_stands(&stage), Ok(()));
+            let hold = HELD.lock().unwrap();
             assert!(
-                HELD.lock().unwrap().is_none(),
-                "a read of the first child's image began and took the case's hold"
+                hold.end.is_none(),
+                "a read of a child's image began and took the case's hold"
+            );
+            assert_eq!(
+                hold.taker.map(|pid| pid.to_string()).as_deref(),
+                Some(field(&starts[0], "pid=")),
+                "the read that took the hold was given the first child's process ID"
             );
             assert!(
                 release.lock().unwrap().is_some(),
                 "the case held that read pending to the supervision's end"
             );
         },
+    );
+}
+
+/// The bound on a start's wait for its digest is an absolute cutoff ([`taken`]). A digest that already
+/// stands in the channel is dropped for a child whose spawn returned more than [`IMAGE_WAIT`] ago, and is
+/// taken for a child whose spawn returns now. The case sets both instants and waits for no read. A wait
+/// that gave the channel what was left of the bound, and no time behind it, takes a queued digest however
+/// late the shell comes for it.
+#[test]
+fn a_digest_that_is_ready_behind_the_bound_is_dropped_and_one_inside_the_bound_is_taken() {
+    let digest = [0x5a; 32];
+    let ready = || {
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        answer.send(Some(digest)).unwrap();
+        (answer, answered)
+    };
+    let late = Instant::now()
+        .checked_sub(IMAGE_WAIT + Duration::from_millis(1))
+        .expect("premise: the monotonic clock reads more than the bound");
+    let (_answer, answered) = ready();
+    assert_eq!(
+        taken(&answered, late + IMAGE_WAIT),
+        None,
+        "a spawn that returned more than the bound ago"
+    );
+    let (_answer, answered) = ready();
+    assert_eq!(
+        taken(&answered, Instant::now() + IMAGE_WAIT),
+        Some(digest),
+        "a spawn that returns now"
     );
 }
 

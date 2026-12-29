@@ -91,7 +91,7 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kept_threads::Workers;
 
@@ -279,6 +279,10 @@ thread_local! {
     pub(super) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
     /// The descriptors of the children a planted shell left unreaped, for its control to reap.
     pub(super) static LEFT: std::cell::RefCell<Vec<std::os::fd::OwnedFd>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// What the reader answered each read that a shell of the calling thread handed it, in the starts'
+    /// order: `Ok` for a read it took, and the kind of its refusal.
+    pub(super) static OFFERS: std::cell::RefCell<Vec<Result<(), io::ErrorKind>>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -531,9 +535,13 @@ impl Shell<'_> {
         let read = move || {
             let _ = answer.send(image(pid));
         };
-        self.reader.run(read).ok()?;
-        let left = IMAGE_WAIT.saturating_sub(child.spawned.elapsed());
-        answered.recv_timeout(left).ok().flatten()
+        let offered = self.reader.run(read);
+        #[cfg(test)]
+        OFFERS.with_borrow_mut(|offers| {
+            offers.push(offered.as_ref().map(|_| ()).map_err(io::Error::kind))
+        });
+        offered.ok()?;
+        taken(&answered, child.spawned + IMAGE_WAIT)
     }
 
     /// Sends the running child the core's forwarded stop through its descriptor (DESCRIPTOR-ONLY). A child
@@ -752,6 +760,17 @@ impl Shell<'_> {
         self.forward = false;
         self.end(child.incarnation, now_us, ended, unpublished)
     }
+}
+
+/// The answer of a read of a child's image, waited for on `answered` until `deadline`. `None` where the
+/// read gave no digest and where no answer came by then. An answer that already stands in the channel is
+/// taken whenever the call comes.
+pub(super) fn taken(
+    answered: &mpsc::Receiver<Option<[u8; 32]>>,
+    deadline: Instant,
+) -> Option<[u8; 32]> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    answered.recv_timeout(left).ok().flatten()
 }
 
 /// Whether a status of `phase` is one behind which its incarnation publishes no sample of a running owner:

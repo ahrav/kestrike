@@ -58,10 +58,23 @@ const ORPHANED: libc::c_int = 127;
 /// of the handoff in front of an owner's standard output.
 pub(super) const LINE_BYTES: usize = 4096;
 
-/// The read end of a pipe that a case puts here to hold the next read of a child's image pending: that read
-/// takes the end and waits for the stream's end, which comes when the case closes its own end.
+/// A case's hold of the next read of a child's image.
 #[cfg(test)]
-pub(super) static HELD: std::sync::Mutex<Option<PipeReader>> = std::sync::Mutex::new(None);
+#[derive(Debug)]
+pub(super) struct Hold {
+    /// The read end of a pipe that the case puts here. The next read of a child's image takes it and waits
+    /// for the stream's end, which comes when the case closes its own end.
+    pub(super) end: Option<PipeReader>,
+    /// The process ID that the read which took the end was given.
+    pub(super) taker: Option<u32>,
+}
+
+/// The hold of the calling process's cases.
+#[cfg(test)]
+pub(super) static HELD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold {
+    end: None,
+    taker: None,
+});
 
 /// A child the shell started and supervises.
 #[derive(Debug)]
@@ -276,9 +289,18 @@ pub fn file_sha256(path: &Path) -> Option<[u8; 32]> {
 pub(super) fn image(pid: u32) -> Option<[u8; 32]> {
     #[cfg(test)]
     {
-        let held = HELD.lock().expect("the cases' hold").take();
+        let held = {
+            let mut hold = HELD.lock().expect("the cases' hold");
+            let end = hold.end.take();
+            if end.is_some() {
+                hold.taker = Some(pid);
+            }
+            end
+        };
+        // `read_to_end` returns at the stream's end, and reads again behind a read that a signal
+        // interrupted.
         if let Some(mut held) = held {
-            let _ = held.read(&mut [0]);
+            let _ = held.read_to_end(&mut Vec::new());
         }
     }
     let link = format!("/proc/{pid}/exe");
