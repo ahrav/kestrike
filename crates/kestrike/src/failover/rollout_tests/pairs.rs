@@ -9,7 +9,7 @@ const TICK_US: u64 = 20;
 
 fn withdrawn(world: &mut World, at: u32) {
     world.entry(at).withdrawal = Some(Withdrawal::Conflict);
-    world.entry(at).serving = None;
+    world.entry(at).serving = Some(Serving::Withdrawn);
 }
 
 /// Host 1 has completed both restarts on the target build; shard 5's restart awaits grading. Shard 3 names host 1
@@ -177,7 +177,7 @@ fn a_planned_exit_of_the_pair_s_owner_halts_nothing_and_the_restart_is_released_
  {
     let (mut gate, mut world) = behind_host_1();
     world.entry(3).withdrawal = Some(Withdrawal::Planned);
-    world.entry(3).serving = None;
+    world.entry(3).serving = Some(Serving::Withdrawn);
     let during = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (during.state, admitted_pairs(&during)),
@@ -304,7 +304,7 @@ fn rolled(world: &mut World, window_us: u64, fault: Option<Fault>) -> Rolled {
         for at in std::mem::take(&mut leaving) {
             let entry = world.entries.get_mut(&at).unwrap();
             entry.withdrawal = Some(Withdrawal::Conflict);
-            entry.serving = None;
+            entry.serving = Some(Serving::Withdrawn);
             out.insert(at);
         }
         for action in std::mem::take(&mut landing) {
