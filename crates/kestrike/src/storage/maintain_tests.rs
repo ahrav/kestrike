@@ -4763,3 +4763,46 @@ fn a_caller_that_asks_the_word_acts_in_each_stage_in_the_turns_of_a_caller_that_
         "premise: the word leaves out more than half of the calls: {calls:?}"
     );
 }
+
+#[test]
+fn a_call_that_cleared_the_marks_of_read_members_and_took_no_victim_leaves_the_next_call_due() {
+    const APART: [u8; 9] = [2, 9, 16, 23, 30, 37, 44, 51, 58];
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let mut reader = storage.register().unwrap();
+    for n in (1..=63u8).filter(|n| !APART.contains(n)) {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+    // Twice the least allowance funds a part of the hand's pass over the 54 read members in one call.
+    let work = 2 * storage.maintain_minimum();
+    let mut cleared = 0;
+    let mut calls = 0;
+    let taken = loop {
+        let report = open(storage.maintain(&mut WorkBudget::new(work)));
+        calls += 1;
+        assert!(
+            calls <= 54,
+            "the hand reaches a member whose mark it cleared"
+        );
+        if report.evicted > 0 {
+            break report.evicted;
+        }
+        assert!(
+            report.headroom.visited > 0 && report.more_work,
+            "premise: a call ahead of the first victim passes read members and reports more work: {report:?}"
+        );
+        cleared += report.headroom.visited;
+        assert_eq!(
+            storage.maintain_due(),
+            MaintainDue::Now,
+            "behind a call that passed {} read members, cleared their marks and took no victim, the next call is \
+             due with no input moved. A word that reads a call settled once it took no victim leaves the volume \
+             six units under its mark",
+            report.headroom.visited
+        );
+    };
+    assert!(
+        cleared >= 14 && taken >= 1,
+        "premise: the calls ahead of the first victim cleared the marks of {cleared} members, and the call \
+         behind them took {taken}"
+    );
+}
