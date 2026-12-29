@@ -37,7 +37,6 @@
   "census-admission-and-release-at-the-smallest-censuses-verified",
   "census-admission-and-release-keep-the-cap-and-other-entries-verified",
   "census-admission-leaves-every-other-entry",
-  "census-and-free-stack-match-an-independent-per-buffer-oracle",
   "checkpoint-unit-identity-and-row-codec-verified",
   "client-abandon-takes-only-an-unknown-upload",
   "client-invalidated-inbox-bounds-preserve-oldest-acks",

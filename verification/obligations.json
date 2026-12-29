@@ -7383,7 +7383,16 @@
         "net::upload_tests::a_cancel_keeps_a_device_held_source_and_its_bytes_until_the_device_returns_them",
         "net::upload_tests::close_returns_the_transport_with_device_references_held"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::device::nic_tests::negative_control_a_handle_that_frees_a_device_held_buffer_fails_the_oracle",
+          "violation": "the free stack holds each buffer without a holder once"
+        },
+        {
+          "test": "net::upload_tests::early_slot_reuse_fails_the_oracle",
+          "violation": "Err(Breach::Altered(_))"
+        }
+      ],
       "reference": "the per-buffer oracle the seeded history rebuilds from the test's own holders, and the upload oracle's byte and custody judgment"
     },
     {
