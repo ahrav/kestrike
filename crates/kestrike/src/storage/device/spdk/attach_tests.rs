@@ -264,7 +264,6 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_s
     SCRIPT.with_borrow_mut(|script| {
         script.facts = Some(NamespaceFacts {
             max_transfer: 512 << 10,
-            boundary: 256,
             ..facts()
         });
     });
@@ -291,7 +290,7 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_s
     let transfer = before.identify.transfer();
     assert_eq!(
         (transfer.namespace_max, transfer.boundary, transfer.command),
-        (512 << 10, 256, 256 << 10)
+        (512 << 10, 0, 256 << 10)
     );
     assert_eq!(
         completion_is_durable(before.identify.raw().record(), &before.identity),
@@ -820,15 +819,17 @@ fn an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_
         nabspf: 7,
         ..NVME_CD01
     };
-    let rows: [(&str, Recorded, u32, u64, Option<u64>); 8] = [
-        ("unit", of(nvme, unit), 0, 4096, Some(32 * 512)),
-        ("standard", of(nvme, standard), 0, 4096, Some(64 * 512)),
-        ("vendor", of(ebs, vendor), 0, 3 * 32 * 512, Some(128 * 512)),
-        ("stripe", nvme, 256, 4096, Some(256 * 512)),
-        ("wide", of(nvme, wide), 0, 4096, Some(8 * 4096)),
-        ("wide", of(nvme, wide), 32, 8 * 4096, Some(32 * 4096)),
-        ("every", of(ebs, every), 256, 128 * 512, Some(256 * 512)),
-        ("every", of(ebs, every), 256, 3 * 256 * 512, None),
+    let grain = |bytes| Some(LimitsError::SliceBase(bytes));
+    let split = |stripe| Some(LimitsError::Boundary(stripe));
+    let rows: [(&str, Recorded, u32, u64, Option<LimitsError>); 8] = [
+        ("unit", of(nvme, unit), 0, 4096, grain(32 * 512)),
+        ("standard", of(nvme, standard), 0, 4096, grain(64 * 512)),
+        ("vendor", of(ebs, vendor), 0, 3 * 32 * 512, grain(128 * 512)),
+        ("stripe", nvme, 256, 4096, split(256)),
+        ("wide", of(nvme, wide), 0, 4096, grain(8 * 4096)),
+        ("wide", of(nvme, wide), 32, 8 * 4096, split(32)),
+        ("every", of(ebs, every), 256, 128 * 512, split(256)),
+        ("every", of(ebs, every), 0, 3 * 256 * 512, None),
     ];
     for (name, recorded, stripe, base, off) in rows {
         let bdf = format!("scripted:slice-{name}-{base}");
@@ -837,12 +838,8 @@ fn an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_
         let (ended, order, held) = sliced(&bdf, &recorded, stripe, slice);
         let row = format!("{name} at {base}: {ended:?} {order:?}");
         match off {
-            Some(bytes) => {
-                assert_eq!(
-                    ended,
-                    Err(SpdkAttachError::Limits(LimitsError::SliceBase(bytes))),
-                    "{row}"
-                );
+            Some(refusal) => {
+                assert_eq!(ended, Err(SpdkAttachError::Limits(refusal)), "{row}");
                 assert_eq!(order, EARLY_DETACH, "{row}");
                 assert!(!held, "{row}");
             }
@@ -2008,7 +2005,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
         Adjust,
         crate::storage::ReservationLimits,
         Option<SpdkAttachError>,
-    ); 5] = [
+    ); 6] = [
         (
             "capture",
             1 << 21,
@@ -2027,6 +2024,13 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             },
             fits,
             Some(SpdkAttachError::Limits(LimitsError::Inactive)),
+        ),
+        (
+            "boundary",
+            1 << 21,
+            |script| script.facts.as_mut().unwrap().boundary = 256,
+            fits,
+            Some(SpdkAttachError::Limits(LimitsError::Boundary(256))),
         ),
         (
             "geometry",
@@ -2866,11 +2870,7 @@ fn a_complete_identify_page_that_does_not_decode_reads_its_malformation_in_the_a
 /// The scripted namespace takes 128 KiB commands and `CONFIG` asks for a depth of 8. A Report buffer of
 /// `64 * (registrants + 2)` bytes equals the 128 KiB limit at 2046 registrants. With `max_queue_size` 8 the derived
 /// depth is 6. With `max_transfer` 512 KiB the derived transfer is 256 KiB, which a Report buffer equals at 4094
-/// registrants. With a queue of 32 and a boundary of 64 sectors, a command holds at most 5 of the 24 trackers and the
-/// derived depth is 4. An injected `max_transfer` of 255 sectors rounds down to 124 KiB, which a Report buffer equals
-/// at 1982 registrants. With a queue of 12 and a boundary of 512 sectors, a command holds at most 2 of the 9 trackers
-/// and the derived depth is 4. With a queue of 27, the 64-sector boundary and the 255-sector transfer, a command
-/// holds at most 5 of the 21 trackers and the derived depth is 4.
+/// registrants.
 #[test]
 fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_the_transfer_limit()
 {
@@ -2897,23 +2897,7 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         max_transfer: 512 << 10,
         ..scripted
     };
-    let split_queue_of_32 = NamespaceFacts {
-        max_queue_size: 32,
-        boundary: 64,
-        ..scripted
-    };
     let transfer_of_255_sectors = NamespaceFacts {
-        max_transfer: 255 * 512,
-        ..scripted
-    };
-    let boundary_above_the_transfer = NamespaceFacts {
-        max_queue_size: 12,
-        boundary: 512,
-        ..scripted
-    };
-    let rounded_transfer_over_a_split = NamespaceFacts {
-        max_queue_size: 27,
-        boundary: 64,
         max_transfer: 255 * 512,
         ..scripted
     };
@@ -2930,14 +2914,8 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         (1, 6, false, short_queue),
         (4094, 2, true, transfer_of_512_kib),
         (4095, 2, false, transfer_of_512_kib),
-        (1, 3, true, split_queue_of_32),
-        (1, 4, false, split_queue_of_32),
         (1982, 2, true, transfer_of_255_sectors),
         (1983, 2, false, transfer_of_255_sectors),
-        (1, 3, true, boundary_above_the_transfer),
-        (1, 4, false, boundary_above_the_transfer),
-        (1, 3, true, rounded_transfer_over_a_split),
-        (1, 4, false, rounded_transfer_over_a_split),
     ]
     .into_iter()
     .enumerate()
@@ -2951,9 +2929,9 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let limits = crate::storage::ReservationLimits::new(registrants, commands, 10, 10).unwrap();
-        let (queue, transfer, boundary) = (live.max_queue_size, live.max_transfer, live.boundary);
+        let (queue, transfer) = (live.max_queue_size, live.max_transfer);
         let row = format!(
-            "{case}: {registrants} {commands} over a queue of {queue}, {transfer} bytes and a boundary of {boundary}"
+            "{case}: {registrants} {commands} over a queue of {queue} and {transfer} bytes"
         );
         let bdf = format!("scripted:share-bound-nvme-{case}-{registrants}-{commands}");
         SCRIPT.take();
@@ -3402,8 +3380,8 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             "SpdkAttachError::Limits error=SectorSize(3)".to_owned(),
         ),
         (
-            SpdkAttachError::Limits(LimitsError::Boundary(100)),
-            "SpdkAttachError::Limits error=Boundary(100)".to_owned(),
+            SpdkAttachError::Limits(LimitsError::Boundary(256)),
+            "SpdkAttachError::Limits error=Boundary(256)".to_owned(),
         ),
         (
             SpdkAttachError::Geometry,
@@ -3825,6 +3803,33 @@ fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_nat
     assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Mappings));
     assert_eq!(calls(), []);
     assert!(!attached().contains(bdf));
+}
+
+#[test]
+fn an_attach_and_a_restart_refuse_a_mappings_record_that_other_users_can_write_before_any_native_call()
+ {
+    use std::os::unix::fs::PermissionsExt as _;
+    type Refusal = fn(&crate::bind::authority_tests::Setup) -> Option<SpdkAttachError>;
+    let rows: [(&str, Refusal); 2] = [
+        ("0000:ae:05.0", attach_refusal),
+        ("0000:ae:05.1", restart_refusal),
+    ];
+    for (bdf, refusal) in rows {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let record = setup.state.join("mappings");
+        let mode = |bits| std::fs::set_permissions(&record, std::fs::Permissions::from_mode(bits));
+        mode(0o666).unwrap();
+        assert_eq!(refusal(&setup), Some(SpdkAttachError::Mappings), "{bdf}");
+        assert_eq!(calls(), [], "{bdf}");
+        assert!(!attached().contains(bdf));
+        mode(0o600).unwrap();
+        assert_ne!(refusal(&setup), Some(SpdkAttachError::Mappings), "{bdf}");
+        assert_ne!(
+            calls(),
+            [],
+            "{bdf}: a record of mode 0600 reaches the native layer"
+        );
+    }
 }
 
 /// A mappings file rewritten with another boot between the restart's authority read and the connect's reread

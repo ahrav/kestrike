@@ -72,6 +72,7 @@ fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
     ] {
         let path = scratch.config(|config| {
             if let Some(settle_us) = settle_us {
+                config["standby_target_us"] = json!(u64::MAX);
                 config["detach_settle_us"] = json!(settle_us);
             }
         });
@@ -103,6 +104,7 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
     let scratch = Scratch::new("debt-given");
     let given = |bound_us: u64| {
         scratch.config(|config| {
+            config["standby_target_us"] = json!(DEBT_MAX_US + 1);
             config["detach_settle_us"] = json!(DEBT_MAX_US);
             config["debt_max_us"] = json!(bound_us);
         })
@@ -126,6 +128,32 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
         let error = load(&given(bound_us)).err().map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(refusal), "{bound_us}");
     }
+}
+
+#[test]
+fn a_file_whose_owner_window_reaches_its_settle_time_is_refused_and_one_microsecond_less_loads() {
+    let scratch = Scratch::new("window-settle");
+    let given = |window: u64| {
+        scratch.config(|config| {
+            config["owner"]["window"] = json!(window);
+            config["detach_settle_us"] = json!(306_500_000);
+        })
+    };
+    let service = load(&given(193_499_999)).unwrap();
+    assert_eq!(service.bounds.config().owner.window, 193_499_999);
+    let error = load(&given(193_500_000))
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        error.as_deref(),
+        Some(
+            "zone configuration refused: WindowSettle { window: 193500000, detach_settle_us: 306500000 }: \
+             `owner.window`, 193500000, times 1226000 must be below `detach_settle_us`, 306500000, times 774000: \
+             raise `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+        ),
+        "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
+         237,231,000,000,000 each"
+    );
 }
 
 #[test]
@@ -774,9 +802,9 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
         config["attach_stuck_us"] = json!(910);
         config["detach_settle_us"] = json!(320_000_000);
         config["debt_max_us"] = json!(1_000_000_000);
-        config["enroll_stuck_us"] = json!(330);
+        config["enroll_stuck_us"] = json!(63_330_000);
         config["create_settle_us"] = json!(340);
-        config["standby_target_us"] = json!(65_000_000);
+        config["standby_target_us"] = json!(330_000_000);
         config["create_backoff_us"] = json!(61);
         config["create_backoff_max_us"] = json!(620);
         config["attach_window_us"] = json!(63_000);
@@ -788,15 +816,15 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
         "times in force, in microseconds and in seconds: report_period_us=3012000 (3.012 s), \
          tick_us=7000 (0.007 s), stopped_dwell_us=310 (0.00031 s), impaired_dwell_us=190 (0.00019 s), \
          attach_settle_us=31 (0.000031 s), attach_stuck_us=910 (0.00091 s), detach_settle_us=320000000 (320 s), \
-         debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
-         standby_target_us=65000000 (65 s), create_backoff_us=61 (0.000061 s), \
+         debt_max_us=1000000000 (1000 s), enroll_stuck_us=63330000 (63.33 s), create_settle_us=340 (0.00034 s), \
+         standby_target_us=330000000 (330 s), create_backoff_us=61 (0.000061 s), \
          create_backoff_max_us=620 (0.00062 s), attach_window_us=63000 (0.063 s); windows: \
          fresh=9036000 (9.036 s), silent=18072000 (18.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
          attach_starts_per_window=7, serves=2 of 2 shards inside standby_target_us; owner, in the owners' unit: \
          window=36, report_deadline=10, report_period=20, clock_error=5"
     );
     // One start a window and a window as long as the target: the window admits one start inside the target,
-    // of the fixture directory's two shards. Seven starts in each of 1,032 windows admit more than both.
+    // of the fixture directory's two shards. Seven starts in each of 5,239 windows admit more than both.
     let narrow = scratch.config(|config| {
         config["standby_target_us"] = json!(600_000_000);
         config["attach_window_us"] = json!(600_000_000);

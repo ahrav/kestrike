@@ -7,6 +7,7 @@
 //! decides in the same change and names them there with its reason; the repository's history keeps
 //! the rows.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -16,7 +17,9 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{FactsError, Kernel, device_identities, host_facts, read, word};
+use super::{
+    FactsError, Kernel, Unread, device_identities, host_facts, read, read_within, text_looked, word,
+};
 use crate::cpuinfo::cpu_model;
 use crate::hardware_host::registry::recording;
 use crate::hardware_host::within::{fifo, partner, released};
@@ -311,7 +314,7 @@ const FAMILIES: [(&str, usize); 6] = [
     ("cpu_model_read", 24),
     ("read", 17),
     ("device_identities", 29),
-    ("host_facts", 130),
+    ("host_facts", 129),
     ("device_identities_tree", 25),
 ];
 
@@ -393,7 +396,7 @@ fn each_recorded_host_gives_the_recorded_facts() {
         judged(row, found, &tree, key).map_err(|why| format!("{label}: {why}"))
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 130);
+    assert_eq!(rows.len(), 129);
     assert_eq!(moded, 6);
     assert!(
         bypassed == 0 || bypassed == moded,
@@ -789,6 +792,191 @@ fn a_read_of_a_target_that_is_no_regular_file_gives_no_text() {
         move || partner(&cpuinfo),
     );
     assert_eq!(model.expect("no byte is decoded"), "word");
+}
+
+/// What stands at the name of the VFIO parameter `enable_unsafe_noiommu_mode` in a row of
+/// [`a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable`].
+#[derive(Clone, Copy, Debug)]
+enum Parameter {
+    Absent,
+    Holds(&'static str),
+    Directory,
+    Fifo,
+    /// A file that holds `Y` and whose mode grants no read.
+    Closed,
+    /// A link to `/proc/self/mem`, which opens as a regular file and fails its first read with `EIO`.
+    Failing,
+    /// The last of a chain of 41 links, each to the one made ahead of it, whose first names a
+    /// regular file that holds `Y`: one link more than the kernel follows in a lookup.
+    Chained,
+    /// A link to itself.
+    Looped,
+    /// A link to a name that holds no entry.
+    Dangling,
+}
+
+/// A parameter that stands and was not read may hold `Y`, so `vfio` is `unreadable` for it, beside
+/// an IOMMU group and beside none, and `vfio_noiommu` is null. A directory and a FIFO at the
+/// parameter's name give no user a text. A file of mode 0 gives none to a user whom its mode bits
+/// bind; a user who passes them, as root does, reads its `Y`, and the row then holds `noiommu`. A
+/// link to `/proc/self/mem` opens for every user and gives none its first read. A chain of 41
+/// links that ends at a file holding `Y` gives the lookup `ELOOP`, as a link to itself does: the
+/// lookup read no parameter, and a reader that takes `ELOOP` for an absent path records `iommu`
+/// or `unavailable` there. The plain readers still give none for the chain. The control rows
+/// hold the facts of an absent parameter, of a link to nothing and of each text. A read that
+/// waited for the FIFO's
+/// writer fails the case at the bound.
+#[test]
+fn a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable() {
+    use Parameter::{Absent, Chained, Closed, Dangling, Directory, Failing, Fifo, Holds, Looped};
+    // What stands, `vfio` beside an IOMMU group and beside none, and `vfio_noiommu`.
+    let rows: [(Parameter, [&str; 2], Option<&str>); 11] = [
+        (Directory, ["unreadable", "unreadable"], None),
+        (Fifo, ["unreadable", "unreadable"], None),
+        (Closed, ["unreadable", "unreadable"], None),
+        (Failing, ["unreadable", "unreadable"], None),
+        (Chained, ["unreadable", "unreadable"], None),
+        (Looped, ["unreadable", "unreadable"], None),
+        (Absent, ["iommu", "unavailable"], None),
+        (Dangling, ["iommu", "unavailable"], None),
+        (Holds("N"), ["iommu", "unavailable"], Some("N")),
+        (Holds("Y"), ["noiommu", "noiommu"], Some("Y")),
+        (Holds(""), ["iommu", "unavailable"], Some("")),
+    ];
+    let kernel = Kernel::new(
+        ["Linux", "node", "6.12.0", "#1 SMP", "aarch64"].map(Text::from),
+        Text::from("aarch64"),
+        4096,
+        [65536, 65536],
+    );
+    let mut failed = Vec::new();
+    for (planted, vfio, noiommu) in rows {
+        for (grouped, vfio) in [true, false].into_iter().zip(vfio) {
+            let tree = Scratch::new("host-vfio");
+            let (proc, sys) = (tree.0.join("proc"), tree.0.join("sys"));
+            let parameter = sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode");
+            let above = parameter.parent().expect("the parameter's directory");
+            fs::create_dir_all(above).expect("the parameter's directory is made");
+            if grouped {
+                fs::create_dir_all(sys.join("kernel/iommu_groups/0")).expect("the group is made");
+            }
+            let mut expected = (vfio, noiommu);
+            match planted {
+                Absent => {}
+                Holds(text) => fs::write(&parameter, text).expect("the parameter is written"),
+                Directory => fs::create_dir(&parameter).expect("the directory is made"),
+                Fifo => fifo(&parameter),
+                Failing => symlink("/proc/self/mem", &parameter).expect("the link is made"),
+                Looped => symlink(&parameter, &parameter).expect("the link is made"),
+                Dangling => symlink(above.join("gone"), &parameter).expect("the link is made"),
+                Chained => {
+                    let mut to = above.join("held");
+                    fs::write(&to, "Y").expect("the chain's file is written");
+                    for link in 0..41 {
+                        let at = match link {
+                            40 => parameter.clone(),
+                            _ => above.join(format!("link-{link}")),
+                        };
+                        symlink(&to, &at).expect("the link is made");
+                        to = at;
+                    }
+                    let held = fs::read_to_string(above.join("link-39"));
+                    assert_eq!(held.expect("40 links are followed"), "Y");
+                    let lookup = fs::metadata(&parameter).expect_err("41 links are not");
+                    assert_eq!(lookup.raw_os_error(), Some(libc::ELOOP));
+                    assert_eq!(read(&parameter), None, "the reader with no bound");
+                    let bounded = read_within(&parameter, 8);
+                    assert!(matches!(bounded, Ok(None)), "the bounded reader");
+                }
+                Closed => {
+                    fs::write(&parameter, "Y").expect("the parameter is written");
+                    fs::set_permissions(&parameter, fs::Permissions::from_mode(0o000))
+                        .expect("the mode is set");
+                    if fs::File::open(&parameter).is_ok() {
+                        expected = ("noiommu", Some("Y"));
+                    }
+                }
+            }
+            let (held, kernel) = (parameter.clone(), kernel.clone());
+            let facts = released(
+                "the facts' read of the parameter",
+                move || host_facts(&proc, &sys, &kernel, &Value::Null),
+                move || partner(&held),
+            )
+            .expect("the facts are read");
+            let string = |text: &str| Value::String(Text::from(text));
+            let wanted = (string(expected.0), expected.1.map_or(Value::Null, string));
+            let fact = |name: &str| facts.get(name).unwrap_or_else(|| panic!("the fact {name}"));
+            let found = (fact("vfio"), fact("vfio_noiommu"));
+            if found != (&wanted.0, &wanted.1) {
+                failed.push(format!(
+                    "{planted:?}, grouped {grouped}: {found:?}, not {wanted:?}"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The reader's one lookup of a path decides between an absent path and one it did not read,
+/// and no later state of the path does. Each row hands the reader a lookup's answer that the
+/// path itself would not give. For a regular file that holds `Y`, a lookup that ends in `ELOOP`
+/// makes the path unread, and the file is not opened: a reader that looks again, finds the file
+/// and answers absent, or reads it, fails this row. For a link to itself, a lookup that finds a
+/// status makes the path unread and not absent: a reader that takes the opener's own lookup for
+/// the absence fails this row. For the same file, a lookup that finds no entry makes the path
+/// absent, and a lookup that finds a status reads its `Y`. Each read makes the one lookup. The
+/// rows show what the reader does with one lookup's answer, and nothing of the path at a later
+/// time.
+#[test]
+fn the_reader_s_one_lookup_decides_between_an_absent_path_and_an_unread_one() {
+    let tree = Scratch::new("host-lookup");
+    let held = tree.0.join("held");
+    fs::write(&held, "Y").expect("the file is written");
+    let looped = tree.0.join("looped");
+    symlink(&looped, &looped).expect("the link is made");
+    let looks = Cell::new(0);
+    let read = |path: &Path, errno: Option<i32>| {
+        let lookup = |_: &Path| {
+            looks.set(looks.get() + 1);
+            errno.map_or(Ok(()), |errno| Err(io::Error::from_raw_os_error(errno)))
+        };
+        match text_looked(path, 8, lookup) {
+            Ok(text) => Ok(text.map(|text| text.to_string())),
+            Err(Unread::Failed) => Err("unread"),
+            Err(Unread::TooLong) => Err("too long"),
+        }
+    };
+    let rows = [
+        (
+            "ELOOP for a regular file",
+            &held,
+            Some(libc::ELOOP),
+            Err("unread"),
+        ),
+        (
+            "a status for a link to itself",
+            &looped,
+            None,
+            Err("unread"),
+        ),
+        (
+            "ENOENT for a regular file",
+            &held,
+            Some(libc::ENOENT),
+            Ok(None),
+        ),
+        (
+            "a status for a regular file",
+            &held,
+            None,
+            Ok(Some("Y".to_owned())),
+        ),
+    ];
+    for (at, (what, path, errno, expected)) in rows.into_iter().enumerate() {
+        assert_eq!(read(path, errno), expected, "{what}");
+        assert_eq!(looks.get(), at + 1, "{what}: one lookup a read");
+    }
 }
 
 /// Each padded root holds enough `/.` components to exceed `PATH_MAX`, so the kernel refuses every

@@ -863,6 +863,20 @@ fn a_restart_under_another_chunk_length_halts_the_wave_at_its_first_report_of_a_
 }
 
 #[test]
+fn a_restart_back_under_the_first_tenure_s_chunk_length_serves_every_saved_object() {
+    const BACK: Release = (2, gate_tests::NEW, gate_tests::OLD);
+    for make in [chunk_4096, chunk_16384] {
+        let mut forth = restarted(make, 0, 0);
+        forth.plan.captures = false;
+        let (waved, left) = wave(first(), forth, FORTH);
+        assert_eq!(saved_reads(&waved, &SAVED), (0, 10, 0));
+        let (back, _) = wave(left, restarted(same, 0, 0), BACK);
+        assert_eq!(back.second.installed, 10, "the load installs the saved set");
+        assert_eq!(saved_reads(&back, &SAVED), (10, 0, 0));
+    }
+}
+
+#[test]
 fn a_restart_that_reopened_cold_under_a_narrowed_limit_halts_the_wave_as_load_damage() {
     let spec = Spec {
         falls_back: true,
