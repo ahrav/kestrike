@@ -1620,7 +1620,11 @@ fn restore_c(s: &mut Script) {
 ///
 /// The same holds where the cut could hold a plain publication as well,
 /// which T0 covered: the hit does not read it, and T1's attempt that cannot
-/// supply the hit does not let it stand for the captured one.
+/// supply the hit does not let it stand for the captured one. Where T0
+/// covered the witnessed publication itself and a retry behind the capture
+/// may have supplied the hit, that attempt explains the hit for neither. So
+/// no publication the cut can hold lands, and the capture is owed as one
+/// that the history does not name.
 #[test]
 fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
     use super::outcome::VisibilityCause;
@@ -1696,18 +1700,29 @@ fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
     for (case, t0, t1, due) in hits {
         judges(case, &live_only_beside_c(t0, t1), due);
     }
-    for (sample, due) in [(2, read), (1, Due::Passes)] {
-        let covers = |s: &mut Script| invalidate_version(s, 2, ACK);
-        let history = witnessed_beside(&[2], covers, |s| {
+    for (sample, uncovered, covered) in [(2, read, Due::Lost), (1, Due::Passes, Due::Passes)] {
+        let overlapped = |s: &mut Script| {
             let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
             let mut publication = s.begin_publish(K, A, BODY, None);
             publication.set_version(3);
             publication.set_clock(ClockSample::Seconds(sample));
             s.end_lookup(lookup, HIT, Some(A));
             s.close_custody(publication, TIMED_OUT);
-        });
+        };
+        let plain = |s: &mut Script| invalidate_version(s, 2, ACK);
+        let history = witnessed_beside(&[2], plain, overlapped);
         let case = format!("beside a covered publication, sampled at {sample}");
-        judges(&case, &history, due);
+        judges(&case, &history, uncovered);
+        let witnessed = |s: &mut Script| {
+            invalidate_version(s, 1, ACK);
+            attempt(s, 2, None);
+        };
+        let history = witnessed_beside(&[], witnessed, overlapped);
+        judges(
+            &format!("itself covered, sampled at {sample}"),
+            &history,
+            covered,
+        );
     }
 }
 

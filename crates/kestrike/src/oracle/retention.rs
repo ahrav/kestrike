@@ -657,10 +657,10 @@ struct Reading<'r> {
 /// A label publishes once in the key model. A publication of the label that
 /// the cut cannot hold ([`held`]) is therefore refused, and a use that an
 /// acknowledged one explains is no use of the member: its row keeps its
-/// place and its clock sample and records nothing. With `later`, a cancelled
-/// or timed-out publication of a tenure above the capture's explains uses in
-/// the same way. A restore names the cut and stays the member's.
-fn reading<'r>(live: &[&'r Row], log: &ActivationLog, entry: &Row, later: bool) -> Reading<'r> {
+/// place and its clock sample and records nothing. The publications of
+/// `later` explain uses in the same way ([`Capture::later`]). A restore names
+/// the cut and stays the member's.
+fn reading<'r>(live: &[&'r Row], log: &ActivationLog, entry: &Row, later: &[&Row]) -> Reading<'r> {
     let holds = |row: &Row, segment| held(live, log, entry, row, segment);
     let (republished, rest): (Vec<&Row>, Vec<&Row>) = live.iter().copied().partition(|row| {
         matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
@@ -675,9 +675,8 @@ fn reading<'r>(live: &[&'r Row], log: &ActivationLog, entry: &Row, later: bool) 
         .map(|row| (row, log.domain(row)))
         .collect();
     let explains = |used: &Row| {
-        let above = attempts.iter().filter(|&&(row, segment)| {
-            later && segment > log.tag(entry) && sampled_in(live, log, row, segment)
-        });
+        let above = (attempts.iter())
+            .filter(|&&(row, _)| later.iter().any(|&known| std::ptr::eq(known, row)));
         republished.iter().chain(above).any(|&(row, segment)| {
             segment < log.tag(used)
                 || (segment == log.tag(used) && row.interval().0 < used.interval().1)
@@ -731,19 +730,52 @@ struct Capture<'r> {
 
 impl<'r> Capture<'r> {
     /// The entry's [`reading`] of `live` and of `whole`.
-    fn readings(&self, later: bool) -> (Reading<'r>, Reading<'r>) {
+    fn readings(&self, later: &[&Row]) -> (Reading<'r>, Reading<'r>) {
         let read = |rows| reading(rows, self.log, self.entry, later);
         (read(self.live), read(self.whole))
+    }
+
+    /// The cancelled or timed-out publications of the entry's label that
+    /// take hold above the tenure of the capture and explain uses that
+    /// `own`, the reading without them, leaves to the member. Each lands
+    /// alone in some legal order: one that lands in none explains nothing.
+    fn later(
+        &self,
+        own: &Reading<'_>,
+        search: KeySearch<'_>,
+    ) -> Result<Vec<&'r Row>, Inconclusive> {
+        let mut later: Vec<&Row> = publications(self.whole, self.log, self.entry)
+            .into_iter()
+            .filter(|&(row, segment)| row.pending_effect() && segment > self.log.tag(self.entry))
+            .map(|(row, _)| row)
+            .collect();
+        let explains = |later: &[&Row]| {
+            reading(self.whole, self.log, self.entry, later)
+                .copies
+                .len()
+                > own.copies.len()
+        };
+        if !explains(&later) {
+            return Ok(Vec::new());
+        }
+        let mut stopped = None;
+        later.retain(|row| {
+            lands_alone(self.whole, self.log, row, &mut *search).unwrap_or_else(|reason| {
+                stopped = Some(reason);
+                false
+            })
+        });
+        stopped.map_or(Ok(later), Err)
     }
 
     /// Whether some legal order of the key's operations lands candidate
     /// `published` and refuses every other cancelled or timed-out
     /// publication of its label, as `ordered` reads `whole`.
     ///
-    /// The key's own search passes ahead of every retention failure that
-    /// rests on a landing, so an acknowledged publication landed, and so did
-    /// the one publication of a label that a row uses. Neither asks the
-    /// search.
+    /// An acknowledged publication landed in every legal order of the key,
+    /// and so did the one publication of a label that a row uses. Neither
+    /// asks the search. A key with no legal order fails by itself, and a
+    /// failure stays due where the key's own search stopped short of that.
     fn lands(
         &self,
         ordered: &Reading<'_>,
@@ -889,8 +921,8 @@ impl<'r> Capture<'r> {
 ///
 /// The search reads the history as the member does ([`reading`]). Where no
 /// candidate lands in an order read that way, with the witness or without
-/// it, a timed-out publication of a later
-/// tenure explains the uses that rule them out. Beside an
+/// it, a timed-out publication of a later tenure that can itself land
+/// explains the uses that rule them out ([`Capture::later`]). Beside an
 /// acknowledged publication that the cut cannot hold, no witness counts: the
 /// key model lands that one alone.
 ///
@@ -907,9 +939,7 @@ fn owed(
         bound.set(Some(reason));
         Owed::Nothing
     };
-    let own = capture.readings(false);
-    let later = capture.readings(true);
-    let later = (later.1.copies.len() > own.1.copies.len()).then_some(later);
+    let own = capture.readings(&[]);
     let witnessed = |published: &&Row| published.provider.is_some() && !own.0.republished;
     let (witnessed, plain): (Vec<&Row>, Vec<&Row>) = (own.0.candidates.iter())
         .map(|&(published, _)| published)
@@ -918,13 +948,9 @@ fn owed(
     // The reasons that leave open whether a candidate that lands keeps the
     // entry, and whether one lands that an effect may have removed.
     let (mut keeping_stopped, mut other_stopped) = (None, None);
-    let mut settled = None;
-    for (seen, ordered) in std::iter::once(&own).chain(&later) {
-        // The later reading says something only where no candidate lands in
-        // the member's own.
-        if let Some(reason) = keeping_stopped.or(other_stopped) {
-            return undecided(reason);
-        }
+    let mut later = None;
+    let settled = loop {
+        let (seen, ordered) = later.as_ref().unwrap_or(&own);
         let mut explained = false;
         for &published in &plain {
             let effects = capture.effects(seen, published);
@@ -957,20 +983,29 @@ fn owed(
             }
         }
         if explained {
-            settled = Some(Owed::Nothing);
-            break;
+            break Some(Owed::Nothing);
         }
         let lands =
             (witnessed.iter()).map(|published| capture.lands(ordered, published, &mut *search));
         match any_held(lands) {
-            Ok(true) => {
-                settled = Some(Owed::Omission);
-                break;
-            }
+            Ok(true) => break Some(Owed::Omission),
             Ok(false) => {}
             Err(reason) => return undecided(reason),
         }
-    }
+        if later.is_some() {
+            break None;
+        }
+        match capture.later(&own.1, &mut *search) {
+            Ok(rows) if rows.is_empty() => break None,
+            Ok(rows) => later = Some(capture.readings(&rows)),
+            Err(reason) => return undecided(reason),
+        }
+        // A later tenure explains a use only where no candidate lands
+        // without it, which a stopped search leaves open.
+        if let Some(reason) = keeping_stopped.or(other_stopped) {
+            return undecided(reason);
+        }
+    };
     // The class where no candidate that a stopped search left open lands,
     // and every removal that one left open holds.
     let settled = settled.unwrap_or_else(|| {
@@ -3072,7 +3107,7 @@ fn judge_live_only(
         let Some(entry) = latest else {
             continue;
         };
-        let origins = reading(live, log, entry, false);
+        let origins = reading(live, log, entry, &[]);
         let (witnessed, by): (Vec<&Row>, Vec<&Row>) = (origins.candidates.into_iter())
             .map(|(row, _)| row)
             .partition(|row| row.provider.is_some());
