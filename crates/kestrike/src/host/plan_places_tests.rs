@@ -30,22 +30,6 @@ fn rated_lab(keys_max: u64) -> Config {
     }
 }
 
-/// Both sides of 98,304 slots, each figure worked by hand. The slots counted here are those of the keys and the 64
-/// spare ones; a new volume holds one in 16 of them, 6,144, above for removals. A volume of 98,304 slots keeps one slot in 1,024
-/// free, 96, where the 64 spare slots are fewer, so its rated plan takes 96 / 2 = 48 PUTs: the queue of 192
-/// leaves 61 slots behind its 128 reads, the 48 PUTs take 48 of the 96 write buffers and the writes the other
-/// 48, and the table is 128 + 3 + 48 = 179. The table holds 128 + 48 = 176 request slots; each of two clients
-/// holds 64 GET places and 24 PUTs, 88, and a session as many; the index holds 48 fill records; the storage
-/// holds 2 x 176 + 16 = 368 lease credits and 177 rights an object; an object of the largest size charges 63
-/// units, so 177 x 63 = 11,151 units stand apart, 2 x 48 x 63 + 1 = 6,049 may stand retired and the low-unit
-/// mark is 1 + 48 x 63 + 6,049 = 9,074; the receive pool holds 32 packets for each PUT beside its
-/// reserve, 600 + 1,536 = 2,136; the arena holds 64 pages of 2 MiB; each turn budgets maintenance work equal to four
-/// times the storage's least work. A volume of 98,303 slots keeps 95 free and takes 47 PUTs with 49 writes in
-/// a table of 180. The lab's 1,088 slots keep 64 free and take 32 PUTs in a table of 192, with a receive
-/// pool of 1,624 and an arena of 60 pages. With no rate stated the volume of 98,304
-/// slots holds the `ebs` shape of 16 commands with 4 PUTs and the least maintenance work. The layout is the
-/// same with the rate and without it.
-///
 /// The table's depth and the small PUTs stand beside the rule, at volumes of 67,584, 98,304 and 978,469
 /// slots, which keep 66, 96 and 955 free. At 32,000 operations a second the table is the queue's: 33 PUTs in
 /// a table of 192, then 48 in 179, and a small PUT takes a place for each two free slots past those the large
