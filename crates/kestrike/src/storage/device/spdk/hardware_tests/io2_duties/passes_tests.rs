@@ -2,6 +2,7 @@
 //! bound nothing.
 
 use super::passes::{Flight, GAP_US, Passes, Requests, TURN_US};
+use super::witness::Shown;
 
 const MS: u64 = 1_000;
 
@@ -35,11 +36,12 @@ fn line(draw: &mut impl FnMut(u64) -> u64, passes: usize) -> Vec<Ran> {
 fn read(line: &[Ran], length_us: u64) -> (Result<Flight, String>, (u64, u64)) {
     let (mut passes, mut span) = (Passes::default(), None);
     let mut end_us = u64::MAX;
-    for at_us in (0..).map(|turn| turn * MS) {
+    let last = line.last().unwrap().named_us.div_ceil(MS);
+    for at_us in (0..=last).map(|turn| turn * MS) {
         let named = line.iter().rposition(|ran| ran.named_us <= at_us);
         passes.read(at_us, named.map(|nth| nth as u32 + 1), Some((0, 0)));
         if span.is_none() && passes.opens().unwrap() {
-            span = Some(passes.open(Requests::Hits));
+            span = Some(passes.open(Requests::Fills));
         }
         if end_us == u64::MAX && span.is_some_and(|begin_us| at_us >= begin_us + length_us) {
             end_us = passes.close();
@@ -48,6 +50,7 @@ fn read(line: &[Ran], length_us: u64) -> (Result<Flight, String>, (u64, u64)) {
             break;
         }
     }
+    assert!(passes.whole(), "{:?} of {length_us} us", passes.flight());
     (passes.flight(), (span.unwrap(), end_us))
 }
 
@@ -86,7 +89,7 @@ fn the_bound_is_at_most_the_time_that_the_passes_stood_in_flight() {
         let length_us = 500 * MS + draw(9_000 * MS);
         let (flight, span) = read(&line, length_us);
         let (flight, truth) = (flight.unwrap(), stood(&line, span));
-        let bound = flight.in_flight_us();
+        let bound = kept(flight).in_flight_us().unwrap();
         assert!(
             bound <= truth,
             "line {nth}: {bound} us over {truth} us, {flight:?}"
@@ -114,18 +117,31 @@ fn the_bound_is_at_most_the_time_that_the_passes_stood_in_flight() {
     let (flight, span) = read(&line, length_us);
     let (flight, truth) = (flight.unwrap(), stood(&line, span));
     assert_eq!((flight.adopted, truth), (2, 3 * pass_us));
-    assert_eq!(truth - flight.in_flight_us(), 2 * MS, "{flight:?}");
+    assert_eq!(
+        truth - kept(flight).in_flight_us().unwrap(),
+        2 * MS,
+        "{flight:?}"
+    );
+}
+
+/// `flight` as a span whose witness saw no stretch without a pass, so its premise reads as kept and its bound is stated.
+fn kept(flight: Flight) -> Flight {
+    Flight {
+        shown: Some(Shown::default()),
+        ..flight
+    }
 }
 
 fn flown(length_us: u64, adopted: u64, late_us: u64) -> Flight {
-    Flight {
+    kept(Flight {
         length_us,
         adopted,
         late_us,
+        longest_us: 0,
         refused: 0,
         abandoned: 0,
         shown: None,
-    }
+    })
 }
 
 /// The share's figures, worked by hand from a gap of 100 ms. Two adoptions leave four gaps, 400 ms, which are 5 percent
@@ -143,9 +159,9 @@ fn a_span_is_held_from_ninety_five_percent_on() {
         (flown(150_000, 0, 0), 0, "0.00", false),
         (flown(0, 0, 0), 0, "0.00", false),
     ] {
-        let read = (flight.in_flight_us(), flight.percents(), flight.held());
-        let percents = (percent.to_owned(), None);
-        assert_eq!(read, (in_flight_us, percents, held), "{flight:?}");
+        let read = (flight.in_flight_us(), flight.percents().0, flight.held());
+        let expected = (Some(in_flight_us), Some(percent.to_owned()), held);
+        assert_eq!(read, expected, "{flight:?}");
     }
 }
 
@@ -181,12 +197,16 @@ fn over(readings: &[Reading], close_ms: u64) -> (Passes, Vec<bool>) {
 /// The watch owes a pass at each naming and at each move of a count, and at no other reading.
 #[test]
 fn reads_that_show_no_line_of_named_passes_bound_no_share() {
-    let none = Some((0, 0));
+    let none = Some((3, 1));
     let begun = [(0, None, none), (4, Some(1), none), (8, Some(2), none)];
     let after = |rest: &[Reading]| {
         let readings: Vec<Reading> = begun.iter().chain(rest).copied().collect();
         let (passes, owed) = over(&readings, 16);
-        (passes.flight().map(|flight| flight.adopted), owed)
+        let flight = passes.flight();
+        (
+            flight.map(|flight| (flight.adopted, flight.refused, flight.abandoned)),
+            owed,
+        )
     };
     let owes = |rest: &[bool]| [&[false, true, true], rest].concat();
     let (flight, owed) = after(&[
@@ -194,7 +214,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
         (16, Some(3), none),
         (20, Some(4), none),
     ]);
-    assert_eq!((flight, owed), (Ok(1), owes(&[true, false, true])));
+    assert_eq!((flight, owed), (Ok((1, 3, 1)), owes(&[true, false, true])));
     for (rest, named, owed) in [
         (
             [
@@ -207,20 +227,20 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
         ),
         (
             [
-                (12, Some(2), Some((1, 0))),
-                (16, Some(3), Some((1, 0))),
-                (20, Some(4), Some((1, 0))),
+                (12, Some(2), Some((4, 1))),
+                (16, Some(3), Some((4, 1))),
+                (20, Some(4), Some((4, 1))),
             ],
-            "counts moved to Some((1, 0))",
+            "counts moved to Some((4, 1))",
             [true, true, true],
         ),
         (
             [
                 (12, Some(3), none),
                 (16, Some(3), none),
-                (20, Some(4), Some((0, 1))),
+                (20, Some(4), Some((3, 2))),
             ],
-            "counts moved to Some((0, 1))",
+            "counts moved to Some((3, 2))",
             [true, false, true],
         ),
         (
@@ -261,7 +281,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
 /// takes a span. The last captures follow one another from such a naming on, until a count moves or a capture is skipped.
 #[test]
 fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
-    let mut passes = Passes::default();
+    let mut readings = Vec::new();
     let counts = |refused| Some((refused, 0));
     for (at_ms, (named, refused), opens, follows) in [
         (0, (None, 0), false, false),
@@ -275,9 +295,15 @@ fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
         (8, (Some(6), 1), false, false),
         (9, (Some(7), 1), true, true),
     ] {
-        passes.read(at_ms * MS, named, counts(refused));
+        readings.push((at_ms * MS, named, counts(refused)));
+        let mut passes = Passes::default();
+        for &(at_us, named, counts) in &readings {
+            passes.read(at_us, named, counts);
+        }
         assert_eq!(passes.opens(), Ok(opens), "at {at_ms} ms");
         assert_eq!(passes.follows(), follows, "at {at_ms} ms");
+        passes.open(Requests::Hits);
+        assert_eq!(passes.whole(), !opens, "opened at {at_ms} ms");
     }
 }
 
@@ -299,7 +325,7 @@ fn a_late_turn_s_excess_is_taken_off_the_share() {
     ];
     let (mut passes, _) = over(&readings, 900 + 4 * turn);
     let flight = passes.flight().unwrap();
-    assert_eq!(flight.late_us, TURN_US + MS);
+    assert_eq!(flight.late_us, TURN_US);
     assert!(flight.shown.is_some());
     passes.read(1_000_005 * MS, Some(5), none);
     passes.open(Requests::Fills);

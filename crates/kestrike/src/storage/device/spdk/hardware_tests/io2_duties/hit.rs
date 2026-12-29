@@ -17,9 +17,11 @@
 //! - ONE-PHASE: the samples file holds the span's requests as the phase `steady`, from which the judge reads the row. The
 //!   judge asks for all five phases, so the other four stand in the file with no row.
 
+use serde_json::Value;
+
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Cut;
-use super::super::cell::samples::Samples;
+use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::tape::Header;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
@@ -63,7 +65,10 @@ pub(super) struct HitSpan<'r> {
     samples: Samples,
     /// The span's requests that ended, by their ends.
     counts: Counted,
+    /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
     waits: bool,
+    /// The owner's report as [`Spanned::reported`] holds it.
+    reported: [Value; 2],
     load_refused: u64,
     cut: Option<Cut>,
 }
@@ -87,7 +92,7 @@ pub(super) struct Left {
     pub(super) samples: Samples,
     /// The capture that the owner's report named last. The tenure's captures count from one.
     pub(super) used: u32,
-    /// Whether a poll of the thread's helpers' pools waits for a running job, read at the span's opening.
+    /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
     pub(super) waits: bool,
     /// The load's fills that the owner refused, each of which was sent again.
     pub(super) load_refused: u64,
@@ -113,26 +118,33 @@ impl<'r> HitSpan<'r> {
             passes: Passes::default(),
             samples,
             counts: Counted::default(),
-            waits: true,
+            waits: false,
             load_refused: 0,
             cut: None,
+            reported: [Value::Null, Value::Null],
         })
     }
 
     /// One call of the watch. `clock` never goes back. Returns whether the span is over, from which on a call does
-    /// nothing. A cut ends it, and stands in what the span leaves.
+    /// nothing. A cut ends it, and stands in what the span leaves. The load, the wait for an opening and the wait behind
+    /// the close have no bound here: the caller stops the tenure at a time of its own.
     pub(super) fn turn(
         &mut self,
         turn: &Turn<'_, '_>,
         clock: &mut dyn FnMut() -> Option<u64>,
     ) -> bool {
-        if self.stage != Stage::Over
-            && let Err(cut) = self.stepped(turn, clock)
-        {
+        if self.stage == Stage::Over {
+            return true;
+        }
+        if let Err(cut) = self.stepped(turn, clock) {
             self.cut = Some(cut);
             self.stage = Stage::Over;
         }
-        self.stage == Stage::Over
+        let over = self.stage == Stage::Over;
+        if over {
+            self.reported[1] = (turn.reported)();
+        }
+        over
     }
 
     fn stepped(
@@ -140,6 +152,10 @@ impl<'r> HitSpan<'r> {
         turn: &Turn<'_, '_>,
         clock: &mut dyn FnMut() -> Option<u64>,
     ) -> Result<(), Cut> {
+        // A helpers' pool keeps what the switch read at its start, so one reading of it that is on stands to the opening.
+        if matches!(self.stage, Stage::Loads | Stage::Loaded) {
+            self.waits |= WAIT_RECOVERY.get();
+        }
         // The load has its phase from the first turn on, since no turn ahead of it reads the clock.
         if self.stage == Stage::Loads && self.samples.whole() {
             let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
@@ -163,6 +179,8 @@ impl<'r> HitSpan<'r> {
         if !turn.behind {
             return Ok(());
         }
+        // A span that opens in this call begins at the clock's next reading, and the report is read ahead of it.
+        let reported = (self.stage == Stage::Loaded).then(|| (turn.reported)());
         let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
         self.passes.turn(at_us, turn);
         self.stage = match self.stage {
@@ -172,12 +190,12 @@ impl<'r> HitSpan<'r> {
                 Stage::Loaded
             }
             Stage::Loaded if self.passes.opens().map_err(Cut::new)? => {
-                self.waits = WAIT_RECOVERY.get();
                 if self.waits {
                     return Err(Cut::new(
                         "steady: a helpers' pool waits for its running job",
                     ));
                 }
+                self.reported[0] = reported.into();
                 let begin_us = self.passes.open(Requests::Hits);
                 self.samples.begin(PHASE, begin_us, None)?;
                 let Played {
@@ -202,19 +220,24 @@ impl<'r> HitSpan<'r> {
         Ok(())
     }
 
-    /// What the span leaves, over or not.
+    /// What the span leaves, over or not. A cut leaves its phase open behind the rows that the span took ahead of it.
     pub(super) fn left(self) -> Left {
         self.over().0
     }
 
     /// What the span leaves, with the reads of its passes for the next span of the tenure. The span's own share is read
     /// ahead of any other span's.
-    pub(super) fn over(self) -> (Left, Passes) {
+    pub(super) fn over(mut self) -> (Left, Passes) {
         let cut = match self.stage {
             Stage::Over => self.cut,
             stage => Some(Cut::new(format!(
                 "the tenure ended while the span {stage:?}"
             ))),
+        };
+        let written = self.samples.rows();
+        let cut = match cut {
+            Some(cut) => Some(unwritten(cut, written)),
+            None => written.err(),
         };
         let left = Left {
             span: Spanned {
@@ -222,6 +245,7 @@ impl<'r> HitSpan<'r> {
                 flight: self.passes.flight(),
                 counts: self.counts,
                 cut,
+                reported: self.reported,
             },
             samples: self.samples,
             used: self.passes.named(),

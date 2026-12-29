@@ -106,6 +106,9 @@ pub(super) struct Plan {
     /// Whether the tenure times a span. Its helpers' pools are then polled as a shipped build polls them, where a test
     /// build's poll waits for a running job, so that a case can count its turns.
     pub(super) timed: bool,
+    /// The small puts that the endpoint admits at once, as [`host_form::classes`] sets them. At 0 the owner counts each
+    /// put as a large one, which keeps the start commit's admission.
+    pub(super) small_puts: u32,
 }
 
 impl Plan {
@@ -192,6 +195,7 @@ impl Plan {
             retired_units,
             paced_unit_ns: PACED_UNIT_NS,
             timed: false,
+            small_puts: 0,
         })
     }
 
@@ -422,6 +426,7 @@ impl Plan {
         config.serve.replies = config.serve.replies.max(slots);
         (config.put.puts, config.put.peer_puts) = (puts, puts);
         config.put.run_waiters = puts;
+        host_form::classes(&mut config.put, self.small_puts);
         Ok(config)
     }
 }

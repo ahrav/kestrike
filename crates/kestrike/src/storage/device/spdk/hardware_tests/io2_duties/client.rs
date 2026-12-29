@@ -59,7 +59,7 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// as failed, which comes to 693 ms. A fill's control frame is resent each 3 ms up to the request's deadline: the owner
 /// answers a repeated PREPARE only once the fill is ready for its data, and it can hold a fill in silence until then,
 /// while the fill waits for a free run, a write command or a buffer. A resend falls due once a poll at most, and at most
-/// two polls of this client stand between two of the owner on the same thread, so a stall of that thread spends two
+/// four polls of this client stand between two of the owner on the same thread, so a stall of that thread spends four
 /// resends of the get's ladder at most.
 /// The session's opening gives up behind 50 resends 20 ms apart.
 fn config(owner: &OwnerConfig) -> ClientConfig {
@@ -390,7 +390,8 @@ impl<'m> TapeClient<'m> {
     /// Starts a flight for `request` of one of `objects`, asked for at `intended_us` and started at `start_us`, a
     /// [`read`](Self::read) of the clock that the turns take. A turn sends it once the product's client has a slot for it
     /// and room in its batch. The caller starts a flight only while the client is [`ready`](Self::ready): one that stands
-    /// ahead of the session cuts each turn, ahead of the frames that would open the session.
+    /// ahead of the session cuts each turn, ahead of the frames that would open the session. The client holds as many
+    /// flights as its caller starts, and those past its slots wait: a front bounds them, and the client does not.
     ///
     /// # Errors
     ///

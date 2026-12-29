@@ -1,16 +1,18 @@
 //! What `RECORD` states of the measure beside its spans: the working values that a row was measured under.
 //!
 //! Invariant AS-RUN: each figure is read from the plan, the constant or the switch that the tenure ran by, and none is
-//! written here a second time. The exception is [`TEST_BUILD`], which holds two constants that the product keeps
-//! private, and which a case compares with their source.
+//! written here a second time. There are two exceptions: [`TEST_BUILD`], which holds two constants that the product keeps
+//! private, and which a case compares with their source, and [`WATCHED`], which holds the tenure's order in words.
 
 use serde_json::{Value, json};
 
 use super::super::io2::tenure::SHARE_PERCENT;
+use super::host_form;
 use super::passes::TURN_US;
 use super::sizing::{Plan, TIME_CEILING_NS};
 
 use super::tenure::{STORE_DEADLINE_US, VIEW_US};
+use crate::net::owner_tests::OWNER;
 
 /// The two constants of the warm load that a test build compiles with values of its own, whatever its install tick: the
 /// pairs that a publication worker publishes between two reads of the readiness word, and the base buckets of one
@@ -41,6 +43,8 @@ pub(super) fn record(
     built: Built<'_>,
 ) -> Value {
     let [(_, publish_run), (_, run_bits)] = TEST_BUILD;
+    let mut put = OWNER.put;
+    let [small_puts, peer_small_puts, rest_ns] = host_form::classes(&mut put, plan.small_puts);
     json!({
         "spans": spans,
         "working": {
@@ -57,13 +61,10 @@ pub(super) fn record(
             "passes_planned": plan.layout.slots,
             "passes_used": used,
             "helpers_wait": waits,
-            // The limits of a later tree's owner that keep the start commit's admission and pacing where they are set, and
-            // its count of fills refused by the first two. No owner of this tree has them.
             "admission": {
-                "small_puts": null,
-                "peer_small_puts": null,
-                "rest_ns": null,
-                "refused_class": null,
+                "small_puts": small_puts,
+                "peer_small_puts": peer_small_puts,
+                "rest_ns": rest_ns,
             },
             "test_build": {
                 "commit": built.commit,

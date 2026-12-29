@@ -1,9 +1,11 @@
-//! The nine calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The twelve calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
 use std::path::Path;
 use std::thread::Scope;
+
+use serde_json::Value;
 
 use super::super::cell::binding::Recorded;
 use super::super::cell::measure::{Steps, Tenures};
@@ -15,11 +17,13 @@ use crate::host::link::{Run, StatusCell};
 use crate::host::serve::{Attachment, Handover};
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
+use crate::net::{Datagrams, Owner, PutConfig};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CpuSet, HostShare, IO_UNIT, NodeMask, PhysicalClock, RecordConfig, RecoveryLimits, Storage,
-    TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig, VolumeWatermarks, work_bound,
+    CpuSet, Disk, HostShare, IO_UNIT, NodeMask, PhysicalClock, Platform, RecordConfig,
+    RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig, VolumeWatermarks,
+    work_bound,
 };
 
 /// Starts the store lane in `scope` over `client`, which [`Lane::start`] takes by value here. A failed start drops
@@ -157,4 +161,28 @@ pub(super) fn tenures<'t>(
 /// byte: an error, since this cell has no outcome of its own for it.
 pub(super) fn mismatched() -> Outcome {
     Outcome::Error
+}
+
+/// Does nothing: a tenure of this storage uses each journal block and each checkpoint slot once, so it has no second use
+/// to end.
+pub(super) fn stray(storage: &Storage<TestPlatform>) {
+    let _ = storage;
+}
+
+/// Changes nothing and names no limit: this owner's put configuration holds no small puts, and its log no cap on the
+/// pacing deadline that a caller sets.
+pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
+    let _ = (put, small);
+    [None; 3]
+}
+
+/// The figures of the owner's report that `RECORD` states, by name, as the other form names them.
+pub(super) const REPORTED: &[&str] = &["refused_class"];
+
+/// The figures of [`REPORTED`], each null: this owner refuses no fill for a class.
+pub(super) fn reported<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Value {
+    let _ = owner;
+    REPORTED.iter().map(|&name| (name, Value::Null)).collect()
 }

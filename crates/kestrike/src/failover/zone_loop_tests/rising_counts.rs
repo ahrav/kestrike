@@ -27,14 +27,16 @@ enum Alarm {
     Held,
     Exhausted,
     Stale,
+    Moved,
 }
 
-const ALARMS: [Alarm; 5] = [
+const ALARMS: [Alarm; 6] = [
     Alarm::Lost,
     Alarm::Quorum,
     Alarm::Held,
     Alarm::Exhausted,
     Alarm::Stale,
+    Alarm::Moved,
 ];
 
 impl Alarm {
@@ -45,6 +47,7 @@ impl Alarm {
             Self::Held => "replacement-held",
             Self::Exhausted => "replacement-exhausted",
             Self::Stale => "stale-serving",
+            Self::Moved => "moved-unserved",
         }
     }
 }
@@ -76,6 +79,7 @@ impl Zone {
         match alarm {
             Alarm::Quorum => zone.end(6),
             Alarm::Exhausted => [1, 5].into_iter().for_each(|number| zone.exhaust(number)),
+            Alarm::Moved => [1, 5].into_iter().for_each(|number| zone.hand(number)),
             Alarm::Lost | Alarm::Held | Alarm::Stale => {}
         }
         zone.ticks(40);
@@ -96,6 +100,16 @@ impl Zone {
         let read = owner(&self.fixture.store).read::<ShardRecord>(key);
         let mut record = *read.unwrap().value();
         record.generation = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+        super::loss::overwrite(&self.fixture.store, key, record.encode());
+    }
+
+    fn hand(&mut self, number: u32) {
+        let key = Key::Shard(id(number));
+        let read = owner(&self.fixture.store).read::<ShardRecord>(key);
+        let mut record = *read.unwrap().value();
+        let named = [Some(record.owner), record.standby];
+        let mut others = (1..=self.fixture.hosts).map(host);
+        record.owner = others.find(|other| !named.contains(&Some(*other))).unwrap();
         super::loss::overwrite(&self.fixture.store, key, record.encode());
     }
 
@@ -123,6 +137,7 @@ impl Zone {
                 };
                 self.claims.push((own, claim));
             }
+            Alarm::Moved => self.hand(number),
         }
     }
 
@@ -197,7 +212,7 @@ fn one_standing_alarm_pages_once() {
 
 #[test]
 fn a_store_read_that_fails_beside_two_standing_alarms_pages_nobody() {
-    for alarm in [Alarm::Lost, Alarm::Quorum, Alarm::Held, Alarm::Stale] {
+    for alarm in ALARMS {
         let mut zone = Zone::of(alarm);
         zone.begin(1);
         zone.begin(5);
@@ -218,7 +233,10 @@ fn a_store_read_that_fails_beside_two_standing_alarms_pages_nobody() {
             dips.insert(zone.count(read));
             zone.tick();
         }
-        let carried = matches!(alarm, Alarm::Lost | Alarm::Stale);
+        let carried = matches!(
+            alarm,
+            Alarm::Lost | Alarm::Stale | Alarm::Exhausted | Alarm::Moved
+        );
         let read: &[u64] = if carried { &[2] } else { &[0, 1, 2] };
         let read: std::collections::BTreeSet<u64> = read.iter().copied().collect();
         assert_eq!(dips, read, "{alarm:?}: {:?}", zone.counts());
@@ -304,11 +322,11 @@ fn a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand() {
         (Alarm::Lost, Fault::RowOfOneVolume, 1, 1, 1, 0),
         (Alarm::Quorum, Fault::LostHostReportRead, 1, 2, 0, 0),
         (Alarm::Quorum, Fault::DirectoryRead, 1, 2, 0, 0),
-        (Alarm::Exhausted, Fault::VolumeListing, 1, 0, 1, 1),
-        (Alarm::Exhausted, Fault::CensusRead, 1, 0, 1, 1),
-        (Alarm::Exhausted, Fault::DirectoryRead, 1, 0, 1, 1),
-        (Alarm::Exhausted, Fault::StatusOfOneVolume, 1, 0, 2, 1),
-        (Alarm::Exhausted, Fault::RowOfOneVolume, 1, 0, 2, 1),
+        (Alarm::Exhausted, Fault::VolumeListing, 1, 2, 0, 0),
+        (Alarm::Exhausted, Fault::CensusRead, 1, 2, 0, 0),
+        (Alarm::Exhausted, Fault::DirectoryRead, 1, 2, 0, 0),
+        (Alarm::Exhausted, Fault::StatusOfOneVolume, 1, 2, 0, 0),
+        (Alarm::Exhausted, Fault::RowOfOneVolume, 1, 1, 1, 0),
         (Alarm::Stale, Fault::ReportsOfOneHost, 6, 1, 1, 0),
     ] {
         let mut zone = Zone::of(alarm);
@@ -420,21 +438,27 @@ fn a_claim_seen_once_counts_zero_through_ticks_whose_directory_is_refused() {
 
 #[test]
 fn one_standing_alarm_pages_once_through_ticks_that_cannot_read_its_own_record() {
-    for alarm in [Alarm::Lost, Alarm::Quorum, Alarm::Held, Alarm::Stale] {
+    let ten = ALARMS.map(|alarm| (alarm, 10));
+    for (alarm, unread) in ten.into_iter().chain([(Alarm::Exhausted, 1)]) {
         let mut zone = Zone::of(alarm);
         zone.begin(1);
         zone.ticks(10);
         let record = zone.spoil(1);
-        zone.ticks(10);
+        zone.ticks(unread);
         zone.restore(1, record);
         zone.ticks(10);
         let counts = zone.counts();
-        let unread: Vec<bool> = (0..30).map(|tick| !(10..20).contains(&tick)).collect();
-        assert_eq!(zone.store_flags(), unread, "{alarm:?}");
-        let carried = matches!(alarm, Alarm::Lost | Alarm::Stale);
-        let beside = [u64::from(carried); 10];
-        assert_eq!(counts[10..20], beside, "{alarm:?}: {counts:?}");
-        assert_eq!(counts[20..], [1; 10], "{alarm:?}: {counts:?}");
+        let read: Vec<bool> = (0..20 + unread)
+            .map(|tick| !(10..10 + unread).contains(&tick))
+            .collect();
+        assert_eq!(zone.store_flags(), read, "{alarm:?}");
+        let carried = matches!(
+            alarm,
+            Alarm::Lost | Alarm::Stale | Alarm::Exhausted | Alarm::Moved
+        );
+        let beside = vec![u64::from(carried); unread];
+        assert_eq!(counts[10..10 + unread], beside, "{alarm:?}: {counts:?}");
+        assert_eq!(counts[10 + unread..], [1; 10], "{alarm:?}: {counts:?}");
         assert_eq!(zone.fired(), 1, "{alarm:?}: {counts:?}");
     }
 }

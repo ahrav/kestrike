@@ -6,7 +6,7 @@ use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::Row;
 use super::super::io2::tenure::Counted;
-use super::passes::Flight;
+use super::passes::{Flight, Passes, Requests};
 use super::record::{Built, TEST_BUILD, record};
 use super::rows::HIT;
 use super::sizing::Plan;
@@ -55,6 +55,7 @@ pub(super) fn spanned() -> Spanned {
             length_us: 8_000_000,
             adopted: 2,
             late_us: 0,
+            longest_us: 5_000,
             refused: 3,
             abandoned: 1,
             shown: Some(Shown {
@@ -70,6 +71,7 @@ pub(super) fn spanned() -> Spanned {
             ..Counted::default()
         },
         cut: None,
+        reported: [json!({"refused_class": 4}), json!({"refused_class": 4})],
     }
 }
 
@@ -78,14 +80,11 @@ const JUDGED: &str =
 
 /// A span at the share prints the judge's line under the row's own id, with the judge's figures, and beside it the bound
 /// and the time seen in flight, the adoptions, the duties' counts and the span's counts. The judge's lines of other
-/// measures are no line of the span. A stretch with no pass seen that is a microsecond longer than the bound takes for a
-/// gap keeps no row back, and the line says that the gaps were not kept. A span that asked the storage nothing prints its
-/// row on the bound alone, and its line states no time seen.
+/// measures are no line of the span.
 #[test]
 fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
     let judged = [JUDGED.replace("p99", "p50"), JUDGED.to_owned()];
-    let mut span = spanned();
-    let lines = span.lines("io2", &judged).unwrap();
+    let lines = spanned().lines("io2", &judged).unwrap();
     assert_eq!(
         lines,
         [
@@ -97,19 +96,72 @@ fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
             ),
         ]
     );
-    let shown = |span: &mut Spanned, change: fn(&mut Option<Shown>)| {
-        change(&mut span.flight.as_mut().unwrap().shown);
-        span.lines("io2", &judged).unwrap()
-    };
-    let longer = shown(&mut span, |shown| shown.as_mut().unwrap().unseen_us += 1);
-    let told = |kept: &str, seen: &str| {
-        let [line, beside] = lines.clone();
-        let beside = beside.replace("\"gaps_kept\": true", &format!("\"gaps_kept\": {kept}"));
-        [line, beside.replace("98.75", seen)]
-    };
-    assert_eq!(longer, told("false", "98.75"));
-    let unasked = shown(&mut span, |shown| *shown = None);
-    assert_eq!(unasked, told("null", "null"));
+}
+
+/// A hit span stands by the time that the storage showed in flight, whatever its bound reads: at 95 percent it prints, and
+/// a microsecond under it prints none. Eleven gaps of 100 ms leave 8 s a bound of 86.25 percent, which its line and
+/// `RECORD` state. A stretch with no pass seen, or a turn, that is a microsecond longer than the bound takes for a gap
+/// breaks the bound's premise, and both then state no bound.
+#[test]
+fn a_hit_span_stands_by_its_witness_and_states_its_bound_where_the_premise_held() {
+    let judged = [JUDGED.to_owned()];
+    let kept: fn(&mut Flight) = |flight| flight.adopted = 9;
+    let unseen: fn(&mut Flight) = |flight| flight.shown.as_mut().unwrap().unseen_us = 100_001;
+    let turn: fn(&mut Flight) = |flight| flight.longest_us = 100_001;
+    for (change, percent, bound) in [
+        (kept, "86.25", json!(["kept", 6_900_000, 86.25])),
+        (unseen, "null", json!(["broke", null, null])),
+        (turn, "null", json!(["broke", null, null])),
+    ] {
+        let mut span = spanned();
+        let flight = span.flight.as_mut().unwrap();
+        change(flight);
+        flight.shown.as_mut().unwrap().flown_us = 7_600_000;
+        let [_, beside] = span.lines("io2", &judged).unwrap();
+        let told = format!("\"in_flight_percent\": {percent}, \"seen_percent\": 95.00, ");
+        assert!(beside.contains(&told), "{beside}");
+        let stated = &span.json("io2", None, Some(&Ok(judged.to_vec())))["flight"];
+        let read = ["premise", "in_flight_us", "in_flight_percent"].map(|member| &stated[member]);
+        assert_eq!(json!(read), bound);
+        let flight = span.flight.as_mut().unwrap();
+        flight.shown.as_mut().unwrap().flown_us -= 1;
+        assert_eq!(span.lines("io2", &judged), Err("witness"), "{span:?}");
+    }
+}
+
+/// The readings of a watch over a span of fills of 12 s, which asks the storage nothing, a turn of 5 ms each but for one.
+/// Its two gaps of 100 ms and that turn leave it 97 percent, and it prints no row at that share and states none, since
+/// nothing shows the premise of the bound for fills. Where the one turn takes a millisecond over 100 the premise broke,
+/// and the span is held back under a word of that.
+#[test]
+fn a_span_of_fills_states_no_bound_and_prints_no_row() {
+    let judged = [JUDGED.to_owned()];
+    for (turn_ms, word, premise) in [(100, "fills", None), (101, "premise", Some("broke"))] {
+        let (mut passes, mut at_ms) = (Passes::default(), 0);
+        let mut read = |passes: &mut Passes, turn_ms, named| {
+            at_ms += turn_ms;
+            passes.read(at_ms * 1_000, Some(named), Some((0, 0)));
+        };
+        read(&mut passes, 5, 1);
+        read(&mut passes, 5, 2);
+        assert_eq!(passes.opens(), Ok(true));
+        passes.open(Requests::Fills);
+        for nth in 0..2_400 {
+            read(&mut passes, if nth == 1_200 { turn_ms } else { 5 }, 2);
+        }
+        passes.close();
+        read(&mut passes, 5, 3);
+        let span = Spanned {
+            flight: passes.flight(),
+            ..spanned()
+        };
+        assert_eq!(span.lines("io2", &judged), Err(word), "{span:?}");
+        let stated = span.json("io2", None, Some(&Ok(judged.to_vec())));
+        assert_eq!(stated["withheld"], word);
+        let bound = ["premise", "in_flight_us", "in_flight_percent"];
+        let bound = bound.map(|member| &stated["flight"][member]);
+        assert_eq!(json!(bound), json!([premise, null, null]));
+    }
 }
 
 /// Each end that keeps the row back prints no line, though the judge printed one, and `RECORD` states its word and keeps
@@ -118,8 +170,8 @@ fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
 ///
 /// - a cut, whose text `RECORD` states;
 /// - a request that was refused or that failed, a get and a fill alike;
+/// - a report that counts one more fill refused for its class at the end of the span than at its opening;
 /// - reads that bound no share, whose reason `RECORD` states;
-/// - a bound a microsecond of the span under 95 percent;
 /// - a storage that showed a pass in flight for a microsecond less than 95 percent of the span;
 /// - a judge that printed no line of the row, or two.
 #[test]
@@ -131,7 +183,6 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
     };
     let one = [JUDGED.to_owned()];
     let two = [one[0].clone(), one[0].clone()];
-    let short: fn(&mut Spanned) = |span| span.flight.as_mut().unwrap().length_us -= 1;
     let unseen: fn(&mut Spanned) = |span| {
         let shown = &mut span.flight.as_mut().unwrap().shown;
         shown.as_mut().unwrap().flown_us = 7_599_999;
@@ -166,12 +217,17 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
             None,
         ),
         (
+            ended(|span| span.reported[1] = json!({"refused_class": 5})),
+            &one,
+            "requests",
+            None,
+        ),
+        (
             ended(|span| span.flight = Err("the span did not close".to_owned())),
             &one,
             "passes",
             Some("the span did not close"),
         ),
-        (ended(short), &one, "share", None),
         (ended(unseen), &one, "witness", None),
         (spanned(), &[], "judge", None),
         (spanned(), &two, "judge", None),
@@ -212,7 +268,10 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     };
     let judged = Ok(vec![JUDGED.replace("p99", "p50"), JUDGED.to_owned()]);
     let span = spanned().json("io2", Some("ab12"), Some(&judged));
-    let stated = record(vec![span], (&plan, 5, false), built);
+    let mut stated = record(vec![span], (&plan, 5, false), built);
+    let working = stated["working"].as_object_mut().unwrap();
+    let limits = working.remove("admission");
+    assert!(limits.is_some_and(|limits| limits.is_object()));
     let expected = json!({
         "spans": [{
             "target": "io2.hit-latency-p99-duties-capture",
@@ -228,9 +287,11 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
                 "length_us": 8_000_000,
                 "in_flight_us": 7_600_000,
                 "in_flight_percent": 95.0,
+                "premise": "kept",
                 "gaps": 4,
                 "gap_us": 100_000,
                 "late_us": 0,
+                "longest_turn_us": 5_000,
                 "adopted": 2,
                 "captures_refused": 3,
                 "captures_abandoned": 1,
@@ -246,6 +307,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "failed": 0,
             "fills_refused": 0,
             "fills_failed": 0,
+            "reported": {"opening": {"refused_class": 4}, "end": {"refused_class": 4}},
         }],
         "working": {
             "in_flight_share_percent": 95,
@@ -261,12 +323,6 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "passes_planned": 8,
             "passes_used": 5,
             "helpers_wait": false,
-            "admission": {
-                "small_puts": null,
-                "peer_small_puts": null,
-                "rest_ns": null,
-                "refused_class": null,
-            },
             "test_build": {
                 "commit": "0123456789abcdef0123456789abcdef01234567",
                 "install_run": 1_048_576,

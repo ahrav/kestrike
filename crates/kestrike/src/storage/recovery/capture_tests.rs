@@ -64,6 +64,7 @@ pub(crate) fn limits() -> LoadLimits {
         slot_count: 8,
         n_max: 8,
         record_chunk_len: 8192,
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 pub(crate) fn drain(s: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
@@ -928,6 +929,16 @@ fn a_refused_visit_carries_the_side_list_mark_its_guard_read() {
 }
 
 #[test]
+fn a_pass_starts_while_another_holder_keeps_the_pool_gate() {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    (completed(&s, key(0)).publish(TRIES, &mut budget())).unwrap();
+    let held = s.pool().try_lock_quiet().unwrap();
+    let started = s.start_capture(4, true, 4);
+    held.release();
+    assert_eq!(started.map(|_| ()), Ok(()), "the start takes no pool gate");
+}
+
+#[test]
 fn a_removal_behind_a_finished_walk_leaves_the_mark_of_a_full_side_list_clear() {
     let s = storage(4, &index_config(&[4], (1, 1), 2));
     let ids: Vec<_> = (0..3)
@@ -1035,6 +1046,38 @@ fn config() -> CaptureConfig {
         q_cap: 16_000,
         extent_words: 65536,
     }
+}
+#[test]
+fn a_pressed_pass_writes_at_the_fast_interval_and_the_next_pass_starts_paced() {
+    let covering = CaptureConfig {
+        paced_unit_ns: 40_960,
+        fast_unit_ns: 20_480,
+        q_cap: 65536,
+        ..config()
+    };
+    let mut p = CapturePolicy::new(covering, 0, &mut engine()).unwrap();
+    p.press(0);
+    assert_eq!(p.unit_price(), None, "no pass is in flight");
+    p.started(1_000).unwrap();
+    assert!(p.unit_due(1_000, 65536) && p.unit_price().is_none());
+    p.submitted_run(1_000, 32).unwrap();
+    let paced = 1_000 + 32 * 40_960;
+    assert!(!p.unit_due(paced - 1, 65536) && p.unit_due(paced, 65536));
+    p.submitted_run(paced, 32).unwrap();
+    let pressed = paced + 10;
+    assert!(!p.unit_due(pressed, 65536));
+    p.press(pressed);
+    assert_eq!(p.unit_price(), Some((20_480, 40_960)));
+    assert!(p.unit_due(pressed, 65536));
+    p.submitted_run(pressed, 32).unwrap();
+    let fast = pressed + 32 * 20_480;
+    assert!(!p.unit_due(fast - 1, 65536) && p.unit_due(fast, 65536));
+    p.finished();
+    assert_eq!(p.unit_price(), None);
+    p.started(fast).unwrap();
+    assert_eq!(p.unit_price(), None);
+    p.submitted_run(fast, 32).unwrap();
+    assert!(!p.unit_due(fast + 32 * 40_960 - 1, 65536));
 }
 #[test]
 fn q_cap_rule_survives_paced_burst() {
@@ -1372,6 +1415,7 @@ pub(crate) fn recorded(seed: u64) -> CaptureTrace {
             .volume
             .record
             .chunk_len,
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     };
     let loaded = guarded_load(decoded, limit, &engine());
     let load_events = loaded.events().collect();
@@ -2991,6 +3035,7 @@ fn open_suffix(log: &mut super::suffix::SuffixLog) {
         queue_blocks: 8,
         oldest_ns: 2,
         uncertified: 1 << 20,
+        rest_ns: 50_000_000,
     };
     let suffix = crate::failover::records::Suffix {
         session: SUFFIX_SESSION,

@@ -186,8 +186,18 @@ fn staging_keeps_the_first_event_any_staged_status_word_shows() {
         let first = state(&mut slots).accept(1).unwrap();
         let second = state(&mut slots).accept(2).unwrap();
         callback(&slots, first, Some(raw));
-        let shown = ControllerEvent::of_status(DeviceStatus::Nvme(raw));
+        // 0x8004 encodes generic NVMe status code 0x02 with only the Do Not Retry flag (bit 15) set.
+        let unsent = raw == 0x8004;
+        let shown = match unsent {
+            true => Some(ControllerEvent::Reset),
+            false => ControllerEvent::of_status(DeviceStatus::Nvme(raw)),
+        };
         assert_eq!(state(&mut slots).event, shown, "{raw:#06x}");
+        assert_eq!(
+            (state(&mut slots).staged(), state(&mut slots).accepted()),
+            (usize::from(!unsent), 2),
+            "{raw:#06x}: one word alone leaves its command with no terminal"
+        );
         callback(&slots, second, Some(0x07 << 1));
         assert_eq!(
             state(&mut slots).event,

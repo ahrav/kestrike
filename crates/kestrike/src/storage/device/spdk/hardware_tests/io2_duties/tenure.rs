@@ -13,8 +13,9 @@
 //!   helpers' pool, puts back what it read at its return, and refuses the thread where it reads on at one of those three
 //!   places. A pool started under the switch waits at a poll for a running job's end, an encode or the discard of a
 //!   pass's leftovers, for up to 60 seconds, and the owner serves no request, adopts no view and reads no stop meanwhile.
-//!   A shipped build has no such wait. The tenure of any other plan leaves the switch on, so that its turns count alike
-//!   on every host, and no span is timed over it.
+//!   A shipped build has no such wait. The tenure of any other plan leaves the switch as the thread has it. A test build
+//!   starts each thread with it on, by which such a tenure's turns count alike on every host, and no span is timed over
+//!   it.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
 //!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table
@@ -177,18 +178,29 @@ pub(super) struct Turn<'t, 'l> {
     /// The one client of the owner's endpoint, over its end of the owner's link. It sends and receives nothing but where
     /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
     pub(super) client: &'t RefCell<TapeClient<'l>>,
-    /// The tenure's storage, for what both trees let a borrower read of it. A watch changes nothing of it.
+    /// The tenure's storage, for what both trees let a borrower read of it. A watch changes no membership and no pass of
+    /// it. A question that takes the capture mutex can cost a step of the lane its try.
     pub(super) storage: &'t Storage<TestPlatform>,
+    named: &'t dyn Fn() -> Option<NamedCheckpoint>,
+    stray: &'t dyn Fn(),
+    /// The figures of the owner's report that `RECORD` states, one object that the tree's form names
+    /// ([`host_form::reported`]).
+    pub(super) reported: &'t dyn Fn() -> serde_json::Value,
     /// The time since the last record view that read the tenure's record was sent, on the owner's serving clock. It falls in
     /// the turn that adopts such a view, and rises in every other.
     pub(super) view_age_us: Option<u64>,
-    named: &'t dyn Fn() -> Option<NamedCheckpoint>,
 }
 
 impl Turn<'_, '_> {
     /// The checkpoint in the owner's report entry, which the last record view read. Each call builds an entry.
     pub(super) fn checkpoint(&self) -> Option<NamedCheckpoint> {
         (self.named)()
+    }
+
+    /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
+    /// that ends otherwise than written does.
+    pub(super) fn stray(&self) {
+        (self.stray)();
     }
 }
 
@@ -469,10 +481,10 @@ fn seed<S: Store, L: WatermarkLog>(
 /// open short on it could leave its volume with the rig.
 ///
 /// `watch` runs twice in each serving turn, on this thread: behind the owner's poll and behind the duties' turn
-/// ([`Turn::behind`]). A tenure whose set-up failed, or whose thread came to run a lane or a helper's job itself, ends
-/// with no further call of it, and where the thread came to that in the first call, ahead of the duties' turn. `watch`
-/// does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its hook: the owner takes no turn and
-/// reads no stop meanwhile.
+/// ([`Turn::behind`]). A tenure whose set-up failed ends with no call of it. The flags of a thread that came to run a lane
+/// or a helper's job itself are read ahead of the first call and ahead of the duties' turn, and the tenure ends at that
+/// reading with no further call. `watch` does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its
+/// hook: the owner takes no turn and reads no stop meanwhile.
 ///
 /// # Errors
 ///
@@ -678,7 +690,10 @@ where
                     let torn = contain(|| teardown(&gate, *owner, || turns.now(), PATIENCE_US));
                     match torn {
                         Ok(Ok(shutdown)) => stopped(shutdown.disk),
-                        Ok(Err(held)) => Err(kept(&rig, held, &what)),
+                        Ok(Err(held)) => {
+                            let what = format!("{what} {:?}", held.1);
+                            Err(kept(&rig, held, &what))
+                        }
                         Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
                     }
                 }
@@ -742,8 +757,10 @@ where
                             owed: &owed,
                             client: &wire,
                             storage: &storage,
-                            view_age_us: owner.authority_report().freshness_age_us,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
+                            stray: &|| host_form::stray(&storage),
+                            reported: &|| host_form::reported(owner),
+                            view_age_us: owner.authority_report().freshness_age_us,
                         });
                         if behind && owed.get() {
                             host_form::owe(duties);
