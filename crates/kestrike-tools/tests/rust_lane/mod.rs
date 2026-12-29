@@ -391,7 +391,8 @@ impl Lane {
         fs::write(self.path("outside/kept"), "kept\n").expect("the entry beyond the mount");
         let mut mounted = self.command("unshare");
         mounted
-            .args(["--user", "--map-root-user", "--mount", "bash", "-c"])
+            .args(["--user", "--map-root-user", "--mount"])
+            .args(["--propagation", "unchanged", "bash", "-c"])
             .arg("mount --bind \"$OUTSIDE\" \"$HELD\" || exit 77; exec \"$@\"")
             .arg("bash")
             .arg(command.get_program())

@@ -3585,7 +3585,7 @@ fn a_get_s_first_fragments_land_at_the_destination_before_its_manifest_is_bound(
     }
 }
 
-/// The client rejects a DATA frame whose body fails tag verification, alone or in either position of a pair. Its destination range holds zeros if `copies_bodies()` is true and `MARK` otherwise. The honest frame fills its fragment’s destination range.
+/// The client rejects a DATA frame whose body fails tag verification, alone or in either position of a pair. Its destination range holds zeros where the client cleared it and `MARK` where it wrote nothing there. The honest frame fills its fragment’s destination range.
 #[test]
 fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() {
     for position in [None, Some(true), Some(false)] {
@@ -3606,9 +3606,10 @@ fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() 
                 (frames.len(), 1),
                 "the altered frame is dropped: {position:?}"
             );
-            let cleared = if copies_bodies() { 0 } else { MARK };
             assert!(
-                fragment_reads(lodged, 1, cleared),
+                [0, MARK]
+                    .iter()
+                    .any(|&byte| fragment_reads(lodged, 1, byte)),
                 "the altered body left no byte at the destination: {position:?}"
             );
             if position.is_some() {

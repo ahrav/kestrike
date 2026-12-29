@@ -252,6 +252,27 @@ pub(super) fn scene_roomy_windowed(
     );
 }
 
+/// [`scene_roomy`] over a volume on the attach shape `shape`, whose largest object is one whole extent.
+pub(super) fn scene_roomy_on(
+    shape: AttachShape,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let drawn = Drawn {
+        nonces: [1, 2, 3].map(|actor| [16 + actor; 16]),
+        draws: &draws,
+        links: [5, 6],
+    };
+    let storage = crate::storage::owner_fixture::storage_of_extents(shape);
+    ROOMY.set(true);
+    scenes_drawn(vec![(storage, Some(shape), drawn)], config, put, |scenes| {
+        ROOMY.set(false);
+        body(scenes.next().expect("the one scene"));
+    });
+}
+
 /// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records.
 pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
@@ -8909,9 +8930,10 @@ pub(super) fn run_wait_scene(
 }
 
 /// On a fragmented volume a three-extent PREPARE keeps its promise and waits:
-/// no reply over many polls, one run wait per poll in `run_waits` and none in
-/// `place_waits`, the escrow at the charge and one run waiter; a resent
-/// PREPARE changes none of it. Once three pins return, their holes join into
+/// one run wait per poll in `run_waits` and none in `place_waits`, the escrow
+/// at the charge and one run waiter. A resent PREPARE draws the PUT AUTHORITY
+/// and changes none of it; every other poll sends the client nothing. Once
+/// three pins return, their holes join into
 /// runs that hold the extents, and the PUT reaches READY with the escrow and
 /// the waiter counter back to zero. No poll counts a refusal or a failure,
 /// and the PUT is the one live request throughout.
@@ -8953,7 +8975,21 @@ fn a_fragmented_prepare_waits_for_a_run_and_reaches_ready_once_runs_form() {
                 scene.inject(1, &resent);
             }
             scene.polls(1);
-            assert!(scene.replies(1).is_empty());
+            let replies = scene.replies(1);
+            let drawn: Vec<_> = replies
+                .iter()
+                .map(|reply| (reply.kind, reply.allocation))
+                .collect();
+            let owed = if poll == 5 {
+                vec![(Kind::PutAuthority, serial)]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                drawn, owed,
+                "{poll}: the placement's PREPARE that comes again draws the PUT's AUTHORITY, and a poll with no \
+                 frame of its client draws nothing; the wrong form leaves that PREPARE unanswered"
+            );
             let report = scene.owner.put_report();
             assert_eq!(
                 (report.run_waits, report.place_waits),
