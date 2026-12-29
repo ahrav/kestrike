@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::late::{Kept, Late, Line, Plan, Reports, Run};
+use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{Mode, SCRIPT, SimConfig, SimControl, StatusForm, sim};
 use crate::storage::gate_fixture::{self, Reserving};
 use crate::storage::owner_fixture::TestPlatform;
@@ -90,6 +91,14 @@ fn line(number: u64, submitted: u64, release: Option<u64>, ended: u64, handed: u
         handed_us: Some(handed),
         handed: true,
     }
+}
+
+#[test]
+fn the_delaying_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    reports::<Late<Reserving>>(|| {
+        let Case { disk, control, .. } = case(Plan::new(2, 300, Run::One).unwrap());
+        Subject::simulated(disk, control)
+    });
 }
 
 #[test]
