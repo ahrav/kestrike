@@ -1332,7 +1332,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   against the set the release lists for the build of a host with a fresh report (`failover/rollout/gate.rs`). So
   where the release lists each build's own set, the deploy gate admits a wave between host builds of two report
   schemas only where each reads the other's. It also refuses one whose target writes a report version that its own build does not read (`own_build`), so under the gate the loop that reads the reports moves first. The question opens with the change that ships such a build: the first report a production build seals
-  freezes schema 12, and from then on a change to its layout, its unavailable encodings, its decoder's field rules
+  freezes schema 13, and from then on a change to its layout, its unavailable encodings, its decoder's field rules
   or its units uses a new schema; a label joins one of its label tables with a new schema alone, before that report as behind it (the module documentation of
   `failover/report.rs`). A reader accepts schemas 9 to 13. `authenticated` refuses other bytes at the schema
   field, before it reads the writer or verifies the tag, so the zone's loop counts the refusal under
