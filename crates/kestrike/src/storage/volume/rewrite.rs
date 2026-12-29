@@ -25,6 +25,7 @@ pub(super) struct Rewrite {
     pub(super) due: u64,
     pub(super) token: Option<CommandToken>,
     pub(super) submitting: bool,
+    pub(super) quarantined: bool,
 }
 
 pub(super) struct Rewrites {
@@ -86,7 +87,7 @@ impl Rewrites {
     }
 }
 
-fn listed<P: Platform>(storage: &Storage<P>, object: AllocationId) -> bool {
+pub(super) fn listed<P: Platform>(storage: &Storage<P>, object: AllocationId) -> bool {
     let Some(pool) = storage.live_pool() else {
         return false;
     };
@@ -149,7 +150,18 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 }
                 continue;
             }
-            if entry.token.is_some() {
+            if let Some(token) = entry.token {
+                let (slot, generation) = (entry.read.slot, entry.read.generation);
+                let timed_out = (self.reads.get(slot, generation)).is_some_and(|record| {
+                    matches!(record.stage, Stage::Rewrite(None)) && record.deadline <= now
+                });
+                if timed_out && !entry.quarantined && self.table.cancel(token).is_ok() {
+                    self.report.quarantines += 1;
+                    self.rewrite_unwritten(&entry, true);
+                    if let Some(held) = self.rewrites.held[index].as_mut() {
+                        held.quarantined = true;
+                    }
+                }
                 continue;
             }
             match self.rewrite_ready(&entry, now, submitted < most) {
@@ -280,22 +292,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             _ => (None, false),
         };
         let (slot, generation) = (entry.read.slot, entry.read.generation);
-        let authority = (self.reads.get(slot, generation)).and_then(|record| record.authority);
         if written {
             self.report.writes_done += 1;
+            if let Some(touches) = self.touches.as_mut() {
+                touches.rewritten(entry.object.slot().0, entry.range.byte_len());
+            }
         } else {
             self.report.writes_failed += 1;
-            let serving = crate::failover::serving::Operation::Read;
-            if !self.lost && !self.closed && self.admit_authority(serving, authority).is_ok() {
-                let failed = &self.storage.pool().failed_writes;
-                failed.record_read(entry.span, entry.object);
-            }
-        }
-        if let Some(touches) = self.touches.as_mut() {
-            match written {
-                true => touches.rewritten(entry.object.slot().0, entry.range.byte_len()),
-                false => touches.failed(),
-            }
+            self.rewrite_unwritten(&entry, false);
         }
         let Some(record) = self.reads.get_mut(slot, generation) else {
             return;
@@ -308,6 +312,24 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.ready.set(slot, true);
         } else {
             self.free_ended(slot);
+        }
+    }
+
+    fn rewrite_unwritten(&mut self, entry: &Rewrite, at_deadline: bool) {
+        let (slot, generation) = (entry.read.slot, entry.read.generation);
+        let authority = (self.reads.get(slot, generation)).and_then(|record| record.authority);
+        let serving = crate::failover::serving::Operation::Read;
+        if !self.lost && !self.closed && self.admit_authority(serving, authority).is_ok() {
+            let failed = &self.storage.pool().failed_writes;
+            failed.record_read(entry.span, entry.object);
+        }
+        let Some(touches) = self.touches.as_mut() else {
+            return;
+        };
+        match (at_deadline, entry.quarantined) {
+            (true, _) => touches.abandoned(entry.object.slot().0),
+            (false, false) => touches.failed(entry.object.slot().0),
+            (false, true) => {}
         }
     }
 
