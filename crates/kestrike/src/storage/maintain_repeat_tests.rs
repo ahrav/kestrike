@@ -12,7 +12,7 @@ use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::checkpoint::SuffixLimits;
 use super::config::StorageConfig;
 use super::evict::{Commit, INTERPOSE_BEFORE_COMMIT, OBSERVE_COMMIT, SELECT_MIN, SELECT_PER_VISIT};
-use super::evict_tests::drain;
+use super::evict_tests::{drain, hold_pool_gate_during_commit};
 use super::gate::GateError;
 use super::lookup_tests::{key, lookup, publish, replace};
 use super::maintain::{DomainReport, MaintainReport, MaintainStage, RemovedMember};
@@ -25,6 +25,7 @@ use super::publication::FillPublishError;
 use super::publication_tests::{DEADLINE, filled};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
 use super::record::Crc32c;
+use super::recovery::delta::{Block, Cause, Identity, Record, UNIT_LEN, decode};
 use super::remove::InvalidateError;
 use super::reserve::ReserveError;
 use super::tables::SlotState;
@@ -890,6 +891,81 @@ fn an_upload_that_waits_for_a_durable_removal_seals_one_block_early_and_leaves_t
              and so on to 188, nine blocks. The early one goes in round 0, and nine follow in rounds 21, 42 and so \
              on to 189. A log that seals its open block for as long as the upload waits seals 200"
         );
+    }
+}
+
+/// The selection's hold copies the victim's identity, so an eviction ends the mapping and names the victim in its
+/// REMOVE record also where another thread holds the pool gate from the commit on. The form that reads the identity
+/// under a hold of its own ends that commit `Contended` and records nothing.
+#[test]
+fn an_eviction_names_its_victim_in_the_log_while_the_pool_gate_is_busy_at_its_commit() {
+    for busy in [false, true] {
+        let layout = wide();
+        let marks = VolumeWatermarks {
+            low_units: 590,
+            min_free_slots: 1,
+            retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
+        };
+        let storage: Leaked = Box::leak(Box::new(recording(&layout, marks)));
+        let buffers = arena_with(4, 9);
+        let mut dev = Device::laid_out(storage, &buffers, layout);
+        let slots = [1, 2, 3].map(|n| {
+            let fill = filled(storage, &mut dev, &named(n), &[7; 40]);
+            let lease = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous());
+            lease.unwrap().id()
+        });
+        let (shard, session) = dev.pair();
+        let version = storage.pool().versions()[slots[0].slot_index()].load(Ordering::Relaxed);
+        let limits = SuffixLimits {
+            flush_ns: 0,
+            queue_blocks: QUEUE,
+            oldest_ns: 1 << 40,
+            uncertified: 16,
+            rest_ns: 50_000_000,
+        };
+        let own = Suffix {
+            session,
+            start: 0,
+            certified: 0,
+            end: 16,
+        };
+        let crc = Crc32c::detect();
+        let opened = storage.with_suffix(|log| log.open((crc, shard), (limits, &layout), own, 0));
+        assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+        let holder = busy.then(|| hold_pool_gate_during_commit(storage));
+        let stepped = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+        if let Some(holder) = holder {
+            super::evict_tests::release_holder(holder);
+        }
+        assert!(
+            matches!(stepped.commit, Some(Commit::Evicted { victim, .. }) if victim == slots[0]),
+            "busy {busy}: {stepped:?}"
+        );
+        let mut unit = Box::new([0; UNIT_LEN]);
+        let lsn = storage.with_suffix(|log| {
+            log.seal_cut();
+            log.take(&mut unit)
+        });
+        let block = Block {
+            shard,
+            session,
+            lsn: lsn.unwrap().expect("the eviction recorded its removal"),
+        };
+        let parts = decode(crc, block, session, &unit[..], Vec::new()).unwrap();
+        let records: Vec<_> = (parts.iter())
+            .map(|(head, body)| Record::decode(head.kind, body))
+            .collect();
+        let identity = Identity {
+            key: named(1),
+            allocation: slots[0].record_tag(),
+            session,
+            version,
+        };
+        let cause = Cause::Evict;
+        assert_eq!(records, [Some(Record::Remove { identity, cause })]);
     }
 }
 
