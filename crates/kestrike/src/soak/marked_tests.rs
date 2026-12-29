@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use super::super::bound::{Activated, first_build};
+use super::super::bound::{Activated, first_build, registered};
 use super::super::marked::{held_files, under_mark, unmarked};
 use super::*;
 use crate::bind::authority_tests::{Setup, states};
@@ -535,4 +535,42 @@ fn a_mark_and_files_belong_to_a_listed_host_whose_devices_take_physical_frames_a
         "a run with no files leaves the mark alone"
     );
     assert_eq!(place.mark(), Some(place.boot.clone()));
+}
+
+#[test]
+fn a_start_whose_directory_holds_the_arena_alone_is_refused_ahead_of_its_registration() {
+    let place = Place::new();
+    let files = place.files();
+    let platform = TestPlatform::heap(4096);
+    let arena = arena_with(platform, Some(reservation_limits()), &EBS, Some(&files)).unwrap();
+    let env = Environment::detached();
+    let policy = crate::native::DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let asked = |files| registered(&env, &arena, policy, files).map(|_| ());
+    let directory = files.made().expect("the arena's directory").path();
+    assert_eq!(names(directory), ["arena"], "premise: no file of a library");
+    let own = asked(None);
+    assert!(
+        own.as_ref()
+            .is_err_and(|error| error.starts_with("registration: Mode")),
+        "premise: the registration refuses an environment that was never started: {own:?}"
+    );
+    assert_eq!(
+        asked(Some(&files)),
+        Err(format!(
+            "the native library made no file in {}, so its hugepage memory stands outside the start's files, \
+             where a kill gives it back while the controller may still write it; the run attaches nothing: \
+             escalate with this output to the owner of the host's bindings",
+            directory.display()
+        )),
+        "a start that registers here gives the controller memory that no file holds"
+    );
+    fs::write(directory.join("library"), "").unwrap();
+    assert_eq!(
+        asked(Some(&files)),
+        own,
+        "beside a file of the library the start reaches its registration"
+    );
+    release(arena).unwrap();
 }

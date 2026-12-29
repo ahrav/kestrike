@@ -832,7 +832,10 @@ Under `KESTRIKE_ALLOW_NO_IOMMU=1` both modes take that memory from files
 under `/dev/hugepages/kestrike-held-<device>-<inode>`, named by the
 numbers of the state directory, and lay the mark of the boot, the entry
 `cell-unstopped` of the state directory, ahead of it. The kernel gives the
-pages of a standing file to no other process. An end that showed the
+pages of a standing file to no other process. A start whose native library
+left no file in that directory attaches nothing and ends with exit status 2
+and a line that opens `kestrike-soak: the native library made no file in`.
+An end that showed the
 controller stopped, or gave it no memory, removes the files and lifts the
 mark. A kill and a park leave both, and the mark then refuses the next run
 over the directory in that boot, ahead of its receipt, with exit status 2

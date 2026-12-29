@@ -22,7 +22,7 @@ use std::time::Duration;
 use super::SMOKE;
 use super::bound::{
     Recorded, SPDK, core_below, inspection_arena, owner_lock, posture_admitted, recorded,
-    registration_refusal, release, started_within, startup_notice, torn_down,
+    registered, release, started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::marked::{POOL, held_files, under_mark, unmarked};
@@ -385,11 +385,11 @@ pub(super) fn opened(
             Ok(env) => env,
             Err(error) => return Err(behind(error, release(arena)).into()),
         };
-        let registration = match ArenaRegistration::register(&env, &arena, policy) {
+        let registration = match registered(&env, &arena, policy, files) {
             Ok(registration) => registration,
             Err(error) => {
                 let failure = unstepped(
-                    registration_refusal(&error, allow_no_iommu),
+                    error,
                     teardown_watchdog,
                     |watchdog| env.finish(watchdog),
                     || release(arena),

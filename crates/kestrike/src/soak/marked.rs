@@ -2,8 +2,8 @@ use std::path::Path;
 
 use super::bound::complain;
 use crate::bind::{
-    BOOT_MARK_NAME, BootMarkRefusal, Custody, HeldMemory, HeldStart, Host, OwnerLock, Unguarded,
-    guarded,
+    BOOT_MARK_NAME, BootMarkRefusal, Custody, ESCALATE, HeldMemory, HeldStart, Host, OwnerLock,
+    Unguarded, guarded,
 };
 use crate::native::DmaObserved;
 
@@ -42,6 +42,21 @@ pub(super) fn held_files(
         .then(|| lock.held_start(Path::new(POOL)))
         .transpose()
         .map_err(|error| format!("the state directory's name under {POOL}: {error}"))
+}
+
+pub(super) fn library_held(files: &HeldStart) -> Result<(), String> {
+    let unread = |error| format!("the start's directory under the hugepage pool {POOL}: {error}");
+    let made = files.directory().map_err(unread)?;
+    let beside_the_arena = made.stands().map_err(unread)?.files.saturating_sub(1);
+    if beside_the_arena > 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "the native library made no file in {}, so its hugepage memory stands outside the start's files, \
+         where a kill gives it back while the controller may still write it; the run attaches nothing: \
+         {ESCALATE}",
+        made.path().display()
+    ))
 }
 
 pub(super) fn under_mark<T, E: From<String>>(

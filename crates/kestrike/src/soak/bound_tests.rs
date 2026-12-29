@@ -4842,6 +4842,24 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
             asked_once(source, head, handed);
         }
     }
+    for (source, head, handed) in [
+        (
+            include_str!("bound.rs"),
+            "\nimpl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<",
+            "registered(env,arena,self.policy,self.files)",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "registered(&env,&arena,policy,files)",
+        ),
+    ] {
+        let (ahead, behind) = asked_once(source, head, handed);
+        assert!(
+            !format!("{ahead}{behind}").contains("ArenaRegistration::register("),
+            "{head}: a registration past the look at the native library's files"
+        );
+    }
     for (source, head, behind) in [
         (
             include_str!("bound.rs"),
