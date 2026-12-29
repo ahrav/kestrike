@@ -367,7 +367,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn refuse_with<C, P: Platform>(", "digest": "0a1252df2eff2995ff7e3fce57a5260b5ebcd28d2caa89a22c6d4488a40946ab"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "3d5ebc6225d86417aea3af47d1e200a4be29b96e05652fec4ff384f38bdfb12e"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn live_frame<'s, 'a, C, P: Platform, D: Disk>(", "digest": "467d9b897485994672f0f6a8f672ee130c74bb4f551e74d667ce2643794e1103"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn live_frame<'s, 'a, C, P: Platform, D: Disk>(", "digest": "43bd6647205f05ebc77754cafb07f7f7f200fc5c94e5b0bdc574ce2dba4a5086"}
       ],
       "note": "`refuse_with` sends PUT ERROR and `end` retains the terminal row and moves a priming or ready fill to `Draining`, the model's `Fail`. The causes reach it from PUT CANCEL (`live_frame`), a differing copy (`resent`), a fragment the fill took whose body fails its check (`refuse_place`), a frame its session no longer names at its settle (`settle_place`), a failed write (`progress`, and `fail_refused` for a ready fill whose write set holds a refusal that a flush saved), a revocation (`ReceiveError::Revoked` or `Contended` from `publish`) and a lost volume (`receive_status`). The code fails in the step that observes the cause; the model lets `OFail` wait."
     },
