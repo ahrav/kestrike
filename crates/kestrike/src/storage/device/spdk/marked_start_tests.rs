@@ -9,13 +9,19 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::super::attach_tests::stamp_pci;
+use super::super::disk::PortClaim;
 use super::super::disk_tests::{Call, calls};
+use super::super::quiet::Controller;
 use super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
-use super::super::quiet::{Certificate, admitted};
+use super::super::quiet_port;
+use super::super::quiet_port::tests as port;
 use super::super::withheld::Handed;
 use super::super::withheld_tests::{MARK, Rig, record_mark, released, stamp_mark, unmarked};
-use super::{Ahead, marked_ahead, quiet_boot, under_mark};
-use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark, Mappings};
+use super::{
+    Ahead, Bound, Proven, Quieted, marked_ahead, port_certificates, quiet_boot, under_mark,
+};
+use crate::bind::{DEVICE_LOCKS, DeviceLock, EniBinding, Host, InstanceMark, Mappings};
 use crate::native::{Unopened, registration_tests};
 
 const NAME: &str = "cell-unstopped";
@@ -34,6 +40,30 @@ struct Place {
     rig: Rig,
     instance: String,
     boot: String,
+    exchanged: Cell<bool>,
+}
+
+const _: () = assert!(MARK == port::MARK);
+
+struct Exchanging<'a, F> {
+    function: &'a F,
+    exchange: Option<(&'a Host, &'a str)>,
+}
+
+impl<F: Controller> Controller for Exchanging<'_, F> {
+    type Config = F::Config;
+    type Registers = F::Registers;
+
+    fn config(&self) -> io::Result<F::Config> {
+        self.function.config()
+    }
+
+    fn registers(&self) -> Result<F::Registers, Unopened> {
+        if let Some((host, bdf)) = self.exchange {
+            stamp_mark(host, bdf, MARK + 1);
+        }
+        self.function.registers()
+    }
 }
 
 impl Place {
@@ -44,6 +74,7 @@ impl Place {
             rig,
             instance: mappings.instance,
             boot: mappings.boot,
+            exchanged: Cell::new(false),
         }
     }
 
@@ -106,6 +137,43 @@ fn read(
     read_behind(place, double, shown, mark, &Ahead(Ok(false)))
 }
 
+fn second_refused(place: &Place, bdf: &str) -> bool {
+    let locks = (place.rig.setup.host()).under_root(Path::new(DEVICE_LOCKS));
+    let second = DeviceLock::acquire(&locks, bdf).map(drop);
+    second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock)
+}
+
+struct Wired<'d> {
+    double: &'d port::Double,
+    locked: RefCell<Vec<bool>>,
+}
+
+impl<'d> Wired<'d> {
+    fn over(double: &'d port::Double) -> Self {
+        let locked = RefCell::default();
+        Self { double, locked }
+    }
+
+    fn proved(
+        &self,
+        place: &Place,
+        function: &EniBinding,
+        mark: InstanceMark,
+        lift: super::PortLift<'_>,
+    ) -> Result<(), quiet_port::Refusal> {
+        let held = || {
+            let refused = second_refused(place, &function.eni.bdf);
+            self.locked.borrow_mut().push(refused);
+        };
+        held();
+        let pause = |interval| self.double.paused(interval);
+        quiet_port::admitted(self.double, mark, pause, |proof| {
+            held();
+            lift(proof)
+        })
+    }
+}
+
 fn stated(place: &Place, mark: Option<InstanceMark>) {
     let path = place.rig.setup.state.join("mappings");
     let Ok(mut record) = Mappings::read(&path) else {
@@ -123,25 +191,47 @@ fn read_behind(
     mark: Option<InstanceMark>,
     ahead: &Ahead,
 ) -> Read {
-    let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     stated(place, mark);
+    read_wired(place, double, None, shown, ahead)
+}
+
+fn read_wired(
+    place: &Place,
+    double: &Double,
+    wired: Option<&Wired<'_>>,
+    shown: Option<(&str, &str)>,
+    ahead: &Ahead,
+) -> Read {
+    let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     let at_lift = Cell::new(None);
     let address_locked = RefCell::new(Vec::new());
-    let proved = under_mark(host, lock, shown, ahead, &place.pool(), |entry, lift| {
+    let controller = |bound: super::Bound<'_>, lift: super::Lift<'_>| {
+        let at = Cell::new("");
+        let function = bound.on(|bdf| {
+            at.set(bdf);
+            let exchange = place.exchanged.get().then_some((host, bdf));
+            Exchanging {
+                function: double,
+                exchange,
+            }
+        });
         let second_holder = || {
-            let locks = host.under_root(Path::new(DEVICE_LOCKS));
-            let second = DeviceLock::acquire(&locks, &entry.bdf).map(drop);
-            let refused = second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock);
+            let refused = second_refused(place, at.get());
             address_locked.borrow_mut().push(refused);
         };
         second_holder();
         let pause = |interval| double.paused(interval);
-        admitted(double, pause, |proof| {
+        function.admitted(pause, |proof| {
             at_lift.set(Some(calls().len()));
             second_holder();
             lift(proof)
         })
-    });
+    };
+    let port = |function: &EniBinding, mark: InstanceMark, lift: super::PortLift<'_>| {
+        let wired = wired.expect("a case that records a network function gives its double");
+        wired.proved(place, function, mark, lift)
+    };
+    let proved = under_mark(host, lock, shown, ahead, &place.pool(), controller, port);
     let boot = shown.map(|(_, boot)| boot);
     let admission =
         proved.and_then(|()| lock.admit_boot(boot).map_err(|refused| refused.to_string()));
@@ -288,20 +378,6 @@ fn a_refusal_ahead_of_the_proof_calls_no_controller_and_keeps_the_mark() {
         kept(why, 0),
         "mappings of another boot than the running one"
     );
-
-    let wired = Place::new("0000:c9:0e.0");
-    wired.killed();
-    let mut recorded = wired.rig.setup.lock.mappings().unwrap();
-    recorded.eni = Some(crate::bind::mappings_tests::eni(1));
-    recorded
-        .write(&wired.rig.setup.state.join("mappings"))
-        .unwrap();
-    let why = "the mappings record a network function, and no proof shows it quiet";
-    assert_eq!(
-        refused(&wired, Scene::killed(), wired.shown(), Place::bound()).0,
-        kept(why, 0),
-        "mappings that record a network function beside the volume"
-    );
 }
 
 #[test]
@@ -441,15 +517,45 @@ fn the_host_s_own_route_refuses_a_function_whose_config_does_not_open_and_keeps_
     assert_eq!(calls(), [], "the route makes no native call");
 }
 
-fn certificate() -> Certificate {
-    let double = Double::over(Scene::killed());
+fn certificate(place: &Place, mark: u64) -> Quieted {
+    let (double, host) = (Double::over(Scene::killed()), place.rig.setup.host());
+    let entry = place.rig.setup.lock.mappings().unwrap().nvme.unwrap();
+    stamp_mark(host, &entry.bdf, mark);
+    let bound = Bound {
+        host,
+        bdf: &entry.bdf,
+        mark: InstanceMark::of(mark),
+    };
+    let function = bound.on(|_| Exchanging {
+        function: &double,
+        exchange: None,
+    });
     let mut made = None;
     let kept = |proof| {
         made = Some(proof);
         Ok(())
     };
-    admitted(&double, |interval| double.paused(interval), kept).unwrap();
+    let pause = |interval| double.paused(interval);
+    function.admitted(pause, kept).unwrap();
     made.unwrap()
+}
+
+fn port_certificate() -> quiet_port::Certificate {
+    let double = port::Double::over(port::Scene::killed());
+    let mut made = None;
+    let kept = |proof| {
+        made = Some(proof);
+        Ok(())
+    };
+    let pause = |interval| double.paused(interval);
+    quiet_port::admitted(&double, InstanceMark::of(MARK), pause, kept).unwrap();
+    made.unwrap()
+}
+
+fn proven(place: &Place) -> Proven {
+    let mut record = place.rig.setup.lock.mappings().unwrap();
+    record.marks.nvme = Place::bound();
+    Proven::for_record(&record, certificate(place, MARK), Vec::new()).unwrap()
 }
 
 #[test]
@@ -460,7 +566,7 @@ fn a_proven_lift_removes_the_file_the_start_read_and_no_other() {
 
     place.killed();
     let read = lock.current_boot_mark(boot).unwrap();
-    lock.lift_proven_boot_mark(read, boot, certificate())
+    lock.lift_proven_boot_mark(read, boot, proven(&place))
         .unwrap();
     assert_eq!(place.standing(), None, "the mark the start read is removed");
 
@@ -470,7 +576,7 @@ fn a_proven_lift_removes_the_file_the_start_read_and_no_other() {
     place.killed();
     let replaced = place.standing();
     let displaced = lock
-        .lift_proven_boot_mark(read, boot, certificate())
+        .lift_proven_boot_mark(read, boot, proven(&place))
         .unwrap_err();
     assert_eq!(
         displaced.to_string(),
@@ -487,7 +593,7 @@ fn a_proven_lift_removes_the_file_the_start_read_and_no_other() {
     fs::write(place.mark(), EARLIER).unwrap();
     let changed = place.standing();
     let reread = lock
-        .lift_proven_boot_mark(read, boot, certificate())
+        .lift_proven_boot_mark(read, boot, proven(&place))
         .unwrap_err();
     assert_eq!(
         reread.to_string(),
@@ -637,5 +743,318 @@ fn a_proven_lift_and_the_start_behind_it_leave_the_files_of_the_start_that_was_k
         fs::read_dir(&dead).unwrap().count(),
         3,
         "and no entry of another start's"
+    );
+}
+
+const ENI: &str = "0000:00:06.0";
+const LIFTED_EACH: &str = "cell-unstopped held this boot's id, and the proofs of a quiet controller and of each recorded \
+                           network function lifted it: this start took its memory ahead of the proofs and ends here; \
+                           the next start goes on";
+
+fn wired(place: &Place) {
+    let mut recorded = place.rig.setup.lock.mappings().unwrap();
+    recorded.eni = Some(crate::bind::mappings_tests::eni(1));
+    recorded
+        .write(&place.rig.setup.state.join("mappings"))
+        .unwrap();
+    stamp_mark(place.rig.setup.host(), ENI, MARK);
+    stated(place, Place::bound());
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Pair {
+    refused: Refused,
+    controller_writes: Vec<u32>,
+    port_log: Vec<&'static str>,
+    port_writes: Vec<u32>,
+}
+
+fn refused_pair(place: &Place, scene: Scene, function: port::Scene) -> Pair {
+    let planted = place.standing();
+    let (double, device) = (Double::over(scene), port::Double::over(function));
+    let wired = Wired::over(&device);
+    let clear = Ahead(Ok(false));
+    let left = read_wired(place, &double, Some(&wired), place.shown(), &clear);
+    assert_eq!(left.native_at_lift.unwrap_or(0), 0, "no native call");
+    let refused = Refused {
+        line: left.marked.expect("the start ends marked"),
+        controller_calls: double.log().len(),
+        native_calls: calls().len(),
+        mark_kept: planted.is_some() && place.standing() == planted,
+    };
+    Pair {
+        refused,
+        controller_writes: double.writes(),
+        port_log: device.log(),
+        port_writes: device.writes(),
+    }
+}
+
+#[test]
+fn a_start_under_a_mark_lifts_it_behind_a_certificate_of_each_recorded_function() {
+    let place = Place::new("0000:c9:12.0");
+    place.killed();
+    wired(&place);
+    let (double, device) = (
+        Double::over(Scene::killed()),
+        port::Double::over(port::Scene::killed()),
+    );
+    let function = Wired::over(&device);
+    let clear = Ahead(Ok(false));
+    let first = read_wired(&place, &double, Some(&function), place.shown(), &clear);
+    let lifted = Read {
+        marked: Some(LIFTED_EACH.to_owned()),
+        native_at_lift: Some(0),
+        address_locked: vec![true, true],
+    };
+    assert_eq!(first, lifted, "the start that lifted the mark ends there");
+    assert_eq!(
+        function.locked.take(),
+        [true, true],
+        "the network function's address is locked through its proof"
+    );
+    assert_eq!(double.log(), ORDER[..CALLS], "the controller's proof");
+    assert_eq!(double.writes(), [DISABLED]);
+    assert_eq!(device.log(), port::calls(), "the network function's proof");
+    assert_eq!(device.writes(), port::WRITES);
+    assert_eq!(place.standing(), None, "the mark is removed");
+
+    let (again, quiet) = (
+        Double::over(Scene::killed()),
+        port::Double::over(port::Scene::killed()),
+    );
+    let function = Wired::over(&quiet);
+    let second = read_wired(&place, &again, Some(&function), place.shown(), &clear);
+    assert_eq!(second, ADMITTED, "the next start meets no mark");
+    assert_eq!((again.log().len(), quiet.log().len()), (0, 0));
+}
+
+#[test]
+fn a_record_of_two_functions_keeps_the_mark_where_either_proof_is_refused() {
+    let busy = Place::new("0000:c9:13.0");
+    busy.killed();
+    wired(&busy);
+    let mut scene = Scene::killed();
+    scene.unopened = Some(|| Unopened::Busy);
+    let why = "step 3 (the function's device file): the group has another holder";
+    let expected = Pair {
+        refused: kept(why, 3),
+        controller_writes: vec![],
+        port_log: vec![],
+        port_writes: vec![],
+    };
+    assert_eq!(
+        refused_pair(&busy, scene, port::Scene::killed()),
+        expected,
+        "the controller's proof is refused: the network function is not opened"
+    );
+
+    let shape = Place::new("0000:c9:14.0");
+    shape.killed();
+    wired(&shape);
+    let mut function = port::Scene::killed();
+    function.flr = false;
+    let why = "the network function at 0000:00:06.0: step 2 (the function's shape): the \
+               function-level-reset bit reads clear";
+    let expected = Pair {
+        refused: kept(why, CALLS),
+        controller_writes: vec![DISABLED],
+        port_log: port::ORDER[..2].to_vec(),
+        port_writes: vec![],
+    };
+    assert_eq!(
+        refused_pair(&shape, Scene::killed(), function),
+        expected,
+        "the controller is certified and the network function is unproven"
+    );
+
+    let held = Place::new("0000:c9:15.0");
+    held.killed();
+    wired(&held);
+    let mut function = port::Scene::killed();
+    function.unopened = Some(|| Unopened::Busy);
+    let why = "the network function at 0000:00:06.0: step 3 (the function's device file): the group has \
+               another holder";
+    let left = refused_pair(&held, Scene::killed(), function);
+    assert_eq!(left.refused, kept(why, CALLS));
+    assert_eq!(left.port_writes, [0; 0], "a held function takes no write");
+
+    let stuck = Place::new("0000:c9:16.0");
+    stuck.killed();
+    wired(&stuck);
+    let mut function = port::Scene::killed();
+    function.ends = None;
+    let why = "the network function at 0000:00:06.0: step 6 (the device's reset): reset in progress stayed \
+               set in DEV_STS for 2s";
+    let left = refused_pair(&stuck, Scene::killed(), function);
+    assert_eq!(left.refused, kept(why, CALLS));
+    assert_eq!(left.port_writes, port::WRITES);
+}
+
+#[test]
+fn a_refused_claim_of_the_network_function_calls_neither_function_and_keeps_the_mark() {
+    let uncalled = |why: &str| Pair {
+        refused: kept(why, 0),
+        controller_writes: vec![],
+        port_log: vec![],
+        port_writes: vec![],
+    };
+    let refused = |place: &Place| refused_pair(place, Scene::killed(), port::Scene::killed());
+
+    let unmarked = Place::new("0000:c9:17.0");
+    let function = crate::bind::mappings_tests::eni(1);
+    let claimed = PortClaim::acquire(unmarked.rig.setup.host(), &function, None).map(drop);
+    assert_eq!(
+        claimed.map_err(|error| format!("{error:?}")),
+        Err("Identity(Unmarked)".to_owned()),
+        "a function with no recorded mark"
+    );
+    assert!(!second_refused(&unmarked, ENI), "and its lock is not taken");
+
+    let other = Place::new("0000:c9:18.0");
+    other.killed();
+    wired(&other);
+    stamp_mark(other.rig.setup.host(), ENI, MARK + 1);
+    let why = "the network function's bound claim: Identity(Instance)";
+    assert_eq!(
+        refused(&other),
+        uncalled(why),
+        "another instance's function"
+    );
+
+    let model = Place::new("0000:c9:19.0");
+    model.killed();
+    wired(&model);
+    stamp_pci(model.rig.setup.host(), ENI, (0x1d0f, 0x8061));
+    let why = "the network function's bound claim: Identity(Pci { read: Some((7439, 32865)) })";
+    assert_eq!(refused(&model), uncalled(why), "another device's PCI pair");
+
+    let held = Place::new("0000:c9:1a.0");
+    held.killed();
+    wired(&held);
+    let locks = held.rig.setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let address = DeviceLock::acquire(&locks, ENI).unwrap();
+    let why = "the network function's bound claim: DeviceLock(WouldBlock)";
+    assert_eq!(refused(&held), uncalled(why), "another holder of the lock");
+    drop(address);
+}
+
+#[test]
+fn the_loop_takes_a_certificate_of_each_network_function_and_ends_at_the_first_refusal() {
+    let functions: Vec<EniBinding> = ["0000:00:06.0", "0000:00:07.0", "0000:00:08.0"]
+        .into_iter()
+        .map(|bdf| {
+            let mut function = crate::bind::mappings_tests::eni(1);
+            function.eni.bdf = bdf.to_owned();
+            function
+        })
+        .collect();
+    let asked = RefCell::new(Vec::new());
+    let proved = |refused: Option<&str>, silent: Option<&str>| {
+        asked.borrow_mut().clear();
+        let recorded = functions
+            .iter()
+            .map(|function| (function, InstanceMark::of(MARK)));
+        port_certificates(recorded, |function, mark, lift| {
+            let at = function.eni.bdf.as_str();
+            asked.borrow_mut().push(at.to_owned());
+            if silent == Some(at) {
+                return Ok(());
+            }
+            let mut scene = port::Scene::killed();
+            scene.flr = refused != Some(at);
+            let double = port::Double::over(scene);
+            quiet_port::admitted(&double, mark, |interval| double.paused(interval), lift)
+        })
+        .map(|certificates| certificates.len())
+    };
+    assert_eq!(proved(None, None), Ok(3), "one certificate a function");
+    assert_eq!(asked.borrow().len(), 3);
+    let why = "the network function at 0000:00:07.0: step 2 (the function's shape): the \
+               function-level-reset bit reads clear";
+    assert_eq!(proved(Some("0000:00:07.0"), None), Err(why.to_owned()));
+    assert_eq!(*asked.borrow(), ["0000:00:06.0", "0000:00:07.0"]);
+    let why = "the proof of the network function at 0000:00:08.0 handed on no certificate";
+    assert_eq!(proved(None, Some("0000:00:08.0")), Err(why.to_owned()));
+}
+
+#[test]
+fn the_removal_s_certificates_are_held_to_the_functions_the_record_names() {
+    let place = Place::new("0000:c9:1b.0");
+    let mut alone = place.rig.setup.lock.mappings().unwrap();
+    alone.marks.nvme = Place::bound();
+    let mut pair = alone.clone();
+    pair.eni = Some(crate::bind::mappings_tests::eni(1));
+    pair.marks.eni = Place::bound();
+    let made = |record: &Mappings, ports: usize| {
+        let ports = (0..ports).map(|_| port_certificate()).collect();
+        Proven::for_record(record, certificate(&place, MARK), ports).is_some()
+    };
+    let cover = [0, 1, 2].map(|ports| (made(&alone, ports), made(&pair, ports)));
+    assert_eq!(cover, [(true, false), (false, true), (false, false)]);
+
+    let changed = |change: fn(&mut Mappings)| {
+        let mut record = pair.clone();
+        change(&mut record);
+        record
+    };
+    for (record, what) in [
+        (
+            changed(|record| record.eni.as_mut().unwrap().eni.bdf = "0000:00:07.0".to_owned()),
+            "a network function at another address",
+        ),
+        (
+            changed(|record| record.marks.eni = Some(InstanceMark::of(MARK + 1))),
+            "another network function at the address",
+        ),
+        (
+            changed(|record| record.marks.eni = None),
+            "a network function whose mark the record does not state",
+        ),
+        (
+            changed(|record| record.nvme.as_mut().unwrap().bdf = "0000:c9:1e.0".to_owned()),
+            "a volume at another address",
+        ),
+        (
+            changed(|record| record.marks.nvme = Some(InstanceMark::of(MARK + 1))),
+            "another volume at the address",
+        ),
+    ] {
+        assert!(!made(&record, 1), "{what}");
+    }
+}
+
+const EXCHANGED: &str = "step 3 (the function's device file): the function behind the open shows another instance \
+                         mark than its bind recorded";
+
+#[test]
+fn a_function_exchanged_between_its_claim_and_its_open_is_refused_behind_the_open_with_nothing_written()
+ {
+    let controller = Place::new("0000:c9:1c.0");
+    controller.killed();
+    controller.exchanged.set(true);
+    let shown = controller.shown();
+    assert_eq!(
+        refused(&controller, Scene::killed(), shown, Place::bound()),
+        (kept(EXCHANGED, 3), vec![]),
+        "the volume's controller, exchanged at the open of its device file"
+    );
+
+    let function = Place::new("0000:c9:1d.0");
+    function.killed();
+    wired(&function);
+    let mut scene = port::Scene::killed();
+    scene.mark_behind_open = Some(MARK + 1);
+    let why = format!("the network function at 0000:00:06.0: {EXCHANGED}");
+    let expected = Pair {
+        refused: kept(&why, CALLS),
+        controller_writes: vec![DISABLED],
+        port_log: port::ORDER[..4].to_vec(),
+        port_writes: vec![],
+    };
+    assert_eq!(
+        refused_pair(&function, Scene::killed(), scene),
+        expected,
+        "the network function, exchanged at the open of its device file"
     );
 }
