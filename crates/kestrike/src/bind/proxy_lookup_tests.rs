@@ -563,19 +563,50 @@ fn an_entry_found_under_a_name_that_changed_devices_refuses_with_neighbors() {
 /// those the read takes, and shows that a run whose every command failed
 /// is read to its end. It cannot show an entry that the kernel finds: one
 /// has to be added first, which takes `CAP_NET_ADMIN` in a network
-/// namespace. A host with no `ip` that a bind admits runs no body.
+/// namespace.
+///
+/// The host is not the case's own, so the case first reads what its
+/// answers rest on, by other means than the lookup: an `ip` that a bind
+/// admits, which prints the kernel's message for another request the
+/// kernel refuses, an ordinary entry that is absent; a proxy listing with
+/// no entry of either address on the loopback device or on no device; and
+/// no device of the name the case takes for none. A host that lacks one
+/// of them runs no body.
 #[test]
 fn the_host_s_own_ip_tells_a_not_found_from_a_device_the_host_lacks() {
     // `spawn_quiet` keeps the case's children from holding copies of another case's descriptors.
     let quiet = spawn_quiet();
-    let version = SysfsKernel.list("ip", &["-V"], "");
-    if !matches!(&version, Ok(line) if listing::admitted(line).is_ok()) {
-        return not_run("this host has no ip that a bind admits");
-    }
     let hops = [
         Ipv4Addr::new(198, 51, 100, 1),
         Ipv4Addr::new(198, 51, 100, 2),
     ];
+    let version = SysfsKernel.list("ip", &["-V"], "");
+    if !matches!(&version, Ok(line) if listing::admitted(line).is_ok()) {
+        return not_run("this host has no ip that a bind admits");
+    }
+    let ordinary = ["-4", "neigh", "get", "198.51.100.1", "dev", "lo"];
+    let said = SysfsKernel.list("ip", &ordinary, "");
+    if !matches!(&said, Err(said) if said.to_string() == "Error: Neighbour entry not found.\n") {
+        return not_run("this host's ip prints no message of the kernel for an absent entry");
+    }
+    let listed = SysfsKernel.list("ip", &["-4", "-json", "-N", "neigh", "show", "proxy"], "");
+    let free = listed.ok().and_then(|listed| {
+        let [entries] = listing::arrays(&listed).ok()?;
+        let entries = listing::proxies(&entries).ok()?;
+        let held = |entry: &listing::Neighbor<'_>| {
+            hops.contains(&entry.address) && entry.device.is_none_or(|named| named == "lo")
+        };
+        Some(!entries.iter().any(held))
+    });
+    if free != Some(true) {
+        return not_run("this host's proxy entries hold an address of the case, or do not list");
+    }
+    if Path::new("/sys/class/net/ks-no-device")
+        .symlink_metadata()
+        .is_ok()
+    {
+        return not_run("this host has a device of the name the case takes for none");
+    }
     let answers = ["lo", "ks-no-device"].map(|netdev| without_proxy(&SysfsKernel, netdev, &hops));
     drop(quiet);
     assert_eq!(answers, [Ok(()), Err(EniError::Unverifiable("neighbors"))]);

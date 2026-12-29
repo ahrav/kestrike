@@ -870,7 +870,10 @@ const IGNORE: &str =
 /// no read of the tool's version, which a bind and a release make
 /// themselves. So the campaign first reads `ip -V` through that runner,
 /// holds the line to the listing's admission and prints it: a guest whose
-/// binder would refuse its `ip` fails here, ahead of its first case, and
+/// binder would refuse its `ip` for its version fails here, ahead of its
+/// first case, while one whose `ip` of an admitted version prints no
+/// message of the kernel passes here and fails in the case of the proxy
+/// lookup, at that case's premise, and
 /// the lane's record shows the version line of the tool a capture starts.
 /// The cases' own setup commands and snapshots start the `ip` on `PATH`,
 /// so the campaign requires that tool to print the same line ahead of its
@@ -2420,10 +2423,19 @@ fn an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address(namespace: &Namespa
 /// `Neighbor`, and an entry of `d1` alone leaves its hop without one, as
 /// the hop had none ahead of the entries. A run that looks the three up
 /// together names the first of them with an entry, behind the hop that has
-/// none on `d0`. With the two entries gone each hop is shown absent again.
-/// The independent `ip` on `PATH` lists the three entries. This is the one
-/// case in which a kernel finds an entry the lookup asks for: the
-/// scripted cases state what `ip` prints for one.
+/// none on `d0`, and a run of the two hops that each have one names the
+/// first from its own output. With the two entries gone each hop is shown
+/// absent again. Ahead of the entries and behind them one run looks all
+/// three hops up and shows each absent, the entry of `d1` standing in the
+/// second: this guest's `ip` goes on behind a command that failed and
+/// numbers each failure. A device the namespace lacks refuses with
+/// `neighbors`. The independent `ip` on `PATH` lists the three entries.
+/// This is the one case in which a kernel finds an entry the lookup asks
+/// for: the scripted cases state what `ip` prints for one. Its answers are
+/// those of the guest's own kernel and `ip`. The case's premise is an
+/// `ip` that prints the kernel's message for a request the kernel
+/// refuses, which the version line does not show: it reads that message
+/// for an ordinary entry that is absent.
 #[test]
 #[ignore = "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount"]
 fn a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent() {
@@ -2439,7 +2451,19 @@ fn a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent() {
                  link set d0 up
                  link set d1 up"
             ));
+            let ordinary = ["-4", "neigh", "get", "10.0.1.9", "dev", "d0"];
+            assert_eq!(
+                (SysfsKernel.list("ip", &ordinary, "")).map_err(|said| said.to_string()),
+                Err("Error: Neighbour entry not found.\n".to_owned()),
+                "premise: the guest's ip prints the kernel's message for a request the kernel \
+                 refuses; an ip built without libmnl prints none, and no hop is then shown absent"
+            );
             assert_eq!(each(), [Ok(()), Ok(()), Ok(())]);
+            assert_eq!(without_proxy(&SysfsKernel, "d0", &hops), Ok(()));
+            assert_eq!(
+                without_proxy(&SysfsKernel, "ks-no-device", &hops),
+                Err(EniError::Unverifiable("neighbors"))
+            );
             ip("neigh add proxy 10.0.1.9 dev d0
                 neigh add proxy 10.0.1.10
                 neigh add proxy 10.0.1.11 dev d1");
@@ -2464,9 +2488,14 @@ fn a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent() {
                 without_proxy(&SysfsKernel, "d0", &[of_another, of_none, of_device]),
                 Err(EniError::Neighbor(of_none))
             );
+            assert_eq!(
+                without_proxy(&SysfsKernel, "d0", &[of_device, of_none]),
+                Err(EniError::Neighbor(of_device))
+            );
             ip("neigh del proxy 10.0.1.9 dev d0
                 neigh del proxy 10.0.1.10");
             assert_eq!(each(), [Ok(()), Ok(()), Ok(())]);
+            assert_eq!(without_proxy(&SysfsKernel, "d0", &hops), Ok(()));
         },
     );
 }
