@@ -1,14 +1,15 @@
 //! The driver's asks of the volume's statistics page. A client that answers writes its two
-//! groups around the saturation's two lines, each line as given; neither ask stands inside the
-//! span and no other phase asks; a client that answers none writes the bytes of a run with no
-//! ask; and a group outside the interface's form stops the run. The groups are
-//! written here in the raw volume case's forms.
+//! groups around the saturation's two lines, each line as given and ended by one line feed;
+//! neither ask stands inside the span and no other phase asks; a saturation whose body stopped
+//! is asked no close; a client that answers none writes the bytes of a run with no ask; and a
+//! group outside the interface's form stops the run. The groups are written here in the raw
+//! volume case's forms.
 
 use std::collections::BTreeMap;
 
 use super::span_tests::{from_begin, tape};
-use super::support_tests::{Case, Rig};
-use super::{Admission, Bound, Client, Counters, Decided, Phase, StandIn, Stop, drive};
+use super::support_tests::{self, Case, Rig};
+use super::{Admission, Bound, Client, Counters, Decided, Phase, StandIn, Stop, drive, driver};
 use crate::measure::sha256;
 
 /// A reading that returned a page, as its three lines, and one that gave none, as its one.
@@ -49,13 +50,22 @@ impl Paged {
         }
     }
 
-    /// Runs the driver and returns how it ended with the lines of the file it wrote.
-    fn driven(&mut self) -> (Result<(), Stop>, Vec<String>) {
+    /// Runs the driver and returns how it ended with the bytes of the file it wrote.
+    fn driven(&mut self) -> (Result<(), Stop>, Vec<u8>) {
         let mut out = Vec::new();
         let ended = drive(self, &tape(), false, None, &mut out);
-        let text = String::from_utf8(out).expect("the samples file is UTF-8");
-        (ended, text.lines().map(str::to_owned).collect())
+        (ended, out)
     }
+}
+
+/// The text of `file`, the bytes of a samples file, byte for byte.
+fn text(file: Vec<u8>) -> String {
+    String::from_utf8(file).expect("the samples file is UTF-8")
+}
+
+/// The lines of `file`, the bytes of a samples file, each without its line feed.
+fn lines(file: Vec<u8>) -> Vec<String> {
+    text(file).lines().map(str::to_owned).collect()
 }
 
 impl Client for Paged {
@@ -103,25 +113,46 @@ fn saturation(lines: &[String], stamp: &str) -> usize {
     found.expect("the saturation's line stands")
 }
 
-/// The file of a client that answers both sides is the stand-in's own with the open's lines
-/// directly ahead of the saturation's opening line and the close's directly behind its closing
-/// line, each line as the client gave it, and no other byte.
+/// The file of a client that answers both sides is, byte for byte, the stand-in's own with the
+/// open's lines directly ahead of the saturation's opening line and the close's directly behind
+/// its closing line, each line as the client gave it and ended by one line feed, and no other
+/// byte. A writer that ended a group's line with a carriage return ahead of its line feed, or
+/// left the last line of a group without one, writes another file.
 #[test]
 fn a_client_that_answers_both_sides_writes_both_groups_at_their_places() {
-    let (ended, lines) = Paged::answering(&OPEN, &CLOSE).driven();
+    let (ended, file) = Paged::answering(&OPEN, &CLOSE).driven();
     assert!(ended.is_ok(), "{ended:?}");
-    let (ended, mut expected) = Paged::default().driven();
+    let (ended, reference) = Paged::default().driven();
     assert!(ended.is_ok(), "{ended:?}");
-    let closing = saturation(&expected, "end_us") + 1;
-    expected.splice(closing..closing, CLOSE.map(str::to_owned));
-    let opening = saturation(&expected, "begin_us");
-    expected.splice(opening..opening, OPEN.map(str::to_owned));
-    assert_eq!(lines, expected);
-    assert!(
-        lines
-            .last()
-            .is_some_and(|last| last.starts_with("{\"closed\":"))
-    );
+    let reference = text(reference);
+    // The first byte of the line of the saturation that states `stamp`, in the reference file.
+    let line = |stamp: &str| {
+        let opening = format!("\n{{\"phase\":\"saturation\",\"{stamp}\":");
+        assert_eq!(reference.matches(&opening).count(), 1, "{stamp}");
+        reference.find(&opening).expect("the saturation's line") + 1
+    };
+    let (opening, closing) = (line("begin_us"), line("end_us"));
+    let fed = reference[closing..]
+        .find('\n')
+        .expect("the closing line's line feed");
+    let behind = closing + fed + 1;
+    let expected = [
+        &reference[..opening],
+        OPEN[0],
+        "\n",
+        OPEN[1],
+        "\n",
+        OPEN[2],
+        "\n",
+        &reference[opening..behind],
+        CLOSE[0],
+        "\n",
+        &reference[behind..],
+    ];
+    let file = text(file);
+    assert_eq!(file, expected.concat());
+    let last = file.lines().last();
+    assert!(last.is_some_and(|last| last.starts_with("{\"closed\":")));
 }
 
 /// The stamp of the saturation's line that states `stamp`.
@@ -143,9 +174,9 @@ fn no_span_of_a_phase_holds_an_ask_of_the_volume_s_page() {
     let run = |page_us: u64| {
         let mut client = Paged::answering(&OPEN, &CLOSE);
         client.page_us = page_us;
-        let (ended, lines) = client.driven();
+        let (ended, file) = client.driven();
         assert!(ended.is_ok(), "{ended:?}");
-        (client, lines)
+        (client, lines(file))
     };
     let ((_, still), (client, slow)) = (run(0), run(7));
     assert_ne!(still, slow, "the asks moved the clock");
@@ -169,6 +200,42 @@ fn no_span_of_a_phase_holds_an_ask_of_the_volume_s_page() {
     assert_eq!((end_us, close_us), (close_us, stamped(&slow, "end_us")));
 }
 
+/// A saturation whose body stopped is asked no close. The stand-in decides each request a turn
+/// behind its admission, so the saturation of three slots admits three requests a turn; under
+/// a row budget of 6 the span is still open as the loop asks for the seventh, and the body
+/// stops. The driver's last call at a bound is the read of the counters behind the phase's
+/// end, and it asks the page once, at the open. The file is the file of the run that closes,
+/// cut behind the sixth row of the saturation: the open's group, the opening line and the six
+/// rows that ended, with neither a closing line nor a line of the close's group.
+#[test]
+fn a_saturation_whose_body_stopped_is_asked_no_close() {
+    let mut client = Paged::answering(&OPEN, &CLOSE);
+    let mut out = Vec::new();
+    let ended = driver::drive_within(&mut client, &tape(), false, None, &mut out, 6);
+    assert!(matches!(ended, Err(Stop::Budget(6))), "{ended:?}");
+    let asked: Vec<Asked> = client.calls.iter().map(|(asked, _)| *asked).collect();
+    let counters =
+        [Bound::Begin, Bound::End].map(|bound| Asked::Counters(Phase::Saturation, bound));
+    let [.., open, begin, end] = asked[..] else {
+        panic!("the saturation's three calls");
+    };
+    assert_eq!(
+        [open, begin, end],
+        [Asked::Page(Bound::Begin), counters[0], counters[1]]
+    );
+    let pages = asked.iter().filter(|asked| matches!(asked, Asked::Page(_)));
+    assert_eq!(pages.count(), 1, "{asked:?}");
+    let stopped = lines(out);
+    let opening = saturation(&stopped, "begin_us");
+    assert_eq!(stopped[opening - OPEN.len()..opening], OPEN);
+    let rows = &stopped[opening + 1..];
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|row| row.starts_with('[')), "{rows:?}");
+    let (ended, closed) = Paged::answering(&OPEN, &CLOSE).driven();
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(stopped, lines(closed)[..=opening + 6]);
+}
+
 /// The SHA-256 of the samples file that a driver with no ask of the page writes on the cases'
 /// tape for the stand-in, and for the cases' rig without a fault.
 const STAND_IN_SHA256: &str = "d2ac14f2278c31887a042d3dda7f2884910d41f46d4a53d52e6617463ab66964";
@@ -176,27 +243,33 @@ const RIG_SHA256: &str = "059106e3d5b0af3e21d85ab98f662b21acfa93520a6412a29c9698
 
 /// A client that answers no group writes no byte for the ask: the stand-in and the cases' rig,
 /// which keeps the interface's provided answer, each write the file whose digest stands above.
+/// Each digest is of the bytes the driver handed its writer: the rig's are taken through the
+/// support file's `drive`, ahead of that file's reader, which keeps the lines alone.
 #[test]
 fn a_client_that_answers_none_writes_the_bytes_of_a_run_with_no_ask() {
     let mut out = Vec::new();
     let ended = drive(&mut StandIn::default(), &tape(), false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
     assert_eq!(sha256::hex(&out), STAND_IN_SHA256);
-    let file = Case::new().closes(&mut Rig::default());
-    let text: String = file.lines.iter().map(|line| format!("{line}\n")).collect();
-    assert_eq!(sha256::hex(text.as_bytes()), RIG_SHA256);
+    let mut out = Vec::new();
+    let ended = support_tests::drive(&mut Rig::default(), &Case::new().tape, &mut out);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(sha256::hex(&out), RIG_SHA256);
 }
 
-/// A group of no line, one of four lines and one with a line feed inside a line each break the
-/// interface. At the open the run stops at the ask, ahead of the saturation's begin, and the
-/// file ends with the read-back's closing line; at the close it stops at the ask behind the
-/// phase's end, and the file ends with the phase's last row. The file holds no line of the
-/// group and no last line.
+/// A group of no line, one of four lines and one with a line feed inside a line, its first,
+/// its second or its third, each break the interface. At the open the run stops at the ask,
+/// ahead of the saturation's begin, and the file ends with the read-back's closing line; at
+/// the close it stops at the ask behind the phase's end, and the file ends with the phase's
+/// last row. The file holds no line of the group and no last line.
 #[test]
 fn a_group_outside_the_interface_s_form_stops_the_run() {
     let four = [OPEN[0], OPEN[1], OPEN[2], OPEN[2]];
     let fed = ["{\"page\":\"open\",\n\"state\":\"failed\",\"failed\":\"a reason\"}"];
-    let outside: [&[&str]; 3] = [&[], &four, &fed];
+    let second = "{\"page_read_latency\":\n[[0,100,7],[100,200,93]]}";
+    let third = "{\"page_write_latency\":[[0,100,10]]\n}";
+    let (second, third) = ([OPEN[0], second, OPEN[2]], [OPEN[0], OPEN[1], third]);
+    let outside: [&[&str]; 5] = [&[], &four, &fed, &second, &third];
     for (group, at_close) in outside
         .into_iter()
         .flat_map(|group| [(group, false), (group, true)])
@@ -205,7 +278,8 @@ fn a_group_outside_the_interface_s_form_stops_the_run() {
             false => Paged::answering(group, &CLOSE),
             true => Paged::answering(&OPEN, group),
         };
-        let (ended, lines) = client.driven();
+        let (ended, file) = client.driven();
+        let lines = lines(file);
         let broken = matches!(ended, Err(Stop::Client(what)) if what.contains("page"));
         assert!(broken, "{ended:?}");
         let (last, ask, paged) = match at_close {
