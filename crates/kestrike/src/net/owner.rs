@@ -6381,7 +6381,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         // COMMITTED-REPEAT: An acknowledged page write in this tenure satisfies an unmatched wire INVALIDATE when `acknowledged_blocks(entry)` returns true.
         let twin = (covered.then(|| self.held.find(page, |held| held.entry == entry))).flatten();
-        let repeat = asker.filter(|_| twin.is_none()).filter(|_| {
+        let repeat = asker.filter(|_| covered && twin.is_none()).filter(|_| {
             let blocked =
                 (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry));
             #[cfg(test)]
