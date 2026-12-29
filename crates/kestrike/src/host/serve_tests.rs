@@ -324,6 +324,7 @@ pub(crate) fn endpoint_on<'w, 'm>(
         },
         transport: Mux::new(vec![owner_end]),
         receive,
+        body_check_cpus: Vec::new(),
     }
 }
 

@@ -124,6 +124,7 @@ pub struct Endpoint<'k, 'm, 'a, T> {
     pub keys: Keys<'k>,
     pub transport: T,
     pub receive: &'m PacketPool<'a>,
+    pub body_check_cpus: Vec<usize>,
 }
 
 /// The custody a failed [`bring_up`] returns. The caller stops a `Driver` directly, a `Volume` after its quiesced
@@ -928,6 +929,7 @@ where
         keys,
         transport,
         receive,
+        body_check_cpus,
     } = endpoint;
     let fault = |text: String, custody| {
         Box::new(Unbrought {
@@ -1082,6 +1084,14 @@ where
             ));
         }
     };
+    if !body_check_cpus.is_empty()
+        && let Err(error) = owner.check_bodies_on(&body_check_cpus, budget)
+    {
+        return Err(fault(
+            format!("body checks: {error}"),
+            Custody::Owner(Box::new(owner)),
+        ));
+    }
     if owner.install_coverage(fencing).is_err() {
         return Err(fault(
             "coverage: the owner refused the tenure's fencing".to_owned(),

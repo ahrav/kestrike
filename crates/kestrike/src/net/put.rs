@@ -26,7 +26,8 @@ use crate::storage::{
 use super::data_hash::DataHash;
 use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PeerId};
 use super::frame::{
-    DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, put_placed, raw_body_crc, raw_index,
+    DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, put_body_at, put_placed, raw_body_crc,
+    raw_index,
 };
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::{Cached, Operation, Refusal, Route};
@@ -39,13 +40,15 @@ use super::session::{Admitted, Opened};
 
 const NANOS: u64 = 1_000_000_000;
 
-/// The PUT DATA body starts at byte `BODY_AT`.
-pub(super) const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
-
 /// A fill that takes device references fits in one extent. `LENT` allows one extra fragment because the first can be short.
 const LENT: u32 = (crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32 + 1;
 
 const RUN: usize = 32;
+
+/// The body of a PUT DATA datagram the turn authenticated: its bytes behind the header, the header tag and the pad.
+fn body_of(datagram: &[u8]) -> &[u8] {
+    &datagram[put_body_at(datagram)..]
+}
 
 /// The owner returns [`OwnerError::GetReserve`](super::owner::OwnerError::GetReserve) when `puts` exceeds `request_slots - get_reserve` or `peer_puts` exceeds `peer_requests - peer_get_reserve`, so the PUT caps keep both GET reserves free of PUT records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +79,12 @@ impl PutConfig {
         self.puts == 0 || write_cap >= u64::from(peers)
     }
 
+    pub(crate) fn lent_buffers(puts: u32, window: u32) -> u64 {
+        u64::from(puts) * u64::from(window.max(LENT))
+    }
+
     pub(crate) fn lent_packets(&self) -> u64 {
-        u64::from(self.puts) * u64::from(self.window.max(LENT))
+        Self::lent_buffers(self.puts, self.window)
     }
 
     /// Lending requires `FRAGMENT_LEN` chunks and a data-packet budget per PUT large enough to cover both `window` and `LENT`.
@@ -445,7 +452,7 @@ impl Place {
 pub(super) enum Claim<'m> {
     /// The lane holds the frame's packet in its fragment's place, with the body's check owed.
     Claimed(Place),
-    /// The place holds a fragment whose body passed its check. The lane is unchanged, and [`PutCore::resent`] compares the returned packet once its frame is authenticated whole.
+    /// [`PutCore::claim_place`] returns the packet and preserves the lane's state.
     Resent(PacketLease<'m>),
     /// [`PutCore::claim_place`] releases the packet and preserves the lane's state.
     Dropped,
@@ -484,7 +491,7 @@ impl<'m> Lane<'m> {
             return false;
         };
         let index = raw_index(copied.bytes()) as usize;
-        self.digests[index] = key.digest(&copied.bytes()[BODY_AT..]);
+        self.digests[index] = key.digest(body_of(copied.bytes()));
         true
     }
 }
@@ -1902,7 +1909,8 @@ impl<'m> PutCore<'m> {
             Err(
                 refusal @ (ReceiveError::Budget(_)
                 | ReceiveError::PoolExhausted
-                | ReceiveError::TableFull),
+                | ReceiveError::TableFull
+                | ReceiveError::Owed),
             ) => {
                 let peer = put.peer;
                 self.receive_wait(requests, volume, peer, refusal);
@@ -1972,11 +1980,7 @@ impl<'m> PutCore<'m> {
             };
         }
         if lane.waiting(at, consumed).is_some() {
-            return if lane.owes(at) {
-                Claim::Dropped
-            } else {
-                Claim::Resent(lease)
-            };
+            return Claim::Resent(lease);
         }
         lane.let_go(at, consumed, &self.key);
         if lease.retain_as_data().is_err() && !self.retained_after_release(requests, &mut lease) {
@@ -2029,7 +2033,6 @@ impl<'m> PutCore<'m> {
         if self.placed(requests, place).is_none() {
             return false;
         }
-        let window = self.config.window;
         let Some(put) = requests.put_mut(place.table) else {
             return false;
         };
@@ -2050,6 +2053,12 @@ impl<'m> PutCore<'m> {
             self.fail(requests, serve, place.table, status, now_us);
             return false;
         }
+        self.pass_place(put, place);
+        true
+    }
+
+    fn pass_place<P: Platform>(&mut self, put: &mut Put<'_, '_, P>, place: Place) {
+        let window = self.config.window;
         let lane = &mut self.lanes[usize::from(put.lane)];
         let at = (place.index % window) as usize;
         lane.owed[at / 64] &= !(1 << (at % 64));
@@ -2070,7 +2079,37 @@ impl<'m> PutCore<'m> {
         });
         self.wait(place.table.slot());
         self.owe_ack(place.table.slot());
-        true
+    }
+
+    /// `refuse_place` ends the claim of `place` for a frame that failed its whole check. A fragment that waits in the lane leaves its place free, and the upload goes on. A fragment the fill took marks the fill as refuted and ends the upload with `IntegrityError`.
+    pub(super) fn refuse_place<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        serve: &mut ServeCore,
+        place: Place,
+        now_us: u64,
+    ) {
+        if self.placed(requests, place).is_none() {
+            return;
+        }
+        let window = self.config.window;
+        let Some(put) = requests.put_mut(place.table) else {
+            return;
+        };
+        let lane = &mut self.lanes[usize::from(put.lane)];
+        let at = (place.index % window) as usize;
+        let waits = place.index >= put.consumed
+            && (lane.ring[at].as_ref()).is_some_and(|held| raw_index(held.bytes()) == place.index);
+        if waits {
+            lane.ring[at] = None;
+            lane.owed[at / 64] &= !(1 << (at % 64));
+            put.held -= 1;
+            return;
+        }
+        if let Some(Stage::Ready(fill)) = &mut put.stage {
+            fill.refuted();
+        }
+        self.fail(requests, serve, place.table, Status::IntegrityError, now_us);
     }
 
     pub(super) fn resent<C, P: Platform>(
@@ -2108,9 +2147,9 @@ impl<'m> PutCore<'m> {
             #[cfg(test)]
             RESEND_COMPARISONS.with(|count| count.set(count.get() + 1));
             match lane.consumed(at, header.index) {
-                Some(held) => held.bytes()[BODY_AT..] != lease.bytes()[BODY_AT..],
+                Some(held) => body_of(held.bytes()) != body_of(lease.bytes()),
                 None => {
-                    let resent = self.key.digest(&lease.bytes()[BODY_AT..]);
+                    let resent = self.key.digest(body_of(lease.bytes()));
                     !bool::from(resent.ct_eq(&lane.digests[header.index as usize]))
                 }
             }
@@ -2118,7 +2157,25 @@ impl<'m> PutCore<'m> {
             if !debit_comparison(&mut self.copy, spent, turn, header) {
                 return false;
             }
-            held.bytes()[BODY_AT..] != lease.bytes()[BODY_AT..]
+            body_of(held.bytes()) != body_of(lease.bytes())
+        } else if lane.owes(at)
+            && (lane.ring[at].as_ref()).is_some_and(|held| raw_index(held.bytes()) == header.index)
+        {
+            // The frame authenticated whole takes the place of the frame whose check is owed.
+            let place = Place {
+                table,
+                index: header.index,
+            };
+            lane.ring[at] = None;
+            let mut lease = lease;
+            if lease.retain_as_data().is_err() {
+                lane.owed[at / 64] &= !(1 << (at % 64));
+                put.held -= 1;
+                return false;
+            }
+            lane.ring[at] = Some(lease);
+            self.pass_place(put, place);
+            return true;
         } else {
             return false;
         };
@@ -2693,6 +2750,7 @@ impl<'m> PutCore<'m> {
         refusal: ReceiveError,
     ) {
         let wait = match refusal {
+            ReceiveError::Owed => return,
             ReceiveError::PoolExhausted => Wait::Buffer,
             _ => Wait::Command,
         };
@@ -2773,7 +2831,8 @@ impl<'m> PutCore<'m> {
                     result,
                     Err(ReceiveError::Budget(_)
                         | ReceiveError::PoolExhausted
-                        | ReceiveError::TableFull)
+                        | ReceiveError::TableFull
+                        | ReceiveError::Owed)
                 ));
         std::mem::forget(lent);
         self.observe(put, volume);
@@ -2879,7 +2938,8 @@ impl<'m> PutCore<'m> {
                 }
                 break;
             };
-            let len = held.len() - BODY_AT;
+            let body_at = put_body_at(held.bytes());
+            let len = held.len() - body_at;
             let (lends, index) = (put.lends(), put.consumed);
             if lends && index > 0 {
                 let count = put.count();
@@ -2899,9 +2959,10 @@ impl<'m> PutCore<'m> {
                 let result = {
                     let mut pieces = run.iter_mut().map_while(|slot| {
                         let packet = slot.as_mut()?;
-                        let body = packet.len() - BODY_AT;
+                        let (at, end) = (put_body_at(packet.bytes()), packet.len());
                         let checksum = raw_body_crc(packet.bytes());
-                        let hold = receive.hold(packet, BODY_AT..BODY_AT + body).ok()?;
+                        // SAFETY: Both `packet.bytes()` borrows end before `hold_edged`; `at`, `end`, and `checksum` are values.
+                        let hold = unsafe { receive.hold_edged(packet, at..end, 0) }.ok()?;
                         Some((hold, checksum))
                     });
                     let offer = Piece::Offered(&mut pieces, &mut taken);
@@ -2957,11 +3018,13 @@ impl<'m> PutCore<'m> {
                 Ok((0, None))
             } else if lends {
                 let checksum = raw_body_crc(held.bytes());
-                let piece = receive.hold(&mut held, BODY_AT..BODY_AT + len);
+                let front = (body_at - HEADER_LEN - HEADER_TAG_LEN) as u32;
+                // SAFETY: The `held.bytes()` borrow used by `raw_body_crc` ends before `hold_edged`.
+                let piece = unsafe { receive.hold_edged(&mut held, body_at..body_at + len, front) };
                 let piece = piece.expect("a packet the lane holds takes a reference");
                 self.receive(put, volume, commands, Piece::Lent(piece, checksum))
             } else {
-                let rest = &held.bytes()[BODY_AT + put.offset..][..room];
+                let rest = &held.bytes()[body_at + put.offset..][..room];
                 // The ring holds only frames whose body passed its crc check, and a lease holds its buffer alone from that check to this copy, so the header's field is the checksum of the payload as it stands; it covers the whole payload, so it serves only a fragment the copy budget takes whole.
                 let checksum = (room == len).then(|| raw_body_crc(held.bytes()));
                 self.receive(put, volume, commands, Piece::Copied(rest, checksum))

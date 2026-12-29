@@ -244,13 +244,13 @@ impl Buffers<'_> {
         place: Place,
     ) -> Option<(Lies, Job<Place>)> {
         let from = AT - BODY_AT;
-        let bytes = self.bytes(buffer, from, (at + len).checked_sub(from)?)?;
+        let header = self.bytes(buffer, from, HEADER_LEN)?.first_chunk()?;
+        let bytes = self.bytes(buffer, at, len)?;
         let lies = Lies {
             at: NonNull::from(bytes).cast(),
             len: bytes.len(),
         };
-        let body = at - from..at - from + len;
-        let job = Job::new(place, PEER, EPOCH, ENDPOINT, &lies, 0..HEADER_LEN, body)?;
+        let job = Job::new(place, PEER, EPOCH, ENDPOINT, header, &lies);
         Some((lies, job))
     }
 

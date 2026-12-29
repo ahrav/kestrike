@@ -51,3 +51,29 @@ fn a_hold_names_the_body_on_its_unit_and_zeroes_the_unit_s_tail() {
     assert!(room[end..end + 3192].iter().all(|byte| *byte == 0));
     assert_eq!(room[end + 3192], 0xEE, "byte 12,288 of the buffer");
 }
+
+#[test]
+fn each_hold_of_a_body_leaves_its_unit_s_tail_zero_and_a_rewritten_tail_is_zeroed_again() {
+    let pool = test_pool(4, 1).unwrap();
+    let mut lease = pool.acquire(PacketUse::Data).unwrap();
+    let (frame, end) = (FRAME_OVERHEAD + LEAD + BODY, FRAME_OVERHEAD + LEAD + BODY);
+    lease.buffer_mut().fill(0xEE);
+    lease.set_len(frame);
+    lease.keep(FRAME_OVERHEAD..frame);
+    let check = pool.hold_inner(&mut lease, LEAD..LEAD + BODY).unwrap();
+    // SAFETY: The test reads the lease's bytes through fresh references after both holds are dropped.
+    let piece = unsafe { pool.hold_edged(&mut lease, LEAD..LEAD + BODY, 0) }.unwrap();
+    drop((check, piece));
+    let tail = |lease: &mut super::packet::PacketLease<'_>| {
+        let room = lease.buffer_mut();
+        room[end - FRAME_OVERHEAD..end - FRAME_OVERHEAD + 3192].to_vec()
+    };
+    assert!(tail(&mut lease).iter().all(|byte| *byte == 0));
+    lease.buffer_mut()[end - FRAME_OVERHEAD + 7] = 0x5A;
+    let again = pool.hold(&mut lease, LEAD..LEAD + BODY).unwrap();
+    drop(again);
+    assert!(
+        tail(&mut lease).iter().all(|byte| *byte == 0),
+        "a byte written behind the body between two holds is zeroed by the next hold"
+    );
+}

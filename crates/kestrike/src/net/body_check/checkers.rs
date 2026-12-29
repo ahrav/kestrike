@@ -10,6 +10,7 @@ use crate::storage::NicHold;
 use super::checker::Checker;
 use super::job::{Held, Job, Refused, Verdict};
 use super::runtime::{Runtime, Std};
+use super::worker::Source;
 
 pub struct Checkers<H, P, R: Runtime = Std> {
     set: Vec<Checker<H, P, R>>,
@@ -28,6 +29,26 @@ impl<H: Held, P: Copy + Send + 'static> Checkers<H, P, Std> {
         };
         Ok(Self::over(set))
     }
+
+    /// Only the checker for `cpus[0]` receives `source`. If `cpus` is empty, `start_with` delegates to [`start`](Self::start) and drops `source`.
+    pub(crate) fn start_with(
+        capacity: u32,
+        cpus: &[usize],
+        ring: &KeyRing,
+        source: impl Source + Send + 'static,
+    ) -> std::io::Result<Self> {
+        if cpus.is_empty() {
+            return Self::start(capacity, cpus, ring);
+        }
+        let mut source = Some(source);
+        let set = (cpus.iter())
+            .map(|cpu| match source.take() {
+                Some(source) => Checker::start_with(capacity, *cpu, ring, source),
+                None => Checker::start(capacity, Some(*cpu), ring),
+            })
+            .collect::<std::io::Result<_>>()?;
+        Ok(Self::over(set))
+    }
 }
 
 impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
@@ -37,6 +58,13 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
 
     pub fn rekey(&mut self, ring: &KeyRing) {
         self.set.iter_mut().for_each(|checker| checker.rekey(ring));
+    }
+
+    pub fn threads(&self) -> usize {
+        self.set
+            .iter()
+            .filter(|checker| checker.on_thread())
+            .count()
     }
 
     pub fn out(&self) -> u32 {
@@ -56,6 +84,10 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         self.set.iter().any(Checker::failed)
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refused push hands its hold and its job back by value, with no allocation"
+    )]
     pub fn push(&mut self, hold: H, job: Job<P>) -> Result<(), Refused<H, P>> {
         let count = self.set.len();
         let least = (0..count).min_by_key(|&at| self.set[at].owed());

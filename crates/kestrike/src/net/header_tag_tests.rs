@@ -1,11 +1,14 @@
 //! The version 4 PUT DATA vector anchors the header-tag checks to an OpenSSL result.
 
-use super::auth::{AuthError, FRESH_FIRST_BLOCKS};
-use super::datagram::HEADER_LEN;
-use super::frame::tests::vector;
+use super::auth::{AuthError, FRESH_FIRST_BLOCKS, KeyRing};
+use super::auth_tests::{CLIENT_NONCE, get, rings, sealed};
+use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
+use super::frame::tests::{CORPUS, vector};
 use super::frame::{
-    Direction, HEADER_TAG_INPUT_LEN, HEADER_TAG_LABEL, HeaderTagInput, Kind, MacInput, parse,
+    Direction, FrameError, HEADER_TAG_INPUT_LEN, HEADER_TAG_LABEL, Header, HeaderTagInput, Kind,
+    MacInput, parse, put_body_at,
 };
+use super::frame_differential::{Verdict, judge};
 use super::frame_tests::{crc, reseal};
 use super::tag_input_tests::{ENDPOINT, PEER, drawn, ring};
 use super::tag_reference;
@@ -334,4 +337,149 @@ fn a_put_data_datagram_s_length_counts_its_header_tag() {
         "the header crc covers no byte of the header tag"
     );
     assert_eq!(Kind::PutData as u8, sent[10]);
+}
+
+/// The bytes the first fragment of a cut upload of these cases is short of 8,192.
+const SHORT: usize = 120;
+
+/// A sealed PUT DATA frame of an upload of `total` bytes in `count` fragments whose READY named a first fragment [`SHORT`] bytes under 8,192: fragment `index`, which holds `len` bytes from payload offset `start`. Returns the datagram and its body.
+fn cut_frame(
+    ring: &KeyRing,
+    (total, count): (u32, u32),
+    index: u32,
+    (start, len): (u64, u32),
+) -> (Vec<u8>, Vec<u8>) {
+    let header = Header {
+        kind: Kind::PutData,
+        allocation: 5,
+        total: u64::from(total),
+        metadata_len: 0,
+        body_len: total,
+        index,
+        count,
+        offset: (SHORT as u64) << 48 | start,
+        datagram_len: len,
+        grant: 0,
+        remaining_ms: 0,
+        sequence: 2 + u64::from(index),
+        ..get(1, 1, CLIENT_NONCE)
+    };
+    let body: Vec<u8> = (0..len).map(|at| (at * 7 + index) as u8).collect();
+    let sent = Direction::ClientToOwner;
+    (sealed(ring, PeerId(0), &header, &body, sent), body)
+}
+
+/// The first fragment of an upload of 16,384 bytes under the cut: 8,072 bytes of three fragments of 8,072, 8,192 and 120 bytes.
+fn cut_first(ring: &KeyRing) -> (Vec<u8>, Vec<u8>) {
+    cut_frame(ring, (16_384, 3), 0, (0, 8_072))
+}
+
+/// `parse`'s refusal of `bytes`, and the judge's verdict that the reference decoder refuses them too.
+fn refused_by_both(bytes: &[u8]) -> Option<FrameError> {
+    assert_eq!(
+        judge(crc(), bytes, false),
+        Verdict::Agree { accepted: false }
+    );
+    parse(crc(), bytes, false).err()
+}
+
+/// `bytes` with `extra` inserted at byte 208, where a pad starts.
+fn padded(bytes: &[u8], extra: &[u8]) -> Vec<u8> {
+    [&bytes[..208], extra, &bytes[208..]].concat()
+}
+
+/// The first fragment of a cut upload of three fragments is its header, its header tag, 120 pad bytes and its 8,072 body bytes, 8,400 bytes in all, and `parse` and the reference decoder take exactly that length. Its later fragments carry no pad, and neither does the one fragment of an upload of 100 bytes under the same cut. A decoder that reads every PUT DATA body from byte 208 refuses the first frame, and one that pads every frame that names a cut refuses the others.
+#[test]
+fn the_first_fragment_of_a_cut_upload_of_several_carries_a_pad_and_no_other_frame_does() {
+    let (_, client) = rings();
+    let (first, body) = cut_first(&client);
+    assert_eq!(first.len(), 192 + 16 + SHORT + 8_072);
+    let seed = std::fs::read(format!("{CORPUS}/cut-put-data-first")).expect("the seed");
+    assert_eq!(seed, first, "the fuzz seed of a padded frame is this frame");
+    assert_eq!(first.len(), MAX_DATAGRAM);
+    assert_eq!(first[208..208 + SHORT], [0; SHORT], "the pad as sealed");
+    let frame = parse(crc(), &first, false).expect("a canonical first fragment");
+    assert_eq!(frame.raw_body(), &body[..]);
+    assert_eq!(frame.raw_body(), &first[put_body_at(&first)..]);
+    assert_eq!(frame.header_tag().unwrap(), first[192..208]);
+    assert_eq!(
+        judge(crc(), &first, false),
+        Verdict::Agree { accepted: true }
+    );
+    let wrong =
+        |declared: u32, received: usize| Some(FrameError::DatagramLen { declared, received });
+    let bare = [&first[..208], &first[208 + SHORT..]].concat();
+    assert_eq!(refused_by_both(&bare), wrong(8_072, 8_072 - SHORT));
+    assert_eq!(refused_by_both(&padded(&first, &[0])), wrong(8_072, 8_073));
+    let short = [&first[..208], &first[209..]].concat();
+    assert_eq!(refused_by_both(&short), wrong(8_072, 8_071));
+
+    let unpadded = [
+        cut_frame(&client, (16_384, 3), 1, (8_072, 8_192)),
+        cut_frame(&client, (16_384, 3), 2, (16_264, 120)),
+        cut_frame(&client, (100, 1), 0, (0, 100)),
+    ];
+    for (at, (sent, body)) in unpadded.iter().enumerate() {
+        assert_eq!(sent.len(), 208 + body.len(), "frame {at}");
+        let frame = parse(crc(), sent, false).expect("a canonical fragment");
+        assert_eq!(frame.raw_body(), &body[..], "frame {at}");
+        assert_eq!(put_body_at(sent), 208, "frame {at}");
+        assert_eq!(
+            judge(crc(), sent, false),
+            Verdict::Agree { accepted: true },
+            "frame {at}"
+        );
+        assert_eq!(
+            refused_by_both(&padded(sent, &[0; SHORT])),
+            wrong(body.len() as u32, body.len() + SHORT),
+            "frame {at}"
+        );
+    }
+}
+
+/// The pad lies outside the header crc, the body crc, the tag and the header tag: a first fragment whose pad bytes were all altered parses to the same header, header tag and body, and the owner's ring authenticates it as it does the frame sent, with the same body crc. A changed byte on either side of the pad, the header tag's last and the body's first, is refused. An authentication that covered the pad would refuse the altered frame.
+#[test]
+fn an_altered_pad_changes_no_parsed_field_and_no_verdict() {
+    let (owner, client) = rings();
+    let (sent, body) = cut_first(&client);
+    let inbound = Direction::ClientToOwner;
+    let verdict = |bytes: &[u8]| {
+        let frame = parse(crc(), bytes, false).expect("canonical");
+        let [headers] = owner.authenticate_headers([(&frame, PeerId(0))], ENDPOINT, inbound);
+        let whole = owner.authenticate(&frame, PeerId(0), ENDPOINT, inbound);
+        let crc = frame.check_body(crc()).is_ok();
+        (headers.err(), whole.err(), crc)
+    };
+    let read = |bytes: &[u8]| {
+        let frame = parse(crc(), bytes, false).expect("canonical");
+        (
+            frame.header(),
+            frame.header_tag(),
+            frame.raw_body().to_vec(),
+        )
+    };
+    assert_eq!(
+        verdict(&sent),
+        (None, None, true),
+        "premise: the frame sent"
+    );
+    let mut altered = sent.clone();
+    for (at, byte) in altered[208..208 + SHORT].iter_mut().enumerate() {
+        *byte = 0x80 | at as u8;
+    }
+    assert_eq!(read(&altered), read(&sent));
+    assert_eq!(read(&altered).2, body);
+    assert_eq!(verdict(&altered), (None, None, true));
+    assert_eq!(
+        judge(crc(), &altered, false),
+        Verdict::Agree { accepted: true }
+    );
+
+    let mut tag = sent.clone();
+    tag[207] ^= 1;
+    let refused = Some(AuthError::Tag);
+    assert_eq!(verdict(&tag), (refused, refused, true));
+    let mut first = sent.clone();
+    first[208 + SHORT] ^= 1;
+    assert_eq!(verdict(&first), (None, refused, false));
 }

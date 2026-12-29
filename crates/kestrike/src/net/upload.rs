@@ -78,7 +78,7 @@ use crate::storage::{
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, Releases};
-use super::frame::{Header, Kind, Status, put_offset};
+use super::frame::{Header, Kind, Status, put_offset, put_pad};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::Operation;
 use super::requests::RequestId;
@@ -359,6 +359,8 @@ enum Sent {
 /// [`writable`](Self::writable) returns the bytes only while the slot holds no fragment and the buffer has no device reference. A device reference keeps the slot held until the reference ends, so the bytes a device reads stay fixed.
 pub struct SourceSlot<'a> {
     buffer: Buffer<'a>,
+    /// The zero bytes at the buffer's start that the held fragment's frame carries as its pad.
+    pad: u16,
     len: usize,
     holder: Option<(RequestId, u32)>,
     /// Neighbors in the holder's chain; `next` alone links a free slot into the free list.
@@ -378,6 +380,7 @@ impl<'a> SourceSlot<'a> {
     pub(super) fn new(buffer: Buffer<'a>) -> Self {
         Self {
             buffer,
+            pad: 0,
             len: 0,
             holder: None,
             prev: None,
@@ -410,13 +413,15 @@ impl<'a> SourceSlot<'a> {
         self.buffer.device_held()
     }
 
+    /// The held fragment as its frame carries it behind the header tag: the pad, then the fragment's bytes.
     pub fn piece(&self) -> Option<SourceRange<'_, 'a>> {
         self.holder?;
-        self.buffer.source(0..self.len)
+        self.buffer.source(0..usize::from(self.pad) + self.len)
     }
 
+    /// The held fragment's bytes, which its frame's body crc and tag cover.
     pub(super) fn bytes(&self) -> &[u8] {
-        &self.buffer.bytes()[..self.len]
+        &self.buffer.bytes()[usize::from(self.pad)..][..self.len]
     }
 }
 
@@ -730,6 +735,7 @@ impl<'a> UploadCore<'a> {
         if bytes.len() as u64 != range.end - range.start {
             return Err(SupplyRefused::Length);
         }
+        let pad = put_pad(put_offset(range.start, upload.cut), shape.count(upload.cut));
         let at = free.ok_or(SupplyRefused::Slots)?;
         // The last free slot goes only to the fragment the receipt base waits for, so whenever every slot is full the upload that took the last one holds its base fragment.
         if slots[at as usize].next.is_none() {
@@ -751,10 +757,10 @@ impl<'a> UploadCore<'a> {
                 }
             }
         }
-        self.fill(upload, id, index, bytes, at, after)
+        self.fill(upload, id, index, (pad, bytes), at, after)
     }
 
-    /// Copies `bytes` into free slot `at` with their crc32c and links the slot into `upload`'s chain after `after`, once `supply`'s checks admitted fragment `index`.
+    /// Writes `pad` zero bytes and then `bytes` into free slot `at`, keeps the crc32c of `bytes` and links the slot into `upload`'s chain after `after`, once `supply`'s checks admitted fragment `index`.
     ///
     /// # Errors
     ///
@@ -765,7 +771,7 @@ impl<'a> UploadCore<'a> {
         upload: &mut Upload,
         id: RequestId,
         index: u32,
-        bytes: &[u8],
+        (pad, bytes): (usize, &[u8]),
         at: u32,
         after: Option<u32>,
     ) -> Result<usize, SupplyRefused> {
@@ -774,12 +780,16 @@ impl<'a> UploadCore<'a> {
         } = self;
         let slot = &mut slots[at as usize];
         let target = slot.writable().ok_or(SupplyRefused::Slots)?;
+        let (zeros, target) = target.split_at_mut(pad);
+        zeros.fill(0);
         let mut running = crc.start();
         running.update_and_copy(bytes, &mut target[..bytes.len()]);
         let sum = running.finish();
         *free = slot.next;
         let before = after.map_or(upload.first, |after| slots[after as usize].next);
         let slot = &mut slots[at as usize];
+        // A pad is below `FRAGMENT_LEN`.
+        slot.pad = pad as u16;
         slot.len = bytes.len();
         slot.holder = Some((id, index));
         upload.held += 1;

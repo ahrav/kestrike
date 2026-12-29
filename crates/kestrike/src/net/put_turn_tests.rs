@@ -1,7 +1,7 @@
 //! These tests check the owner's turn order for fills.
 
-use super::frame::{Header, Kind};
-use super::owner::{HOLD_VERDICTS, OwnerConfig, Step, TURN_STEPS};
+use super::frame::{Header, Kind, Status};
+use super::owner::{DropReason, HOLD_VERDICTS, OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{OFFERED_PIECES, PutConfig, take_fill_reads};
 use super::put_tests::{
@@ -169,7 +169,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
             payload(12_000, 4203),
             payload(12_000, 4204),
         );
-        let (late, _) = ready(&mut scene, PEER, request(2, 1), 7, &third);
+        let (late, _) = ready(&mut scene, PEER, request(0, 1), 7, &third);
         let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
         let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
         upload_held(&mut scene, one, &first, count);
@@ -177,7 +177,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
         assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
         scene.replies(PEER);
         scene.replies(OTHER);
-        let get = scene.get(OTHER, request(2, 1), 9);
+        let get = scene.get(OTHER, request(0, 1), 9);
         scene.inject(OTHER, &get);
         let (header, body) = piece(&mut scene, late, &third, 0);
         scene.inject_edited(PEER, &header, &body, |_| {});
@@ -407,29 +407,42 @@ fn a_held_tenure_sends_no_write_ahead_of_a_count_and_both_roads_publish_the_same
 
 #[test]
 fn a_fill_answers_its_client_behind_its_last_verdict_and_its_last_terminal() {
-    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
-        scene.owner.lend_ahead(true);
-        let object = payload(12_000, 4210);
-        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
-        let before = written(&scene);
-        let held = Held::hold();
-        send(&mut scene, upload, &object, 0..count);
-        scene.turns(6);
-        assert_eq!(written(&scene) - before, 0, "the header's command waits");
-        assert_eq!(results(&scene.replies(PEER)), 0, "a verdict is out");
-        drop(held);
-        scene.polls(3);
-        assert_eq!(
-            written(&scene) - before,
-            1,
-            "the counts release the command"
-        );
-        assert_eq!(results(&scene.replies(PEER)), 0, "the write is out");
-        assert_eq!(scene.owner.put_report().published, 0);
-        scene.turns(2);
-        assert_eq!(results(&scene.replies(PEER)), 1);
-        assert_eq!(scene.fetch(5), object);
-    });
+    for terminal_first in [true, false] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let object = payload(12_000, 4210);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let before = written(&scene);
+            let held = Held::hold();
+            send(&mut scene, upload, &object, 0..count);
+            assert_eq!(
+                (written(&scene) - before, writes_out(&scene)),
+                (1, 1),
+                "terminal first {terminal_first}: the header's page leaves with the last piece"
+            );
+            if terminal_first {
+                scene.turns(6);
+                assert_eq!(writes_out(&scene), 0, "the terminal came");
+                assert_eq!(results(&scene.replies(PEER)), 0, "a verdict is out");
+                drop(held);
+                scene.polls(3);
+            } else {
+                drop(held);
+                scene.polls(3);
+                assert_eq!(writes_out(&scene), 1, "the verdicts came");
+                assert_eq!(results(&scene.replies(PEER)), 0, "the write is out");
+                assert_eq!(scene.owner.put_report().published, 0);
+                scene.turns(2);
+            }
+            assert_eq!(
+                results(&scene.replies(PEER)),
+                1,
+                "terminal first {terminal_first}"
+            );
+            assert_eq!(written(&scene) - before, 1, "one command wrote the object");
+            assert_eq!(scene.fetch(5), object);
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -530,7 +543,11 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
         let failed = scene.owner.put_report().failed_other;
         let held = Held::hold();
         send(&mut scene, upload, &object, 0..count);
-        assert_eq!(written(&scene) - before, 0, "the header's command waits");
+        assert_eq!(
+            (written(&scene) - before, writes_out(&scene)),
+            (1, 1),
+            "the header's page leaves with the last piece"
+        );
         scene.replies(PEER);
         time.set(u64::MAX);
         drop(held);
@@ -549,8 +566,8 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
         );
         assert_eq!(
             written(&scene) - before,
-            0,
-            "the turn reads the authority ahead of the verdicts, so the counts release no command"
+            1,
+            "the turn reads the authority ahead of the verdicts, so the counts cause no command"
         );
         scene.turns(4);
         let replies = scene.replies(PEER);
@@ -559,6 +576,27 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
         assert_eq!(scene.owner.put_report().failed_other, failed + 1);
         assert!(!scene.visible(5));
     });
+}
+
+#[test]
+fn a_session_that_ended_between_a_claim_and_its_verdict_publishes_nothing() {
+    for ends in [false, true] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let object = payload(12_000, 4214);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let held = Held::hold();
+            send(&mut scene, upload, &object, 0..count);
+            if ends {
+                scene.reopen(PEER);
+            }
+            drop(held);
+            scene.turns(8);
+            let published = scene.owner.put_report().published;
+            assert_eq!(published, u64::from(!ends), "ends {ends}");
+            assert_eq!(scene.visible(5), !ends, "ends {ends}");
+        });
+    }
 }
 
 #[test]
@@ -626,4 +664,133 @@ fn the_fragments_of_one_burst_behind_the_first_are_lent_in_one_offer() {
         );
         assert_eq!(acks(&scene.replies(PEER)).last(), Some(&4));
     });
+}
+
+fn forged(frame: &[u8]) -> Vec<u8> {
+    let mut copy = frame.to_vec();
+    let last = copy.len() - 1;
+    copy[last] ^= 1;
+    copy
+}
+
+#[test]
+fn a_copy_with_a_changed_body_ahead_of_the_genuine_frame_leaves_the_upload_to_end_well() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(45_000, 4215);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let frames: Vec<_> = (0..count)
+            .map(|index| {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                scene.sealed(PEER, &header, &body, |_| {})
+            })
+            .collect();
+        let inject = |scene: &mut Scene<'_, '_>, frame: &[u8]| {
+            scene.nets[PEER].borrow_mut().inject(1, frame);
+        };
+        inject(&mut scene, &frames[0]);
+        scene.turns(2);
+        // The copy of fragment 2 arrives a turn ahead of its frame, and the copy of fragment 3 in its frame's batch.
+        inject(&mut scene, &forged(&frames[2]));
+        scene.turns(2);
+        inject(&mut scene, &frames[2]);
+        inject(&mut scene, &forged(&frames[3]));
+        inject(&mut scene, &frames[3]);
+        scene.turns(2);
+        for frame in frames[1..2].iter().chain(&frames[4..]) {
+            inject(&mut scene, frame);
+            scene.turns(2);
+        }
+        scene.turns(8);
+        let replies = scene.replies(PEER);
+        assert_eq!(results(&replies), 1, "{replies:?}");
+        assert!(
+            replies.iter().all(|reply| reply.kind != Kind::PutError),
+            "{replies:?}"
+        );
+        assert_eq!(
+            acks(&replies).last(),
+            Some(&count),
+            "each frame was sent once and the receipt base covers the upload"
+        );
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+fn errors(replies: &[Header]) -> Vec<u16> {
+    let errors = replies.iter().filter(|reply| reply.kind == Kind::PutError);
+    errors.map(|reply| reply.status).collect()
+}
+
+fn unauthenticated(scene: &Scene<'_, '_>) -> u64 {
+    scene.owner.report().dropped_by[DropReason::Unauthenticated as usize]
+}
+
+#[test]
+fn a_changed_body_under_a_true_header_ends_the_upload_whose_fill_took_it() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(45_000, 4216);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let (header, body) = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        scene.turns(2);
+        assert_eq!(acks(&scene.replies(PEER)), [1], "premise: fragment 0");
+        let (before, refused) = (written(&scene), unauthenticated(&scene));
+        let (header, body) = piece(&mut scene, upload, &object, 1);
+        let changed = forged(&scene.sealed(PEER, &header, &body, |_| {}));
+        scene.nets[PEER].borrow_mut().inject(1, &changed);
+        scene.turns(20);
+        let replies = scene.replies(PEER);
+        assert_eq!(
+            errors(&replies),
+            [Status::IntegrityError as u16],
+            "{replies:?}"
+        );
+        assert_eq!(replies.len(), 1, "no ACK and no RESULT: {replies:?}");
+        assert_eq!(unauthenticated(&scene) - refused, 1);
+        assert_eq!(written(&scene), before, "no command for the changed body");
+        assert_eq!(scene.live(), 0, "the upload ended");
+        assert!(!scene.visible(5), "nothing is published");
+        let (again, count) = ready(&mut scene, PEER, request(0, 1), 5, &object);
+        send(&mut scene, again, &object, 0..count);
+        scene.turns(20);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_changed_frame_in_a_batch_of_three_or_four_ends_the_upload_whose_fill_took_it() {
+    for frames in [3_u32, 4] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let object = payload(45_000, 4218);
+            let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let (dropped, refused) = (scene.owner.report().dropped, unauthenticated(&scene));
+            for index in 0..frames {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                let frame = scene.sealed(PEER, &header, &body, |_| {});
+                let frame = if index == 1 { forged(&frame) } else { frame };
+                scene.nets[PEER].borrow_mut().inject(1, &frame);
+            }
+            scene.turns(14);
+            assert_eq!(
+                scene.owner.report().dropped - dropped,
+                u64::from(frames - 1),
+                "a batch of {frames}: the changed frame and each fragment behind it, which finds its upload ended"
+            );
+            assert_eq!(unauthenticated(&scene) - refused, 1, "a batch of {frames}");
+            let replies = scene.replies(PEER);
+            assert_eq!(
+                errors(&replies),
+                [Status::IntegrityError as u16],
+                "a batch of {frames}: {replies:?}"
+            );
+            assert_eq!(results(&replies), 0, "a batch of {frames}");
+            assert_eq!(scene.live(), 0, "a batch of {frames}");
+            assert!(!scene.visible(5), "a batch of {frames}");
+        });
+    }
 }

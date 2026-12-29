@@ -927,7 +927,7 @@ impl KeyRing {
         Some(header_tag_of(self.keyed.get(usize::from(peer.0))?, input))
     }
 
-    /// The caller supplies a sealed header in `encoded`. For PUT DATA, `peer`'s key authenticates that header for `endpoint` and `direction`; the tag sits between `encoded` and `body`.
+    /// The caller supplies a sealed header in `encoded`. For PUT DATA, `peer`'s key authenticates that header for `endpoint` and `direction`; the tag and the zero bytes of the frame's pad sit between `encoded` and `body`.
     #[cfg(test)]
     pub(crate) fn datagram(
         &self,
@@ -945,6 +945,7 @@ impl KeyRing {
             };
             let tag = self.header_tag(peer, &input).expect("a peer of the ring");
             datagram.extend_from_slice(&tag);
+            datagram.resize(super::frame::put_body_at(encoded), 0);
         }
         datagram.extend_from_slice(body);
         datagram
@@ -1082,7 +1083,7 @@ impl KeyRing {
         }
         let body = frame.raw_body();
         let named = checked.peer == peer
-            && checked.header == frame.authenticated().as_ptr().addr()
+            && std::ptr::eq(frame.encoded(), verdict.header())
             && (checked.body, checked.len) == (body.as_ptr().addr(), body.len());
         if !(checked.passed && named) {
             return Err(AuthError::Tag);
@@ -1287,10 +1288,9 @@ pub(crate) struct BodyKeys {
     crc: Crc32c,
 }
 
-/// [`BodyKeys::check`] binds a PUT DATA result to the peer, key epoch, header address, body address, and body length. A passing result certifies that the tag verified and the computed body CRC32C matched the header's CRC32C.
+/// `BodyChecked` identifies the checked body by address and length and records the peer for which it was checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BodyChecked {
-    header: usize,
     body: usize,
     len: usize,
     peer: PeerId,
@@ -1347,7 +1347,6 @@ impl BodyKeys {
         body: &[u8],
     ) -> BodyChecked {
         let found = |tagged: bool, passed: bool, checksum: u32| BodyChecked {
-            header: header.as_ptr().addr(),
             body: body.as_ptr().addr(),
             len: body.len(),
             peer,

@@ -287,7 +287,7 @@ fn two_uploads_to_one_key_each_follow_their_own_ready() {
         let (at, serial) = ready_small(&mut scene, &first);
         let frame = piece(&mut scene, at, serial, (&first, 8072), 0);
         assert_eq!(base(&put(&mut scene, &frame)), Some(1));
-        let begin = scene.frame(OTHER, Kind::PutBegin, request(2, 1), NAME, |_| {});
+        let begin = scene.frame(OTHER, Kind::PutBegin, request(0, 1), NAME, |_| {});
         assert_eq!(error(&scene.one(OTHER, &begin)), Some(Status::InProgress));
         let frame = piece(&mut scene, at, serial, (&first, 8072), 1);
         let mut published = results(&put(&mut scene, &frame));
@@ -298,7 +298,7 @@ fn two_uploads_to_one_key_each_follow_their_own_ready() {
         // The fetch ran through peer 0's client, so the peer's hand-built frames take their sequence afresh.
         scene.refresh(OTHER);
         let second = payload(30_000, 4112);
-        let (at, serial, ready) = ready_from(&mut scene, OTHER, request(2, 2), &second);
+        let (at, serial, ready) = ready_from(&mut scene, OTHER, request(0, 2), &second);
         assert_eq!(
             (ready.kind, ready.offset, ready.count, ready.grant),
             (Kind::PutReady, 128, 4, 4)
@@ -312,6 +312,13 @@ fn two_uploads_to_one_key_each_follow_their_own_ready() {
         published += results(&scene.replies(OTHER));
         assert_eq!(published, 1);
         assert_eq!(leased(&scene), 0);
+        let template = scene.template_id(OTHER);
+        scene.clients[OTHER].cancel(template);
+        scene.read_round(OTHER);
+        assert!(
+            scene.clients[OTHER].retire(template),
+            "the refreshed template leaves its wire slot to the fetch"
+        );
         assert_eq!(scene.fetch(NAME), second);
     });
 }

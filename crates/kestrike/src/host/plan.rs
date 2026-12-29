@@ -206,11 +206,10 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
-    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
-    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
-    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
-    VolumeWatermarks,
+    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PhysicalClock, PlacementConfig,
+    Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare, ReservationLimits,
+    ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges, StorageConfig,
+    TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -1310,22 +1309,14 @@ impl Plan {
         self.headroom
     }
 
-    /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
-    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
-        let nodes = match node {
-            Some(node) => NodeMask::from_nodes(&[node as usize])
-                .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
-            None => node_zero(),
-        };
-        let placed = self.storage.placed(nodes, recovery);
-        self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
-        self.configured.volume.nodes = nodes;
-        self.configured.volume.recovery.cpus = recovery;
-        Ok(self)
-    }
-
     pub fn body_check_cpus(&self) -> &[usize] {
         &self.checks.cpus
+    }
+
+    pub fn lends(&self) -> bool {
+        let dataplane = self.dataplane();
+        let data = dataplane.receive - dataplane.reserve;
+        self.owner.put.lends(data, FRAGMENT_LEN)
     }
 
     /// The body-check capacity counts one window of fragments per PUT record, capped at `u32::MAX`.
@@ -1342,6 +1333,22 @@ impl Plan {
                  own and one for its recovery helpers number {named}"
             )
         })
+    }
+
+    /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
+    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
+        let nodes = match node {
+            Some(node) => NodeMask::from_nodes(&[node as usize])
+                .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
+            None => node_zero(),
+        };
+        let (recovery, checks) = checking(recovery, self.checks.asked);
+        self.checks = checks;
+        let placed = self.storage.placed(nodes, recovery);
+        self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
+        self.configured.volume.nodes = nodes;
+        self.configured.volume.recovery.cpus = recovery;
+        Ok(self)
     }
 
     pub fn spdk(&self) -> SpdkConfig {
@@ -1756,15 +1763,12 @@ impl Composes for Next {
     }
 }
 
-/// The buffers of the packet receive pool for `shaped`: the control reserve and data buffers for a window of
-/// each PUT its write buffers can back, half of them and at most [`PUTS_MAX`], and no fewer than [`RECEIVE`]
-/// holds. The count follows the write buffers and not the PUTs, so two plans of one grant over two queues hold
-/// one pool.
+/// The packet receive pool reserves `RECEIVE.1` buffers for control traffic and holds the data buffers that
+/// [`PutConfig::lent_buffers`] counts for the shape's PUTs, at least `RECEIVE.0` buffers in all.
 fn receive(shaped: &Shaped) -> u32 {
-    let windows = PUTS_MAX
-        .min(shaped.write_buffers / 2)
-        .saturating_mul(WINDOW);
-    RECEIVE.0.max(RECEIVE.1.saturating_add(windows))
+    let lent = PutConfig::lent_buffers(shaped.puts, WINDOW);
+    let data = u32::try_from(lent).unwrap_or(u32::MAX);
+    RECEIVE.0.max(RECEIVE.1.saturating_add(data))
 }
 
 /// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the

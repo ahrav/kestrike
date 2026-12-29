@@ -72,9 +72,9 @@ fn an_altered_header_byte_claims_no_place_and_causes_no_command() {
     });
 }
 
-/// A frame with a true header and a changed body claims its place, fails its tag and ends its upload with `IntegrityError`. The owner acknowledges no fragment for it, writes nothing for it and publishes nothing, and the same peer's next upload of the key publishes.
+/// While the fragment is pending, a frame with an authentic header and a modified body can claim its slot. On tag failure, the owner increments `DropReason::Unauthenticated` by one and leaves the reply and write counts unchanged. The authentic frame can still fill the slot, and the owner publishes the completed upload.
 #[test]
-fn a_changed_body_under_a_true_header_ends_its_upload_and_no_more() {
+fn a_changed_body_under_a_true_header_is_refused_alone_while_its_fragment_waits() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(3 * FRAGMENT_LEN as usize, 62);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -85,31 +85,28 @@ fn a_changed_body_under_a_true_header_ends_its_upload_and_no_more() {
         assert_eq!(acked, [Kind::PutAck], "premise: fragment 0 is acknowledged");
         let before = writes(&scene);
         let (header, body) = scene.fragment(at, serial, &object, 1);
-        let mut datagram = scene.sealed(1, &header, &body, |_| {});
-        datagram[BODY_AT + 77] ^= 1;
+        let sent = scene.sealed(1, &header, &body, |_| {});
+        let mut changed = sent.clone();
+        changed[BODY_AT + 77] ^= 1;
         let unauthenticated = dropped(&scene, DropReason::Unauthenticated);
-        scene.nets[1].borrow_mut().inject(1, &datagram);
+        scene.nets[1].borrow_mut().inject(1, &changed);
         scene.turns(20);
-        let replies = scene.replies(1);
-        let errors: Vec<_> = replies.iter().filter_map(error).collect();
-        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
-        assert_eq!(replies.len(), 1, "no ACK and no RESULT: {replies:?}");
+        assert_eq!(scene.replies(1), [], "no ACK, no error and no RESULT");
         assert_eq!(
             dropped(&scene, DropReason::Unauthenticated) - unauthenticated,
             1
         );
         assert_eq!(writes(&scene), before, "no command for the changed body");
-        assert_eq!(scene.live(), 0, "the upload ended");
+        assert_eq!(scene.live(), 1, "the upload goes on");
         assert!(!scene.visible(5), "nothing is published");
-        let again = request(2, 1);
-        let serial = super::put_tests::ready_upload_from(&mut scene, 1, again, 5, &object);
-        for index in 0..3 {
-            let (header, body) = scene.fragment(again, serial, &object, index);
-            scene.inject_edited(1, &header, &body, |_| {});
-        }
+        scene.nets[1].borrow_mut().inject(1, &sent);
+        let (header, body) = scene.fragment(at, serial, &object, 2);
+        scene.inject_edited(1, &header, &body, |_| {});
         scene.turns(20);
-        let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
+        let replies = scene.replies(1);
+        let kinds: Vec<_> = replies.iter().map(|reply| reply.kind).collect();
         assert!(kinds.contains(&Kind::PutResult), "{kinds:?}");
+        assert!(!kinds.contains(&Kind::PutError), "{kinds:?}");
         assert_eq!(scene.fetch(5), object);
     });
 }
@@ -147,7 +144,7 @@ fn a_replayed_acknowledged_fragment_with_a_changed_body_changes_nothing() {
     });
 }
 
-/// Between a fragment's claim and its body's check the owner sends no ACK and writes nothing for the fragment, and a second frame for the claimed place is dropped. The check then acknowledges the fragment once.
+/// Claiming a fragment slot leaves the owner's reply and write counts unchanged. While the first frame's body check is pending, the owner authenticates the entire second frame for that slot, accepts it and acknowledges it once. The first frame's check then reports `Declined`. The owner acknowledges the next fragment once its body check succeeds.
 #[test]
 fn a_claimed_fragment_is_acknowledged_behind_its_body_s_check() {
     scene(&PRINCIPALS, |mut scene| {
@@ -165,20 +162,40 @@ fn a_claimed_fragment_is_acknowledged_behind_its_body_s_check() {
         let (header, body) = scene.fragment(at, serial, &object, 0);
         scene.inject_edited(1, &header, &body, |_| {});
         scene.turns(2);
-        assert_eq!(held(), 1, "a second frame claims nothing");
-        assert_eq!(dropped(&scene, DropReason::Declined) - declined, 1);
-        assert_eq!(scene.replies(1), []);
+        assert_eq!(held(), 1, "a second frame claims no place of its own");
+        assert_eq!(dropped(&scene, DropReason::Declined) - declined, 0);
+        let acks = |scene: &mut Scene<'_, '_>| -> Vec<_> {
+            let replies = scene.replies(1);
+            let acks = replies.iter().map(|reply| (reply.kind, reply.index));
+            acks.collect()
+        };
+        assert_eq!(
+            acks(&mut scene),
+            [(Kind::PutAck, 1)],
+            "the frame authenticated whole takes the place"
+        );
+        let now = scene.turn * 100;
+        assert_eq!(
+            scene.owner.settle_held(now),
+            [Some(Err(DropReason::Declined))],
+            "the first frame's check finds its place taken"
+        );
+        assert_eq!(scene.owner.settle_held(now), [], "one check a claim");
+        let (header, body) = scene.fragment(at, serial, &object, 1);
+        scene.inject_edited(1, &header, &body, |_| {});
+        scene.polls(2);
+        assert_eq!(held(), 1, "the next place is claimed");
+        assert_eq!(acks(&mut scene), [], "no ACK ahead of the check");
         let now = scene.turn * 100;
         assert_eq!(scene.owner.settle_held(now), [Some(Ok(()))]);
         assert_eq!(scene.owner.settle_held(now), [], "one check a claim");
         drop(held_checks);
-        scene.turns(4);
-        let acks: Vec<_> = scene
-            .replies(1)
-            .iter()
-            .map(|reply| (reply.kind, reply.index))
-            .collect();
-        assert_eq!(acks, [(Kind::PutAck, 1)], "the base moves behind the check");
+        scene.polls(2);
+        assert_eq!(
+            acks(&mut scene),
+            [(Kind::PutAck, 2)],
+            "the base moves behind the check"
+        );
     });
 }
 

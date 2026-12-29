@@ -232,6 +232,7 @@ pub struct VolumeReport {
     /// Write commands submitted as a write list; each also counts in `writes_submitted`.
     pub write_lists: u64,
     pub write_lists_copied: u64,
+    pub lends: u64,
     pub lends_checked: u64,
     /// Read commands that ended short; each also counts in `reads_failed`.
     pub short: u64,
@@ -464,6 +465,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// The next `metadata_step` call consumes the pending `asked` sample.
     pub(super) asked: std::cell::Cell<super::metadata::Sample>,
     pub(super) following: Option<super::following::Following>,
+    pub(super) hits: Option<super::hit_checks::HitChecks>,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -773,6 +775,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             sample_floor: std::cell::Cell::new(super::metadata::Sample::NONE),
             asked: std::cell::Cell::new(super::metadata::Sample::NONE),
             following,
+            hits: None,
         })
     }
 
@@ -1595,6 +1598,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             right,
             holder: Holder::stored(holder),
             sequence,
+            lent: None,
         };
         let Ok((slot, generation)) = self.reads.insert(record) else {
             unreachable!("a free record was confirmed before the submit")
@@ -1813,11 +1817,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let token = record.token;
         let mut ahead = [None; MAX_READ_AHEAD as usize];
         for (slot, command) in ahead.iter_mut().zip(record.ahead.iter_mut()) {
-            command.arrived = None;
+            if !command.out() {
+                command.arrived = None;
+            }
             *slot = command.token;
         }
         record.granted = false;
-        record.stage = Stage::Ending(ReadStatus::Cancelled);
+        record.end(ReadStatus::Cancelled);
         self.ready.set(op.slot, true);
         self.waiting.set(op.slot, false);
         self.quarantine(token);
@@ -2077,6 +2083,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         for slot in 0..self.reads.len() {
             if let Some((_, record)) = self.reads.slot_mut(slot) {
                 record.unmapped = false;
+                record.settle(self.hits.as_mut());
+                record.lent = None;
+                record.ahead = Aheads::new();
                 self.free_read(slot);
             }
         }
@@ -2113,6 +2122,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 volume.observe_driver_loss();
             });
         }
+    }
+
+    pub fn ring(&mut self) -> u32 {
+        Self::with_arm(&mut *self, |volume| volume.table.ring_disk())
     }
 
     /// The volume's counters and its clock report, copied without a clock read.

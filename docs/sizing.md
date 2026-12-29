@@ -551,7 +551,7 @@ of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 slots, and gives each of two clients a share of 80 and a session 80 slots.
 At most 32 writes stand open at the device at once, one for each put. Its
 arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
-maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
+maintenance buffers and 1,624 receive buffers: 125,829,120 bytes, 60 pages of
 2 MiB.
 
 Where the driver keeps 48 of them, the same owner attaches once and serves
@@ -583,8 +583,8 @@ the metadata command. It holds 72 gets and 23 puts, 95 request slots, and
 gives each of two clients a share of 47 and a session 47 slots, 11 of them
 for a client's puts. At most 24 writes stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 256 read buffers and 64
-write buffers of 131,072 bytes, 16 maintenance buffers and 1,112 receive
-buffers: 65,011,712 bytes, 31 pages of 2 MiB. On `nvme` the owner takes 32
+write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
+buffers: 69,206,016 bytes, 33 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
 Each of the 23 puts has a waiting place for a free run of units, as each of
@@ -618,11 +618,11 @@ writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 40 request slots, and gives each of two clients a share of 20 and a session
 20 slots, 16 of them for a client's puts. At most 32 writes stand open at the
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
-16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
+16 maintenance buffers and 1,624 receive buffers: 75,497,472 bytes, 36 pages
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 82,465,388 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 91,206,772 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,778,844;
+stages and the capture's side list, where one on `ebs` charges 58,833,540;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

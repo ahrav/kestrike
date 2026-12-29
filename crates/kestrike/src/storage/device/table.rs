@@ -445,6 +445,9 @@ struct Record<'a> {
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
 ///     }
+///     fn ring(&mut self) -> u32 {
+///         0
+///     }
 /// }
 ///
 /// let pools = [
@@ -692,6 +695,11 @@ impl<'a> ListRun<'a> {
     pub fn clear(&mut self) {
         (self.bytes, self.front) = (0, 0);
         self.holds.clear();
+    }
+
+    /// `fronts` returns `true` if the pending header length is zero or the first reference accepts a header of that length ([`NicHold::fronts`]).
+    pub fn fronts(&self) -> bool {
+        self.front == 0 || (self.holds.first()).is_some_and(|first| first.fronts(self.front))
     }
 }
 
@@ -1710,6 +1718,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
             self.disk.service();
+        }
+    }
+
+    pub fn ring_disk(&mut self) -> u32 {
+        match custody::reaches_driver(self.admission) {
+            true => self.disk.ring(),
+            false => 0,
         }
     }
 

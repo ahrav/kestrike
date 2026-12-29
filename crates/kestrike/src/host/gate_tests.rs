@@ -30,12 +30,13 @@ use crate::storage::owner_fixture::{floor_marks, largest_charge};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
+
 use crate::storage::volume_fixture::{MEDIA, TICK, facts_for, pools_with};
 use crate::storage::warm_sim::{storage_changed, storage_with_fills};
 use crate::storage::{
-    AtomicsRefusal, AttachError, AttachShape, BufferArena, DeriveRefusal, DeviceGeometryError,
-    Disk, EngineBudget, HostGrant, MetadataOutcome, OpenReason, Operation, PoolKind, Readiness,
-    ShapeMember, ShapeRefusal, Storage, TableError, Volume,
+    AtomicsRefusal, AttachError, AttachShape, BufferArena, CpuSet, DeriveRefusal,
+    DeviceGeometryError, Disk, EngineBudget, HostGrant, MetadataOutcome, OpenReason, Operation,
+    PoolKind, Readiness, ShapeMember, ShapeRefusal, Storage, TableError, Volume,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -351,6 +352,42 @@ fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_bes
         &mut std::io::sink(),
         u64::MAX,
     ));
+}
+
+#[test]
+fn a_start_runs_one_body_check_thread_for_a_named_cpu_and_none_for_an_empty_list() {
+    let permitted = CpuSet::current().expect("the thread's CPUs");
+    let cpu = permitted.cpus().next().expect("one CPU");
+    for (cpus, threads) in [(vec![cpu], 1), (Vec::new(), 0)] {
+        let gate = HostGate::serving();
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = arena_receiving(33, (EBS.buffer_bytes, EBS.buffer_bytes));
+        let clock = Driving::new(&control, []);
+        let tenure = acquired(&gate, disk, &arena, &clock);
+        let storage = storage_admitting(EBS, WIDE_OWNER.put.puts);
+        let wire = Wire::holding(136);
+        let receive = wire.pool();
+        let wide = Endpoint {
+            config: WIDE_OWNER,
+            body_check_cpus: cpus,
+            ..endpoint(&wire, &receive)
+        };
+        let attached = attachment(&storage, EBS.table_depth);
+        let owner = brought_up(&gate, tenure, attached, wide, turns(&control));
+        assert_eq!(owner.body_check_threads(), threads);
+        assert_eq!(owner.hits_checked_apart(), threads == 1);
+        let stop = AtomicBool::new(true);
+        stopped(serve(
+            &gate,
+            owner,
+            &stop,
+            turns(&control),
+            |_, _| None,
+            &mut std::io::sink(),
+            u64::MAX,
+        ));
+    }
 }
 
 /// A start-up of `storage` over `arena` at `depth` under the serving gate, over a device of `queue_depth` commands
@@ -1213,6 +1250,7 @@ fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_dro
             keys,
             transport,
             receive,
+            body_check_cpus,
         } = endpoint(&wire, &receive);
         let started = catch_unwind(AssertUnwindSafe(|| match ring {
             true => {
@@ -1222,6 +1260,7 @@ fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_dro
                     keys,
                     transport,
                     receive,
+                    body_check_cpus,
                 };
                 start_up(&gate, tenure, attachment, endpoint, &mut budget, None).is_ok()
             }
@@ -1231,6 +1270,7 @@ fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_dro
                     keys,
                     transport,
                     receive,
+                    body_check_cpus,
                 };
                 let nonce = |_: &mut [u8; 16]| -> Result<(), EntropyError> {
                     std::panic::resume_unwind(Box::new(fill))
