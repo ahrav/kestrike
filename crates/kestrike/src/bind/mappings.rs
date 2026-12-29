@@ -2333,6 +2333,7 @@ impl Mappings {
 
     /// `read_in` resolves `name` relative to the held directory even if its path now names a different
     /// directory.
+    #[cfg(test)]
     pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Self, MappingsError> {
         Self::read_in_where(directory, name, |_| true)
     }
@@ -2357,26 +2358,18 @@ impl Mappings {
         pin: &File,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
-        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
-        Self::decoded_held(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
+        Self::read_digested_pinned(name, pin, accept).map(|(record, _)| record)
     }
 
-    /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
-    /// [`decoded`](Self::decoded) returns it. A release reads its record through this call under the owner
-    /// lock, so the digest it reports is of the bytes it decoded there (THE RELEASE'S RECORD).
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`read_in_where`](Self::read_in_where).
-    pub(crate) fn read_digested_in(
-        directory: &HeldDirectory,
+    /// `read_digested_pinned` returns the record and the SHA-256 digest of the exact bytes it decoded.
+    pub(crate) fn read_digested_pinned(
         name: &OsStr,
+        pin: &File,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<(Self, String), MappingsError> {
-        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
-            .map_err(MappingsError::Io)?;
-        Self::decoded_held(bytes)
+        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
+        Self::decoded_held(bytes.map_err(MappingsError::Io)?)
     }
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
