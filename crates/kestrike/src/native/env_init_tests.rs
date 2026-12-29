@@ -165,10 +165,13 @@ const ALLOWED: [PciAddress; 2] = [
     },
 ];
 
+/// Tests that compare `Options::hugedir` with `POOL` require `POOL` to resolve to itself.
+pub(crate) const POOL: &str = "/dev";
+
 fn config(allowed: &[PciAddress]) -> EnvConfig<'_> {
     EnvConfig {
         core: CORE,
-        hugepage_dir: Path::new("/dev/hugepages"),
+        hugepage_dir: Path::new(POOL),
         allowed,
     }
 }
@@ -329,7 +332,7 @@ fn options(allowed: &[PciAddress]) -> Options {
         main_core: i32::try_from(CORE).unwrap(),
         shm_id: -1,
         single_segments: false,
-        hugedir: "/dev/hugepages".into(),
+        hugedir: POOL.into(),
         env_context: "--log-level=pmd.net.ena.driver:info".into(),
         no_pci: allowed.is_empty(),
         allowed: allowed
@@ -724,13 +727,15 @@ fn a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_coun
 
 #[test]
 fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_no_shared_id() {
-    let held = Path::new("/dev/hugepages/kestrike-held-1-2/0");
-    let config = EnvConfig {
-        hugepage_dir: held,
+    let scratch = crate::bind::ScratchStart::new("env-named");
+    let pool = EnvConfig {
+        hugepage_dir: scratch.pool(),
         ..config(&ALLOWED)
     };
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
     let mut script = Script::healthy(CORE);
-    Environment::initialize_files(&config, &mut script, None, None, Files::Named).unwrap();
+    Environment::initialize_files(&pool, Some(&start), &mut script, None, None).unwrap();
+    let held = start.made().expect("the start made its directory").path();
     let named = Options {
         hugedir: held.to_str().unwrap().to_owned(),
         single_segments: true,
@@ -738,14 +743,14 @@ fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_n
     };
     assert_eq!(script.options, Some(named));
 
+    let config = EnvConfig {
+        hugepage_dir: held,
+        ..config(&ALLOWED)
+    };
     let unheld = placed(&config, None);
     assert!(matches!(unheld, Err(EnvError::Directory(_))), "{unheld:?}");
     let mut script = Script::healthy(CORE);
-    let pool = EnvConfig {
-        hugepage_dir: Path::new("/dev/hugepages"),
-        ..config
-    };
-    Environment::initialize_files(&pool, &mut script, None, None, Files::Unlinked).unwrap();
+    Environment::initialize_files(&pool, None, &mut script, None, None).unwrap();
     let unlinked = script.options.unwrap();
     assert!(!unlinked.single_segments && unlinked.shm_id == -1);
 }
@@ -825,5 +830,34 @@ fn a_start_that_holds_nothing_is_refused_the_directory_of_a_held_start_and_admit
         (above, files.count()),
         (Some(held), 0),
         "a held start in a held directory gets an empty one two levels below"
+    );
+}
+
+/// Rejects an initialization that hands the native steps the directory its configuration names where the start holds nothing: every such entry reaches the steps through this one function.
+#[test]
+fn a_start_that_holds_nothing_reaches_no_step_in_a_held_start_s_directory_and_is_handed_the_resolved_pool()
+ {
+    let scratch = crate::bind::ScratchStart::new("env-entries");
+    let link = scratch.pool().join("link");
+    std::os::unix::fs::symlink(scratch.pool(), &link).unwrap();
+    let at = |directory| EnvConfig {
+        hugepage_dir: directory,
+        ..config(&ALLOWED)
+    };
+    let latch = Arc::new(AtomicBool::new(false));
+    let mut script = Script::healthy(CORE);
+    let refused = attempt(&at(scratch.held.path()), &latch, &mut script);
+    assert!(
+        matches!(refused.result, Err(EnvError::Directory(_))),
+        "{refused:?}"
+    );
+    assert!(refused.steps.is_empty() && !refused.latched, "{refused:?}");
+    let admitted = attempt(&at(&link), &latch, &mut script);
+    let pool = scratch.pool().canonicalize().unwrap();
+    assert_eq!(admitted.result, Ok(()));
+    assert_eq!(
+        admitted.options.map(|options| options.hugedir),
+        pool.to_str().map(str::to_owned),
+        "the steps are handed the resolved path"
     );
 }

@@ -10,7 +10,7 @@ use super::super::burst::Burst;
 use super::super::dataplane::SOURCE_PORTS;
 use super::super::ena::EnaPort;
 use super::super::env::EnvError;
-use super::super::env::init_tests::scripted;
+use super::super::env::init_tests::{POOL, scripted};
 use super::super::mempool::PacketMempool;
 use super::super::wire::{Station, Wire, WireError};
 use super::config::{
@@ -1487,7 +1487,7 @@ fn a_hugepage_directory_s_form_is_refused_at_load_and_its_encoding_by_the_initia
     let fixture = config().dataplane.hugepage_dir;
     assert!(fixture.is_absolute() && fixture.to_str().is_some());
     assert_eq!(loaded(&fixture), Ok(()));
-    let (started, steps) = scripted(&fixture);
+    let (started, steps) = scripted(Path::new(POOL));
     assert_eq!(started, Ok(()));
     assert!(steps > 0, "the initialization ran its steps");
     for dir in [not_utf8(), PathBuf::from(NUL_INSIDE)] {
