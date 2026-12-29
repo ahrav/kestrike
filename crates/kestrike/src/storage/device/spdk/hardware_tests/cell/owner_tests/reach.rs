@@ -1091,7 +1091,6 @@ fn bound_lock(
     OwnerLock::acquire(scratch.path()).unwrap()
 }
 
-/// `single_reach_lock` writes the sample mappings over a device of single reach into `dir` and acquires the owner lock there. A draw under that lock is deferred: its take makes or opens the soak store.
 fn single_reach_lock(scratch: &super::super::device_tests::BuildScratch) -> OwnerLock {
     let stated = Some("AWS1F2E3D4C5B6A7980");
     bound_lock(scratch, (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01), stated))
@@ -1319,13 +1318,14 @@ fn a_publish_whose_look_and_directory_sync_both_fail_does_not_read_as_an_install
     );
 }
 
+type Stated = Option<(crate::bind::DeviceKind, crate::storage::device::ReadShare)>;
+
 fn restart_commands(
     rig: &mut Sim<'_>,
     dir: &std::path::Path,
     row: &str,
-) -> (Vec<(Operation, u64, u32)>, &'static str) {
+) -> (Vec<(Operation, u64, u32)>, &'static str, Stated) {
     use crate::failover::records::LabelState;
-    use crate::storage::device::sim::Captured as Seen;
     let storages = Storages::default();
     let (first, mut tenure) = opened(rig, dir, &storages);
     let cold = (first.open, first.reason_code.as_str(), first.fallback);
@@ -1349,27 +1349,20 @@ fn restart_commands(
         assert_eq!((label.state, roots), (LabelState::Committed, file.format), "{row}: {compared}");
     }
     let label = super::super::binding::label(rig.records().map(|records| &*records));
-    let capture = rig.control().unwrap().capture();
-    assert!(!capture.overflow, "{row}");
-    let submitted = |event: &Seen| match event {
-        Seen::Submitted {
-            operation, device, ..
-        } => Some((*operation, device.start(), device.byte_len())),
-        Seen::Delivered { .. } => None,
-    };
-    let commands: Vec<_> = capture.events.iter().filter_map(submitted).collect();
-    let whole = "the capture holds every command the restart's device accepted";
-    assert_eq!(capture.accepted, commands.len() as u64, "{row}: {whole}");
+    let facts = tenure.volume().attach_facts();
+    let stated = facts.map(|facts| (facts.kind, facts.read_share));
+    let commands = submitted(rig);
     stop(rig, tenure).unwrap();
-    (commands, label)
+    (commands, label, stated)
 }
 
 #[test]
 fn a_warm_restart_of_each_kind_reads_the_blocks_its_binding_s_form_names_and_writes_nothing() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     use crate::failover::records::{FIRST_SLOT_UNIT, ROOT_UNITS, Reach, UNIT_ENTRIES};
-    use crate::storage::device::BlockWrite;
-    use crate::storage::volume_fixture::OneBlock;
+    use crate::storage::AttachFacts;
+    use crate::storage::device::{BlockWrite, ReadShare};
+    use crate::storage::volume_fixture::{OfKind, OneBlock};
     const _: () = assert!(crate::storage::IO_UNIT == 4096 && KEYS <= UNIT_ENTRIES);
     const _: () = assert!(ROOT_UNITS * 4096 == 32_768 && FIRST_SLOT_UNIT * 4096 == 36_864);
     let read = |start: u64, len: u32| (Operation::Read, start, len);
@@ -1406,6 +1399,19 @@ fn a_warm_restart_of_each_kind_reads_the_blocks_its_binding_s_form_names_and_wri
         let _assumed = single.then(|| crate::storage::device::assume_supplies(kind));
         let _gated = single.then(crate::storage::gated);
         let _facts = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
+        let (share, states): (_, fn(&mut AttachFacts)) = match kind {
+            Ebs => (ReadShare::Lent, |facts| {
+                (facts.kind, facts.read_share) = (Ebs, ReadShare::Lent)
+            }),
+            Nvme => (ReadShare::Kept, |facts| {
+                (facts.kind, facts.read_share) = (Nvme, ReadShare::Kept)
+            }),
+            Hdd => (ReadShare::Kept, |facts| {
+                (facts.kind, facts.read_share) = (Hdd, ReadShare::Kept)
+            }),
+        };
+        assert_eq!(crate::storage::AttachShape::facts(kind).read_share, share, "{row}");
+        let _kind = OfKind::hold(states);
         let scratch = super::super::device_tests::BuildScratch::new();
         let dir = scratch.path();
         let arena = shape().arena(TestPlatform::heap(4096));
@@ -1427,7 +1433,9 @@ fn a_warm_restart_of_each_kind_reads_the_blocks_its_binding_s_form_names_and_wri
                 });
             }
         }
-        let (commands, label) = restart_commands(&mut rig, dir, row);
+        let (commands, label, stated) = restart_commands(&mut rig, dir, row);
+        let device = "the restart's device states the row's kind and that kind's read share";
+        assert_eq!(stated, Some((kind, share)), "{row}: {device}");
         let (compared, restart) = match (single, sealed) {
             (false, _) => ("shared", &three),
             (true, true) => ("committed", &three),
