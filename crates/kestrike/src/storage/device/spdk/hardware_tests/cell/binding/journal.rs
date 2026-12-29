@@ -154,7 +154,7 @@ impl Journal {
             Some(reach) => reach != Reach::Shared,
             None => kind.is_some_and(super::alone),
         };
-        let store = Store::seeded(volume, (layout, alone), stored)?;
+        let mut store = Store::seeded(volume, (layout, alone), stored)?;
         admit()?;
         let at = now().ok_or_else(|| Cut::new("clock"))?;
         let walk_slots = kind.map_or(UNIT_ENTRIES as u32, AttachShape::walk_slots);
@@ -164,6 +164,8 @@ impl Journal {
             .and_then(|policy| policy.walking(walk_slots))
             .map(|policy| policy.deferring(defer_blocks))
             .map_err(|error| Cut::new(format!("capture-policy {error:?}")))?;
+        let members = volume.storage().most_members(policy.n_max());
+        store.spare = CutCopy::provided(members, &EngineBudget::new(usize::MAX));
         Ok(Self {
             store,
             bounds,
@@ -296,6 +298,11 @@ impl Journal {
         };
         self.counts.refusals.count(refused);
         refused
+    }
+
+    #[cfg(test)]
+    pub(crate) fn copy_bytes(&self) -> usize {
+        self.store.spare.bytes()
     }
 
     pub(crate) fn counts(&self) -> Counts {

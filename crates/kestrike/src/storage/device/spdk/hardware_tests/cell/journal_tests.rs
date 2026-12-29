@@ -1241,6 +1241,11 @@ fn a_pass_writes_as_many_units_a_command_as_a_buffer_of_the_shape_holds() {
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
     let (volume, _) = tenure.parts();
     let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
+    let copy = journal.copy_bytes();
+    assert!(
+        copy >= 65_536 + 24,
+        "the journal opens with its pass's copy laid, a chunk of 744 entries at the least: {copy}"
+    );
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.journal = Some(&mut journal);
     for key in 0..FILLED {
@@ -1256,6 +1261,11 @@ fn a_pass_writes_as_many_units_a_command_as_a_buffer_of_the_shape_holds() {
     let published = journal.stopped(&mut rig, volume, (&mut now, &mut || Ok(())));
     let members = FILLED as usize;
     assert_eq!(published, Ok(Some(Ended::Published { members })));
+    assert_eq!(
+        journal.copy_bytes(),
+        copy,
+        "the first pass over the filled table reserves no chunk"
+    );
     let named = journal.record().checkpoint.unwrap();
     // 200 entries at 41 a unit take five units, and the checkpoint's root one more.
     assert_eq!(named.units, 6);
