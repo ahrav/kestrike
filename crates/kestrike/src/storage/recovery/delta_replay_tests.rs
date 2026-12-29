@@ -5354,6 +5354,93 @@ fn a_successor_reads_a_torn_command_of_256_blocks_as_its_tail_and_the_start_behi
     );
 }
 
+/// A lost owner's command of 16 blocks lands behind the preempt, whole or in part. The successor's load read the owner's
+/// suffix to LSN 1 and certified that end. Ahead of the successor's own suffix in the record, a further start still reads
+/// the owner's suffix past that end and takes what landed up to the first hole. Behind it no start reads a block of the
+/// command, so its INSERTs and its REMOVE of X change nothing.
+#[test]
+fn a_displaced_owner_s_command_that_lands_behind_the_preempt_is_read_by_no_load_behind_the_successor_s_suffix()
+ {
+    let (first, second) = (SESSION - 2, SESSION);
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let x = of(first, owner(0, &[(2, 1)]));
+    let base = std::slice::from_ref(&x);
+    let made: Vec<_> = (1..=16_u64)
+        .map(|lsn| of(first, owner(lsn as usize, &[(8 * lsn, 1)])))
+        .collect();
+    let a = Suffix {
+        session: first,
+        ..suffix(0, 1, 32)
+    };
+    let b = Suffix {
+        session: second,
+        ..suffix(32, 33, 40)
+    };
+    let y = of(second, owner(20, &[(400, 1)]));
+    for landed in [
+        0_u16,
+        0b1,
+        0b11,
+        0b1111_1110,
+        0b1000_0000_0000_0000,
+        u16::MAX,
+    ] {
+        let ahead = remove(&of(first, owner(30, &[(500, 1)])), Cause::Evict);
+        let mut medium = one_a_block_in(first, |lsn| lsn, &[(0, ahead)]);
+        for (at, entry) in made
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| landed >> at & 1 == 1)
+        {
+            let lsn = 1 + at as u64;
+            let record = match at {
+                1 => remove(&x, Cause::Evict),
+                _ => Record::Insert(entry.clone()),
+            };
+            let block = Block {
+                session: first,
+                ..block(lsn)
+            };
+            medium.write(lsn, packed_in(1, block, [(lsn, &record)]));
+        }
+        let own = Block {
+            session: second,
+            ..block(32)
+        };
+        medium.write(32, packed_at(own, [(0, &Record::Insert(y.clone()))]));
+
+        let hole = landed.trailing_ones() as usize;
+        let early = medium.replay_all(base, &[a], |_| true);
+        let taken = (0..hole).filter(|at| *at != 1).map(|at| made[at].clone());
+        let kept = base.iter().filter(|_| hole < 2).cloned();
+        assert_eq!(
+            early.entries,
+            Vec::from_iter(kept.chain(taken)),
+            "ahead of B's suffix, {landed:#018b}"
+        );
+        assert!(early.installable());
+
+        let mut issued = Vec::new();
+        let late = medium.replay_all(base, &[a, b], |lsn| {
+            issued.push(lsn);
+            true
+        });
+        assert_eq!(
+            late.entries,
+            [x.clone(), y.clone()],
+            "behind B's suffix, {landed:#018b}"
+        );
+        assert!(late.installable() && late.report.excluded.len() == 1);
+        assert!(
+            issued.iter().all(|lsn| !(1..32).contains(lsn)),
+            "{landed:#018b}: {issued:?}"
+        );
+    }
+}
+
 fn padded(lsn: u64, command: u64) -> Vec<Box<[u8; UNIT_LEN]>> {
     use super::delta_tests::pad_unit;
     let atomic = crate::storage::device::BlockWrite::Atomic;
