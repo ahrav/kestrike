@@ -9,10 +9,12 @@ use std::sync::Arc;
 use super::super::handle::{Counters, Handle, Shell, Taken};
 use super::super::lock::SCRIPTED_US;
 use super::super::runtime::{OnLoan, Parts, serve};
-use super::{Custody, Gate, KEY, SEED, Scripted, dark_start, kind_of, link_config, link_up};
+use super::{
+    Custody, Gate, KEY, SEED, Scripted, config_tests, dark_start, kind_of, link_config, link_up,
+};
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
-use crate::native::{Burst, BurstReport, Link, PortCounts, RecoveryWatch, Role, Wire};
+use crate::native::{Burst, BurstReport, Link, PortCounts, RecoveryWatch, Role, Station, Wire};
 use crate::net::driver::Outcome;
 use crate::net::driver_tests::{Linked, heap_arena, linked};
 use crate::net::{
@@ -81,10 +83,26 @@ fn over_armed_mock_port(
     watch: RecoveryWatch,
     armed: impl FnOnce(&Counted, &Arc<Shell>),
     lent: impl FnOnce(&Handle),
+    step: impl FnMut(&Counted, &Handle, u32) -> bool,
+) -> (Link, BurstReport) {
+    over_endpoints(false, counts, port, watch, armed, lent, step)
+}
+
+/// [`over_armed_mock_port`] for a slot of one endpoint or, with `paired`, for a slot of an owner and its standby: a client, a peer of the wire, a release board and a boot nonce for each, over the one mock port.
+pub(super) fn over_endpoints(
+    paired: bool,
+    counts: PortCounts,
+    port: impl FnOnce(&mut MockPort),
+    watch: RecoveryWatch,
+    armed: impl FnOnce(&Counted, &Arc<Shell>),
+    lent: impl FnOnce(&Handle),
     mut step: impl FnMut(&Counted, &Handle, u32) -> bool,
 ) -> (Link, BurstReport) {
     const RING: u32 = 8;
     let mut config = link_config();
+    if paired {
+        config_tests::paired(&mut config);
+    }
     let batch = config.clients[0].batch;
     // The engine's client holds its control reserve to the port's receive ring plus its batch.
     config.dataplane.reserve = RING + batch;
@@ -95,7 +113,8 @@ fn over_armed_mock_port(
     config.idle_sleep_us = 0;
     let valid = config.validate().expect("the configuration is valid");
     let (table, charged) = valid.table();
-    let shell = Shell::new(table, charged.config.clients.len());
+    let endpoints = charged.config.clients.len();
+    let shell = Shell::new(table, endpoints);
     let handle = shell.handle();
     let mut unlimited = EngineBudget::unlimited();
     let arena = heap_arena(&charged.config.dataplane.pools, &mut unlimited);
@@ -107,8 +126,11 @@ fn over_armed_mock_port(
     let reserve = charged.config.dataplane.reserve;
     let view = PacketPool::new(arena, PoolKind::PacketReceive, reserve);
     let view = &*Box::leak(Box::new(view.expect("the arena's receive view")));
-    let releases = Releases::new(charged.config.clients[0].caps.slots, &mut unlimited);
-    let releases = &*Box::leak(Box::new(releases.expect("the release board")));
+    let slots = charged.config.clients[0].caps.slots;
+    let releases: Vec<Releases> = (0..endpoints)
+        .map(|_| Releases::new(slots, &mut unlimited).expect("the release board"))
+        .collect();
+    let releases = &*Vec::leak(releases);
     let script = Rc::new(Counted::default());
     script.counts.set(counts);
     armed(&script, &shell);
@@ -119,7 +141,14 @@ fn over_armed_mock_port(
         ..MockPort::open()
     };
     port(&mut mock_port);
-    let wire = Wire::new(LOCAL, &PEERS, &mut unlimited).expect("the wire");
+    // Each endpoint's peer stands at an address of its own, the standby's behind the owner's.
+    let peers: Vec<Station> = (0..endpoints as u8)
+        .map(|at| Station {
+            ip: [10, 0, 0, 2 + at],
+            ..PEERS[0]
+        })
+        .collect();
+    let wire = Wire::new(LOCAL, &peers, &mut unlimited).expect("the wire");
     let translation = &*Box::leak(Box::new(Forged(iova, || true)));
     let pools = [header.state, payload.state, receive.state];
     let batch = batch as usize;
@@ -133,13 +162,16 @@ fn over_armed_mock_port(
         &mut unlimited,
     );
     let mut burst = burst.expect("the burst stands over the mock port");
+    // Each client's boot nonce is its own: the driver's build refuses a fill that hands two clients one.
+    let mut drawn = 0;
     let nonce = |nonce: &mut [u8; 16]| {
-        *nonce = [0xC0; 16];
+        *nonce = [0xC0 + drawn; 16];
+        drawn += 1;
         Ok(())
     };
     let parts = Parts {
         view,
-        releases: std::slice::from_ref(releases),
+        releases,
         arena,
     };
     let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);

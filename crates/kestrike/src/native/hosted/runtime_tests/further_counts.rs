@@ -14,7 +14,7 @@ use std::time::Instant;
 use super::super::handle::{Counters, Handle, Recoveries, Shell};
 use super::super::runtime::{PLANT, Plant, spawn};
 use super::port_counts::{
-    Recovery, SIX, clock, over_mock_port, over_watched_mock_port, seven, six,
+    Recovery, SIX, clock, over_endpoints, over_mock_port, over_watched_mock_port, seven, six,
 };
 use super::{
     Custody, Gate, KEY, PROMPT, Scripted, WORD_ONLY, dark_start, get, link_config, link_heard,
@@ -187,6 +187,62 @@ fn recovered_beside_stood(plant: Option<Plant>) {
 #[test]
 fn a_port_that_recovered_reads_otherwise_than_one_that_stood() {
     recovered_beside_stood(None);
+}
+
+/// The four behind the second turn of a runtime over the mock port whose slot lists one endpoint or, with `paired`, an owner and its standby. A get submitted ahead of the first turn opens a session at each endpoint in that turn's offers, the port announces a reset between the first turn and the second, and each endpoint's poll of the second turn sends its HELLO.
+fn reset_in_the_turn_of_the_hellos(paired: bool) -> Four {
+    let mut seen = None;
+    let (link, report) = over_endpoints(
+        paired,
+        SIX,
+        |_| {},
+        mock::watch(),
+        |_, _| {},
+        |handle| {
+            // The get's own ending is not this case's: the close of admission ends it.
+            let _ = get(handle, KEY);
+        },
+        |script, handle, turn| {
+            if turn == 1 {
+                script.reset.set(true);
+                return true;
+            }
+            assert!(
+                !script.reset.get(),
+                "the premise: the second turn's poll read the reset"
+            );
+            seen = Some(four(&handle.counters()));
+            false
+        },
+    );
+    assert_eq!(
+        (link, report.resets),
+        (Link::Up, 1),
+        "the premise: one recovery, which left the link up"
+    );
+    seen.expect("two turns finished")
+}
+
+/// In a slot of an owner and its standby, the turn whose first poll reads a reset counts a failed poll, also where the recovery behind it leaves the link up. The owner's client polls first: its HELLO leaves, and its poll's ask for the reclaim makes the port's service, which reads the reset. The standby's client polls behind it in the same turn, and the port refuses its HELLO behind that reading, since a recovery is due. The engine records the refusal as a send that the transport failed with the input-output number and offers the frame no second time. So that turn's report counts one failed poll and holds that number, and the look behind the turn's recovery counts one recovery begun and one that left the link up. Over one endpoint the same script fails no poll: the poll's own send stands ahead of its reading.
+///
+/// The case rejects a port that takes a send behind the reading of a reset, and a cleanup half that leaves the port's service to the recovery half: behind either the standby's send reaches the port and no poll fails.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_later_endpoint_s_send_in_the_turn_whose_poll_read_a_reset_counts_a_failed_poll_with_the_link_up()
+ {
+    assert_eq!(
+        reset_in_the_turn_of_the_hellos(false),
+        (Some(0), None, Some(1), Some(1)),
+        "one endpoint: no poll fails, and one recovery leaves the link up"
+    );
+    assert_eq!(
+        reset_in_the_turn_of_the_hellos(true),
+        (Some(1), Some(Some(libc::EIO)), Some(1), Some(1)),
+        "an owner and its standby: the failed polls, the last failure, the recoveries begun and the ones that left the link up"
+    );
 }
 
 /// The control of `hosted-counters-tell-a-failed-poll-and-a-port-recovery`: a look that hands the port's two on only where it writes the seven fails the same check. No call asked a read of the port that stood and no recovery ended its counts, so no look of it writes the seven, and its two read absent, as a transport with no port reads them.
