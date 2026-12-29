@@ -1829,7 +1829,9 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// and progress off and the
 /// step's own directory as Cargo's target directory and as its build directory, and names the owner binary's
 /// package with `-p`; the flags deny warnings and carry `lse` on
-/// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
+/// aarch64; the test command selects the binaries, so the step runs no doctest. The step's directory is the
+/// run's: the lane makes it with `mktemp -d` under the checkout's `target`, behind a trap on the shell's exit
+/// that removes it, and the two lines the lane prints ahead of the step name that directory. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
 /// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
 /// `supervise` and `status`, each file's in its
@@ -1879,13 +1881,16 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         "\"--cfg kestrike_lab -D warnings\"\n",
         "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
         "  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"\n",
-        "  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
-        "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
+        "  unset -v LAB_DIR\n",
+        "  trap '[ -z \"${LAB_DIR-}\" ] || rm -rf \"$LAB_DIR\"' EXIT\n",
+        "  LAB_DIR=$(mktemp -d \"$PWD/target/lab.XXXXXX\") || fail \"mktemp could not make the lab step's directory under target\"\n",
+        "  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR=\"$LAB_DIR\"\n",
+        "    CARGO_BUILD_BUILD_DIR=\"$LAB_DIR\" \"${STABLE_CARGO[@]}\")\n",
         "  lab=(env -u CARGO_ENCODED_RUSTFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
-        "  echo \"lab: $lab_marker and RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  echo \"lab: $lab_marker and RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $LAB_DIR\"\n",
         "  lab_rustdoc=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\"\n",
         "    RUSTDOCFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
-        "  echo \"lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\\\"$lab_flags\\\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  echo \"lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\\\"$lab_flags\\\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $LAB_DIR\"\n",
         "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
         "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
         "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
@@ -1987,15 +1992,14 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// the kernel crate: under the negation of the lab cfg it sets the three signals a write can be answered with
 /// ignored through the C library and returns status 2 where one cannot be set, and it then writes the refusal
 /// and returns status 2. `answered`, which
-/// answers the ten lab words (`init`, `reset`, `format-set`, `run`, `supervise`, `status` and the exercise's
-/// `start`, `kill`, `supervised-restart` and `stop`), opens with the
+/// answers the lab words, opens with the
 /// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
 /// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
 /// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
 /// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
 /// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
-/// whose other arm calls the lab module's `invoked`, which answers `init` and `reset`, and behind it the
+/// whose other arm calls the lab module's `invoked`, and behind it the
 /// `invoked` of the module `run`, then of the module `supervise` and then of the module `exercise`, and
 /// behind the match the lab build's own
 /// refusal line with the lab module's status for a refused command line, where no arm answers.

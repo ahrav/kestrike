@@ -5,12 +5,23 @@ use std::process::Command;
 
 use crate::building::{CHECK_NAME, DRIVER, DRIVER_NAME, LINK, OUT};
 use crate::custody_tests::{Scratch, repository};
+use crate::inputs::{Kind, SHAPE, WORKLOAD};
 use crate::measuring::{
-    ALLOWANCES, BASE, MAX_LIMIT_S, MEASURE, Named, PASSED, SHAPE, UNKNOWN, WORKLOAD, contract,
+    ALLOWANCES, BASE, MAX_LIMIT_S, Named, Options, PASSED, UNKNOWN, contract, measure_word,
 };
 
-fn project() -> String {
-    fs::read_to_string(repository().join("campaign-perf/project.toml")).expect("project.toml reads")
+const BENCH: &str = "campaign-perf/bench";
+
+const DISK_BENCH: &str = "campaign-perf/nvme/bench";
+
+const CONTRACTS: [&str; 2] = ["campaign-perf", "campaign-perf/nvme"];
+
+fn input(name: &str) -> String {
+    tracked(&format!("{BENCH}/{name}"))
+}
+
+fn project(contract: &str) -> String {
+    tracked(&format!("{contract}/project.toml"))
 }
 
 fn tracked(path: &str) -> String {
@@ -53,31 +64,63 @@ fn after<'a>(words: &'a [String], flag: &str) -> &'a str {
 }
 
 #[test]
-fn the_correctness_command_runs_the_check_that_the_build_publishes() {
-    let project = project();
-    let correctness = command(&project, "correctness");
-    assert_eq!(correctness[0], format!("{OUT}/{CHECK_NAME}"));
-    assert_eq!(correctness[1], "verify");
-    let build = command(&project, "build");
-    let manifest = after(&build, "--manifest-path");
-    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    assert_eq!(
-        fs::canonicalize(repository().join(manifest)).expect("the manifest resolves"),
-        fs::canonicalize(own).expect("this package's manifest resolves")
-    );
-    assert!(manifest.starts_with("campaign-perf/bench/"), "{manifest}");
+fn each_correctness_command_runs_the_check_that_the_build_publishes_on_the_contract_s_inputs() {
+    for contract in CONTRACTS {
+        let project = project(contract);
+        let correctness = command(&project, "correctness");
+        assert_eq!(correctness[0], format!("{OUT}/{CHECK_NAME}"));
+        assert_eq!(correctness[1], "verify");
+        assert_eq!(after(&correctness, "--inputs"), format!("{contract}/bench"));
+        let build = command(&project, "build");
+        let manifest = after(&build, "--manifest-path");
+        let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(
+            fs::canonicalize(repository().join(manifest)).expect("the manifest resolves"),
+            fs::canonicalize(own).expect("this package's manifest resolves")
+        );
+        assert!(manifest.starts_with("campaign-perf/bench/"), "{manifest}");
+    }
 }
 
 #[test]
-fn the_kill_bound_holds_the_run_s_limit_the_gate_s_wait_and_the_teardown() {
-    let project = project();
-    let limit: u64 = after(&command(&project, "correctness"), "--limit-s")
-        .parse()
-        .expect("a whole number");
-    assert!((1..=MAX_LIMIT_S).contains(&limit), "{limit}");
-    let wait = crate::measuring::gate_wait(limit).as_secs();
-    assert!(number(&project, "kill_seconds") >= limit + wait + 180);
-    assert!(number(&project, "kill_seconds") >= limit + 300);
+fn each_correctness_command_takes_the_whole_compare_and_a_timed_run_of_a_local_disk_the_edges() {
+    for (contract, kind, timed) in [
+        ("campaign-perf", Kind::Ebs, "whole"),
+        ("campaign-perf/nvme", Kind::Nvme, "edges"),
+    ] {
+        let words = command(&project(contract), "correctness");
+        let options = Options::parse(&words[2..]).expect("the options read");
+        assert_eq!(options.compare(kind), "whole", "{contract}");
+        let bare = Options {
+            whole: false,
+            ..options
+        };
+        assert_eq!(bare.compare(kind), timed, "{contract}");
+    }
+}
+
+#[test]
+fn each_kill_bound_holds_the_run_s_limit_the_gate_s_wait_and_the_teardown() {
+    for contract in CONTRACTS {
+        let project = project(contract);
+        let limit: u64 = after(&command(&project, "correctness"), "--limit-s")
+            .parse()
+            .expect("a whole number");
+        assert!((1..=MAX_LIMIT_S).contains(&limit), "{limit}");
+        let wait = crate::measuring::gate_wait(limit).as_secs();
+        assert!(number(&project, "kill_seconds") >= limit + wait + 180);
+        assert!(number(&project, "kill_seconds") >= limit + 300);
+    }
+}
+
+#[test]
+fn each_retry_budget_is_0_so_a_request_that_a_provider_s_stop_ended_is_not_sent_again() {
+    for contract in CONTRACTS {
+        let rule =
+            "a request that a provider's filter or a safety classifier stopped is not sent again";
+        let retries = number(&project(contract), "retries");
+        assert_eq!(retries, 0, "{contract}/project.toml: {rule}");
+    }
 }
 
 #[test]
@@ -107,57 +150,92 @@ fn the_policy_holds_the_driver_to_each_admission_rule_of_verify() {
 }
 
 #[test]
-fn the_policy_bars_a_harness_task_from_every_source_that_the_check_includes() {
+fn each_policy_bars_a_harness_task_from_every_source_that_the_check_includes() {
     let own = tracked("campaign-perf/bench/check/src/main.rs");
     let included = own.split("#[path = \"../../src/").skip(1);
     let included: Vec<&str> = included.filter_map(|rest| rest.split('"').next()).collect();
-    assert!(!included.is_empty());
-    let policy = tracked("campaign-perf/policy.md");
-    let policy = policy.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (_, rest) = policy
-        .split_once("A harness task changes none of ")
-        .expect("the policy states the bar");
-    let (bar, _) = rest.split_once(". ").expect("the sentence ends");
-    assert!(bar.contains("`campaign-perf/bench/check/`"), "{bar}");
-    for source in included {
-        let named = format!("`campaign-perf/bench/src/{source}`");
-        assert!(bar.contains(&named), "{named}");
+    assert!(included.len() >= 3, "{included:?}");
+    for contract in CONTRACTS {
+        let policy = tracked(&format!("{contract}/policy.md"));
+        let policy = policy.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (_, rest) = policy
+            .split_once("A harness task changes none of ")
+            .expect("the policy states the bar");
+        let (bar, _) = rest.split_once(". ").expect("the sentence ends");
+        assert!(bar.contains("`campaign-perf/bench/check/`"), "{contract}");
+        for source in &included {
+            let named = format!("`campaign-perf/bench/src/{source}`");
+            assert!(bar.contains(&named), "{contract}: {named}");
+        }
     }
 }
 
 #[test]
-fn env_pass_carries_each_name_the_check_reads() {
-    let passed = command(&project(), "env_pass");
-    for name in PASSED.iter().chain(&ALLOWANCES).chain([&BASE, &LINK]) {
-        assert!(passed.iter().any(|carried| carried == name), "{name}");
+fn each_env_pass_carries_each_name_the_check_reads() {
+    for contract in CONTRACTS {
+        let passed = command(&project(contract), "env_pass");
+        for name in PASSED.iter().chain(&ALLOWANCES).chain([&BASE, &LINK]) {
+            assert!(
+                passed.iter().any(|carried| carried == name),
+                "{contract}: {name}"
+            );
+        }
     }
 }
 
 #[test]
-fn the_correctness_command_s_seed_and_bytes_are_the_workload_s() {
-    let correctness = command(&project(), "correctness");
-    let workload = tracked(WORKLOAD);
-    let (_, seeds) = workload
-        .split_once("\"seeds\": [")
-        .expect("the seeds stand");
-    let (seeds, _) = seeds.split_once(']').expect("the seeds close");
-    let seeds: Vec<&str> = seeds.split(',').map(str::trim).collect();
-    assert!(seeds.contains(&after(&correctness, "--seed")), "{seeds:?}");
-    let bytes: u64 = after(&correctness, "--bytes").parse().expect("a number");
-    assert_eq!(bytes, member(&workload, "volume_gib") << 30);
+fn each_correctness_command_s_seed_and_bytes_are_its_workload_s() {
+    for contract in CONTRACTS {
+        let correctness = command(&project(contract), "correctness");
+        let workload = tracked(&format!("{contract}/bench/{WORKLOAD}"));
+        let (_, seeds) = workload
+            .split_once("\"seeds\": [")
+            .expect("the seeds stand");
+        let (seeds, _) = seeds.split_once(']').expect("the seeds close");
+        let seeds: Vec<&str> = seeds.split(',').map(str::trim).collect();
+        assert!(seeds.contains(&after(&correctness, "--seed")), "{seeds:?}");
+        let bytes: u64 = after(&correctness, "--bytes").parse().expect("a number");
+        assert_eq!(bytes, member(&workload, "volume_gib") << 30);
+    }
+}
+
+fn differing<'a>(sealed: &'a str, own: &'a str) -> Vec<(&'a str, &'a str)> {
+    let lines = |text: &'a str| text.split('\n');
+    assert_eq!(lines(sealed).count(), lines(own).count());
+    let pairs = lines(sealed).zip(lines(own));
+    pairs.filter(|(sealed, own)| sealed != own).collect()
+}
+
+#[test]
+fn the_disk_s_workload_is_the_sealed_nvme_workload_but_for_the_three_ruled_values() {
+    let sealed = tracked("verification/measurement/targets/workload-nvme.json");
+    let own = tracked(&format!("{DISK_BENCH}/{WORKLOAD}"));
+    let ruled = [
+        ("  \"steady_s\": 300,", "  \"steady_s\": 1,"),
+        ("  \"restart_span_s\": 60,", "  \"restart_span_s\": 1,"),
+        ("  \"refill_cap_s\": 1800", "  \"refill_cap_s\": 300"),
+    ];
+    assert_eq!(differing(&sealed, &own), ruled);
+}
+
+#[test]
+fn the_disk_s_shape_record_is_the_one_the_shape_records_state_for_the_nvme_cells() {
+    let records = tracked("verification/measurement/targets/shape-records.md");
+    let (_, section) = records
+        .split_once("\n## The `nvme` cells\n")
+        .expect("the section stands");
+    let (_, rest) = section
+        .split_once("the file whose bytes are the line `")
+        .expect("the section states the record's line");
+    let (line, _) = rest.split_once('`').expect("the line closes");
+    let shape = tracked(&format!("{DISK_BENCH}/{SHAPE}"));
+    assert_eq!(shape, format!("{line}\n"));
 }
 
 #[test]
 fn the_workload_is_the_sealed_ebs_workload_but_for_the_five_ruled_values() {
     let sealed = tracked("verification/measurement/targets/workload-ebs.json");
-    let own = tracked(WORKLOAD);
-    let (sealed, own): (Vec<&str>, Vec<&str>) =
-        (sealed.split('\n').collect(), own.split('\n').collect());
-    assert_eq!(sealed.len(), own.len());
-    let differing: Vec<(&str, &str)> = (sealed.iter().zip(&own))
-        .filter(|(sealed, own)| sealed != own)
-        .map(|(sealed, own)| (*sealed, *own))
-        .collect();
+    let own = input(WORKLOAD);
     let ruled = [
         (
             "  \"population_objects\": 600000,",
@@ -168,13 +246,13 @@ fn the_workload_is_the_sealed_ebs_workload_but_for_the_five_ruled_values() {
         ("  \"restart_span_s\": 60,", "  \"restart_span_s\": 1,"),
         ("  \"refill_cap_s\": 1800", "  \"refill_cap_s\": 300"),
     ];
-    assert_eq!(differing, ruled);
+    assert_eq!(differing(&sealed, &own), ruled);
 }
 
 #[test]
 fn the_shape_record_is_the_ceiling_s_shape_at_the_workload_s_depth() {
-    let depth = member(&tracked(WORKLOAD), "concurrency");
-    let shape = tracked(SHAPE);
+    let depth = member(&input(WORKLOAD), "concurrency");
+    let shape = input(SHAPE);
     let found: Vec<(&str, u64)> = (shape.lines())
         .filter_map(|line| {
             let (name, value) = line.trim().trim_end_matches(',').split_once(": ")?;
@@ -197,7 +275,13 @@ fn the_shape_record_is_the_ceiling_s_shape_at_the_workload_s_depth() {
 fn the_words_that_the_check_takes_from_other_programs_stand_in_their_sources() {
     let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
     let words = tracked(&format!("{cell}/subcommands.rs"));
-    assert!(words.contains(&format!("Self::Measure => {MEASURE:?},")));
+    for (name, kind) in [("Measure", Kind::Ebs), ("KindsMeasure", Kind::Nvme)] {
+        let word = measure_word(kind);
+        assert!(
+            words.contains(&format!("Self::{name} => {word:?},")),
+            "{name}"
+        );
+    }
     let tools = "crates/kestrike-tools/src/tools";
     let named = |module: &str, name: &str| {
         let text = tracked(&format!("{tools}/{module}"));
@@ -230,17 +314,16 @@ fn each_package_is_a_std_only_workspace_of_its_own_and_the_driver_s_executable_i
     assert!(bin.contains("path = \"src/main.rs\""), "{bin}");
 }
 
-fn kept_by_judge_9(listed: &[u8]) -> Vec<&[u8]> {
+fn kept_by_judge_9<'a>(contract: &str, listed: &'a [u8]) -> Vec<&'a [u8]> {
+    let (own, bench) = (format!("{contract}/"), format!("{contract}/bench/"));
     listed
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
-        .filter(|path| {
-            !path.starts_with(b"campaign-perf/") || path.starts_with(b"campaign-perf/bench/")
-        })
+        .filter(|path| !path.starts_with(own.as_bytes()) || path.starts_with(bench.as_bytes()))
         .collect()
 }
 
-fn lay(repo: &Path, copy: &Path) {
+fn listed(repo: &Path) -> Vec<u8> {
     let listed = Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -254,7 +337,11 @@ fn lay(repo: &Path, copy: &Path) {
         .output()
         .expect("git starts");
     assert!(listed.status.success(), "{listed:?}");
-    for path in kept_by_judge_9(&listed.stdout) {
+    listed.stdout
+}
+
+fn lay(repo: &Path, copy: &Path) {
+    for path in kept_by_judge_9("campaign-perf", &listed(repo)) {
         let path = Path::new(std::ffi::OsStr::from_bytes(path));
         let (from, to) = (repo.join(path), copy.join(path));
         let Ok(found) = fs::symlink_metadata(&from) else {
@@ -271,6 +358,27 @@ fn lay(repo: &Path, copy: &Path) {
 }
 
 #[test]
+fn a_copy_of_judge_9_keeps_each_contract_s_inputs_and_the_check_they_share() {
+    let listed = listed(&repository());
+    for contract in CONTRACTS {
+        let kept = kept_by_judge_9(contract, &listed);
+        let build = command(&project(contract), "build");
+        let inputs = [WORKLOAD, SHAPE].map(|name| format!("{contract}/bench/{name}"));
+        for path in [
+            after(&build, "--manifest-path"),
+            build.last().expect("the recipe"),
+            DRIVER,
+            &inputs[0],
+            &inputs[1],
+        ] {
+            assert!(kept.contains(&path.as_bytes()), "{contract}: {path}");
+        }
+        let project = format!("{contract}/project.toml");
+        assert!(!kept.contains(&project.as_bytes()));
+    }
+}
+
+#[test]
 fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
     let repo = fs::canonicalize(repository()).expect("the repository resolves");
     let scratch = Scratch::new("judged-copy");
@@ -278,14 +386,14 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
     lay(&repo, &copy);
     assert!(!copy.join("campaign-perf/project.toml").exists());
     assert!(!copy.join("campaign-perf/policy.md").exists());
-    let build = command(&project(), "build");
+    let build = command(&project("campaign-perf"), "build");
     let manifest = after(&build, "--manifest-path");
     assert!(copy.join(manifest).is_file(), "{manifest}");
     let recipe = build.last().expect("the build names its recipe");
     assert!(copy.join(recipe).is_file(), "{recipe}");
-    let found = contract(&copy, None).expect("verify finds its inputs in the copy");
-    assert_eq!(found.workload, copy.join(WORKLOAD));
-    assert_eq!(found.shape, copy.join(SHAPE));
+    let found = contract(&copy, BENCH, None).expect("verify finds its inputs in the copy");
+    assert_eq!(found.workload, copy.join(BENCH).join(WORKLOAD));
+    assert_eq!(found.shape, copy.join(BENCH).join(SHAPE));
     assert!(matches!(&found.named, Named::Tree(id) if id.len() == 40));
     let target = scratch.0.join("target");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -317,6 +425,8 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
     let unknown = Some(i32::from(UNKNOWN));
     let (code, said) = run(&[
         "verify",
+        "--inputs",
+        BENCH,
         "--bytes",
         "4096",
         "--seed",
@@ -340,6 +450,8 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
     };
     let refused = [
         "verify",
+        "--inputs",
+        BENCH,
         "--bytes",
         "4096",
         "--seed",

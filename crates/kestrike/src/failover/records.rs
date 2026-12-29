@@ -237,8 +237,10 @@ pub enum SuccessorRule {
     /// suffix, with a session above every prior suffix or, after a cut that drops every prior suffix, the last one's
     /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix.
     Ancestry,
-    /// The write drops or changes a recorded pair while the fence stays unchanged and the prior record marks the
-    /// pair's entry as live, pins an ended entry with a pair outside the prior record, or, under an unchanged fence,
+    /// With the fence unchanged, `Pairs` rejects a write that drops or changes a recorded pair whose entry the prior
+    /// record marks live. It permits a change when the write sets or replaces only `limits` on one pair that pins its
+    /// host's live attach and keeps every other pair unchanged. It also rejects a write that pins an ended entry with
+    /// a pair outside the prior record, or, under an unchanged fence,
     /// gives a new pair the EXHID or key of a pair it drops. When the prior record or the successor needs format 3,
     /// the rule also requires each added pair to pin its host's live attach, with or without a fence raise.
     Pairs,
@@ -310,8 +312,12 @@ impl VolumeId {
     /// zero bytes.
     #[inline]
     pub(crate) fn from_field(field: &[u8; VOLUME]) -> Option<Self> {
-        let [len, name @ ..] = *field;
-        is_volume_field(len, &name).then_some(Self { len, name })
+        let mut name = [0; MAX_VOLUME_LEN];
+        name.copy_from_slice(&field[1..]);
+        is_volume_field(field[0], &name).then_some(Self {
+            len: field[0],
+            name,
+        })
     }
 }
 
@@ -567,6 +573,12 @@ pub struct AttachmentEvent {
     pub era: u32,
     /// The instance an attach, ended or gone entry binds.
     pub instance: Option<InstanceId>,
+}
+
+impl AttachmentEvent {
+    fn closed(&self) -> bool {
+        matches!(self.kind, EventKind::Ended | EventKind::Gone) && self.instance.is_some()
+    }
 }
 
 /// One registrant of the volume's lineage that may still hold write attempts: its host, the (EXHID, reservation
@@ -1824,7 +1836,17 @@ impl Record for VolumeRecord {
             dropped().all(|old| old.pair.exhid != new.pair.exhid && old.pair.key != new.pair.key)
         });
         let pins_live = legacy || added().all(|pair| self.live(pair.host) == Some(pair.attach));
-        let pairs_kept = pins_live && (raised || (drops_ended && own_identity));
+        let restated = match (dropped().next(), added().next()) {
+            (Some(old), Some(new)) if dropped().count() == 1 && added().count() == 1 => {
+                let relimited = RecordedPair {
+                    limits: old.limits,
+                    ..*new
+                };
+                new.limits.is_some() && relimited == *old && self.live(new.host) == Some(new.attach)
+            }
+            _ => false,
+        };
+        let pairs_kept = pins_live && (raised || (drops_ended && own_identity) || restated);
         let renamed = prior.shard.is_some() && self.shard != prior.shard;
         first_change(&[
             (self.volume != prior.volume, SuccessorRule::Identity),
@@ -2064,10 +2086,7 @@ impl VolumeRecord {
     pub(crate) fn latest_entry(&self, host: Host) -> Option<(u32, &AttachmentEvent)> {
         let mut own = self.events.iter().rev().filter(|event| event.host == host);
         let latest = own.next()?;
-        let behind = own.next().filter(|entry| {
-            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
-            closed && entry.instance.is_some()
-        });
+        let behind = own.next().filter(|entry| entry.closed());
         let entry = match behind {
             Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
             _ => latest,
@@ -2260,7 +2279,7 @@ impl VolumeRecord {
     /// `candidates` yields the indices of removable gone entries in a full record, and `attaching` names the host whose
     /// attach the same write appends (`None` for the takeover fence's mark). `preferred_shed` returns the first
     /// candidate for which [`VolumeRecord::shed_closes`] reads false, or the first candidate when it reads true for
-    /// every one. The write sheds an entry behind another host's mark only when every candidate's shed closes a host.
+    /// every one.
     pub(crate) fn preferred_shed(
         &self,
         attaching: Option<Host>,
@@ -2269,17 +2288,14 @@ impl VolumeRecord {
         candidates.min_by_key(|&at| self.shed_closes(at, attaching))
     }
 
-    /// `shed_closes` reads true for the gone entry at `at` when it stands directly behind its host's takeover-fence mark,
-    /// as the entry [`VolumeRecord::latest_entry`] reads for that host in place of the mark, and its host differs from
-    /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
-    /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
-    /// the same write appends that host's attach behind its mark, and the attach is its latest event.
     pub(crate) fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
         let gone = &self.events[at];
         let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
         let entry = seq(self.latest_entry(gone.host));
         let behind = entry == Some(gone.seq) && seq(self.latest(gone.host)) != entry;
-        behind && Some(gone.host) != attaching
+        let mut older = self.events[..at].iter().rev();
+        let older = older.find(|event| event.host == gone.host);
+        behind && !older.is_some_and(AttachmentEvent::closed) && Some(gone.host) != attaching
     }
 
     /// Whether a caller binds `host` as a peer through its own instance lookup: `host`'s newest retained attach,
@@ -2502,7 +2518,10 @@ impl VolumeRecord {
         self.enroll_stating(host, pair, None, bounds)
     }
 
-    /// As [`VolumeRecord::enroll`], with `limits` in the pair it adds.
+    /// `enroll_stating` enrolls `pair` as [`VolumeRecord::enroll`] does and records `limits` with the pair it adds.
+    /// For a pair already enrolled for the live attach, it returns `Ok(Some(record))` when `limits` is `Some` and
+    /// differs from the recorded limits, and the returned record holds `limits` for that pair. It returns
+    /// `Ok(None)` when `limits` is `None` or equals the recorded limits.
     pub fn enroll_stating(
         &self,
         host: Host,
@@ -2515,7 +2534,7 @@ impl VolumeRecord {
         }
         let attach = self.live(host).ok_or(Enrollment::Unattached)?;
         match self.pinned(host, attach) {
-            Some(enrolled) if enrolled == pair => return Ok(None),
+            Some(enrolled) if enrolled == pair => return Ok(self.restated(host, attach, limits)),
             Some(_) => return Err(Enrollment::Altered),
             None => {}
         }
@@ -2545,6 +2564,21 @@ impl VolumeRecord {
             events: self.events.clone(),
             ..*self
         }))
+    }
+
+    fn restated(&self, host: Host, attach: u32, limits: Option<StatedLimits>) -> Option<Self> {
+        let at = (self.pairs.iter())
+            .position(|recorded| recorded.host == host && recorded.attach == attach)?;
+        if limits.is_none() || self.pairs[at].limits == limits {
+            return None;
+        }
+        let mut pairs = self.pairs.clone();
+        pairs[at].limits = limits;
+        Some(Self {
+            pairs,
+            events: self.events.clone(),
+            ..*self
+        })
     }
 
     /// When the history retains event `seq == 0` or is empty at `next == 0`, `forced` is true exactly when the

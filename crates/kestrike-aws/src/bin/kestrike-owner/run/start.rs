@@ -65,7 +65,7 @@
 //!   where standard error still takes a line, and by its status, but for the three ends that keep their
 //!   own (`lines::written`).
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::fs::File;
@@ -78,7 +78,7 @@ use std::sync::Arc;
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
     BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, NvmeBinding,
-    OwnerBudgets, OwnerLock, Seat, Seating, mappings_path,
+    OwnerBudgets, OwnerLock, Seat, Seating,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -93,9 +93,10 @@ use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
-use kestrike::host::{HostGate, Inputs, LabQualification};
-use kestrike::native::{Ended, MarkKeeper, bring_up};
+use kestrike::host::{HostGate, LabQualification};
+use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
+use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -288,7 +289,7 @@ pub(crate) fn on(
         entered: &|config, owner, (budgets, arena), (mut permitted, standing)| {
             permitted.insert(standing as usize);
             let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
-            let mapped = Mappings::read(&mappings_path(&config.state)).ok();
+            let mapped = Mappings::ruled_at(&config.state).ok();
             let controller = mapped.and_then(|mappings| mappings.nvme);
             let controller = controller.map(|nvme| nvme.bdf);
             let seating = Seating {
@@ -312,7 +313,7 @@ pub(crate) fn on(
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
-    let mappings = Mappings::read(&mappings_path(state));
+    let mappings = Mappings::ruled_at(state);
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
     (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }
@@ -514,7 +515,12 @@ impl Start<'_> {
             Ok(entry) => entry,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
-        match Plan::starting(config, recovery, Some(&mapped)) {
+        let planned = match recorded_layout(&config.state, &mapped) {
+            Ok(Some(layout)) => Plan::recorded(config, recovery, Some(&mapped), &layout),
+            Ok(None) => Plan::starting(config, recovery, Some(&mapped)),
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        match planned {
             Ok(plan) => Ok((mapped, plan)),
             Err(refused) => {
                 let line = format!(
@@ -583,6 +589,13 @@ impl Start<'_> {
         };
         for line in &seated.said {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
+        if let Some((places, slots)) = plan.kept_tails() {
+            let _ = writeln!(
+                self.err,
+                "kestrike-owner: run: the engine budget holds the last bytes of a record for {places} of the \
+                 storage's {slots} slots"
+            );
         }
         let plan = match plan.seated(seated.recovery, seated.node) {
             Ok(plan) => plan,
@@ -675,9 +688,11 @@ impl Start<'_> {
             .as_ref()
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
         let pool = dataplane.hugepage_dir;
-        let recorded = lock.mappings().ok().and_then(|record| record.marks.nvme);
-        if let Err(ended) = quiet_boot(host, &lock, shown, recorded, ahead, pool) {
+        if let Err(ended) = quiet_boot(host, &lock, shown, ahead, pool) {
             return (End::Marked, ended);
+        }
+        if let Some(stands) = lock.held_note(pool) {
+            lines.say(stands);
         }
         // The steps under the mark and the bring-up with its release, to the custody they left.
         let up = |lock: &mut OwnerLock| {
@@ -740,8 +755,8 @@ impl Start<'_> {
                 host: serving,
                 instance,
             };
-            let (bounds, limits) = (config.bounds, config.limits);
-            let Some(inputs) = Inputs::new(shard, holder, bounds, limits, plan::INTERVALS) else {
+            let limits = config.limits;
+            let Some(inputs) = plan.inputs(shard, holder, (storage, Some(mapped))) else {
                 return short("the reservation limits and the bounds disagree".to_owned());
             };
             let local = FreshRecords {
@@ -770,6 +785,8 @@ impl Start<'_> {
                 let _ = files.clear_behind(true);
                 return short(refused);
             }
+            let starved = OnceCell::new();
+            let ran = Cell::new(false);
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -795,7 +812,7 @@ impl Start<'_> {
                         err: &lines.err,
                         status,
                     };
-                    bring_up(
+                    let ended = bring_up(
                         &dataplane,
                         &mappings,
                         MarkKeeper::Caller(lock),
@@ -806,10 +823,16 @@ impl Start<'_> {
                         &mut budget,
                         &mut stage,
                         |dataplane, stage| {
+                            ran.set(true);
                             lines.say(ahead.fall(&NodePages::read(host)));
                             incarnation(parts, dataplane, stage)
                         },
-                    )
+                    );
+                    let free = NodePages::read(host);
+                    if let Some(words) = short_pool(&dataplane, &ended, files.as_deref(), &free) {
+                        let _ = starved.set(words);
+                    }
+                    ended
                 })
             });
             if let Custody::Kept(_) = custody {
@@ -819,17 +842,26 @@ impl Start<'_> {
             }
             let released = matches!(custody, Custody::Released(_));
             let cleared = files.as_deref().map(|files| files.clear_behind(released));
-            match (custody, cleared) {
-                (Custody::Released(((end, mut line), held)), Some(Err(error))) => {
-                    // CYCLE-ENDS-THE-RUN: the reset that status 9 asks for stands over a failed clean-up.
-                    let end = if end == End::Cycle { end } else { End::Failed };
-                    line.push_str(&format!(
-                        "; the start's files under {} stay: {error}",
-                        pool.display()
-                    ));
+            match custody {
+                Custody::Released(((end, mut line), held)) => {
+                    if let Some(words) = starved.get() {
+                        line.push_str(&format!("; {words}"));
+                    }
+                    let end = match &cleared {
+                        Some(cleared) => {
+                            if let Err(error) = cleared {
+                                line.push_str(&format!(
+                                    "; the start's files under {} stay: {error}",
+                                    pool.display()
+                                ));
+                            }
+                            cleaned(end, ran.get(), cleared)
+                        }
+                        None => end,
+                    };
                     Custody::Released(((end, line), held))
                 }
-                (custody, _) => custody,
+                kept => kept,
             }
         };
         match guarded(&mut lock, boot, listed, up) {
@@ -846,6 +878,15 @@ impl Start<'_> {
             Ok((Custody::Kept(why), _)) => hold(&why),
             Err(ended) => ended,
         }
+    }
+}
+
+/// A failed clean-up keeps the end of an incarnation that ran. Where none ran, it keeps `End::Cycle`, whose
+/// status 9 requests a reset, and returns `End::Failed` for every other end.
+pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
+    match cleared {
+        Err(_) if !ran && end != End::Cycle => End::Failed,
+        _ => end,
     }
 }
 

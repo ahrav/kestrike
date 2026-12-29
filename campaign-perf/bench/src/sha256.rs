@@ -1,4 +1,6 @@
-//! [`hex`] computes SHA-256 as FIPS 180-4 defines it.
+//! SHA-256 as FIPS 180-4 defines it, of a slice by [`hex`] and of a stream by [`Digested`].
+
+use std::io::{self, Read};
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -15,23 +17,92 @@ const INITIAL: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-/// `hex` returns the digest of `input` as 64 lowercase hexadecimal digits.
+pub(crate) struct Sha256 {
+    state: [u32; 8],
+    held: [u8; 64],
+    bytes: u64,
+}
+
+impl Sha256 {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: INITIAL,
+            held: [0; 64],
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn update(&mut self, mut input: &[u8]) {
+        let filled = (self.bytes % 64) as usize;
+        self.bytes = self.bytes.wrapping_add(input.len() as u64);
+        if filled > 0 {
+            let taken = input.len().min(64 - filled);
+            self.held[filled..filled + taken].copy_from_slice(&input[..taken]);
+            input = &input[taken..];
+            if filled + taken < 64 {
+                return;
+            }
+            compress(&mut self.state, &self.held);
+        }
+        let (blocks, rest) = input.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut self.state, block);
+        }
+        self.held[..rest.len()].copy_from_slice(rest);
+    }
+
+    /// `hex` returns the digest of every byte taken as 64 lowercase hexadecimal digits.
+    pub(crate) fn hex(mut self) -> String {
+        let filled = (self.bytes % 64) as usize;
+        let mut tail = [0u8; 128];
+        tail[..filled].copy_from_slice(&self.held[..filled]);
+        tail[filled] = 0x80;
+        let padded = if filled < 56 { 64 } else { 128 };
+        tail[padded - 8..padded].copy_from_slice(&self.bytes.wrapping_mul(8).to_be_bytes());
+        for block in tail[..padded].as_chunks::<64>().0 {
+            compress(&mut self.state, block);
+        }
+        let words = self.state.iter();
+        words.map(|word| format!("{word:08x}")).collect()
+    }
+}
+
 pub(crate) fn hex(input: &[u8]) -> String {
-    let mut state = INITIAL;
-    let (blocks, rest) = input.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut state, block);
+    let mut digest = Sha256::new();
+    digest.update(input);
+    digest.hex()
+}
+
+/// `Digested` takes the digest of the bytes that are read through it.
+pub(crate) struct Digested<R> {
+    source: R,
+    digest: Sha256,
+}
+
+impl<R> Digested<R> {
+    pub(crate) fn new(source: R) -> Self {
+        let digest = Sha256::new();
+        Self { source, digest }
     }
-    let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest);
-    tail[rest.len()] = 0x80;
-    let padded = if rest.len() < 56 { 64 } else { 128 };
-    let bits = (input.len() as u64).wrapping_mul(8);
-    tail[padded - 8..padded].copy_from_slice(&bits.to_be_bytes());
-    for block in tail[..padded].as_chunks::<64>().0 {
-        compress(&mut state, block);
+
+    pub(crate) fn hex(self) -> String {
+        self.digest.hex()
     }
-    state.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+impl<R: Read> Digested<R> {
+    pub(crate) fn drained(mut self) -> io::Result<String> {
+        io::copy(&mut self, &mut io::sink())?;
+        Ok(self.hex())
+    }
+}
+
+impl<R: Read> Read for Digested<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.source.read(into)?;
+        self.digest.update(&into[..read]);
+        Ok(read)
+    }
 }
 
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {

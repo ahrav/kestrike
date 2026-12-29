@@ -5,19 +5,46 @@ use std::cell::Cell;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::super::command::{Asked, Call};
-use super::super::unit::{Refusal, host, in_host_time, read as units};
-use super::{COUNT_MAX, Figures, Latency, P50, P99, QUANTILES, idle, ranked};
+use super::super::unit::{Host, Refusal, host, in_host_time, read as units};
+use super::{COUNT_MAX, Figures, Latency, P50, P99, QUANTILES, as_the_cell_ends, idle, ranked};
+use crate::measure::samples::{PhaseName, Row, Samples};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
+use crate::tools::measure_composed::member::split;
 
 type Between = Option<Box<dyn FnOnce()>>;
 
 thread_local! {
     pub(super) static BETWEEN: Cell<Between> = const { Cell::new(None) };
+}
+
+#[test]
+fn a_samples_file_that_the_cell_wrote_closes_as_the_judge_asks() {
+    let written = include_str!(
+        "../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/samples.jsonl"
+    );
+    let workload = include_bytes!(
+        "../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/workload.json"
+    );
+    let plain = split(workload).expect("a composed workload").plain;
+    let workload = Workload::read(plain.as_bytes()).expect("the workload");
+    let read = |text: &str| Samples::read(text.as_bytes()).expect("a samples file");
+    let samples = read(written);
+    assert_eq!(samples.phases().len(), 5);
+    let mut own = written.to_owned();
+    for name in [PhaseName::Steady, PhaseName::Restart] {
+        let phase = samples.phase(name).expect("a phase of the run");
+        let last = phase.rows().iter().map(Row::end_us).max();
+        let end = |at: u64| format!("{{\"phase\":\"{}\",\"end_us\":{at}}}", name.word());
+        let last = end(last.expect("a row"));
+        assert!(own.contains(&end(phase.end_us())), "{last}");
+        own = own.replace(&end(phase.end_us()), &last);
+    }
+    assert_eq!(as_the_cell_ends(&read(&own), &workload), Ok(()));
 }
 
 #[test]
@@ -131,7 +158,12 @@ fn made(scratch: &Scratch) -> (Call, PathBuf) {
         bound_ppm: 250_000,
     };
     let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload");
-    let host = host(Path::new("/proc/self/ns")).expect("the host's facts");
+    let host = Host {
+        product: None,
+        boot_id: "made".to_owned(),
+        booted_s: 0,
+        now_us: LAST_US,
+    };
     ((asked, workload, host), dir)
 }
 
@@ -168,7 +200,6 @@ fn a_samples_file_that_changes_between_its_two_reads_gives_no_figure() {
 fn a_last_stamp_at_the_clock_s_reading_passes_and_one_microsecond_above_it_is_stale() {
     let scratch = Scratch::new("measure-host-clock");
     let (mut call, _) = made(&scratch);
-    call.2.now_us = LAST_US;
     assert_eq!(figured(&call).map_err(|refusal| refusal.why), Ok(5 << 20));
     call.2.now_us = LAST_US - 1;
     let refusal = figured(&call).expect_err("the clock stands behind the last stamp");

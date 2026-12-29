@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
@@ -227,6 +227,7 @@ pub(super) fn widened(shape: &Shape) -> Wide<'_> {
     Wide {
         shape,
         width: shape.concurrency,
+        cut: None,
     }
 }
 
@@ -350,9 +351,11 @@ pub(super) struct Pace {
 
 impl Pace {
     pub(super) fn read(&self, clock: u64, cap: u64) -> u64 {
-        if !self.begun.swap(true, Ordering::AcqRel) {
+        if !self.begun.load(Ordering::Acquire) {
             self.first.store(clock, Ordering::Release);
             self.last.store(clock, Ordering::Release);
+            // The release store to `begun` publishes the initialized `last` to a `spent` whose acquire load reads `true`.
+            self.begun.store(true, Ordering::Release);
         }
         let was = self.last.swap(clock, Ordering::AcqRel);
         let counted = self.counted.load(Ordering::Acquire);
@@ -471,6 +474,7 @@ where
     let wide = Wide {
         width: run.width.unwrap_or(shape.concurrency),
         shape: &shape,
+        cut: None,
     };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
@@ -666,6 +670,30 @@ fn a_pace_spends_its_capped_advances_and_the_whole_span_since_its_last_reading()
     assert_eq!(pace.read(1_254, 10), 1_014, "an advance below the cap");
 }
 
+/// `spent(CLOCK)` returns 0 before the first `read` and 0 after `read(CLOCK, _)`, so a concurrent call during
+/// that `read` returns 0.
+#[test]
+fn a_thread_beside_a_pace_s_first_reading_reads_nothing_spent_at_that_reading_s_clock() {
+    const CLOCK: u64 = 1 << 40;
+    let paces: Vec<Pace> = (0..1 << 18).map(|_| Pace::default()).collect();
+    let read = AtomicUsize::new(0);
+    let most = std::thread::scope(|threads| {
+        let beside = threads.spawn(|| {
+            let mut most = 0;
+            while let Some(pace) = paces.get(read.load(Ordering::Acquire)) {
+                most = most.max(pace.spent(CLOCK));
+            }
+            most
+        });
+        for (index, pace) in paces.iter().enumerate() {
+            pace.read(CLOCK, PACE_US);
+            read.store(index + 1, Ordering::Release);
+        }
+        beside.join().unwrap()
+    });
+    assert_eq!(most, 0, "the most a thread beside a first reading read");
+}
+
 struct Counted(BootClock, Rc<Cell<u32>>);
 
 impl ServingClock for Counted {
@@ -834,7 +862,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
-        "seed": SEED, "keys": KEYS,
+        "seed": SEED, "keys": KEYS, "queue": null,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();
@@ -1517,7 +1545,10 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let connect = body(owner, opens, "\n    };\n");
     let handed = "_=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
                   started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
-                  Ok((capped,attacher))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((capped,attacher))=>{\
+                  let(stated,_)=queued(json!({}),granted(capped.attach_facts()));\
+                  *scope.queue.lock().unwrap_or_else(PoisonError::into_inner)=stated[\"\"].clone();\
+                  letcapped=inside.borrow_mut().wrap(capped,pair);\
                   Ok((Relayed::tapped(capped,tap),pair,attacher))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
@@ -1617,6 +1648,9 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
                      letmapped=mappings.nvme.filter(alone);\
                      Ok(mapped.map(|mapped|admitting(mapped,local,rig.depth)))";
     assert_eq!(direct.matches(admission).count(), 1, "{direct}");
+    let entry = "letpairs=AttachShape::queue_pairs(held.2.kind);\
+                 let(limits,config)=(self.limits,asked_of(rig.depth,Some(pairs)));";
+    assert_eq!(direct.matches(entry).count(), 1, "{direct}");
     let fresh = "letstarted=connected(rig,FRESH_REFUSED,|host,lock,registration|{\
                  connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)});\
                  shaped(rig,started?,storage)";
@@ -1628,6 +1662,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
     let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
     assert_eq!(admitting.matches(admit).count(), 1, "{admitting}");
+    let kind = "letconfig=asked_of(depth,Some(AttachShape::queue_pairs(mapped.kind)));";
+    assert_eq!(admitting.matches(kind).count(), 1, "{admitting}");
     let connected = body(owner, "\nfn connected<'a, 'l>(\n", "\n}\n");
     let steps = [
         "letregistered=ArenaRegistration::register(rig.env,rig.arena,policy);",
@@ -1858,6 +1894,7 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         let wide = Wide {
             shape: &shape,
             width,
+            cut: None,
         };
         sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
     };

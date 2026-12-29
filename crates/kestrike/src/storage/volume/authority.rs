@@ -169,6 +169,7 @@ pub struct ServingAuthority {
     /// admits no checkpoint unit and no suffix work.
     pub(super) layout: Option<Layout>,
     pub(super) label: crate::storage::recovery::Labeled,
+    pub(super) head: Option<crate::storage::recovery::Head>,
     pub(super) store_label: crate::storage::recovery::StoreLabel,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
@@ -505,6 +506,7 @@ impl ServingAuthority {
             warm: None,
             layout: None,
             label: crate::storage::recovery::Labeled::Shared,
+            head: None,
             store_label: crate::storage::recovery::StoreLabel::Unstated,
             recorded: None,
             ended_admitted: 0,
@@ -586,6 +588,15 @@ impl ServingAuthority {
         Self { label, ..self }
     }
 
+    pub(crate) fn headed(self, head: Option<crate::storage::recovery::Head>) -> Self {
+        Self { head, ..self }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn head(&self) -> Option<crate::storage::recovery::Head> {
+        self.head
+    }
+
     pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {
         self.label
     }
@@ -618,9 +629,9 @@ impl ServingAuthority {
         self.warm.as_deref()
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
         if let Some(warm) = self.warm.as_deref_mut() {
-            warm.capturing(captures);
+            warm.capturing(until);
         }
     }
 

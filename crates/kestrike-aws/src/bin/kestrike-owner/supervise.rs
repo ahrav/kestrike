@@ -83,7 +83,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use kestrike::bind::supervise::{Failed, POLICY, Program, Stopped, Supervision, newest, supervise};
-use kestrike::bind::{Host, Mappings, mappings_path};
+use kestrike::bind::{Host, Mappings};
 use kestrike::failover::records::VolumeId;
 use kestrike::host::config::Config;
 use kestrike::host::lab::{LabStop, lab_provision};
@@ -201,7 +201,10 @@ fn configured(
         return Err(REFUSED);
     }
     let path = PathBuf::from(file);
-    loaded(command, &path, err).map(|config| (path, config))
+    match loaded(command, &path, err) {
+        Ok(config) => Ok((path, config)),
+        Err(_) => Err(REFUSED),
+    }
 }
 
 /// The configuration at `file`, for the word `command` of this module or of the exercise's: loaded through
@@ -231,7 +234,7 @@ impl Supervise<'_> {
     /// The shell is called once: behind its error the word says the error and returns.
     pub(crate) fn run(self, path: &Path, config: &Config) -> u8 {
         let Self { program, stop, err } = self;
-        let volume = match Mappings::read(&mappings_path(&config.state)) {
+        let volume = match Mappings::ruled_at(&config.state) {
             Ok(mappings) => mappings.nvme.and_then(|nvme| VolumeId::new(&nvme.volume)),
             Err(error) => {
                 said(err, format_args!("supervise: the mappings: {error:?}"));

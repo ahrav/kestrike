@@ -343,11 +343,6 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         script.default_requests = START_REQUESTS;
     });
     assert_eq!(started.allocated, Some((256, START_REQUESTS, true)));
-    let split = accepted_ebs(bdf, None, |script| {
-        script.default_requests = 16;
-        script.facts.as_mut().unwrap().boundary = 256;
-    });
-    assert_eq!(split.allocated, Some((256, 24, true)));
     let second_read = |walk: usize| {
         let mut calls = vec![Call::GetFeature, Call::Admin, Call::ControllerData];
         calls.extend(std::iter::repeat_n(Call::ActiveNamespace, walk));
@@ -543,6 +538,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
     };
     let config = SpdkConfig {
         timeout_admin_us: 3_600_000_000,
+        slice: None,
         ..CONFIG
     };
     let arms: [Arm; 8] = [

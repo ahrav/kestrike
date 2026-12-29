@@ -253,9 +253,16 @@ fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
     stream.flush()
 }
 
+/// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where the write fails.
+/// The line of [`Refusal::unfit`] is fixed text, for which `refused` itself asks nothing of the
+/// allocator; every other line is formatted.
 fn refused(err: &mut dyn Write, refusal: &Refusal) -> u8 {
-    let line = format!("{TOOL}: refused: {refusal}\n");
-    written(err, &line).map_or(STREAM_FAILED, |()| 2)
+    let wrote = if refusal.is_unfit() {
+        written(err, "recovery-packages: refused: \n")
+    } else {
+        written(err, &format!("{TOOL}: refused: {refusal}\n"))
+    };
+    wrote.map_or(STREAM_FAILED, |()| 2)
 }
 
 #[cfg(test)]

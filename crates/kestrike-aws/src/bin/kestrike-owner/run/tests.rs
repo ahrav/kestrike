@@ -44,20 +44,22 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
-    Cause, DataplaneError, Ended, EnvError, Held, PortError, RegistrationError, RegistrationStep,
-    ReleaseReport, ReleaseStage, StartError,
+    Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PinError,
+    PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
+    StartError,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
     Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
-use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
+use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, ServingClock};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
 use super::start::{
-    Custody, Seated, Start, Words, closed, finished, guarded, left, mapped, on, permits_format,
+    Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
+    permits_format,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -955,14 +957,66 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
     let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
-    let other = "kestrike-owner: run: the mappings record another device entry under the owner lock than \
-                 the plan was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n";
+    let loaded = kestrike::host::lab::lab_provision(&config, &Host::system());
+    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64;
+    let other = format!(
+        "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
+         storage's {slots} slots\n\
+         kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \
+         was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n"
+    );
     assert_eq!(
         (status, lines.as_str()),
-        (1, other),
+        (1, other.as_str()),
         "a run that holds its plan to no binding goes on to the assignment's read"
     );
     removed([files, state]);
+}
+
+#[test]
+fn a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock()
+{
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let _locks = locking();
+    let mode = |path: &Path, bits| {
+        let bits = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(path, bits).expect("the entry's mode");
+    };
+    for (row, directory) in [("run-ruled-0755", 0o755), ("run-ruled-0700", 0o700)] {
+        let (files, state, config) = keyed_host(row);
+        drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+        let record = state.join("mappings");
+        mode(&state, directory);
+        mode(&record, 0o666);
+        let owner = std::fs::metadata(&record).expect("the record").uid();
+        let refused = format!(
+            "kestrike-owner: run: the mappings: Io(Custom {{ kind: InvalidData, error: Unruled {{ \
+             path: \"{}\", owner: {owner}, mode: 0666 }} }})\n",
+            record.display()
+        );
+        let before = snapshot([&files, &state]);
+        assert_eq!(
+            planned_run(&config, None, BUDGETS),
+            (1, refused.clone(), 0),
+            "{row}: the plan's read"
+        );
+        let planned = mapping(DeviceKind::Ebs, 0x8061);
+        let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
+        assert_eq!(
+            (status, lines),
+            (1, refused),
+            "{row}: the read under the owner lock, behind a plan made on a stub of the record's entry"
+        );
+        assert_eq!(snapshot([&files, &state]), before, "{row}");
+        drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+        mode(&record, 0o600);
+        let (status, lines, _) = planned_run(&config, None, BUDGETS);
+        assert!(
+            status == 1 && lines.starts_with(UNSTARTED),
+            "{row}: a record of mode 0600 passes both reads, to the assignment's read: {status}: {lines}"
+        );
+        removed([files, state]);
+    }
 }
 
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
@@ -1220,6 +1274,90 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
     removed([files, state]);
 }
 
+/// A pin of device memory that refused with no device probed, in the owner's custody, under the rule of
+/// the boot's mark on a listed host. The environment refused a posture it could not read, ahead of its
+/// latch and of its native initialization, or the start's own pin refused at the ring, ahead of the
+/// environment's stage: each release gave the arena back and stopped no function, since none was probed.
+/// The custody is released with the end of a refused start, which a restart may follow, its line names the
+/// refusal, and the mark that stood at the bring-up is lifted. The same boot's next start then reaches its
+/// bring-up, as on a host whose settings were put right.
+///
+/// The control is the pin's one refusal behind the probe, a page's hold refused while the libraries
+/// started. With no stop in its release the process is kept and the mark stands, so the boot's next start
+/// is refused as marked. With the stop of the allowed functions proven ahead of the environment's finish
+/// it is released.
+///
+/// The case rejects a rule that knows a refused configuration alone as ahead of the probe: it keeps the
+/// process and the mark for each of the first two refusals, and the host starts no owner until it boots.
+#[test]
+fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_again() {
+    use ReleaseStage::{ArenaRelease, EnvironmentFinish, PortStop};
+    let _locks = locking();
+    let (files, state, _) = lab_host("run-pin-refused", None);
+    let mut lock = OwnerLock::acquire(&state).expect("the case's owner lock");
+    let mark = state.join(MARK);
+    let read = || std::fs::read_to_string(&mark).ok();
+    let at = |step, code| PinError { step, code };
+    // The custody of a start that ended refused with `refused` behind a release that ran `stages`, what
+    // stood at the mark's name at the bring-up, and what stands there behind the rule.
+    let mut ruled = |refused: StartError<String>, stages: &[ReleaseStage]| {
+        let mut at_bring_up = None;
+        let up = |_: &mut OwnerLock| {
+            at_bring_up = Some(read());
+            left(|| Ended {
+                body: Err(refused),
+                release: Ok(ReleaseReport {
+                    stages: stages.to_vec(),
+                }),
+            })
+        };
+        let ended = match guarded(&mut lock, Some(BOOT), true, up) {
+            Ok((Custody::Released(((end, line), false)), None)) => format!("{end:?}: {line}"),
+            Ok((Custody::Kept(why), None)) => format!("kept: {why}"),
+            Ok(_) => "a held release or a lift that refused".to_owned(),
+            Err((end, line)) => format!("{end:?}: {line}"),
+        };
+        (ended, at_bring_up, read())
+    };
+    let marked = Some(BOOT.to_owned());
+    let unread = StartError::Environment(EnvError::Pin(at(PinStep::Posture, 0)));
+    let ringless = StartError::Pin(at(PinStep::Ring, libc::EPERM));
+    for (refused, cause) in [
+        (unread, "could not be read"),
+        (ringless, "kernel.io_uring_disabled"),
+    ] {
+        let (ended, at_bring_up, behind) = ruled(refused, &[ArenaRelease]);
+        assert!(
+            ended.starts_with("Failed: the dataplane did not start: ") && ended.contains(cause),
+            "{ended}"
+        );
+        assert_eq!(
+            (at_bring_up, behind),
+            (Some(marked.clone()), None),
+            "{cause}"
+        );
+    }
+    let page = || StartError::Environment(EnvError::Pin(at(PinStep::Page, libc::ENOMEM)));
+    let stopped = [PortStop, EnvironmentFinish, ArenaRelease];
+    let (ended, at_bring_up, behind) = ruled(page(), &stopped);
+    assert!(ended.starts_with("Failed: "), "{ended}");
+    assert_eq!((at_bring_up, behind), (Some(marked.clone()), None));
+    let (ended, at_bring_up, behind) = ruled(page(), &[ArenaRelease]);
+    assert!(
+        ended.starts_with("kept: ") && ended.ends_with("a device is left in reach of memory"),
+        "{ended}"
+    );
+    assert_eq!(
+        (at_bring_up, behind),
+        (Some(marked.clone()), marked.clone())
+    );
+    let (ended, at_bring_up, behind) = ruled(page(), &stopped);
+    assert!(ended.starts_with("Marked: "), "{ended}");
+    assert_eq!((at_bring_up, behind), (None, marked));
+    drop(lock);
+    removed([files, state]);
+}
+
 /// KEPT-IN-REACH, by the stage a start was refused at and by what its release shows. A start refused at its
 /// claim, as a second start, for an unreadable core or for its arena's configuration reached no device, and
 /// neither did one whose environment refused its own configuration, which starts nothing. A start refused
@@ -1235,11 +1373,19 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
 /// refused. A held release leaves a device in reach where it is held at the caller's stop, at the port's
 /// stop or at the registration's undo, and where its undo ran with no port's stop ahead of it; it leaves
 /// none where it is held behind the undo with the port's stop in it, at the port's close as at the caller's
-/// detach. A rule that moves the boundary off the environment's stage, that keeps the process behind an
+/// detach. A start refused at its registration, or at an environment that a refused page hold left live,
+/// registered nothing, so its release has no undo: held behind its stop of the allowed functions, at the
+/// environment's finish by a teardown watchdog that did not arm or at the arena's release by a refused
+/// unmap, it leaves none in reach, and held at that stop, or behind no such stop, it leaves one. A refused
+/// attach of the caller's stage stands behind a registration, so its release held at the undo for a lease
+/// that attach kept leaves one in reach behind the same stop. A rule that moves the boundary off the
+/// environment's stage, that keeps the process behind an
 /// environment that started nothing, that reads a release that ran to its end as proof, that reads the undo
 /// alone as proof, that asks a held release for the port's close in the undo's place, that reads a held
-/// release as none, that keeps a start refused behind the probe whatever its release stopped, or that
-/// reads a hold at the port's stop as none where no port attached fails it.
+/// release as none, that keeps a start refused behind the probe whatever its release stopped, that
+/// reads a hold at the port's stop as none where no port attached, that asks the undo of a held release
+/// whose start registered nothing, that reads every held release of such a start as proof, or that reads
+/// the port's stop alone as proof behind a registration fails it.
 #[test]
 fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven()
  {
@@ -1322,7 +1468,20 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         retained: false,
     };
     let unpooled = StartError::Config(BufferConfigError::NoPools);
-    let rows: [(&str, Start, bool); 20] = [
+    let unready = || {
+        StartError::Environment(EnvError::Pin(PinError {
+            step: PinStep::Page,
+            code: libc::ENOMEM,
+        }))
+    };
+    let unarmed = || Cause::Watchdog(io::ErrorKind::Other);
+    let mapped = Cause::Mapping(RetainedMapping {
+        region: Region::Buffers,
+        base: 1 << 30,
+        len: 1 << 21,
+        code: OsCode(libc::EINVAL),
+    });
+    let rows: [(&str, Start, bool); 27] = [
         (
             "the claim",
             refused(StartError::CallerClaim(words()), whole(&[])),
@@ -1343,6 +1502,22 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
             "the environment's configuration",
             refused(
                 StartError::Environment(EnvError::Config),
+                whole(&[ArenaRelease]),
+            ),
+            false,
+        ),
+        (
+            "the environment's native log",
+            refused(
+                StartError::Environment(EnvError::Capture),
+                whole(&[ArenaRelease]),
+            ),
+            false,
+        ),
+        (
+            "the environment's pre-init hook",
+            refused(
+                StartError::Environment(EnvError::PreInit(12)),
                 whole(&[ArenaRelease]),
             ),
             false,
@@ -1408,6 +1583,43 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
             refused(
                 StartError::PortAttach(DataplaneError::NoEni),
                 held(PortStop, Cause::Unproven, &cleared[..1]),
+            ),
+            true,
+        ),
+        (
+            "the registration, held at the environment's finish behind the allowed functions' stop",
+            refused(
+                StartError::Registration(mode),
+                held(EnvironmentFinish, unarmed(), &[PortStop]),
+            ),
+            false,
+        ),
+        (
+            "an unready environment, held at the arena's release behind the allowed functions' stop",
+            refused(
+                unready(),
+                held(ArenaRelease, mapped, &[PortStop, EnvironmentFinish]),
+            ),
+            false,
+        ),
+        (
+            "an unready environment, held at the stop of the allowed functions",
+            refused(unready(), held(PortStop, Cause::Unproven, &[])),
+            true,
+        ),
+        (
+            "the registration, held at the environment's finish with no stop ahead of it",
+            refused(
+                StartError::Registration(mode),
+                held(EnvironmentFinish, unarmed(), &[]),
+            ),
+            true,
+        ),
+        (
+            "the caller's attach with its lease kept, behind the allowed functions' stop",
+            refused(
+                StartError::CallerAttach(words()),
+                held(Undo, Cause::CallerUnstopped(1), &[PortStop]),
             ),
             true,
         ),
@@ -1515,6 +1727,26 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     assert_eq!(
         read(Some(claim)),
         "released Failed: the dataplane did not start: CallerClaim(\"no mark\")"
+    );
+    let area = OpenRoad::ContiguousMemory { bytes: 128 << 20 };
+    let roads = OpenRoads(area, Some(OpenRoad::SoftOffline));
+    let words = "no IOMMU pins a huge page here, and the kernel may move one that a device addresses: \
+                 CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the \
+                 host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    let movable = Ended {
+        body: Err(StartError::Dma(DmaObserved {
+            guest_iommu: Some(false),
+            vfio_no_iommu: Some(true),
+            movable: Some(roads),
+        })),
+        release: whole(&[]),
+    };
+    assert_eq!(
+        read(Some(movable)),
+        format!(
+            "released Failed: the dataplane did not start: Dma(DmaObserved {{ guest_iommu: Some(false), \
+             vfio_no_iommu: Some(true), movable: Some({words}) }})"
+        )
     );
     let down = [
         PortBack,
@@ -2439,9 +2671,8 @@ fn unprotected() {
     std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
-/// The lab build's refusal with its line feed, written out: the one line the binary's entry writes behind
-/// the lab line for words that open with none of the ten lab words.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, format-set, run, supervise, status, start, kill, supervised-restart and stop, and this command line opens with none of them\n";
+/// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, start, kill, supervised-restart and stop, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -2475,14 +2706,14 @@ fn full_device() -> std::fs::File {
 
 /// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe that the child
 /// reads for each call but the last two, which go over the full device and over a pipe whose reader has
-/// gone. For a first word that is none of the ten lab words, with a
+/// gone. For a first word that is none of the lab words, with a
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
-/// its module answered from a command line the entry refused. For each of five of the lab words, `init`,
-/// `reset`, `supervise`, `status` and `run`, in its full
+/// its module answered from a command line the entry refused. For each of seven of the lab words, `init`,
+/// `reset`, `retire`, `abandon`, `supervise`, `status` and `run`, in its full
 /// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
 /// again that status and, behind the lab line, the word's own line on the refused configuration and no
 /// other: the entry hands the word's module the whole command line. The form of `run` is sent once more
@@ -2490,8 +2721,8 @@ fn full_device() -> std::fs::File {
 /// descriptor, which the run refuses ahead of its configuration, so the answer's line is the descriptor's
 /// refusal, and an entry that handed the module of `run` the words without those two would answer the
 /// configuration's. The answer to `run` sets the
-/// process's quiet panic hook, so the child takes the default hook back ahead of the assertions on those
-/// six, which then print. The lab line is put
+/// process's quiet panic hook, so the child takes the default hook back ahead of the assertions on those,
+/// which then print. The lab line is put
 /// together here from the entry's own words and the pair of the build's digests, since the closed-gates
 /// rule lets no source outside its list state the lab cfg's name; the lane's start of the built program
 /// holds that line's words and the pair's form. With the full device in standard error's place, held to
@@ -2520,9 +2751,18 @@ fn unanswered() {
         .collect();
     let relayed: Vec<&str> = run.iter().copied().chain(["--status-fd", "0"]).collect();
     let unloaded = "the configuration is refused: File(Relative)";
-    let forms: [(&[&str], &str); 6] = [
+    let shard = ["--config", "relative.conf", "--shard", "1"];
+    let act = |word, last: [&'static str; 2]| -> Vec<&str> {
+        std::iter::once(word).chain(shard).chain(last).collect()
+    };
+    let retire = act("retire", ["--volume", "vol-0a"]);
+    let mut abandon = act("abandon", ["--volume", "vol-0a"]);
+    abandon.extend(["--others", "0"]);
+    let forms: [(&[&str], &str); 8] = [
         (&["init", "--config", "relative.conf"], unloaded),
         (&["reset", "--config", "relative.conf"], unloaded),
+        (&retire, unloaded),
+        (&abandon, unloaded),
         (&["supervise", "--config", "relative.conf"], unloaded),
         (&["status", "--config", "relative.conf"], unloaded),
         (&run, unloaded),
@@ -2762,7 +3002,7 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
-/// ignored ahead of its lab line and of all ten lab words, so the write of the lab line and the write of
+/// ignored ahead of its lab line and of all lab words, so the write of the lab line and the write of
 /// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
 /// child answers `run` and `reset` through the binary's entry and requires of each the status of a refused
@@ -2778,7 +3018,7 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
     child::run_through(alone, UNPROTECTED_CASE, deadline, unprotected);
 }
 
-/// A command line that opens with none of the ten lab words, one with no word among them, ends with the
+/// A command line that opens with none of the lab words, one with no word among them, ends with the
 /// lab build's own refusal behind the lab line and with status 2 ([`unanswered`]): the default build's
 /// refusal says that the build constructs no host gate, and a lab build's `run` constructs both gates. An
 /// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
@@ -2795,4 +3035,31 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNANSWERED_CASE, deadline, unanswered);
+}
+
+#[test]
+fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed()
+ {
+    let failed = || Err::<(), _>(io::Error::other("an entry stays"));
+    for end in [End::Stopped, End::Failed, End::Held, End::Fault, End::Cycle] {
+        for ran in [false, true] {
+            assert_eq!(
+                cleaned(end, ran, &Ok(())),
+                end,
+                "a clean-up that removed its files"
+            );
+        }
+        assert_eq!(
+            cleaned(end, true, &failed()),
+            end,
+            "an incarnation that ran keeps its end"
+        );
+    }
+    assert_eq!(cleaned(End::Held, false, &failed()), End::Failed);
+    assert_eq!(cleaned(End::Failed, false, &failed()), End::Failed);
+    assert_eq!(
+        cleaned(End::Cycle, false, &failed()),
+        End::Cycle,
+        "the reset is still owed"
+    );
 }

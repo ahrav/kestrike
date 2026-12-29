@@ -38,7 +38,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -49,7 +49,7 @@ use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
-use super::super::cell::device::{Spdk, no_iommu_allowed, noted, requested};
+use super::super::cell::device::{Spdk, asked_of, granted, no_iommu_allowed, noted, queued};
 use super::super::cell::exercise::{
     CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals, record_name,
 };
@@ -188,6 +188,7 @@ pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     },
     step: 64,
     margin: 32,
@@ -379,7 +380,8 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         held: Restarting<'_>,
         storage: &Stored,
     ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
-        let (limits, config) = (self.limits, requested(rig.depth));
+        let pairs = AttachShape::queue_pairs(held.2.kind);
+        let (limits, config) = (self.limits, asked_of(rig.depth, Some(pairs)));
         let started = connected(rig, RESTART_REFUSED, |host, lock, registration| {
             connect_single_restart(host, lock, registration, config, held, limits)
         });
@@ -393,7 +395,7 @@ pub(crate) fn admitting<'s>(
     depth: u16,
 ) -> Single<'s> {
     let (host, lock, metadata) = (local.host, local.lock, local.metadata);
-    let config = requested(depth);
+    let config = asked_of(depth, Some(AttachShape::queue_pairs(mapped.kind)));
     let admit = Box::new(move |reach| {
         admit_fresh(host, lock, metadata, config, reach)
             .inspect_err(|refusal| noted("admission", refusal))
@@ -755,6 +757,8 @@ struct Scope<'d> {
     offered: OnceLock<(String, String)>,
     read: OnceLock<(u64, u64)>,
     restart_played: AtomicBool,
+    /// Each successful connect replaces `queue`, so subsequent start records report the latest driver's queue grant.
+    queue: Mutex<Value>,
 }
 
 impl Scope<'_> {
@@ -810,6 +814,7 @@ impl Scope<'_> {
     ) -> Result<(), String> {
         let restart = (self.restart_played.load(Ordering::Acquire)).then_some(RESTART_PLAYED);
         let played: Vec<&str> = PLAYED.into_iter().chain(restart).collect();
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let value = json!({
             "form": START_FORM,
             "run": self.run,
@@ -823,7 +828,9 @@ impl Scope<'_> {
             "first_publish": first.map(|turn_us| first_publish(named, turn_us)),
             "seed": self.pattern.0,
             "keys": self.pattern.1,
+            "queue": *queue,
         });
+        drop(queue);
         let name = self.start_name();
         (self.written(&name, format!("{value}\n").as_bytes(), Put::Replacing))
             .map_err(|error| self.failure(&name, &error))
@@ -1172,6 +1179,7 @@ where
         offered: OnceLock::new(),
         read: OnceLock::new(),
         restart_played: AtomicBool::new(false),
+        queue: Mutex::new(Value::Null),
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
@@ -1755,16 +1763,17 @@ pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> O
     let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
     let puts = sizing::put_cap(shape);
     let slots = puts.saturating_add(backed);
+    let share = |count: u32| count / super::cut::peers();
     let mut config = crate::net::owner_tests::OWNER;
-    (config.request_slots, config.peer_requests) = (slots, slots);
-    (config.get_reserve, config.peer_get_reserve) = (backed, backed);
-    (config.caps.slots, config.serve.slots) = (slots, slots);
+    (config.request_slots, config.peer_requests) = (slots, share(slots));
+    (config.get_reserve, config.peer_get_reserve) = (backed, share(backed));
+    (config.caps.slots, config.serve.slots) = (share(slots), slots);
     config.serve.replies = config.serve.replies.max(slots);
     (
         config.put.puts,
         config.put.peer_puts,
         config.put.run_waiters,
-    ) = (puts, puts, puts);
+    ) = (puts, share(puts), puts);
     config
 }
 
@@ -1812,7 +1821,7 @@ where
         (STORE_DEADLINE_US, LISTING_DEADLINE_US),
     )
     .map_err(|error| bounded(&error))?;
-    let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
+    let sized = sizing::sized(gated.shape, gated.pattern, &gated.shape.bounds())
         .map_err(Ending::named("sizing-pattern"))?;
     if crate::storage::contain(gated.ticks_ns)
         .unwrap_or(None)
@@ -1842,6 +1851,7 @@ where
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, RECEIVE_RESERVE)
         .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     inside.laid(&sized_on.1);
+    super::cut::laid(sized_on.1.units.saturating_mul(IO_UNIT as u64));
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook();
@@ -1871,8 +1881,9 @@ where
     let entries = crate::net::owner_tests::entries();
     let memory = Memory::new().map_err(Ending::named("wire"))?;
     let pool = memory.pool().map_err(Ending::named("wire"))?;
-    let (near, owner_end, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
-    let principals = &crate::net::owner_tests::PRINCIPALS[..1];
+    let (near, owner_end, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
+    let carried = super::cut::carried(owner_end).map_err(Ending::named("wire"))?;
+    let principals = &crate::net::owner_tests::PRINCIPALS[..super::cut::peers() as usize];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
@@ -1948,6 +1959,9 @@ where
         };
         match started {
             Ok((capped, attacher)) => {
+                let (stated, _) = queued(json!({}), granted(capped.attach_facts()));
+                *scope.queue.lock().unwrap_or_else(PoisonError::into_inner) =
+                    stated["queue"].clone();
                 let capped = inside.borrow_mut().wrap(capped, pair);
                 Ok((Relayed::tapped(capped, tap), pair, attacher))
             }
@@ -2025,12 +2039,13 @@ where
         config,
         keys: Keys {
             principals,
-            entries: &entries[..1],
+            entries: &entries[..principals.len()],
             epoch: 1,
             put: principals,
         },
-        transport: owner_end,
+        transport: carried,
         receive: &receive,
+        body_check_cpus: Vec::new(),
     };
     let link = Rc::new(crate::host::link::Link::default());
     if let Some(taking) = gated.successor {
@@ -2092,7 +2107,7 @@ where
         budget: &mut budget,
         serving: incarnation::Serving {
             plane: None,
-            bounds: BOUNDS,
+            bounds: gated.shape.bounds(),
             periods,
             capture: Some((
                 captured,
@@ -2100,6 +2115,7 @@ where
                 (1, crate::failover::records::UNIT_ENTRIES as u32, 0),
             )),
             roll: None,
+            spaced: false,
             requests: None,
             status_us: Some(STATUS_US),
             next_start: None,
@@ -2360,6 +2376,7 @@ where
         let gates = (&gate, StandbyGate::qualified());
         let starts = (vet, lane, opened);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+        let open_writes = super::cut::armed_here().map(|armed| armed.open_writes);
         let incarnated = incarnate(
             gates,
             incarnation,
@@ -2367,6 +2384,9 @@ where
             starts,
             |owner, duties, now| {
                 dutied.set(true);
+                if let Some(most) = open_writes {
+                    owner.bound_open_writes(most);
+                }
                 if let Some(status) = link.status.take() {
                     latest.set(Some(status));
                     let _ = state.send(status);

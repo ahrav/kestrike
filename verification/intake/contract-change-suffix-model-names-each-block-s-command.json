@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-suffix-model-names-each-block-s-command",
+  "kind": "contract-change",
+  "changed": "quint/suffix.qnt: one journal command is outstanding, starts at the durable end and carries at most RUN = 2 blocks, and each block names its command by the command's first LSN, where the model held no command and let every pending block land. A block lands only below the durable end plus RUN, and a stray, a hidden and a late attempt keep the name they were sent under. A load takes a suffix's first hole for damage below the certified end or where a valid block of a later command stands behind it, and for the tail otherwise, where it took every valid block behind a first hole for damage. Tombstones count ahead of the first hole and behind a damage hole, and a load cuts them behind a tail, where they excluded whatever the holes. NoResurrection and RecoveredIntact name the tombstone that a load cut behind a tail. DamageFromFault, LostBlockReported, LandingsWithinRun and NoLateReturn are new and join safety, with the ghosts missed and gone. The record suffix-journal-command-model holds their cases.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/suffix.qnt",
+    "reference": "DamageFromFault",
+    "reason": "The case suffix-DamageFromFault checks the property alone over every schedule of nine steps, safety holds it in every search of the family, and three mutants break it: a reader that takes a block of the hole's own command for proof, a writer that names each block by its own LSN, and a reader that takes the block of the lap before on a hole's unit for a checked block."
+  }
+}

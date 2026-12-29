@@ -60,9 +60,10 @@ pub enum Refusal {
     Pages { action: &'static str, pages: u16 },
     /// The caller refused an item of the action's replies. `item` is its
     /// place in reply order, counted from 1. A caller refuses a row outside
-    /// the values it reads, a volume row or a volume status row whose zone
-    /// field is present and is not the listing's name (`check_row`), and a
-    /// row that differs from an earlier row of the same volume or instance.
+    /// the values it reads, a volume row, a volume status row or an
+    /// instance status row whose zone field is present and is not the
+    /// listing's name (`check_row`), and a row that differs from an earlier
+    /// row of the same volume or instance.
     Row { action: &'static str, item: usize },
 }
 
@@ -195,9 +196,9 @@ impl ZoneListing {
     /// the zone where the directory's hosts and volumes run, in the account
     /// the clients sign as. An adapter compares the zone number with the
     /// zone a read names and filters by this name, and the volume listing
-    /// holds the zone field of each row to this name (`check_row`). A
-    /// listing under another zone's name reads as a complete listing of
-    /// that zone, empty for a name the account lacks.
+    /// and the instance listing hold the zone field of each row to this
+    /// name (`check_row`). A listing under another zone's name reads as a
+    /// complete listing of that zone, empty for a name the account lacks.
     pub fn new(bounds: &ZoneBounds, pages: NonZeroU16) -> Self {
         Self {
             zone: bounds.config().zone,
