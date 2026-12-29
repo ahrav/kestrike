@@ -935,10 +935,12 @@ struct Replay<'o> {
     forgotten: bool,
 }
 
+type Recorded = Vec<(Header, Vec<u8>)>;
+
 fn replay_behind_an_acknowledged_invalidate(
     config: OwnerConfig,
     told: Replay<'_>,
-    record: fn(&mut Scene<'_, '_>, Way) -> Vec<(Header, Vec<u8>)>,
+    record: fn(&mut Scene<'_, '_>, Way) -> Recorded,
     false_tag: usize,
 ) {
     let forgotten_after = (OWNER.serve.linger_us + 10_000) / 100 + 1;
@@ -1174,7 +1176,7 @@ fn a_fitted_owner_states_a_nonzero_word_exactly_where_it_holds_one_fragment_ahea
 }
 
 /// The two-fragment recording starts with BEGIN and the flagged PREPARE. If the owner answers READY, both fragments follow under READY's serial.
-fn recorded_larger(scene: &mut Scene<'_, '_>, way: Way) -> Vec<(Header, Vec<u8>)> {
+fn recorded_larger(scene: &mut Scene<'_, '_>, way: Way) -> Recorded {
     let at = request(1, 1);
     let object = payload(TWO, 76);
     let other = (way == Way::Refused).then(|| scene.begin(PEER, request(0, 1), NAME));
