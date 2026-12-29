@@ -387,6 +387,8 @@ mod put_fragment_length_tests;
 #[cfg(test)]
 mod put_header_tag_tests;
 #[cfg(test)]
+mod put_held_answer_tests;
+#[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
 mod put_newest_member_tests;
