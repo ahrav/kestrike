@@ -1938,7 +1938,7 @@ impl<'m> PutCore<'m> {
         }
         let attempt = begun.map_err(BeginRefusal::Fill)?;
         let deadline_us = now_us.saturating_add(self.wait_us(header));
-        let put = Put {
+        let put = || Put {
             peer: session.peer,
             epoch: session.epoch,
             request: header.request,
@@ -1973,7 +1973,7 @@ impl<'m> PutCore<'m> {
             stage: Some(Stage::Authority(attempt)),
         };
         let table = requests
-            .admit(session.peer, id, || Request::Put(put))
+            .admit(session.peer, id, || Request::Put(put()))
             .map_err(BeginRefusal::Namespace)?;
         self.free.pop();
         self.holders[usize::from(lane)] = (session.peer, table.slot());
