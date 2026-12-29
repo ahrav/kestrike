@@ -532,6 +532,10 @@ fn each_kept_record_case_writes_one_member_of_the_record_otherwise_and_keeps_eve
     ];
     for (case, &(name, invariant, count, departs)) in edits.into_iter().zip(KEPT_RECORD_CASES) {
         let f = case.fields();
+        if let Some(stem) = name.strip_suffix("-at-transfer") {
+            let recovery = named(&listed, &format!("suffix-mutant-{stem}"));
+            assert_eq!(f.mutations, recovery.mutations, "{name}");
+        }
         assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
         assert_eq!(f.trace, Some(Integer::from(count)), "{name}");
         assert_eq!(argv(case).unwrap().join(" "), searched(f), "{name}");
