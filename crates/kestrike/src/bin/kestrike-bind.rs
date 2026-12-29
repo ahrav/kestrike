@@ -436,6 +436,10 @@ fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
     );
     let user = "the tool takes another owner's record as that owner's word on its devices, and \
                 its user is the directory's owner";
+    let held = |fault: String| match refusal.held() {
+        Some((owner, mode)) => format!("{at} is user {owner}'s, with mode {mode:04o}"),
+        None => format!("{at} {fault}"),
+    };
     match refusal.fault() {
         StateDirFault::Untrusted(PathFault::FileSystem(kind)) => {
             Slip::of(refused_type(&at, *kind), unread)
@@ -446,15 +450,17 @@ fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
         ),
         StateDirFault::Untrusted(PathFault::Writable(mode)) => Slip::of(
             format!(
-                "{at} reads mode {mode:04o}, so its group or other users can write it: {user}, \
-                 so a record in a directory that another user can write is no such word"
+                "{}, so its group or other users can write it: {user}, so a record in a \
+                 directory that another user can write is no such word",
+                held(format!("reads mode {mode:04o}"))
             ),
             unowned,
         ),
         StateDirFault::Untrusted(PathFault::Overflow(owner)) => Slip::of(
             format!(
-                "the owner of {at} reads user {owner}, the kernel's overflow user ID, which each \
-                 user outside this user namespace's mapping shows: {user}"
+                "{}, and that user is the kernel's overflow user ID, which each user outside \
+                 this user namespace's mapping shows: {user}",
+                held(format!("is user {owner}'s"))
             ),
             unowned,
         ),
@@ -1054,6 +1060,10 @@ fn classes_slip(condition: &str, classes: &EniClasses) -> Option<Slip> {
     )
 }
 
+/// `UNSHOWN` describes a `leader_network` refusal ahead of an address, route or neighbor read.
+const UNSHOWN: &str = "the tool could not show, from the mount table and the namespace files of /proc, that \
+                       its thread runs in its process's network namespace";
+
 fn unverifiable(what: &str) -> Option<String> {
     let state = match what {
         "master" => {
@@ -1091,10 +1101,7 @@ fn unverifiable(what: &str) -> Option<String> {
              its IPv6 routes holds a route or could not be read, no route outside the main \
              table, as where the host's table names file names a table all"
         }
-        "network" => {
-            "the tool could not show, from the mount table and the namespace files of /proc, \
-             that its thread runs in its process's network namespace"
-        }
+        "network" => UNSHOWN,
         "name" => {
             "the host's uevent counter could not be read as a number, or moved while the tool \
              read the interface's network state, as an event of any device of the host moves it"
@@ -1112,9 +1119,15 @@ fn unverifiable(what: &str) -> Option<String> {
                      what it read unconfirmed"
                 }
             };
+            let unshown = match what {
+                "addresses" | "route" | "neighbors" => {
+                    format!("; or, ahead of that read, {UNSHOWN}")
+                }
+                _ => String::new(),
+            };
             return Some(format!(
                 "the tool could not read the part of the interface's network state that the \
-                 word {what} names, or read it in a form it does not take{changed}"
+                 word {what} names, or read it in a form it does not take{changed}{unshown}"
             ));
         }
         _ => return None,
@@ -5498,15 +5511,18 @@ mod tests {
         let rows = [
             (
                 PathFault::Writable(0o775),
-                "the --other-state-dir /run/b reads mode 0775, so its group or other users can write it",
+                (1000, 0o775),
+                "the --other-state-dir /run/b is user 1000's, with mode 0775, so its group or other users can write it",
             ),
             (
                 PathFault::Overflow(65534),
-                "the owner of the --other-state-dir /run/b reads user 65534, the kernel's overflow user ID",
+                (65534, 0o700),
+                "the --other-state-dir /run/b is user 65534's, with mode 0700, and that user is the kernel's overflow user ID",
             ),
         ];
-        for (fault, cause) in rows {
-            let refused = refused_at("/run/b", StateDirFault::Untrusted(fault));
+        for (fault, (owner, mode), cause) in rows {
+            let refused = StateDirRefusal::new("/run/b".into(), StateDirFault::Untrusted(fault));
+            let refused = io::Error::from(refused.held_by(owner, mode));
             let refused = BindError::Mappings(MappingsError::Io(refused));
             assert_slip(
                 &bind_lines(&refused, &release_request(&other), None),
@@ -6655,20 +6671,25 @@ mod tests {
         let unread =
             "the tool could not read the part of the interface's network state that the word";
         let changed = "changed during the read";
+        let unshown = "; or, ahead of that read, the tool could not show, from the mount table and the \
+                       namespace files of /proc, that its thread runs in its process's network namespace";
         let read = [
-            ("flags", false),
-            ("mtu", false),
-            ("ip", true),
-            ("addresses", true),
-            ("route", true),
-            ("ipv6_route", true),
-            ("class/net", true),
-            ("neighbors", true),
+            ("flags", false, false),
+            ("mtu", false, false),
+            ("ip", true, false),
+            ("addresses", true, true),
+            ("route", true, true),
+            ("ipv6_route", true, false),
+            ("class/net", true, false),
+            ("neighbors", true, true),
         ];
         let conditions = (stated
             .iter()
             .map(|(word, text)| (*word, (*text).to_owned(), None)))
-        .chain(read.map(|(word, change)| (word, format!("{unread} {word} names"), Some(change))));
+        .chain(read.map(|(word, change, checked)| {
+            let condition = format!("{unread} {word} names");
+            (word, condition, Some((change, checked)))
+        }));
         let mut held = std::collections::BTreeSet::from(["routes".to_owned(), "rules".to_owned()]);
         for (word, condition, change) in conditions {
             let error = BindError::Eni(EniError::Unverifiable(word));
@@ -6693,12 +6714,15 @@ mod tests {
             );
             assert_eq!(
                 lines[1].contains(changed),
-                change == Some(true),
+                change.is_some_and(|(change, _)| change),
                 "{word}: {}",
                 lines[1]
             );
             assert_eq!(lines[1].contains(unread), change.is_some(), "{word}");
-            let others = stated.iter().filter(|(other, _)| *other != word);
+            let checked = change.is_some_and(|(_, checked)| checked);
+            assert_eq!(lines[1].ends_with(unshown), checked, "{word}: {}", lines[1]);
+            let others = (stated.iter())
+                .filter(|(other, _)| *other != word && !(checked && *other == "network"));
             for (other, text) in others {
                 assert!(
                     !lines[1].contains(text),
@@ -6726,6 +6750,7 @@ mod tests {
             ["kestrike-bind: Eni(Unverifiable(\"other\"))"]
         );
         let mut words = std::collections::BTreeSet::new();
+        let mut checks = std::collections::BTreeSet::new();
         for file in ["eni.rs", "binder.rs", "listing.rs"] {
             let path = format!("{}/src/bind/{file}", env!("CARGO_MANIFEST_DIR"));
             let source = std::fs::read_to_string(path).expect("premise: the bind module's source");
@@ -6736,13 +6761,27 @@ mod tests {
             ] {
                 for (at, _) in source.match_indices(mark) {
                     let word = &source[at + mark.len()..];
-                    words.insert(word[..word.find('"').unwrap_or(0)].to_owned());
+                    let word = word[..word.find('"').unwrap_or(0)].to_owned();
+                    if mark.starts_with("leader_network") {
+                        checks.insert(word.clone());
+                    }
+                    words.insert(word);
                 }
             }
         }
         assert_eq!(
             words, held,
             "(the words the bind module's source refuses with, the words this case holds a text for)"
+        );
+        let checked: std::collections::BTreeSet<String> = (read.iter())
+            .filter(|(_, _, checked)| *checked)
+            .map(|(word, ..)| (*word).to_owned())
+            .chain(["network".to_owned()])
+            .collect();
+        assert_eq!(
+            checks, checked,
+            "(the words the bind module's source gives at its check of the network namespace, the words whose \
+             cause this case holds to that check)"
         );
     }
 

@@ -66,6 +66,7 @@ pub(super) fn hands(range: &Range<usize>) -> bool {
 
 pub(super) trait Rules {
     const SUM_FIRST: bool;
+    const RESULT_FIRST: bool;
     const ONE_JOB: bool;
     const HELD: bool;
 }
@@ -74,6 +75,7 @@ pub(super) struct Kept;
 
 impl Rules for Kept {
     const SUM_FIRST: bool = true;
+    const RESULT_FIRST: bool = true;
     const ONE_JOB: bool = true;
     const HELD: bool = true;
 }
@@ -376,8 +378,8 @@ impl HitTaker {
         self.part += 1;
         let done = (self.next + 1) << DONE_BITS | u64::from(self.part);
         let slot_sum = &ring.sums[slot * ring.parts + self.part as usize - 1];
-        let publish = || {
-            slot_sum.store(sum, Ordering::Relaxed);
+        let store_sum = || slot_sum.store(sum, Ordering::Relaxed);
+        let store_result = || {
             if noted.is_some() && self.part == parts {
                 let row = &ring.results[slot * RESULT_WORDS..][..RESULT_WORDS];
                 for (word, value) in row.iter().zip(self.result.iter()) {
@@ -386,11 +388,17 @@ impl HitTaker {
             }
         };
         if R::SUM_FIRST {
-            publish();
-            job.done.store(done, Ordering::Release);
-        } else {
-            job.done.store(done, Ordering::Release);
-            publish();
+            store_sum();
+        }
+        if R::RESULT_FIRST {
+            store_result();
+        }
+        job.done.store(done, Ordering::Release);
+        if !R::SUM_FIRST {
+            store_sum();
+        }
+        if !R::RESULT_FIRST {
+            store_result();
         }
         if self.part == parts {
             self.part = 0;
