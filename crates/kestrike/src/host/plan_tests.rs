@@ -10336,13 +10336,14 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
         found.len()
     );
     let gone = found[13..].iter().filter(|found| !**found).count();
-    assert!(
-        gone <= 1 && each[13..].iter().all(|taken| *taken <= LARGEST_UNITS),
-        "99 of the 100 fills of five units are found at the end, one being gone in this scene, and a run costs \
-         at the most the residents of one kept run. The fills at the cap and the later half of the pool are new \
-         to the window, so a run is made in a span clear of them, and behind a round that found none the \
-         position whose youngest resident is the oldest goes, which holds no fresh fill while an older \
-         resident stands beside the run: {gone} of 100 gone, {:?}, {refusals} refusals",
+    let dearest = each[13..].iter().max().expect("100 fills of five units");
+    assert_eq!(
+        (gone, *dearest),
+        (0, 5),
+        "the fills of five units gone of 100 and the residents that the dearest of them cost, on the keys of \
+         the two older cases. The warm load's members are old to the window by the load's clock, so each \
+         fill's run is made from the five one-unit residents beside the free units and each of the 100 fills \
+         is found at the end: {:?}, {refusals} refusals",
         &each[13..]
     );
 }
