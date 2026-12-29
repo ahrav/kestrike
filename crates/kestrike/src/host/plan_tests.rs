@@ -7356,15 +7356,24 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert!(bound - sum < 32 << 20, "{sum}");
 }
 
+/// The shard's pages, each full to the record's page cap, as encoded pages: the counted keys in their order, each on
+/// the page of its key. A cap that holds no entry gives empty pages with no key drawn. The keys are bounded at
+/// sixteen times the entries the pages hold and 2^20 more, far past the draws that fill the last page at the sizes
+/// the cases use, so a page function that leaves a page short fails the case and does not hold it.
 fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
     let cap = usize::try_from(record.page_cap.get()).unwrap();
     let full = (cap - page_len(0)) / ENTRY_LEN * ENTRY_LEN;
-    let mut pages = vec![Vec::new(); usize::from(record.pages.get())];
-    let mut short = pages.len();
-    let mut counted = 0_u64..;
+    let count = usize::from(record.pages.get());
+    let mut pages: Vec<Vec<u8>> = (0..count).map(|_| Vec::with_capacity(full)).collect();
+    let mut short = if full == 0 { 0 } else { count };
+    let draws = 16 * (count * (full / ENTRY_LEN)) as u64 + (1 << 20);
+    let mut counted = 0..draws;
     while short != 0 {
+        let Some(n) = counted.next() else {
+            panic!("{short} pages are short behind {draws} keys");
+        };
         let mut chunk = [0; ENTRY_LEN];
-        chunk[..8].copy_from_slice(&counted.next().unwrap().to_le_bytes());
+        chunk[..8].copy_from_slice(&n.to_le_bytes());
         chunk[32..40].copy_from_slice(&1_u64.to_le_bytes());
         chunk[40..].copy_from_slice(&1_u64.to_le_bytes());
         let page = page_of(chunk.first_chunk().unwrap(), record.pages);

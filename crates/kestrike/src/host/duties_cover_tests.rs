@@ -1817,11 +1817,13 @@ fn numbered(n: u64) -> Entry {
 
 /// [`numbered`] with the four bytes behind the number counted up until the key lies on page `n % pages`: arrivals in
 /// a row take pages in a row, and a permuted number takes the page of its remainder. `key_on` counts its keys from 0
-/// and gives no key for a number it did not count, so it cannot give a permuted number's key.
+/// and gives no key for a number it did not count, so it cannot give a permuted number's key. The count stops at
+/// 2^20, a thousand times the keys a page of 1,024 asks on average, so a page function that never gives the page
+/// fails the case and does not hold it.
 fn numbered_on(n: u64, pages: NonZeroU16) -> Entry {
     let page = (n % u64::from(pages.get())) as u16;
     let mut key = numbered(n).0;
-    let found = (0_u32..).any(|salt| {
+    let found = (0_u32..1 << 20).any(|salt| {
         key[8..12].copy_from_slice(&salt.to_le_bytes());
         page_of(&key, pages) == page
     });
