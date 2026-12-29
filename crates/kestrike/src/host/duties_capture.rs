@@ -190,6 +190,45 @@ pub(super) struct Capture {
     pub(super) encoded_on: Option<String>,
 }
 
+/// A checkpoint that a shard record names, with the checkpoint family version of its slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedVersion {
+    pub named: NamedCheckpoint,
+    /// `None` where the version is unread.
+    pub version: Option<u32>,
+    /// Whether the running tenure published the checkpoint.
+    pub published: bool,
+}
+
+impl NamedVersion {
+    pub fn covers(&self, later: &Self) -> bool {
+        (self.named.session, self.version) == (later.named.session, later.version)
+    }
+}
+
+impl std::fmt::Display for NamedVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let NamedCheckpoint {
+            slot,
+            session,
+            capture,
+            units,
+        } = self.named;
+        write!(
+            f,
+            "checkpoint: slot {slot} session {session} capture {capture} units {units} version "
+        )?;
+        match self.version {
+            Some(version) => write!(f, "{version}")?,
+            None => f.write_str("unread")?,
+        }
+        f.write_str(match self.published {
+            true => " published",
+            false => " opened, none published yet",
+        })
+    }
+}
+
 /// One capture pass, from its start to the end [`finish_capture`](crate::storage::Storage::finish_capture) records.
 #[derive(Debug)]
 pub(super) enum Pass {
@@ -283,6 +322,7 @@ thread_local! {
     pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
         const { std::cell::Cell::new((0, 0, 0)) };
     pub(crate) static KEYED_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static TELLS_THE_BUILD_S: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
@@ -915,6 +955,31 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|record| record.cut)
     }
 
+    /// The checkpoint that the duties' last read of the shard record names, with its slot's version.
+    pub fn named_version<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<NamedVersion> {
+        let named = self.read.as_ref()?.value().checkpoint?;
+        let published = named.session == owner.tenure().get();
+        let version = match published {
+            true => (self.wrote.iter())
+                .find(|(own, _)| *own == named)
+                .and_then(|(_, version)| *version),
+            false => owner.recovery_report().warm.slot_version,
+        };
+        #[cfg(test)]
+        let version = match TELLS_THE_BUILD_S.get() {
+            true => Some(crate::storage::CHECKPOINT_WRITTEN_VERSION),
+            false => version,
+        };
+        Some(NamedVersion {
+            named,
+            version,
+            published,
+        })
+    }
+
     fn press_by_journal(&mut self, storage: &crate::storage::Storage<P>, now_ns: u64) {
         let margin = self.bounds.margin;
         let capture = self.counts();
@@ -1484,7 +1549,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         published: Result<Read<ShardRecord>, WriteRefused>,
     ) {
         self.writing = false;
-        let submitted = staged.named();
+        let (submitted, version) = (staged.named(), staged.version());
         let slot = staged.slot();
         staged.abandon(&mut possible);
         self.returned(possible);
@@ -1514,7 +1579,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.step_behind_publish();
                 self.read = Some(read);
                 self.unsettled = None;
-                self.wrote = vec![submitted];
+                self.wrote = vec![(submitted, version)];
                 if first || open_again {
                     self.reopen(Open::Opening);
                 }
@@ -1525,7 +1590,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.read = None;
                     // The record may name this checkpoint only where the request may have committed.
                     if error.may_commit() {
-                        self.wrote.push(submitted);
+                        self.wrote.push((submitted, version));
                     }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {

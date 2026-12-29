@@ -4464,6 +4464,26 @@
       "reference": "the configuration arithmetic against budget inputs the platform and deployment owners supply"
     },
     {
+      "id": "an-owner-tells-the-version-of-the-slot-its-shard-record-names",
+      "property": "an-owner-tells-the-version-of-the-slot-its-shard-record-names",
+      "transition": "Duties::named_version over the duties' last read of the shard record at each serving turn, the version that a warm load's decode of unit 0 states (SlotLoad::version) and the one that a stage's encoded unit 0 states (StagedCheckpoint::version)",
+      "invariant": "an owner's line names the checkpoint that the duties' last read of the shard record names, by slot, session, capture and unit count, with the checkpoint unit's family version that the slot's unit 0 states: 0 for form 0 and 1 for form 1 with neither part, 2 where it states the key pair alone and 3 where it states the hand, under both block-write encodings; a unit 0 that went unread or that states a form or a part above this build's reads gives no version, and the line reads unread; a checkpoint of an earlier session reads opened, with the version its warm load decoded, and one of the tenure's own session reads published, with the version of the stage that its Publish submitted, a Publish whose reply was lost included; the line moves from the opened checkpoint to the tenure's own once the duties hold a read of the record that names it, and no write of a unit moves it; a tenure prints one line for each change of the session or the version and none for a later capture under the same two; an older slot of the volume whose unit 0 states a later version changes neither the start nor the line",
+      "job": "workspace",
+      "tests": [
+        "host::duties::capture_tests::an_owner_tells_the_version_of_the_checkpoint_its_record_names_at_its_open_and_at_each_change",
+        "host::duties::capture_tests::a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix",
+        "storage::recovery::read_mark_tests::a_slot_s_version_is_the_one_its_unit_0_states_and_a_later_or_unread_unit_0_gives_none",
+        "bind::supervise::reader_tests::a_volume_with_no_owner_shows_the_checkpoint_line_of_its_ended_start_and_none_behind_a_later_start_that_held"
+      ],
+      "controls": [
+        {
+          "test": "host::duties::capture_tests::control_an_owner_that_tells_its_build_s_version_names_another_than_the_slot_s",
+          "violation": "a line told the version that the build writes for a slot whose unit 0 states another"
+        }
+      ],
+      "reference": "docs/runbooks/failover/RB-rollback.md, The read of a slot's version, which holds the read of a shard to this line and to the shard record beside it; LIMITS: simulated devices and one inline lane, and no owner process: the case of a refused standard output runs in the lab build of kestrike-owner alone, and no case joins the line of a running owner to the word status; this build writes versions 2 and 3 alone, so no case prints version 4; the line says nothing of the journal behind the checkpoint and nothing of a record header's version"
+    },
+    {
       "id": "anchored-flag-implies-counted-anchor",
       "property": "anchored-flag-implies-counted-anchor",
       "transition": "Storage::service over a slot retired by replacement whose retire era is not certified, with its anchor counted and then with the count removed from the slot's word",

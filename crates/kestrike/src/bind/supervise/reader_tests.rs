@@ -7,8 +7,9 @@ use super::reader::within;
 use super::record::Record;
 use super::{EndLabel, Finished, Kept, RECORD_NAME, Reading, Started, Waited, newest, read};
 use crate::bind::fixture::temp_base;
-use crate::failover::records::VolumeId;
+use crate::failover::records::{NamedCheckpoint, VolumeId};
 use crate::failover::report::{Ended, Phase, Withdrawal};
+use crate::host::duties::NamedVersion;
 use crate::host::link::Incarnation;
 
 fn volume() -> VolumeId {
@@ -287,6 +288,47 @@ fn the_reader_returns_the_newest_start_s_kept_lines_alone_and_sixteen_at_the_mos
         .collect();
     assert_eq!(bounded.lines.len(), 16);
     assert_eq!(bounded.lines, newest);
+}
+
+#[test]
+fn a_volume_with_no_owner_shows_the_checkpoint_line_of_its_ended_start_and_none_behind_a_later_start_that_held()
+ {
+    let line = |published| {
+        NamedVersion {
+            named: NamedCheckpoint {
+                slot: 1,
+                session: 4_294_967_298,
+                capture: 5,
+                units: 9,
+            },
+            version: Some(3),
+            published,
+        }
+        .to_string()
+    };
+    let printed = |record: &str| {
+        let text = read(record.as_bytes()).to_string();
+        let told = text.split("text=checkpoint: ").skip(1);
+        told.map(|told| told.lines().next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let ended = format!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n\
+         line volume=vol-0a incarnation=7 at_us=110 text={}\n\
+         end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n",
+        line(true)
+    );
+    let slot = "slot 1 session 4294967298 capture 5 units 9 version 3";
+    assert_eq!(printed(&ended), [format!("{slot} published")]);
+    let started = "start volume=vol-0a incarnation=8 at_us=130 pid=43 started=11 command=run\n";
+    let held = "end volume=vol-0a incarnation=8 at_us=140 exit=4 label=held\n";
+    assert!(printed(&format!("{ended}{started}{held}")).is_empty());
+    let again = format!(
+        "line volume=vol-0a incarnation=8 at_us=140 text={}\n",
+        line(false)
+    );
+    let opened = format!("{slot} opened, none published yet");
+    assert_eq!(printed(&format!("{ended}{started}{again}")), [opened]);
 }
 
 /// Over a record that holds an end and no start, as the tail of a long record can, the reader returns that
