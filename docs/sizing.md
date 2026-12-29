@@ -802,9 +802,9 @@ blocks in its words.
   2,277,516,648 bytes to the most a start charges, since a warm start is
   charged the records of every block of a full region: on `hdd`
   3,721,660,270 bytes over 65,539 blocks where 16,387 take 1,444,143,622,
-  and on `nvme` 3,706,996,588 where they take 1,429,479,940. The three
+  and on `nvme` 3,711,322,624 where they take 1,433,805,976. The three
   budgets of an owner of 16,384 such keys sum to 4,686,879,329 bytes on
-  `hdd` and 4,682,869,697 on `nvme`, where 2,415,919,104 held a region of
+  `hdd` and 4,687,195,733 on `nvme`, where 2,415,919,104 held a region of
   16,387 blocks. A start whose host reports less memory available than that
   sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
