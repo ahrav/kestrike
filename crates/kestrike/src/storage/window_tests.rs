@@ -1967,8 +1967,6 @@ fn a_window_s_span_holds_the_positions_beside_its_run_inside_the_run_s_part() {
 /// position beside them inside part 0, the part's last 63 units, which hold units of eight objects that were
 /// all read; the positions across the edge hold objects of part 1 that no one read. The window takes the eight
 /// read objects, and the run it makes is the part's last 69 units.
-///
-/// Freeing part 1's first two objects creates a 14-unit run starting at EDGE.
 #[test]
 fn a_kept_run_beside_a_part_s_edge_is_made_inside_that_part() {
     const EDGE: u64 = 1_638_384;

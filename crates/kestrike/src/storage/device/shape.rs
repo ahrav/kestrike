@@ -874,7 +874,6 @@ impl AttachShape {
         }
     }
 
-    /// `bytes` gives the configured volume throughput in bytes per second.
     pub(crate) const fn body_checkers(kind: DeviceKind, bytes: Option<u64>) -> usize {
         const CARRIED_ALONE: u64 = 2_980_000_000;
         match (kind, bytes) {
