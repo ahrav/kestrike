@@ -14,6 +14,8 @@
 //! | 8 | every descriptor of the function closed | a close fails |
 //! | 9 | the mark removed by the caller's `lift`, which takes the [`Certificate`] by value | the removal fails |
 //!
+//! Steps 1 to 3, 8 and 9 run in [`walked`], on which `quiet_network` walks a table of its own for an owner's network function; what follows is said of the controller's proof alone.
+//!
 //! - ORDER: no step runs ahead of the one above it, and a refused step runs none below it. A refusal of steps 1 to 8 therefore leaves the mark, since `lift` is the last step and the one place a [`Certificate`] goes. A refusal of step 9 is the removal's own failure, and what stands at the mark's name behind it is the removal's to answer.
 //! - ONE-WRITE: the proof writes one register, once: the controller's configuration with its enable bit clear, at step 6, and only where that bit read set. It writes nothing to the function's configuration space, and nothing behind a refusal.
 //! - READ-BACK: the certificate is a read-back in every branch. Where the controller already reads disabled, step 6 writes nothing and step 7 still reads. The kernel's own acts at the open of the device file, its clear of bus mastering and its try of a reset, are no act of the proof and prove nothing here: step 4 reads the command register behind them and step 7 reads it again. The kernel acts on the function again at step 8's closes, behind the certificate, and the proof reads nothing behind them: that bus mastering reads clear there is asserted on a host by the ignored case of `hardware_tests/quiet_route.rs`, which no lane runs.
