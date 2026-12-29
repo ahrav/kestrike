@@ -957,15 +957,27 @@ fn tape_of(fills: u64) -> String {
     tape
 }
 
+/// The refused fill is offered again behind a pause. A cut inside the pause finds no fill on offer, so the case takes the
+/// first of eight populations whose cut falls on an offer.
 #[test]
 fn a_refill_cut_with_a_refused_fill_on_offer_names_its_key_and_reads_no_drain() {
-    let mut plan = journaled_plan();
-    (plan.population, plan.shape.keys, plan.refill_cap_s) = (REFILLED, REFILLED + 9, 1);
-    let ran = refilled_held(&plan, &tape_of(REFILLED));
-    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str()).unwrap_or_default();
-    let named = cut.strip_prefix("refill-cap; refill: fill of key ");
-    let key = named.and_then(|rest| rest.split(' ').next()?.parse::<u64>().ok());
-    let key = key.unwrap_or_else(|| panic!("the cut names no pending key: {cut}"));
+    let cut_of = |ran: &super::phases::Ran| {
+        let cut = ran.cut.as_ref();
+        cut.map(|cut| cut.what.clone()).unwrap_or_default()
+    };
+    let mut cuts = Vec::new();
+    let offered = (REFILLED..).step_by(128).take(8).find_map(|refilled| {
+        let mut plan = journaled_plan();
+        (plan.population, plan.shape.keys, plan.refill_cap_s) = (refilled, refilled + 9, 1);
+        let ran = refilled_held(&plan, &tape_of(refilled));
+        let cut = cut_of(&ran);
+        let named = cut.strip_prefix("refill-cap; refill: fill of key ");
+        let key = named.and_then(|rest| rest.split(' ').next()?.parse::<u64>().ok());
+        cuts.push(cut);
+        key.map(|key| (ran, key))
+    });
+    let (ran, key) = offered.unwrap_or_else(|| panic!("no cut names a pending key: {cuts:?}"));
+    let cut = cut_of(&ran);
     assert!(cut.contains(&format!("fill of key {key} pending")), "{cut}");
     let rows = ran.samples.text();
     let refill = rows.split("{\"phase\":\"refill\"").nth(1).expect("the refill opened");

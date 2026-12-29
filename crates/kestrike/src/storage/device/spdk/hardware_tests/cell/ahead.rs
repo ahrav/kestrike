@@ -48,7 +48,7 @@ struct Part {
 }
 
 /// The fragments of one body from index `from` on, in posted buffers of the owner's pool.
-struct Laid {
+pub(super) struct Laid {
     send: usize,
     cut: u32,
     from: u32,
@@ -56,7 +56,7 @@ struct Laid {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     Begin,
     Prepare,
     Ready,
@@ -76,7 +76,7 @@ struct Get {
     bits: u64,
 }
 
-struct Put {
+pub(super) struct Put {
     step: Step,
     serial: u64,
     cut: u32,
@@ -86,7 +86,7 @@ struct Put {
     laid: Option<Laid>,
     copied: bool,
     /// The fragments to hand over once more, lowest first: each was handed over, and no receipt has passed it.
-    again: Vec<u32>,
+    pub(super) again: Vec<u32>,
     /// Fragments that a mask asked for, each with the instant ahead of which another mask asks for it in vain.
     guards: Vec<(u32, u64)>,
     /// The instant at which the fill's last control frame is due again.
@@ -94,10 +94,26 @@ struct Put {
 }
 
 impl Put {
+    pub(super) fn new((step, sent): (Step, u32), cut: u32, laid: Option<Laid>) -> Self {
+        Self {
+            step,
+            serial: 0,
+            cut,
+            grant: 0,
+            base: 0,
+            sent,
+            laid,
+            copied: false,
+            again: Vec::new(),
+            guards: Vec::new(),
+            retry: u64::MAX,
+        }
+    }
+
     /// Takes a receipt of `base` and `mask` at `now`, by the rule of the product's upload: bit `i` of the mask names
     /// fragment `base + 1 + i`. Below the highest fragment named, each one left out is asked for again, and once in
     /// `RETRY_NS`. The base is always left out.
-    fn receipt(&mut self, (base, mask): (u32, u64), now: u64) {
+    pub(super) fn receipt(&mut self, (base, mask): (u32, u64), now: u64) {
         if base > self.sent {
             return;
         }
@@ -588,19 +604,9 @@ impl<'e> Ahead<'e> {
             Op::Fill => {
                 let here = self.laid.iter().position(|laid| laid.send == send);
                 self.laying = self.laying.max(send + 1);
-                Work::Put(Put {
-                    step: Step::Begin,
-                    serial: 0,
-                    cut: self.cuts[usize::from(planned.class)],
-                    grant: 0,
-                    base: 0,
-                    sent: 0,
-                    laid: here.and_then(|at| self.laid.remove(at)),
-                    copied: false,
-                    again: Vec::new(),
-                    guards: Vec::new(),
-                    retry: u64::MAX,
-                })
+                let laid = here.and_then(|at| self.laid.remove(at));
+                let cut = self.cuts[usize::from(planned.class)];
+                Work::Put(Put::new((Step::Begin, 0), cut, laid))
             }
             Op::Invalidate => Work::Invalidate,
         };

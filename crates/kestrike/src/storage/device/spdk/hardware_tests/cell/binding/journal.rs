@@ -421,20 +421,14 @@ impl Journal {
         storage: &Storage<TestPlatform>,
         facts: Option<&crate::storage::AttachFacts>,
     ) -> Option<Planned> {
-        use crate::host::plan::{SUFFIX, capture, suffix_bounds};
+        use crate::host::plan::{capture, suffix_bounds};
         let region = delta_blocks(&layout);
-        let (flush_ns, pass) = facts.map_or(
-            (SUFFIX.limits.flush_ns, AttachShape::SHARED_PASS),
-            |facts| {
-                let kind = facts.kind;
-                (
-                    AttachShape::suffix_flush_ns(kind),
-                    AttachShape::pass_share(kind),
-                )
-            },
-        );
         let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
-        let aged = (flush_ns, AttachShape::suffix_rest_ns(kind));
+        let pass = AttachShape::pass_share(kind);
+        let aged = (
+            AttachShape::suffix_flush_ns(kind),
+            AttachShape::suffix_rest_ns(kind),
+        );
         let kept = (
             AttachShape::suffix_uncertified(kind),
             AttachShape::suffix_queue(kind),

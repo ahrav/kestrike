@@ -396,6 +396,20 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         assert_eq!(record["exit"], i32::from(kill), "{record}");
         let held_back = record.get("held_back");
         assert_eq!(held_back, Some(&serde_json::Value::Null), "an nvme device");
+        let blocks = crate::failover::records::delta_blocks(&ground.plan.product().layout());
+        assert_eq!(record["plan"]["defer_blocks"], blocks / 4, "{start}");
+        for phase in record["phases"].as_array().expect("the phases") {
+            let (passes, end) = (&phase["passes"], phase["end_ns"].as_u64());
+            let each = passes["each"].as_array().expect("a list");
+            let working = u64::from(passes["at_the_end"] == "a pass at work");
+            assert_eq!(passes["ended"].as_u64(), Some(each.len() as u64 - working));
+            for pass in each {
+                let begun = pass[0].as_u64().expect("an instant");
+                let apart = end.expect("an instant").abs_diff(begun * 1_000);
+                assert!(apart < 60_000_000_000, "one clock: {phase}");
+                assert!(pass[1].as_u64().is_none_or(|ended| ended >= begun));
+            }
+        }
         records.push(record);
     }
 
@@ -498,31 +512,45 @@ fn a_phase_states_the_passes_between_its_own_ends_and_the_longest_that_ended_ins
         ended,
         last_us,
     };
-    let stated = |begun: u64, ended: u64, longest_ms: u64, at_the_end: &str| {
+    type Each<'e> = &'e [(u64, Option<u64>)];
+    let stated = |(begun, ended, longest_ms): (u64, u64, u64), at_the_end: &str, each: Each<'_>| {
         serde_json::json!({
             "begun": begun,
             "ended": ended,
             "longest_ms": longest_ms,
             "at_the_end": at_the_end,
+            "each": each,
         })
     };
     let mut passed = Passed::default();
-    for turn in [at(1, 0, 0), at(1, 1, 90_000)] {
-        passed.turned(turn);
+    for (turn, at_us) in [(at(1, 0, 0), 5_000), (at(1, 1, 90_000), 95_000)] {
+        passed.turned(turn, at_us);
     }
-    assert_eq!(passed.closed(), stated(1, 1, 90, "no pass"));
-    for turn in [
-        at(1, 1, 90_000),
-        at(2, 1, 90_000),
-        at(2, 2, 30_000),
-        at(3, 3, 12_999),
-        at(4, 3, 12_999),
+    let each = [(5_000, Some(95_000))];
+    assert_eq!(passed.closed(), stated((1, 1, 90), "no pass", &each));
+    for (turn, at_us) in [
+        (at(1, 1, 90_000), 100_000),
+        (at(2, 1, 90_000), 110_000),
+        (at(2, 2, 30_000), 140_000),
+        (at(3, 3, 12_999), 160_000),
+        (at(4, 3, 12_999), 170_000),
     ] {
-        passed.turned(turn);
+        passed.turned(turn, at_us);
     }
-    assert_eq!(passed.closed(), stated(3, 2, 30, "a pass at work"));
-    passed.turned(at(4, 3, 12_999));
-    assert_eq!(passed.closed(), stated(0, 0, 0, "a pass at work"));
+    // The third pass began and ended in one turn, so its begin lies its own length ahead of that turn's end.
+    let each = [
+        (110_000, Some(140_000)),
+        (147_001, Some(160_000)),
+        (170_000, None),
+    ];
+    assert_eq!(passed.closed(), stated((3, 2, 30), "a pass at work", &each));
+    passed.turned(at(4, 3, 12_999), 180_000);
+    let each = [(170_000, None)];
+    assert_eq!(passed.closed(), stated((0, 0, 0), "a pass at work", &each));
+    // One turn ends a pass and begins the next.
+    passed.turned(at(5, 4, 20_000), 190_000);
+    let each = [(170_000, Some(190_000)), (190_000, None)];
+    assert_eq!(passed.closed(), stated((1, 1, 20), "a pass at work", &each));
 }
 
 #[test]
