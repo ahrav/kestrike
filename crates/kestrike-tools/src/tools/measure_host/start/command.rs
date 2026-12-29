@@ -20,6 +20,7 @@ use crate::tools::measure_pair::published;
 use crate::tools::measure_raw::{self, LIMIT_MAX_S, processors};
 
 const CPUS_LEAST: usize = 2;
+const SERIAL_MOST: usize = 20;
 const SLACK_S: u64 = 120;
 const RECORD: &str = "start-record";
 const NODE: &str = "/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages";
@@ -79,7 +80,9 @@ pub(in super::super) fn owner(flag: &str, word: Option<&OsString>) -> Result<Own
         let cpus = processors(cpus)?;
         let held = cpus.len() >= CPUS_LEAST && cpus.iter().all(|cpu| *cpu < CPUS_BELOW);
         let node = device.strip_prefix("/dev/").and_then(namespace);
-        (node.is_some() && !serial.is_empty() && held).then(|| Owner {
+        let plain = |byte: u8| byte.is_ascii_graphic() && !b"=@".contains(&byte);
+        let named = (1..=SERIAL_MOST).contains(&serial.len()) && serial.bytes().all(plain);
+        (node.is_some() && named && held).then(|| Owner {
             device: device.to_owned(),
             serial: serial.to_owned(),
             cpus,
@@ -88,7 +91,8 @@ pub(in super::super) fn owner(flag: &str, word: Option<&OsString>) -> Result<Own
     read().ok_or_else(|| {
         format!(
             "{flag} takes DEVICE=SERIAL@CPUS, the node of a whole NVMe namespace as /dev/nvme0n1 \
-             and two processors or more below 128, and not {word:?}"
+             and two processors or more below 128, and not {word:?}; a SERIAL is 1 to {SERIAL_MOST} \
+             printable ASCII characters with no space, no = and no @"
         )
     })
 }
@@ -287,14 +291,17 @@ fn prepared(args: &[OsString], environ: Environ) -> Result<Asked, String> {
     Ok(asked)
 }
 
-fn written(asked: &Asked, ran: Ran, boot: &str) -> Result<Ran, (u8, String)> {
-    let record = record(asked, &ran, boot);
+type Fault = (u8, String);
+
+fn written(asked: &Asked, ran: &Ran, boot: &str) -> Result<(), Fault> {
+    let record = record(asked, ran, boot);
     let written = published(&asked.dir.join(RECORD), &record);
-    let kept = |why| (3, format!("{why}\nits text: {record}"));
-    written.map_err(kept).map(|()| ran)
+    written.map_err(|why| (3, format!("{why}\nits text: {record}")))
 }
 
-pub(in super::super) fn kept(asked: &Asked) -> Result<Ran, (u8, String)> {
+/// `kept` returns `Ran` even when writing `start-record` fails; the inner result reports the write
+/// outcome.
+pub(in super::super) fn kept(asked: &Asked) -> Result<(Ran, Result<(), Fault>), Fault> {
     let boot = hardware_host::boot_id(Path::new(BOOT_ID));
     let boot = boot.and_then(|boot| boot.to_str().map(str::to_owned));
     let boot = boot.ok_or((2, format!("{BOOT_ID} holds no boot ID")))?;
@@ -302,12 +309,14 @@ pub(in super::super) fn kept(asked: &Asked) -> Result<Ran, (u8, String)> {
     let (proc, queue) = (Path::new("/proc"), Path::new("/run/udev/queue"));
     let ran = asked.ran(&now_us, &|device| holder(proc, queue, device), &INTERRUPT);
     let ran = ran.map_err(|error| (2, format!("{:?}: {error}", asked.dir)))?;
-    written(asked, ran, &boot)
+    let written = written(asked, &ran, &boot);
+    Ok((ran, written))
 }
 
 pub(in super::super) fn run(args: &[OsString]) -> u8 {
     let asked = prepared(args, std::env::vars_os().collect()).map_err(|why| (2, why));
-    match asked.and_then(|asked| kept(&asked)) {
+    let ended = asked.and_then(|asked| kept(&asked));
+    match ended.and_then(|(ran, written)| written.map(|()| ran)) {
         Ok(ran) => {
             let refusal = ran.refusal.iter().cloned();
             let left = ran.owners.iter().enumerate().filter_map(|(at, owner)| {

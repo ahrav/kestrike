@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::super::super::share::{self, Load, Metric};
 use super::super::super::start::{Asked as Owners, Ended, Owner, Ran};
 use super::super::plan::{Asked, Ceiling, Plan};
-use super::{Host, REST_US, Run, kept};
+use super::{Host, Run, kept};
 use crate::environ::{self, Environ};
 use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
@@ -36,6 +36,8 @@ struct StandIn {
     fault: Cell<(&'static str, &'static str)>,
     span: Cell<u64>,
     per_s: Cell<u64>,
+    pointed: Cell<bool>,
+    unclocked: Cell<bool>,
     producer: Option<made::Cell>,
 }
 
@@ -70,6 +72,8 @@ impl StandIn {
             fault: Cell::new(("", "")),
             span: Cell::new(SPAN),
             per_s: Cell::new(PER_S),
+            pointed: Cell::new(false),
+            unclocked: Cell::new(false),
             producer: None,
         }
     }
@@ -121,7 +125,8 @@ impl StandIn {
     }
 
     fn holds(&self, record: &str, fault: &str) -> bool {
-        self.fault.get() == (record, fault)
+        let (own, faults) = self.fault.get();
+        own == record && faults.split(" and ").any(|own| own == fault)
     }
 
     fn passed(&self, us: u64) -> u64 {
@@ -133,7 +138,7 @@ impl StandIn {
 fn machine(word: &str, serials: &[String], span: u64) -> String {
     let drives = serials.iter().map(|serial| {
         format!(
-            "{{\"serial\": \"{serial}\", \"nsid\": 1, \"span_bytes\": {span}, \
+            "{{\"serial\": \"{serial}\", \"nsid\": 1, \"bytes\": {span}, \"span_bytes\": {span}, \
              \"processor_queues\": [[2, 1], [3, 2]], \
              \"write_cache\": \"write through\"}}"
         )
@@ -165,7 +170,8 @@ fn settled(given: &HashMap<String, Vec<String>>, per_s: u64, begin_us: u64) -> S
 
 impl Host for StandIn {
     fn now_us(&self) -> Result<u64, String> {
-        Ok(self.now_us.get())
+        let read = !self.unclocked.get();
+        read.then(|| self.now_us.get()).ok_or("no clock".to_owned())
     }
 
     fn raw(&self, args: &[OsString]) -> u8 {
@@ -248,6 +254,10 @@ impl Host for StandIn {
             (_, "ahead") => (format!("_us\": {end}"), "_us\": 1".to_owned()),
             (_, "behind") => (format!("_us\": {end}"), format!("_us\": {}", u64::MAX)),
             (_, "write back") => ("write through".to_owned(), "write back".to_owned()),
+            (_, "resized") => (
+                format!("\"bytes\": {span}"),
+                format!("\"bytes\": {}", span + 4096),
+            ),
             (_, "unstated") => ("fio_start_us".to_owned(), "fio_starts".to_owned()),
             (_, "refused") => ("\"exit\": 0".to_owned(), "\"exit\": 1".to_owned()),
             (_, "idle") => {
@@ -348,7 +358,7 @@ impl Host for StandIn {
         u8::from(refused)
     }
 
-    fn start(&self, owners: &Owners) -> Result<Ran, String> {
+    fn start(&self, owners: &Owners) -> Result<(Ran, Result<(), String>), String> {
         self.log.borrow_mut().push("start".to_owned());
         self.environs.borrow_mut().push(owners.environ.clone());
         self.words.borrow_mut().extend(owners.args.iter().cloned());
@@ -379,7 +389,9 @@ impl Host for StandIn {
                 (true, _) => "other\n".to_owned(),
                 (false, _) => format!("{line}{fill}"),
             };
-            fs::write(out, text).expect("the output");
+            if !fault("silent") {
+                fs::write(out, text).expect("the output");
+            }
             fs::create_dir(&state).expect("the state directory");
             let release = match (fault("unreleased"), fault("unbound")) {
                 (true, _) => "\"the driver is not given back\"",
@@ -391,7 +403,22 @@ impl Host for StandIn {
             } else {
                 "null"
             };
-            let record = format!("{{\"unstopped\": {unstopped}, \"release\": {release}}}");
+            let stated = |name: &str| {
+                let value = environ::get(&owners.environ, &format!("KESTRIKE_CELL_{name}"));
+                value.and_then(|value| value.to_str()).expect("a variable")
+            };
+            let [run, cycle, built] = [
+                ("another run", stated("RUN"), "other"),
+                ("another cycle", stated("CYCLE"), "77"),
+                ("another executable", "measure", "other"),
+            ]
+            .map(|(other, own, planted)| if fault(other) { planted } else { own });
+            let record = format!(
+                "{{\"form\": 1, \"run\": \"{run}\", \"cycle\": {cycle}, \"commit\": \"{}\", \
+                 \"executable_sha256\": \"{}\", \"unstopped\": {unstopped}, \"release\": {release}}}",
+                stated("COMMIT"),
+                sha256::hex(built.as_bytes())
+            );
             if !fault("unrecorded") {
                 fs::write(state.join("cell-record"), record).expect("the cell's record");
             }
@@ -416,13 +443,22 @@ impl Host for StandIn {
         if fault("away") {
             self.away.set(true);
         }
+        self.unclocked.set(fault("unclocked"));
+        if fault("full") {
+            fs::write(owners.dir.with_file_name("series.new"), "").expect("a taken name");
+        }
+        let written = match fault("unwritten") {
+            true => Err("start-record is not written".to_owned()),
+            false => Ok(()),
+        };
         let refused = ["unstarted", "unbound", "gate"].map(fault).contains(&true);
-        Ok(Ran {
+        let ran = Ran {
             owners: owned,
             released_us: vec![("load", at)],
             refusal: refused.then(|| "an owner failed".to_owned()),
             asks: 2,
-        })
+        };
+        Ok((ran, written))
     }
 
     fn node(&self, serial: &str) -> Option<String> {
@@ -511,11 +547,12 @@ fn ran_of(
         queues: 2,
         span: host.span.get(),
     };
-    let plan = Plan::of(&asked, &ceiling).expect("a plan");
+    let plan = Plan::of(&asked, &ceiling)?;
     let mut run = Run {
         host,
         workload: kind.clone(),
         drives: (0..drives).map(drive).collect(),
+        drive_bytes: vec![host.span.get(); drives as usize],
         condition: "fresh".to_owned(),
         shape: (32, 2),
         raw_cpus: if made.is_some() { "0-3" } else { "2-5" }.to_owned(),
@@ -539,7 +576,7 @@ fn ran_of(
         ceiling,
         plan,
     };
-    run.whole(drives > 1)
+    run.whole(drives > 1 || host.pointed.get())
 }
 
 fn judged(dir: &Path) -> (u8, Value) {
@@ -674,8 +711,7 @@ fn each_side_is_released_60_seconds_behind_its_condition_and_a_late_one_is_void(
         .into_iter()
         .zip(instants("conditioned_us"));
     let rests: Vec<u64> = rests.map(|(released, made)| released - made).collect();
-    let late = REST_US + 1_000_001;
-    assert_eq!(rests, [REST_US + 400, late].repeat(10));
+    assert_eq!(rests, [60_000_400, 61_000_001].repeat(10));
     let (status, record) = judged(&scratch.0);
     let record = format!("{record:?}");
     assert_eq!(status, 0);
@@ -753,6 +789,9 @@ fn a_drive_whose_release_is_not_proven_is_written_no_more_and_its_side_is_kept()
         ("marked", "may hold cell-unstopped"),
         ("unstopped", "states no release of the drive"),
         ("unreleased", "states no release of the drive"),
+        ("another run", "run \"other\""),
+        ("another cycle", "cycle 77"),
+        ("another executable", "executable"),
     ] {
         let scratch = Scratch::new("measure-host-run-held");
         let host = StandIn::faulty("cache-2", fault);
@@ -763,12 +802,47 @@ fn a_drive_whose_release_is_not_proven_is_written_no_more_and_its_side_is_kept()
         let conditions = log.iter().filter(|line| line.starts_with("condition"));
         assert_eq!(conditions.count(), 4, "{fault}: {log:?}");
         assert_eq!(pairs(&scratch.0), 2, "{fault}");
+        let series = fs::read_to_string(scratch.0.join("series")).expect("the series");
+        for file in ["cache-2", "cache-2-condition"] {
+            let named = series.contains(&format!("\"file\": \"{file}\""));
+            assert_eq!(named, fault != "running", "{fault}: {file}: {series}");
+        }
     }
     let scratch = Scratch::new("measure-host-run-held");
     let host = StandIn::faulty("cache-2", "unbound");
     let run = ran_of(&host, &scratch.0, (Metric::Hit, Load::Half), 1, (11, 20));
     run.expect("a failed measure with a proven release");
     assert_eq!(voids(&scratch.0), ["absent"]);
+}
+
+#[test]
+fn a_reboot_that_a_drive_needs_is_the_first_sentence_whatever_else_failed_behind_its_owner() {
+    for (fault, held, other) in [
+        ("running and unwritten", "may still run", "start-record"),
+        ("running and unclocked", "may still run", "no clock"),
+        (
+            "unreleased and silent",
+            "no release",
+            "the output of owner 0",
+        ),
+        (
+            "running and full",
+            "may still run",
+            "the series is not written",
+        ),
+    ] {
+        let scratch = Scratch::new("measure-host-run-reboot");
+        let host = StandIn::faulty("cache-2", fault);
+        let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, 1).expect_err(fault);
+        let (first, behind) = ended.split_once(". ").unwrap_or((&ended, ""));
+        assert!(first.contains("reboot the host first"), "{fault}: {ended}");
+        assert!(first.contains("DRIVE0") && first.contains(held), "{ended}");
+        assert!(behind.contains(other), "{fault}: {ended}");
+        let log = host.log.borrow();
+        let conditions = log.iter().filter(|line| line.starts_with("condition"));
+        assert_eq!(conditions.count(), 4, "{fault}: {log:?}");
+        assert_ne!(log.last().map(String::as_str), Some("point"), "{fault}");
+    }
 }
 
 #[test]
@@ -792,33 +866,48 @@ fn a_side_that_failed_is_never_whole_and_the_run_goes_on() {
 
 #[test]
 fn a_condition_that_no_side_can_rest_on_ends_the_run_ahead_of_that_side() {
-    for (metric, fault, why) in [
-        (Metric::Hit, "ahead", "outside its run"),
-        (Metric::Hit, "behind", "outside its run"),
-        (Metric::Hit, "refused", "ended with status 1"),
-        (Metric::Fill, "write back", "DRIVE0 reports write back"),
+    let (first, again) = ("condition", "raw-1-condition");
+    for (metric, record, fault, why) in [
+        (Metric::Hit, again, "ahead", "outside its run"),
+        (Metric::Hit, again, "behind", "outside its run"),
+        (Metric::Hit, again, "refused", "ended with status 1"),
+        (
+            Metric::Fill,
+            again,
+            "write back",
+            "DRIVE0 reports write back",
+        ),
+        (Metric::Hit, first, "resized", "ceiling is of another size"),
+        (Metric::Hit, again, "resized", "ceiling is of another size"),
     ] {
         let scratch = Scratch::new("measure-host-run-condition");
-        let host = StandIn::faulty("raw-1-condition", fault);
+        let host = StandIn::faulty(record, fault);
         let ended = ran(&host, &scratch.0, metric, Load::Half, 1).expect_err(fault);
         assert!(ended.contains(why), "{fault}: {ended}");
-        assert_eq!(*host.log.borrow(), ["condition", "condition again"]);
+        let made = if record == first { 1 } else { 2 };
+        assert_eq!(*host.log.borrow(), ["condition", "condition again"][..made]);
     }
 }
 
 #[test]
 fn a_ceiling_s_point_that_share_would_refuse_ends_the_run_ahead_of_the_first_pair() {
-    for (fault, why) in [
-        ("refused", "its raw point"),
-        ("idle", "even share"),
-        ("slow", "its raw point"),
-        ("signal", "signal 15 arrived"),
+    for (fault, drives, why, named) in [
+        ("refused", 2, "its raw point", true),
+        ("idle", 2, "even share", true),
+        ("slow", 2, "its raw point", true),
+        ("signal", 2, "signal 15 arrived", true),
+        ("unsaved", 1, "status 1", false),
+        ("unstated", 1, "status 0", false),
     ] {
         let scratch = Scratch::new("measure-host-run-point");
         let host = StandIn::faulty("ceiling-point", fault);
-        let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, 2).expect_err(fault);
+        host.pointed.set(true);
+        let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, drives).expect_err(fault);
         assert!(ended.contains(why), "{fault}: {ended}");
         assert_eq!(host.log.borrow().len(), 3, "{fault}");
+        let series = fs::read_to_string(scratch.0.join("series")).unwrap_or_default();
+        let point = series.contains("\"file\": \"ceiling-point\"");
+        assert_eq!(point, named, "{fault}: {series}");
     }
     let scratch = Scratch::new("measure-host-run-point");
     let host = StandIn::new();
@@ -902,6 +991,26 @@ fn a_fill_at_saturation_counts_both_sides_behind_the_same_bytes() {
     let raw = fs::read_to_string(scratch.0.join("raw-1")).expect("a raw record");
     let burst = format!("\"burst_bytes\": {}", 5 * PER_S);
     assert!(raw.contains(&burst), "{raw}");
+}
+
+#[test]
+fn a_fill_too_small_for_a_queue_is_refused_ahead_of_the_condition_and_again_behind_the_point() {
+    let asked = (Metric::Fill, Load::Saturation);
+    for (burst_s, why, made) in [
+        (20, "--burst-bytes 1000000000 give a queue", &[][..]),
+        (
+            30,
+            "bytes of the burst",
+            &["condition", "condition", "point"],
+        ),
+    ] {
+        let scratch = Scratch::new("measure-host-run-divided");
+        let host = StandIn::producing(50_000_000, "pass_s=30\n", 8 << 30);
+        host.pointed.set(burst_s == 30);
+        let ended = ran_of(&host, &scratch.0, asked, 1, (2, burst_s)).expect_err(why);
+        assert!(ended.contains(why), "{ended}");
+        assert_eq!(*host.log.borrow(), made, "{burst_s}: {ended}");
+    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use super::super::share::{Load, Metric, object_mean, pattern};
 use crate::measure::tape::Tape;
 use crate::measure::workload::Workload;
-use crate::tools::measure_raw::{LIMIT_MAX_S, offered};
+use crate::tools::measure_raw::{LIMIT_MAX_S, divided, offered};
 
 const COUNTED_S: u64 = 30;
 const COUNTED_LEAST_S: u64 = 5;
@@ -137,7 +137,15 @@ impl Plan {
             ));
         }
         let read = Workload::read(plan.workload(asked, ceiling.span).as_bytes());
-        read.map_err(|refusal| format!("the workload of this plan: {refusal}"))?;
+        let read = read.map_err(|refusal| format!("the workload of this plan: {refusal}"))?;
+        if (asked.metric, asked.load) == (Metric::Fill, Load::Saturation) {
+            let burst = Plan::burst_bytes(asked, ceiling);
+            let over = (ceiling.drives, ceiling.span);
+            for seed in 1..=asked.pairs {
+                let all = Plan::loaded_bytes(&read, seed)?;
+                divided(asked.sizes, ceiling.queues, (all, burst), over)?;
+            }
+        }
         Ok(plan)
     }
 
@@ -175,11 +183,9 @@ impl Plan {
     ) -> Result<Vec<String>, String> {
         let seconds = match (asked.metric, asked.load) {
             (Metric::Fill, Load::Saturation) => {
-                let tape = Tape::of(workload, seed).ok_or("the workload lists no such seed")?;
-                let bytes: u64 = tape.load().map(tape.bytes()).sum();
                 let words = [
                     "--bytes",
-                    &bytes.to_string(),
+                    &Plan::loaded_bytes(workload, seed)?.to_string(),
                     "--burst-bytes",
                     &Plan::burst_bytes(asked, ceiling).to_string(),
                 ];
@@ -196,6 +202,11 @@ impl Plan {
             }
         }
         Ok(words)
+    }
+
+    fn loaded_bytes(workload: &Workload, seed: u64) -> Result<u64, String> {
+        let tape = Tape::of(workload, seed).ok_or("the workload lists no such seed")?;
+        Ok(tape.load().map(tape.bytes()).sum())
     }
 
     fn burst_bytes(asked: &Asked<'_>, ceiling: &Ceiling) -> u64 {

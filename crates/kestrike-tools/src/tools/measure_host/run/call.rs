@@ -54,11 +54,12 @@ pub(super) fn arguments(args: &[OsString]) -> Result<Call, String> {
         }
     }
     let values = input::flags(&others, FLAGS)?;
-    let text = |flag: &str| {
+    let given = |flag: &str| {
         let at = FLAGS.iter().position(|name| *name == flag);
-        let value = at
-            .and_then(|at| values[at])
-            .ok_or(format!("{flag} is missing"))?;
+        at.and_then(|at| values[at])
+    };
+    let text = |flag: &str| {
+        let value = given(flag).ok_or(format!("{flag} is missing"))?;
         let value = value.to_str().ok_or(format!("{flag} is not UTF-8"))?;
         Ok::<_, String>(value.to_owned())
     };
@@ -90,7 +91,7 @@ pub(super) fn arguments(args: &[OsString]) -> Result<Call, String> {
     if commit.len() != 40 || !commit.bytes().all(hex) {
         return Err("--commit takes 40 lowercase hexadecimal digits".to_owned());
     }
-    let burst_s = text("--burst-s").map(|_| number("--burst-s", 5, 86_400));
+    let burst_s = given("--burst-s").map(|_| number("--burst-s", 5, 86_400));
     Ok(Call {
         drives,
         ceilings,

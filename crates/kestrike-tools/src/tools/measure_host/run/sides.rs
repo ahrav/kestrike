@@ -8,7 +8,7 @@ use super::super::command::said;
 use super::super::share::rows::members;
 use super::super::share::{self, Doc, Metric, pattern, words};
 use super::super::start::{Asked as Owners, Ended, Owner, Ran, WORDS};
-use super::super::unit::listed;
+use super::super::unit::{listed, run_record};
 use super::admitted::{FILE_MAX_BYTES, document};
 use super::plan::{Asked, Ceiling, Plan, RAW_SLACK_S};
 use crate::environ::{self, Environ};
@@ -29,7 +29,7 @@ pub(super) trait Host {
     fn now_us(&self) -> Result<u64, String>;
     fn raw(&self, args: &[OsString]) -> u8;
     fn judge(&self, args: &[OsString]) -> u8;
-    fn start(&self, owners: &Owners) -> Result<Ran, String>;
+    fn start(&self, owners: &Owners) -> Result<(Ran, Result<(), String>), String>;
     fn node(&self, serial: &str) -> Option<String>;
     fn signal(&self) -> Option<i32>;
     fn pause(&self, length: Duration);
@@ -42,6 +42,7 @@ pub(super) struct Run<'r> {
     pub(super) plan: Plan,
     pub(super) workload: Workload,
     pub(super) drives: Vec<Owner>,
+    pub(super) drive_bytes: Vec<u64>,
     pub(super) condition: String,
     pub(super) shape: (u64, u64),
     pub(super) raw_cpus: String,
@@ -96,7 +97,7 @@ fn replaced(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     held.sync_all()
 }
 
-fn unproven(owner: &Ended) -> Option<String> {
+fn unproven(owner: &Ended, run: (&str, u64), build: [&str; 2]) -> Option<String> {
     owner.pid?;
     if owner.exit.is_none() {
         let how = |signal| format!("signal {signal} ended its owner");
@@ -110,13 +111,13 @@ fn unproven(owner: &Ended) -> Option<String> {
     if !marked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
         return Some("its state directory may hold cell-unstopped".to_owned());
     }
-    let record = document(&owner.state.join("cell-record"));
-    let (_, record) = match record {
+    let record = match run_record(&owner.state, run, build) {
         Ok(record) => record,
-        Err(why) => return Some(why),
+        Err(refusal) => return Some(refusal.why),
     };
-    let null = |member: &str| matches!(record.at(member), Ok(Value::Null));
-    let freed = null("release") || record.text("release") == Ok("no bind stood");
+    let null = |member: &str| record.member(member) == Ok(&Value::Null);
+    let unbound = Value::Text("no bind stood".to_owned());
+    let freed = null("release") || record.member("release") == Ok(&unbound);
     let why = "its cell-record states no release of the drive";
     (!null("unstopped") || !freed).then(|| why.to_owned())
 }
@@ -188,6 +189,16 @@ impl Run<'_> {
         let made = made.ok_or(format!("the condition {record} ended with status {status}"));
         let (named, made) = made?;
         for at in 0..self.drives.len() {
+            let (bytes, swept) = (
+                made.number(&format!("drives.{at}.bytes"))?,
+                self.drive_bytes[at],
+            );
+            if bytes != swept {
+                let serial = &self.drives[at].serial;
+                return Err(format!(
+                    "the drive {serial} holds {bytes} bytes and its ceiling is of another size, {swept}"
+                ));
+            }
             let cache = made.text(&format!("drives.{at}.write_cache"))?;
             if self.asked.metric != Metric::Hit && cache != "write through" {
                 let serial = &self.drives[at].serial;
@@ -225,7 +236,13 @@ impl Run<'_> {
         members(own.into_iter().chain(more.map(|busy| ("busy", busy))))
     }
 
-    fn raw_side(&mut self, name: &str, length: &[String], limit_s: u64) -> Result<String, String> {
+    /// The inner error is the status of a point that left no usable record.
+    fn raw_side(
+        &mut self,
+        name: &str,
+        length: &[String],
+        limit_s: u64,
+    ) -> Result<Result<String, u8>, String> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
         let release = made.release_us;
         let load = pattern(self.asked.metric);
@@ -243,15 +260,14 @@ impl Run<'_> {
         let mut rest = own.concat();
         rest.extend(length.iter().map(String::as_str));
         let status = self.raw("point", name, &rest);
-        let null = "null".to_owned();
         let Some((named, record)) = self.recorded(name, status) else {
-            return Ok(null);
+            return Ok(Err(status));
         };
         let started = match record.number("fio_start_us") {
-            Err(_) if status == 0 => return Ok(null),
+            Err(_) if status == 0 => return Ok(Err(status)),
             started => started.unwrap_or(release),
         };
-        Ok(Run::side(named, made, [started; 2], None))
+        Ok(Ok(Run::side(named, made, [started; 2], None)))
     }
 
     fn owners(&self, name: &str, pair: u64, load_at_us: u64) -> Owners {
@@ -315,28 +331,33 @@ impl Run<'_> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
         let release = made.release_us;
         let owners = self.owners(name, pair, release);
-        let ran = self.host.start(&owners)?;
-        self.ended_us = self.host.now_us()?;
-        if let Some(why) = &ran.refusal {
-            said(&format!("the owners of {name}: {why}"), 1);
-        }
+        let environ = |name: &str| {
+            let value = environ::get(&owners.environ, &format!("KESTRIKE_CELL_{name}"));
+            value.map(|value| value.to_owned()).unwrap_or_default()
+        };
+        let (ran, written) = self.host.start(&owners)?;
+        let (run, build) = (environ("RUN"), [self.commit.as_str(), &self.executable]);
+        let run = (&*run.to_string_lossy(), pair);
         let ended = ran.owners.iter().zip(&self.drives);
-        let held = ended
-            .filter_map(|(owner, drive)| Some(format!("{}: {}", drive.serial, unproven(owner)?)));
+        let held = ended.filter_map(|(owner, drive)| {
+            let why = unproven(owner, run, build)?;
+            Some(format!("{}: {why}", drive.serial))
+        });
         let held = held.collect::<Vec<_>>().join("; ");
         if !held.is_empty() {
             let bound = "no proof that these drives are free, so reboot the host first";
             self.stop = Some(format!("{bound}: {held}"));
+        }
+        written?;
+        self.ended_us = self.host.now_us()?;
+        if let Some(why) = &ran.refusal {
+            said(&format!("the owners of {name}: {why}"), 1);
         }
         let alive = |own: &Ended| own.pid.is_some() && own.exit.or(own.signal).is_none();
         if ran.owners.iter().any(alive) {
             return Ok("null".to_owned());
         }
         let (count, cycle) = (self.drives.len().to_string(), pair.to_string());
-        let environ = |name: &str| {
-            let value = environ::get(&owners.environ, &format!("KESTRIKE_CELL_{name}"));
-            value.map(|value| value.to_owned()).unwrap_or_default()
-        };
         let mut args = words_of(&["judge", "--owners", &count, "--cycle", &cycle]);
         for (owner, drive) in ran.owners.iter().zip(&self.drives) {
             let mut unit = owner.state.clone().into_os_string();
@@ -430,10 +451,19 @@ impl Run<'_> {
             &burst_s.to_string(),
         ];
         let limit_s = REST_US / 1_000_000 + seconds + RAW_SLACK_S;
-        self.point = self.raw_side("ceiling-point", &length.map(str::to_owned), limit_s)?;
-        self.unsignalled()?;
+        let refused = match self.raw_side("ceiling-point", &length.map(str::to_owned), limit_s)? {
+            Ok(side) => {
+                self.point = side;
+                Ok(())
+            }
+            Err(status) => Err(format!(
+                "the ceiling's raw point ended with status {status} and no record that gives a ceiling"
+            )),
+        };
         self.written = self.sizes.clone();
         self.saved()?;
+        self.unsignalled()?;
+        refused?;
         share::ceiling_per_s(&self.dir.join("series"))
     }
 
@@ -447,14 +477,21 @@ impl Run<'_> {
                 let side = if raw {
                     let seeded = (&self.workload, pair);
                     let length = self.plan.raw_length(&self.asked, &self.ceiling, seeded)?;
-                    self.raw_side(&format!("raw-{pair}"), &length, self.plan.limit_s)?
+                    let side = self.raw_side(&format!("raw-{pair}"), &length, self.plan.limit_s);
+                    side.map(|side| side.unwrap_or_else(|_| null()))
                 } else {
-                    self.cache_side(&format!("cache-{pair}"), pair)?
+                    self.cache_side(&format!("cache-{pair}"), pair)
                 };
-                let last = self.pairs.last_mut().expect("the pair was pushed");
-                last[if raw { 1 } else { 2 }] = side;
-                self.saved()?;
-                self.stop.take().map_or(Ok(()), Err)?;
+                let saved = side.and_then(|side| {
+                    let last = self.pairs.last_mut().expect("the pair was pushed");
+                    last[if raw { 1 } else { 2 }] = side;
+                    self.saved()
+                });
+                match (self.stop.take(), saved) {
+                    (None, saved) => saved?,
+                    (Some(held), Ok(())) => return Err(held),
+                    (Some(held), Err(why)) => return Err(format!("{held}. Behind that, {why}")),
+                }
                 self.unsignalled()?;
             }
         }

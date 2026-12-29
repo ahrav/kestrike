@@ -257,6 +257,93 @@ fn allowed(asked: &Asked, end: Instant, jobs: &[Job]) -> Result<(Duration, Strin
     })
 }
 
+pub(in crate::tools) fn divided(
+    workload: &[u8],
+    queues: u64,
+    (all, burst): (u64, u64),
+    (drives, span): (u64, u64),
+) -> Result<(), String> {
+    let point = Point {
+        load: Load::Write,
+        size: None,
+        depth: 1,
+        queues,
+        rate: None,
+        length: Some(Length::Bytes { all, burst }),
+        start_at_us: None,
+    };
+    let split = Split::of(workload)?;
+    let parts = parts(point, Some(&split))?;
+    strides(&split, &parts, (queues, all, burst), (drives, span)).map(drop)
+}
+
+fn parts(point: Point, split: Option<&Split>) -> Result<Vec<Part>, String> {
+    let blocks = match (point.size, split) {
+        (Some(size), _) => vec![(Block::One(size), 100)],
+        (None, Some(split)) if point.rate.is_some() || split.shares.len() == 1 => {
+            let shares = split.shares.iter();
+            shares
+                .map(|&(size, share)| (Block::One(size), share))
+                .collect()
+        }
+        (None, Some(split)) => {
+            let (options, sizes) = (split.blocks.clone(), (split.smallest(), split.largest()));
+            vec![(Block::Drawn { options, sizes }, 100)]
+        }
+        (None, None) => return Err("a point has no size and no workload".to_owned()),
+    };
+    let parts = blocks.into_iter().map(|(block, share)| {
+        let rates = paced(point, share)?;
+        Ok(Part { block, rates })
+    });
+    parts.collect()
+}
+
+/// `strides` returns the bytes of one queue's burst and of its burst and count together.
+fn strides(
+    split: &Split,
+    parts: &[Part],
+    (queues, all, burst): (u64, u64, u64),
+    (drives, least): (u64, u64),
+) -> Result<(u64, u64), String> {
+    let each = burst.div_ceil(drives);
+    let asked = [split.moved(each), split.moved(all)];
+    let [ahead, stride] = asked.map(|moved| moved.div_ceil(queues * MIB).saturating_mul(MIB));
+    if ahead >= stride || stride.saturating_mul(queues) > least {
+        return Err(format!(
+            "--bytes {all} and --burst-bytes {burst} give a queue {ahead} of {stride} bytes \
+             ahead of the count, in a span of {least}"
+        ));
+    }
+    let room = split.region(parts.iter().any(|part| part.block.one().is_none()));
+    let runs = |region: u64| {
+        let queue = parts.first().map(|part| part.block.length(region));
+        queue.map_or(0, |queue| queue.saturating_mul(queues))
+    };
+    let counted = asked[1].saturating_sub(asked[0]);
+    let held = [
+        ("burst", ahead, asked[0]),
+        ("count", stride - ahead, counted),
+    ];
+    for (name, region, asked) in held.into_iter().filter(|part| part.1 > 0) {
+        let of = format!("--bytes {all} and --burst-bytes {burst} give");
+        if region < room {
+            return Err(format!(
+                "{of} a queue {region} bytes of the {name}, and its requests take {room} or \
+                 more"
+            ));
+        }
+        let runs = runs(region);
+        if runs.abs_diff(asked) as f64 > asked as f64 * ROUNDED_WITHIN {
+            return Err(format!(
+                "{of} a drive {runs} bytes of the {name} in whole requests on its queues, \
+                 where {asked} are asked: they differ by over 1 percent"
+            ));
+        }
+    }
+    Ok((ahead, stride))
+}
+
 impl Command<'_> {
     fn span(&self, drive: &Drive) -> u64 {
         self.asked
@@ -267,28 +354,6 @@ impl Command<'_> {
     fn cpus(&self, at: usize) -> &[u32] {
         let each = self.asked.cpus.len() / self.drives.len();
         &self.asked.cpus[at * each..(at + 1) * each]
-    }
-
-    fn parts(&self, point: Point) -> Result<Vec<Part>, String> {
-        let blocks = match (point.size, &self.split) {
-            (Some(size), _) => vec![(Block::One(size), 100)],
-            (None, Some(split)) if point.rate.is_some() || split.shares.len() == 1 => {
-                let shares = split.shares.iter();
-                shares
-                    .map(|&(size, share)| (Block::One(size), share))
-                    .collect()
-            }
-            (None, Some(split)) => {
-                let (options, sizes) = (split.blocks.clone(), (split.smallest(), split.largest()));
-                vec![(Block::Drawn { options, sizes }, 100)]
-            }
-            (None, None) => return Err("a point has no size and no workload".to_owned()),
-        };
-        let parts = blocks.into_iter().map(|(block, share)| {
-            let rates = paced(point, share)?;
-            Ok(Part { block, rates })
-        });
-        parts.collect()
     }
 
     fn overwriting(&self) -> u64 {
@@ -303,7 +368,7 @@ impl Command<'_> {
             (_, None) => 1,
         };
         let apart = match (&self.asked.spdk, self.asked.point) {
-            (Some(_), Some(point)) => self.parts(point)?.len() as u64,
+            (Some(_), Some(point)) => parts(point, self.split.as_ref())?.len() as u64,
             _ => 1,
         };
         if most == 0 || queues * apart > most {
@@ -337,7 +402,7 @@ impl Command<'_> {
         let parts = self
             .asked
             .point
-            .map(|point| self.parts(point))
+            .map(|point| parts(point, self.split.as_ref()))
             .transpose()?;
         let drawn = match &parts {
             Some(parts) => parts.iter().any(|part| part.block.one().is_none()),
@@ -653,7 +718,7 @@ impl Command<'_> {
     }
 
     fn jobs(&self, road: Road, point: Point, timed: (u64, u64)) -> Result<Vec<Job>, String> {
-        let (parts, mut jobs) = (self.parts(point)?, Vec::new());
+        let (parts, mut jobs) = (parts(point, self.split.as_ref())?, Vec::new());
         let width = point.queues as usize;
         for (at, drive) in self.drives.iter().enumerate() {
             let (word, apart) = match road {
@@ -685,47 +750,10 @@ impl Command<'_> {
         };
         let split = self.split.as_ref();
         let split = split.ok_or("--bytes is of the sizes of --workload")?;
-        let each = burst.div_ceil(self.drives.len() as u64);
-        let asked = [split.moved(each), split.moved(all)];
-        let [ahead, stride] =
-            asked.map(|moved| moved.div_ceil(point.queues * MIB).saturating_mul(MIB));
         let drives = self.drives.iter();
         let least = drives.map(|drive| self.span(drive)).min().unwrap_or(0);
-        if ahead >= stride || stride.saturating_mul(point.queues) > least {
-            return Err(format!(
-                "--bytes {all} and --burst-bytes {burst} give a queue {ahead} of {stride} bytes \
-                 ahead of the count, in a span of {least}"
-            ));
-        }
-        let room = split.region(parts.iter().any(|part| part.block.one().is_none()));
-        let runs = |region: u64| {
-            let queue = jobs.first().map(|job| Job {
-                region,
-                ..job.clone()
-            });
-            queue.map_or(0, |queue| queue.length().saturating_mul(point.queues))
-        };
-        let counted = asked[1].saturating_sub(asked[0]);
-        let held = [
-            ("burst", ahead, asked[0]),
-            ("count", stride - ahead, counted),
-        ];
-        for (name, region, asked) in held.into_iter().filter(|part| part.1 > 0) {
-            let of = format!("--bytes {all} and --burst-bytes {burst} give");
-            if region < room {
-                return Err(format!(
-                    "{of} a queue {region} bytes of the {name}, and its requests take {room} or \
-                     more"
-                ));
-            }
-            let runs = runs(region);
-            if runs.abs_diff(asked) as f64 > asked as f64 * ROUNDED_WITHIN {
-                return Err(format!(
-                    "{of} a drive {runs} bytes of the {name} in whole requests on its queues, \
-                     where {asked} are asked: they differ by over 1 percent"
-                ));
-            }
-        }
+        let over = (self.drives.len() as u64, least);
+        let (ahead, stride) = strides(split, &parts, (point.queues, all, burst), over)?;
         let part = |job: &Job, name: &str, offset: u64, region: u64, waits: bool| Job {
             name: format!("{}-{name}", job.name),
             region,
@@ -752,7 +780,7 @@ impl Command<'_> {
         jobs: &[Job],
         read: &[Group],
     ) -> Result<Vec<Rung>, String> {
-        let parts = self.parts(point)?;
+        let parts = parts(point, self.split.as_ref())?;
         let counted = read.len() - self.drives.len() * parts.len();
         let (jobs, read) = (&jobs[counted..], &read[counted..]);
         let rates = parts.iter().filter_map(|part| part.rates);
@@ -803,7 +831,7 @@ impl Command<'_> {
 
     fn pinned(&self, point: Point) -> Result<u64, String> {
         let largest = self.split.as_ref().map_or(MIB, Split::largest);
-        let parts = self.parts(point)?;
+        let parts = parts(point, self.split.as_ref())?;
         let requests = parts.iter().map(|part| part.block.one().unwrap_or(largest));
         let queues = point.queues * self.drives.len() as u64;
         Ok(requests.sum::<u64>().saturating_mul(queues * point.depth))
@@ -1380,7 +1408,7 @@ fn admitted<'c>(
     if let Some(spdk) = &asked.spdk {
         let seats = Seats::admitted(host, spdk, &command.drives, &INTERRUPT)?;
         if let Some(point) = asked.point {
-            seats.grants(point.queues * command.parts(point)?.len() as u64)?;
+            seats.grants(point.queues * parts(point, command.split.as_ref())?.len() as u64)?;
             seats.memory_mib(command.pinned(point)?)?;
         }
         command.seats = Some(seats);

@@ -214,12 +214,10 @@ fn the_record_states_each_owner_s_own_end_and_a_failed_write_leaves_it_to_the_ca
         assert!(whole.contains(text), "{text}: {whole}");
     }
     assert!(record(&asked, &ran(None), boot).ends_with("\"exit\": 0}\n"));
-    assert!(written(&asked, ran(None), boot).is_ok());
+    assert!(written(&asked, &ran(None), boot).is_ok());
     let kept = fs::read_to_string(scratch.0.join("start-record")).expect("the record");
     assert_eq!(kept, record(&asked, &ran(None), boot));
-    let taken = written(&asked, ran(Some("late")), boot)
-        .err()
-        .expect("an entry stands");
+    let taken = written(&asked, &ran(Some("late")), boot).expect_err("an entry stands");
     assert_eq!(taken.0, 3);
     assert!(
         taken.1.ends_with(&record(&asked, &ran(Some("late")), boot)),
@@ -317,6 +315,32 @@ fn an_owner_s_device_is_the_plain_node_of_a_whole_nvme_namespace_and_no_other_na
         let line = format!("--owner {device}=A@0-1 --dir /d -- m");
         let asked = read(&line, &[LIMIT]).expect(device);
         assert_eq!(asked.owners[0].device, device);
+    }
+}
+
+#[test]
+fn a_serial_is_1_to_20_printable_characters_that_each_reader_of_the_call_splits_alike() {
+    let call = |serial: &str| {
+        let owner = format!("/dev/nvme0n1={serial}@0-1");
+        let args = ["--owner", &owner, "--dir", "/d", "--", "m"];
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        arguments(&args, vec![(LIMIT.0.into(), LIMIT.1.into())])
+    };
+    for serial in [
+        "",
+        "A=B",
+        "A@B",
+        "A B",
+        "A\tB",
+        "\u{e9}",
+        "ABCDEFGHIJKLMNOPQRSTU",
+    ] {
+        let refused = call(serial).err().expect(serial);
+        assert!(refused.contains("1 to 20 printable ASCII"), "{refused}");
+    }
+    for serial in ["A", "vol0123456789abcdef0", "S/N:_-.+~"] {
+        let asked = call(serial).expect(serial);
+        assert_eq!(asked.owners[0].serial, serial);
     }
 }
 
