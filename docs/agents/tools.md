@@ -4052,6 +4052,7 @@ install` line that reads the pin with `sed`, since the launcher builds with that
 none; the launcher reads the same line by its own rule ([The launcher](#the-launcher)). The launcher
 of each step is the default branch's. The `gate` job checks that branch out. A device job first empties
 its workspace: the step exits 1 where `/proc/self/mountinfo` names a mount point below the workspace,
+where that file does not read or is empty,
 or where the workspace's path holds a blank or a backslash, which that file writes in another form;
 it then gives the owner write permission with `chmod -R u+w .` and removes every entry with
 `find . -mindepth 1 -xdev -delete`. The job then checks out the revision it runs into `revision`
@@ -4083,7 +4084,8 @@ reads the checkout steps' order and keys,
 runs the revision step under each such variable, and
 `rust_lane_workflows::each_device_job_empties_its_workspace_ahead_of_its_checkouts` runs the first
 step's lines over a workspace that holds a directory its owner cannot write, and in a user namespace
-over one that holds a mount point; on a host that starts no such namespace the case prints a line
+over one that holds a mount point, alone and while an older mount goes, and under a mount list that
+does not read; on a host that starts no such namespace the case prints a line
 and leaves that run out.
 
 `hardware-gate admission JOBS` reads the jobs of a completed `agent-checks` run from the JSON file

@@ -774,14 +774,21 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
+# One `read` takes the mount list whole. A `read` of one line seeks back to that line's end and the kernel renders the
+# list again, so where an earlier mount has gone since, the next line starts ahead of that place and is missed. A
+# list that does not open, an empty one and one whose `read` fails at any block leave `mounts` empty.
 unmounted() {
-  local tree top point
+  local tree top point mounts
   for tree; do
     top=$(realpath -m -- "$tree") || fail "$tree, which the lane removes, does not resolve"
-    while read -r _ _ _ _ point _; do
-      printf -v point %b "$point"
+    mounts=()
+    IFS=$'\n' read -r -d '' -a mounts < /proc/self/mountinfo || [ "${#mounts[@]}" -gt 0 ] \
+      || fail "/proc/self/mountinfo did not read, and the lane removes $tree"
+    for point in "${mounts[@]}"; do
+      point=${point#* * * * }
+      printf -v point %b "${point%% *}"
       [[ "$point/" != "$top/"* ]] || fail "$point is a mount point, and the lane removes $tree"
-    done < /proc/self/mountinfo
+    done
   done
 }
 

@@ -789,7 +789,7 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
         fs::set_permissions(&sealed, unwritable).expect("a directory its owner cannot write");
         std::os::unix::fs::symlink(&outside, workspace.join("link")).expect("a link");
         let step = lane.path(&format!("{name}-empty.sh"));
-        fs::write(&step, script).expect("the step's script");
+        fs::write(&step, &script).expect("the step's script");
         let mut shell = lane.command("bash");
         shell
             .args(["--noprofile", "--norc", "-eo", "pipefail"])
@@ -807,11 +807,10 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
             "{name}: the step removed a file outside the workspace"
         );
         let mounted = lane.path(&format!("{name}-mounted"));
-        directory(&mounted.join("held"), 0o700);
+        let held = mounted.join("held");
+        directory(&held, 0o700);
         fs::write(mounted.join("kept"), "").expect("a file beside the mount point");
-        let mut probe = lane.command("unshare");
-        probe.args(["--user", "--map-root-user", "--mount", "true"]);
-        let probe = lane.run(probe);
+        let probe = lane.run(lane.under_mounts(&held, &["-c".as_ref(), "true".as_ref()]));
         if probe.code != Some(0) {
             eprintln!(
                 "skipped: {name}: no mount in a user namespace: {}",
@@ -819,23 +818,27 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
             );
             continue;
         }
-        let mut shell = lane.command("unshare");
-        shell
-            .args(["--user", "--map-root-user", "--mount", "bash", "-c"])
-            .arg("mount -t tmpfs none held && exec bash --noprofile --norc -eo pipefail \"$1\"")
-            .arg("bash")
-            .arg(&step)
-            .current_dir(&mounted);
-        let run = lane.run(shell);
-        assert_eq!(run.code, Some(1), "{name}: {}\n{}", run.stdout, run.stderr);
-        assert_eq!(
-            run.stderr, "a mount point stands below the workspace\n",
-            "{name}"
-        );
-        assert!(
-            mounted.join("kept").is_file(),
-            "{name}: the step removed a file beside a mount point"
-        );
+        for (list, lines, printed, reads) in crate::rust_lane::MOUNT_LISTS {
+            fs::write(&step, format!("{lines}{script}")).expect("the step's script");
+            let options = ["--noprofile", "--norc", "-eo", "pipefail"].map(AsRef::as_ref);
+            let mut shell = lane.under_mounts(&held, &options);
+            shell.arg(&step).current_dir(&mounted);
+            let run = lane.run(shell);
+            let refused = if reads {
+                "a mount point stands below the workspace"
+            } else {
+                "/proc/self/mountinfo did not read"
+            };
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.lines().last()),
+                (Some(1), printed, Some(refused)),
+                "{name}: {list}: {run:?}"
+            );
+            assert!(
+                mounted.join("kept").is_file(),
+                "{name}: {list}: the step removed a file beside a mount point"
+            );
+        }
     }
 }
 
