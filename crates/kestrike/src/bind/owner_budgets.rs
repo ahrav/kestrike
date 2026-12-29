@@ -86,6 +86,12 @@ pub const OWNER_PROCESSORS: usize = 2 + CHECKERS;
 
 const CHECKERS: usize = AttachShape::body_checkers(DeviceKind::Nvme);
 
+/// The native environment's probe takes this many bytes of its heap of 2 MiB hugepages.
+pub const PROBE_HEAP: u64 = 1_974_208;
+
+/// Each owner's port uses this many bytes of the native environment's heap.
+pub const PORT_HEAP: u64 = 622_016;
+
 /// ENTRY-HELD: one owner's entry in the host's table. The entry's lock lasts as long as its open file.
 #[derive(Debug)]
 pub struct OwnerBudgets {
@@ -297,6 +303,14 @@ pub enum Short {
         asked: u64,
         free: Option<u64>,
     },
+    /// The owners' arenas map `arenas` 2 MiB hugepages and the native environment's heap takes `heap` bytes.
+    /// `free` sums the free 2 MiB hugepages reported by nodes, or holds `None` if every node count is
+    /// unavailable.
+    Pool {
+        arenas: u64,
+        heap: u64,
+        free: Option<u64>,
+    },
 }
 
 impl Display for BudgetsRefusal {
@@ -439,6 +453,20 @@ impl Display for BudgetsRefusal {
                         None => write!(f, "whose count of free 2 MiB hugepages does not read"),
                     }
                 }
+                Short::Pool { arenas, heap, free } => {
+                    let pages = heap.div_ceil(HUGEPAGE);
+                    let asked = arenas.saturating_add(pages);
+                    write!(
+                        f,
+                        "this start's {owners} owners ask {asked} free 2 MiB hugepages of the host, {arenas} \
+                         for their arenas and {pages} for the {heap} bytes of the native environment's heap, \
+                         {PROBE_HEAP} for its probe and {PORT_HEAP} for each owner's port, "
+                    )?;
+                    match free {
+                        Some(free) => write!(f, "and the host's nodes report {free}"),
+                        None => write!(f, "and no node's count of free 2 MiB hugepages reads"),
+                    }
+                }
             },
         }
     }
@@ -539,6 +567,8 @@ impl OwnerBudgets {
     ///   counts exceeds `MemTotal`.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pages`] when a node has fewer free 2 MiB hugepages than its
     ///   owners' arenas map.
+    /// - [`BudgetsRefusal::Owners`] with [`Short::Pool`] when the reported total of free 2 MiB hugepages is
+    ///   unavailable or falls below `arenas + heap.div_ceil(HUGEPAGE)` (saturating addition).
     pub fn admits(
         host: &Host,
         locks: &Path,
@@ -617,6 +647,13 @@ impl OwnerBudgets {
             asked.insert(node, sum);
             standing.push((format!("owner {index} of this start"), bytes));
             processors.push(Some(seat.processor));
+        }
+        let arenas = arena.saturating_mul(u64::from(owners));
+        let heap = PROBE_HEAP + PORT_HEAP * u64::from(owners);
+        let asked = arenas.saturating_add(heap.div_ceil(HUGEPAGE));
+        let free = NodePages::read(host).total();
+        if !free.is_some_and(|free| asked <= free) {
+            return Err(short(Short::Pool { arenas, heap, free }));
         }
         Ok(())
     }
