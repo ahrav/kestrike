@@ -483,6 +483,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
         payload: [Payload::EMPTY, Payload::EMPTY],
         body_crc: 0,
         digest: None,
+        resend: 0,
     };
     let sent = owner.report.sent;
     let mut sender = Sender {

@@ -222,4 +222,18 @@ pub trait Datagrams<'a> {
     ///
     /// `DatagramError` when the transport fails before taking the first datagram, and [`DatagramError::RecoveryDue`] when it takes none because its recovery is due.
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError>;
+
+    /// Uses the [`send`](Self::send) contract. Each `resends[i]` counts the sender's earlier sends of the frame in `batch[i]`.
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Self::send).
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        let _ = resends;
+        self.send(batch)
+    }
 }

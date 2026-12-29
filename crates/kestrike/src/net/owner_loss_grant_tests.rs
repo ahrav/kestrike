@@ -476,6 +476,7 @@ fn frames_of<'b, 'a>(scene: &Scene<'_, '_>, specs: &[Spec]) -> Result<Vec<Out<'b
             payload,
             body_crc,
             digest: None,
+            resend: 0,
         });
     }
     Ok(frames)
