@@ -3354,6 +3354,7 @@ fn unwaited_log(kind: crate::bind::DeviceKind, first: u64, region: u64) -> Suffi
         AttachShape::suffix_run(kind) as usize,
         AttachShape::suffix_wait_ns(kind),
     );
+    log.joins(AttachShape::suffix_joins(kind));
     log
 }
 
@@ -4156,79 +4157,119 @@ fn oldest_us(from: u64, write_us: u64, bursts: &[(u64, u64)]) -> u64 {
     oldest
 }
 
-/// One fill goes alone in the block two ahead of the region's end, and 430 come behind it. The commands carry 1 block,
-/// the region's last unit, 16 blocks, and the rest. A writer that leaves the open block to a fifth command holds its
-/// fills for 4.98 ms at 1 ms a write.
+/// The first burst fills one block, which the writer sends alone.
 #[test]
 fn a_burst_two_blocks_ahead_of_the_region_s_turn_is_durable_within_2_ms_and_two_writes() {
     let ages =
-        [400, 1_000].map(|write_us| oldest_us((1 << 10) - 2, write_us, &[(0, 1), (20, 430)]));
+        [400, 670, 1_000].map(|write_us| oldest_us((1 << 10) - 2, write_us, &[(0, 24), (10, 430)]));
     assert_eq!(
         ages,
-        [10 + 4 * 400 - 20, 10 + 4 * 1_000 - 20],
-        "four writes from the poll behind the first fill, less the 20 microseconds ahead of the burst, where the interval of 2 ms and two writes \
-         allow 2,800 and 4,000; two writes alone would allow 800 and 2,000"
+        [2_000 + 400, 4 * 670 - 10, 4 * 1_000 - 10],
+        "the interval and two writes allow 2,800, 3,340 and 4,000. Four commands carry 1, 1, 16 and the rest. At \
+         400 us the open block is younger than 2 ms as the fourth leaves, and it goes alone at 2 ms. A fourth \
+         command with no aged open block in it gives 3,340 and 4,990 at the longer writes"
     );
 }
 
-/// The open block goes with the second command that leaves while it stands open, and with no command that ends at the
-/// region's last unit. A writer that takes each open block along writes a partly filled block with every command.
 #[test]
-fn an_open_block_goes_with_the_second_command_behind_its_first_record_and_crosses_no_turn() {
-    let record = |log: &mut SuffixLog| log.append(5, &insert(63, 504)).map(drop).unwrap();
-    let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, 0, 1 << 10);
+fn no_two_bursts_that_the_queue_of_32_takes_age_past_2_ms_and_two_writes_at_1_ms_a_write_or_less() {
+    let bursts = [
+        (1, 740),
+        (24, 1),
+        (24, 400),
+        (24, 720),
+        (400, 340),
+        (700, 40),
+    ];
+    for from in (1..=18).map(|ahead| (1 << 10) - ahead) {
+        for write_us in [400, 670, 1_000] {
+            for ((first, second), at) in
+                (bursts.into_iter()).flat_map(|pair| [(pair, 10), (pair, write_us / 20 * 10)])
+            {
+                let age = oldest_us(from, write_us, &[(0, first), (at, second)]);
+                assert!(
+                    age <= 2_000 + 2 * write_us,
+                    "{first} fills from block {from} on and {second} at {at} us, under writes of {write_us} us: \
+                     {age} us"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_block_goes_with_a_command_once_its_interval_passed_and_crosses_no_turn() {
+    use crate::bind::DeviceKind::{Ebs, Nvme};
+    const AGED: u64 = 5 + 2_000_000;
+    let record = |log: &mut SuffixLog, now: u64| log.append(now, &insert(63, 504)).map(drop);
+    let mut taken = Vec::new();
+    let mut take = |log: &mut SuffixLog| {
+        let (lsn, units) = take_run(log, 16).expect("a command");
+        taken.push((lsn, units.len()));
+        units
+    };
+    let mut log = unwaited_log(Ebs, 0, 1 << 10);
     sealed_blocks(&mut log, 3);
-    record(&mut log);
-    let (lsn, first) = take_run(&mut log, 16).expect("the sealed blocks");
-    assert_eq!(
-        (lsn, first.len(), log.head()),
-        (0, 3, 3),
-        "the first command"
-    );
+    record(&mut log, 5).unwrap();
+    log.flush_due(AGED - 1);
+    let first = take(&mut log);
     log.failed(0);
-    let (_, again) = take_run(&mut log, 16).expect("the resend");
+    log.flush_due(AGED);
     assert!(
-        again == first,
+        take(&mut log) == first,
         "the resend is the failed command's three blocks"
     );
     log.written(0);
-    log.seal();
-    record(&mut log);
-    let (lsn, units) = take_run(&mut log, 16).expect("block 3");
-    assert_eq!(
-        (lsn, units.len(), log.head()),
-        (3, 1, 4),
-        "block 4 opened since"
-    );
-    log.written(3);
+    assert_eq!(log.head(), 3, "block 3 is open");
+    log.flush_due(AGED);
+    record(&mut log, AGED).unwrap();
+    log.flush_due(AGED + 1);
+    take(&mut log);
+    assert_eq!(log.head(), 4, "block 4 is younger than the interval");
 
     let region = 1 << 10;
-    let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, 5, region);
-    sealed_blocks(&mut log, 17);
-    record(&mut log);
+    for (kind, from) in [(Ebs, 5), (Ebs, region - 17), (Nvme, 5)] {
+        let mut log = unwaited_log(kind, from, region);
+        sealed_blocks(&mut log, 17);
+        record(&mut log, 5).unwrap();
+        for lsn in [from, from + 16] {
+            log.flush_due(AGED);
+            take(&mut log);
+            log.written(lsn);
+        }
+    }
     assert_eq!(
-        take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len())),
-        Some((5, 16))
+        taken,
+        [
+            (0, 3),
+            (0, 3),
+            (3, 1),
+            (5, 16),
+            (21, 2),
+            (region - 17, 16),
+            (region - 1, 1),
+            (5, 16),
+            (21, 1)
+        ],
+        "on `ebs` the aged block goes with the 17th sealed block. It stays open at the region's last unit and on \
+         `nvme`"
     );
-    log.written(5);
-    let taken = take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len()));
-    assert_eq!(
-        (taken, log.head()),
-        (Some((21, 2)), 23),
-        "the last sealed block and the open one"
-    );
-    log.written(21);
-    assert_eq!((log.durable(), log.idle()), (23, true));
+}
 
-    let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, region - 17, region);
-    sealed_blocks(&mut log, 17);
-    record(&mut log);
-    take_run(&mut log, 16).expect("the first sixteen");
-    log.written(region - 17);
-    let taken = take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len()));
-    assert_eq!(
-        (taken, log.head()),
-        (Some((region - 1, 1)), region),
-        "the region's last unit"
-    );
+#[test]
+fn an_open_block_older_than_its_interval_goes_with_no_command_ahead_of_its_pace() {
+    let appended = FIRST_NS + 1_000_000;
+    for (pass_ns, rest_ns) in [(PASS_NS / 5, VOLUME_NS), (PASS_NS, CHARGE_NS)] {
+        for (at, blocks) in [(appended + rest_ns - 1, 1), (appended + rest_ns, 2)] {
+            let mut log = paced_on_a_volume(pass_ns);
+            log.runs(16, 0);
+            log.joins(true);
+            log.append(appended, &insert(300, 2_400)).unwrap();
+            log.seal();
+            log.append(appended, &insert(301, 2_408)).unwrap();
+            log.flush_due(at);
+            let taken = take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len()));
+            assert_eq!(taken, Some((300, blocks)), "a pass of {pass_ns} ns, {at}");
+        }
+    }
 }
