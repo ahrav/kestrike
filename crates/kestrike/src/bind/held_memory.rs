@@ -594,6 +594,21 @@ impl OwnerLock {
     }
 
     #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn earlier_ranges(&self, pool: &Path) -> io::Result<Vec<u32>> {
+        let mut found = std::collections::BTreeSet::new();
+        self.each_earlier(pool, |start| {
+            for name in start.0.held.names_where(of_a_range)? {
+                let number = name.to_str().and_then(|name| name.strip_prefix(RANGE));
+                let number = number.and_then(|number| number.parse::<u32>().ok());
+                let unnumbered = || refused(start.path(), "a range's directory names no owner");
+                found.insert(number.ok_or_else(unnumbered)?);
+            }
+            Ok(())
+        })?;
+        Ok(found.into_iter().collect())
+    }
+
+    #[cfg(any(test, kestrike_lab))]
     fn each_earlier(
         &self,
         pool: &Path,

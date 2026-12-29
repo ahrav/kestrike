@@ -21,7 +21,9 @@ use super::super::withheld_tests::{MARK, Rig, record_mark, released, stamp_mark,
 use super::{
     Ahead, Bound, Proven, Quieted, marked_ahead, port_certificates, quiet_boot, under_mark,
 };
-use crate::bind::{DEVICE_LOCKS, DeviceLock, EniBinding, HeldRanges, Host, InstanceMark, Mappings};
+use crate::bind::{
+    DEVICE_LOCKS, DeviceLock, EniBinding, HeldRanges, Host, InstanceMark, Mappings, OwnerLock,
+};
 use crate::native::{Unopened, registration_tests};
 
 const NAME: &str = "cell-unstopped";
@@ -41,6 +43,7 @@ struct Place {
     instance: String,
     boot: String,
     exchanged: Cell<bool>,
+    carded: Cell<bool>,
 }
 
 const _: () = assert!(MARK == port::MARK);
@@ -75,6 +78,7 @@ impl Place {
             instance: mappings.instance,
             boot: mappings.boot,
             exchanged: Cell::new(false),
+            carded: Cell::new(false),
         }
     }
 
@@ -100,6 +104,9 @@ impl Place {
 
     fn laid(&self, ranges: u32) -> HeldRanges {
         let ranges = std::num::NonZeroU32::new(ranges).unwrap();
+        for owner in 0..ranges.get() {
+            self.card(owner);
+        }
         let laid = self.rig.setup.lock.held_ranges(&self.pool(), ranges);
         let laid = laid.unwrap();
         for k in 0..ranges.get() {
@@ -107,6 +114,25 @@ impl Place {
             range.mapped("arena", 4096, |_| Ok(())).unwrap();
         }
         laid
+    }
+
+    /// Writes the record of owner `owner`'s state directory: the network function at [`ENI`] alone.
+    fn card(&self, owner: u32) -> PathBuf {
+        let state = self.rig.setup.state.join(format!("owner.{owner}"));
+        self.carded.set(true);
+        if state.exists() {
+            return state;
+        }
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut record = self.rig.setup.lock.mappings().unwrap();
+        (record.nvme, record.marks.nvme) = (None, None);
+        record.eni = Some(crate::bind::mappings_tests::eni(1));
+        record.marks.eni = Self::bound();
+        record.write(&state.join("mappings")).unwrap();
+        drop(OwnerLock::acquire(&state).unwrap());
+        stamp_mark(self.rig.setup.host(), ENI, MARK);
+        state
     }
 
     fn held_by_range(&self, ranges: u32) -> PathBuf {
@@ -242,9 +268,16 @@ fn read_wired(
             lift(proof)
         })
     };
-    let port = |function: &EniBinding, mark: InstanceMark, lift: super::PortLift<'_>| {
-        let wired = wired.expect("a case that records a network function gives its double");
-        wired.proved(place, function, mark, lift)
+    let spare = port::Double::over(port::Scene::killed());
+    let port = |function: &EniBinding, mark: InstanceMark, lift: super::PortLift<'_>| match wired {
+        Some(wired) => wired.proved(place, function, mark, lift),
+        None => {
+            assert!(
+                place.carded.get(),
+                "a case that records a network function gives its double"
+            );
+            quiet_port::admitted(&spare, mark, |interval| spare.paused(interval), lift)
+        }
     };
     let proved = under_mark(host, lock, shown, ahead, &place.pool(), controller, port);
     let boot = shown.map(|(_, boot)| boot);
@@ -570,7 +603,7 @@ fn port_certificate() -> quiet_port::Certificate {
 fn proven(place: &Place) -> Proven {
     let mut record = place.rig.setup.lock.mappings().unwrap();
     record.marks.nvme = Place::bound();
-    Proven::for_record(&record, certificate(place, MARK), Vec::new()).unwrap()
+    Proven::for_record(&record, &[], certificate(place, MARK), Vec::new()).unwrap()
 }
 
 #[test]
@@ -868,6 +901,7 @@ fn a_process_killed_between_two_ranges_lays_leaves_what_the_next_lift_gives_back
     fs::create_dir(between.join("owner.1")).unwrap();
     let bare = fs::Permissions::from_mode(0o700);
     fs::set_permissions(between.join("owner.1"), bare).unwrap();
+    place.card(1);
     let line = lifted_line(&place);
     let words = "; 2 files of 8192 bytes in length";
     assert!(line.contains(words) && !line.contains(" stay: "), "{line}");
@@ -1209,7 +1243,7 @@ fn the_removal_s_certificates_are_held_to_the_functions_the_record_names() {
     pair.marks.eni = Place::bound();
     let made = |record: &Mappings, ports: usize| {
         let ports = (0..ports).map(|_| port_certificate()).collect();
-        Proven::for_record(record, certificate(&place, MARK), ports).is_some()
+        Proven::for_record(record, &[], certificate(&place, MARK), ports).is_some()
     };
     let cover = [0, 1, 2].map(|ports| (made(&alone, ports), made(&pair, ports)));
     assert_eq!(cover, [(true, false), (false, true), (false, false)]);
@@ -1278,4 +1312,122 @@ fn a_function_exchanged_between_its_claim_and_its_open_is_refused_behind_the_ope
         expected,
         "the network function, exchanged at the open of its device file"
     );
+}
+
+struct Ranges {
+    line: String,
+    files: Vec<Vec<String>>,
+    mark_kept: bool,
+    port_log: Vec<&'static str>,
+    locked: Vec<bool>,
+}
+
+fn lifted_over_ranges(
+    bdf: &str,
+    ranges: u32,
+    function: port::Scene,
+    cards: impl FnOnce(&Place) -> Option<OwnerLock>,
+) -> Ranges {
+    let place = Place::new(bdf);
+    place.killed();
+    stated(&place, Place::bound());
+    let start = place.held_by_range(ranges);
+    let planted = place.standing();
+    let _living = cards(&place);
+    let (double, device) = (Double::over(Scene::killed()), port::Double::over(function));
+    let wired = Wired::over(&device);
+    let clear = Ahead(Ok(false));
+    let read = read_wired(&place, &double, Some(&wired), place.shown(), &clear);
+    Ranges {
+        line: read.marked.expect("the start ends with a line"),
+        files: (0..ranges)
+            .map(|range| names(&start.join(format!("owner.{range}"))))
+            .collect(),
+        mark_kept: planted.is_some() && place.standing() == planted,
+        port_log: device.log(),
+        locked: wired.locked.take(),
+    }
+}
+
+#[test]
+fn a_lift_behind_a_process_of_ranges_takes_the_certificate_of_the_function_an_owner_s_record_names()
+{
+    let lifted = lifted_over_ranges("0000:c9:0a.0", 2, port::Scene::killed(), |_| None);
+    assert!(
+        lifted
+            .line
+            .starts_with(LIFTED_EACH.split(" and ends here").next().unwrap())
+    );
+    assert_eq!(
+        lifted.port_log,
+        port::calls(),
+        "the owner's function is proven"
+    );
+    assert_eq!(
+        lifted.locked,
+        [true, true],
+        "the function's address is locked through its proof"
+    );
+    assert!(
+        !lifted.mark_kept && lifted.files.iter().all(Vec::is_empty),
+        "the mark is lifted and the range's file goes back: {}",
+        lifted.line
+    );
+}
+
+#[test]
+fn a_lift_that_lacks_an_owner_s_record_lock_claim_or_certificate_keeps_every_range_s_files_and_the_mark()
+ {
+    let kept = |lifted: Ranges, why: &str| {
+        assert!(lifted.line.contains(why), "{}", lifted.line);
+        assert!(lifted.mark_kept, "the mark is kept: {why}");
+        assert!(
+            lifted.files.iter().all(|files| files == &["arena"]),
+            "each range's file stays: {why}: {:?}",
+            lifted.files
+        );
+    };
+    let rewritten = |place: &Place, change: fn(&mut Mappings)| {
+        let path = place.card(1).join("mappings");
+        let mut record = Mappings::read(&path).unwrap();
+        change(&mut record);
+        record.write(&path).unwrap();
+        None
+    };
+    let unrecorded = lifted_over_ranges("0000:c9:0b.0", 2, port::Scene::killed(), |place| {
+        fs::remove_dir_all(place.card(1)).unwrap();
+        None
+    });
+    assert!(unrecorded.port_log.is_empty(), "no function is touched");
+    let why = "owner 1 of the earlier process: the lock of its state directory ";
+    kept(unrecorded, why);
+
+    let living = lifted_over_ranges("0000:c9:0c.0", 2, port::Scene::killed(), |place| {
+        Some(OwnerLock::acquire(&place.card(0)).unwrap())
+    });
+    let why = "owner 0 of the earlier process: the lock of its state directory ";
+    kept(living, why);
+
+    let unmarked = lifted_over_ranges("0000:c9:0d.0", 2, port::Scene::killed(), |place| {
+        rewritten(place, |record| record.marks.eni = None)
+    });
+    let why = "owner 1 of the earlier process: its network function at 0000:00:06.0 carries no mark of the \
+               instance its bind bound";
+    kept(unmarked, why);
+
+    let unclaimed = lifted_over_ranges("0000:c9:0f.0", 2, port::Scene::killed(), |place| {
+        rewritten(place, |record| {
+            record.eni.as_mut().unwrap().eni.bdf = "0000:00:07.0".to_owned();
+        })
+    });
+    let why =
+        "owner 1 of the earlier process: the bound claim of its network function at 0000:00:07.0: ";
+    kept(unclaimed, why);
+
+    let mut shape = port::Scene::killed();
+    shape.flr = false;
+    let refused = lifted_over_ranges("0000:c9:0e.0", 2, shape, |_| None);
+    let why = "owner 0 of the earlier process: the network function at 0000:00:06.0: step 2 (the function's \
+               shape): the function-level-reset bit reads clear";
+    kept(refused, why);
 }
